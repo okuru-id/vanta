@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 
 const SOCKET: &str = "/run/openfortie.sock";
 const POLKIT_ACTION: &str = "id.openfortie.daemon";
-const MODES: [&str; 2] = ["--helper", "--sshuttle"];
+const MODES: [&str; 3] = ["--helper", "--sshuttle", "--wireguard"];
 /// Baris terakhir dari daemon ke jembatan: `openfortie-daemon: exit <kode>`.
 const EXIT_PREFIX: &str = "openfortie-daemon: exit ";
 

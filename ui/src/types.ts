@@ -1,6 +1,6 @@
 import { t } from "@/lib/i18n";
 
-export type Kind = "fortigate" | "ssh_exit" | "tailscale";
+export type Kind = "fortigate" | "ssh_exit" | "tailscale" | "wireguard";
 
 interface Base {
   id: string;
@@ -38,7 +38,19 @@ export interface TailscaleProfile extends Base {
   accept_dns: boolean;
 }
 
-export type Profile = FortiProfile | SshProfile | TailscaleProfile;
+export interface WgProfile extends Base {
+  kind: "wireguard";
+  /** Isi .conf tanpa PrivateKey. */
+  config: string;
+}
+
+export type Profile = FortiProfile | SshProfile | TailscaleProfile | WgProfile;
+
+/** Nilai key pertama di config WireGuard, mis. "Endpoint". */
+function wgValue(conf: string, key: string) {
+  const re = new RegExp(`^\\s*${key}\\s*=\\s*(.+)$`, "im");
+  return conf.match(re)?.[1].trim() ?? "";
+}
 
 export type Phase = "disconnected" | "connecting" | "connected" | "reconnecting" | "disconnecting" | "error";
 
@@ -83,6 +95,12 @@ export const KINDS: Record<Kind, { label: string; desc: string }> = {
         "Semua trafik internet keluar lewat server SSH Anda dan memakai IP server itu.",
         "All internet traffic leaves through your SSH server and uses its IP.",
       );
+    },
+  },
+  wireguard: {
+    label: "WireGuard",
+    get desc() {
+      return t("Tunnel WireGuard dari file .conf (wg-quick).", "WireGuard tunnel from a .conf file (wg-quick).");
     },
   },
   tailscale: {
@@ -144,6 +162,8 @@ export function emptyProfile(kind: Kind): Profile {
       };
     case "ssh_exit":
       return { ...base, kind, host: "", user: "", port: 22 };
+    case "wireguard":
+      return { ...base, kind, config: "" };
     case "tailscale":
       return {
         ...base,
@@ -162,7 +182,9 @@ export function emptyProfile(kind: Kind): Profile {
 
 /** Koneksi yang berarti "semua trafik internet lewat sini". */
 export function isFullTunnel(p: Profile): boolean {
-  return (p.kind === "fortigate" && p.exit_node) || p.kind === "ssh_exit" || (p.kind === "tailscale" && !!p.exit_node);
+  return (p.kind === "fortigate" && p.exit_node) || p.kind === "ssh_exit" ||
+    (p.kind === "tailscale" && !!p.exit_node) ||
+    (p.kind === "wireguard" && /(^|[\s,=])(0\.0\.0\.0\/0|::\/0)\b/.test(wgValue(p.config, "AllowedIPs")))
 }
 
 export function subtitle(p: Profile): string {
@@ -173,6 +195,8 @@ export function subtitle(p: Profile): string {
       return `User ${p.user}${t(" · semua trafik", " · all traffic")}`;
     case "tailscale":
       return p.exit_node ? `Exit node ${p.exit_node}` : t("Akses tailnet", "Tailnet access");
+    case "wireguard":
+      return wgValue(p.config, "Address") + (isFullTunnel(p) ? t(" · semua trafik", " · all traffic") : "");
   }
 }
 
@@ -183,5 +207,7 @@ export function endpoint(p: Profile): string {
       return `${p.host}:${p.port}`;
     case "tailscale":
       return p.login_server.replace(/^https?:\/\//, "") || "controlplane.tailscale.com";
+    case "wireguard":
+      return wgValue(p.config, "Endpoint");
   }
 }

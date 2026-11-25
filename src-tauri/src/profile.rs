@@ -4,6 +4,7 @@
 //! yang sama: `{"id":..,"name":..,"kind":"fortigate","host":..}`.
 
 use crate::tailscale::TsConfig;
+use crate::wireguard::{self, Wg};
 use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::{fs, io::ErrorKind, os::unix::fs::PermissionsExt, path::Path, path::PathBuf, process::Command};
@@ -32,6 +33,7 @@ pub enum Config {
     Fortigate(Forti),
     SshExit(Ssh),
     Tailscale(TsConfig),
+    Wireguard(Wg),
 }
 
 impl Config {
@@ -40,6 +42,7 @@ impl Config {
             Config::Fortigate(_) => "fortigate",
             Config::SshExit(_) => "ssh_exit",
             Config::Tailscale(_) => "tailscale",
+            Config::Wireguard(_) => "wireguard",
         }
     }
 }
@@ -139,6 +142,7 @@ impl Profile {
             Config::Fortigate(f) => f.validate(),
             Config::SshExit(s) => s.validate(),
             Config::Tailscale(t) => t.validate(),
+            Config::Wireguard(w) => w.validate(),
         }
     }
 
@@ -151,6 +155,7 @@ impl Profile {
             Config::Fortigate(f) => f.host.clone(),
             Config::SshExit(s) => s.host.clone(),
             Config::Tailscale(_) => "Tailscale".into(),
+            Config::Wireguard(w) => wireguard::endpoint(&w.config).split(':').next().unwrap_or("WireGuard").to_string(),
         }
     }
 }
@@ -316,7 +321,7 @@ pub fn saved_secret(id: String) -> Option<String> {
 }
 
 #[tauri::command]
-pub fn save_profile(mut profile: Profile, secret: Option<String>) -> Result<Profile, String> {
+pub fn save_profile(mut profile: Profile, mut secret: Option<String>) -> Result<Profile, String> {
     match &mut profile.config {
         Config::Fortigate(f) => {
             f.host = f.host.trim().into();
@@ -330,6 +335,19 @@ pub fn save_profile(mut profile: Profile, secret: Option<String>) -> Result<Prof
         Config::Tailscale(t) => {
             for f in [&mut t.login_server, &mut t.hostname, &mut t.exit_node] {
                 *f = f.trim().into();
+            }
+        }
+        Config::Wireguard(w) => {
+            // Config lengkap yang ditempel: PrivateKey dipindah ke keyring.
+            let (conf, key) = wireguard::take_private_key(&w.config);
+            w.config = conf;
+            if secret.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                secret = key;
+            }
+            if let Some(k) = secret.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+                if !wireguard::valid_private_key(k) {
+                    return Err(tr("Private key WireGuard tidak valid", "Invalid WireGuard private key").into());
+                }
             }
         }
     }
@@ -424,6 +442,15 @@ pub fn import_config(path: String) -> Result<Imported, String> {
         }
         Err(e) => return Err(trf!("Gagal membaca {path}: {e}", "Failed to read {path}: {e}")),
     };
+
+    if text.lines().any(|l| l.trim().eq_ignore_ascii_case("[interface]")) {
+        let (config, password) = wireguard::take_private_key(&text);
+        let name = Path::new(&path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let wg = Wg { config };
+        let warnings = wg.validate().err().into_iter().collect();
+        let profile = Profile { id: String::new(), name, auto_reconnect: true, config: Config::Wireguard(wg) };
+        return Ok(Imported { profile, password, warnings });
+    }
 
     let (forti, password, mut warnings) = parse_config(&text);
     let name = Path::new(&path)

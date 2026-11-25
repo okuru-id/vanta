@@ -99,7 +99,23 @@ pub fn run() -> i32 {
     }
 }
 
-fn fail(msg: &str) -> i32 {
+/// Flag yang menyala saat aplikasi mengirim "stop" atau menutup pipe.
+pub fn wait_stop() -> Arc<AtomicBool> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            match line {
+                Ok(l) if l.trim() != "stop" => continue,
+                _ => break,
+            }
+        }
+        flag.store(true, Ordering::SeqCst);
+    });
+    stop
+}
+
+pub fn fail(msg: &str) -> i32 {
     eprintln!("ERROR:  {msg}");
     let _ = std::io::stderr().flush();
     2

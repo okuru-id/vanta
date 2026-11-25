@@ -28,6 +28,7 @@ import ConnectionTable from "@/components/ConnectionTable.vue";
 import FortiForm from "@/components/FortiForm.vue";
 import KindIcon from "@/components/KindIcon.vue";
 import SshForm from "@/components/SshForm.vue";
+import WireguardForm from "@/components/WireguardForm.vue";
 import TailscaleForm from "@/components/TailscaleForm.vue";
 import { isDark, setDark } from "@/lib/theme";
 import { lang, setLang, t, type Lang } from "@/lib/i18n";
@@ -252,7 +253,7 @@ async function onDelete() {
 
 async function onImport() {
   try {
-    const path = await open({ title: t("Pilih config openfortivpn", "Choose an openfortivpn config"), defaultPath: "/etc/openfortivpn/", multiple: false, directory: false });
+    const path = await open({ title: t("Pilih config openfortivpn atau WireGuard", "Choose an openfortivpn or WireGuard config"), multiple: false, directory: false });
     if (!path) return;
     const r = await invoke<Imported>("import_config", { path });
     selectedId.value = "";
@@ -487,7 +488,7 @@ const panel = "rounded-[15px] border bg-card";
             <p class="mt-1 text-muted-foreground">
               {{
                 view === "logs"
-                  ? t("Output openfortivpn, sshuttle, dan Tailscale dari sesi ini.", "Output from openfortivpn, sshuttle and Tailscale in this session.")
+                  ? t("Output openfortivpn, sshuttle, WireGuard, dan Tailscale dari sesi ini.", "Output from openfortivpn, sshuttle, WireGuard and Tailscale in this session.")
                   : t("Kelola, pantau, dan amankan semua koneksi VPN di satu tempat.", "Manage, monitor and secure all your VPN connections in one place.")
               }}
             </p>
@@ -612,7 +613,7 @@ const panel = "rounded-[15px] border bg-card";
           <section v-if="!form" :class="panel" class="p-6">
             <h2 class="text-xl font-bold">{{ t("Tambah koneksi", "Add connection") }}</h2>
             <p class="mt-1 text-sm text-muted-foreground">{{ t("Pilih tipe koneksi yang ingin dibuat.", "Choose the type of connection to create.") }}</p>
-            <div class="mt-5 grid gap-3 sm:grid-cols-3">
+            <div class="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <button
                 v-for="(meta, kind) in KINDS"
                 :key="kind"
@@ -673,6 +674,7 @@ const panel = "rounded-[15px] border bg-card";
                 </Field>
                 <FortiForm v-if="form.kind === 'fortigate'" v-model="form" v-model:secret="secret" />
                 <SshForm v-else-if="form.kind === 'ssh_exit'" v-model="form" v-model:secret="secret" />
+                <WireguardForm v-else-if="form.kind === 'wireguard'" v-model="form" v-model:secret="secret" />
                 <TailscaleForm
                   v-else
                   v-model="form"

@@ -54,6 +54,10 @@
           "pkexec",
           "polkitd"
         ],
+        "recommends": [
+          "sshuttle",
+          "wireguard-tools"
+        ],
         "desktopTemplate": "openfortie.desktop",
         "files": {
           "/usr/share/polkit-1/actions/id.openfortie.policy": "polkit/id.openfortie.policy",

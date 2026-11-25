@@ -194,6 +194,12 @@ Update otomatis lewat `tauri-plugin-updater` (`TBD`).
 - [x] Bersihkan kode khusus Linux di sisi app: direktori config lewat `dirs`, URL lewat `tauri-plugin-opener`, CLI Tailscale dicari di PATH + lokasi per OS (`platform.rs`). Helper root tetap khusus Unix sampai tahap 3
 - [x] UI daftar koneksi: sidebar semua koneksi + label tipe, pilih tipe saat tambah, bar status koneksi aktif, error di kartu, opsi teknis di "Lanjutan", peringatan bentrok full-tunnel, log bisa difilter
 
+### Progres tahap 2
+
+- [x] i18n Indonesia/Inggris (UI, pesan backend, tray)
+- [x] WireGuard (`wireguard.rs`): helper root `--wireguard` menjalankan `wg-quick up/down` dengan config sementara di `/run/openfortie/<iface>.conf` (mode 600). Config disimpan tanpa PrivateKey (key di keyring); hanya key yang dikenal diterima, PreUp/PostUp/PreDown/PostDown/SaveConfig ditolak karena dijalankan sebagai root. Impor `.conf` terdeteksi otomatis
+- [ ] NetBird
+
 ## 10. Keputusan
 
 | Pertanyaan | Keputusan (2026-11-25) |

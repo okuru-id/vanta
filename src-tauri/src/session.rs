@@ -7,6 +7,7 @@
 use crate::helper::{Request, SshRequest, SSHUTTLE_STARTED_MARKER, STARTED_MARKER};
 use crate::i18n::tr;
 use crate::profile::{self, Config};
+use crate::wireguard::{self, WgRequest};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -86,6 +87,21 @@ fn spec(p: &profile::Profile, secret: Option<String>) -> Result<Spec, String> {
             host: s.host.clone(),
             ssh_hints: true,
         }),
+        Config::Wireguard(w) => {
+            let private_key = secret.ok_or_else(|| {
+                tr("Private key kosong. Isi private key lalu klik Simpan", "Private key is empty. Enter it and click Save")
+            })?;
+            let host = wireguard::endpoint(&w.config);
+            Ok(Spec {
+                mode: "--wireguard",
+                request: json(&WgRequest { iface: wireguard::iface(&p.id), config: w.config.clone(), private_key })?,
+                started: STARTED_MARKER,
+                connected: wireguard::UP_MARKER,
+                connected_msg: trf!("Terhubung ke {}", "Connected to {}", host),
+                host,
+                ssh_hints: false,
+            })
+        }
         Config::Tailscale(_) => Err(tr("Koneksi Tailscale tidak dijalankan lewat helper", "Tailscale connections do not run through the helper").into()),
     }
 }
