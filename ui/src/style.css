@@ -1,57 +1,67 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "@fontsource-variable/dm-sans";
+@import "@fontsource-variable/space-grotesk";
 
 /* Varian dark: aktif hanya jika <html> memakai class "dark" (diatur oleh switch), bukan mengikuti OS. */
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Palet mengikuti referensi desain: navy gelap + aksen lime. */
 :root {
   color-scheme: light;
-  --radius: 0.5rem;
-  --background: oklch(0.985 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --success: oklch(0.627 0.17 149.214);
-  --warning: oklch(0.769 0.188 70.08);
+  --radius: 0.5625rem;
+  --background: #f4f6fa;
+  --foreground: #0f1a2b;
+  --card: #ffffff;
+  --card-foreground: #0f1a2b;
+  --popover: #ffffff;
+  --popover-foreground: #0f1a2b;
+  --primary: #baf47f;
+  --primary-foreground: #142017;
+  --secondary: #e9eef5;
+  --secondary-foreground: #0f1a2b;
+  --muted: #eef2f7;
+  --muted-foreground: #5d6f86;
+  --accent: #e7f6d6;
+  --accent-foreground: #24411a;
+  --destructive: #d64545;
+  --border: #dce3ec;
+  --input: #d3dbe6;
+  --ring: #8fcf55;
+  --success: #3f9d2a;
+  --warning: #c98a12;
+  --sidebar: #ffffff;
+  --label: #7a8aa0;
+  --hero-from: #e6f7d8;
+  --hero-to: #ffffff;
 }
-
 
 .dark {
   color-scheme: dark;
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --success: oklch(0.696 0.17 162.48);
-  --warning: oklch(0.828 0.189 84.429);
+  --background: #0b1120;
+  --foreground: #e7ecf6;
+  --card: #111c2d;
+  --card-foreground: #e7ecf6;
+  --popover: #111c2d;
+  --popover-foreground: #e7ecf6;
+  --primary: #baf47f;
+  --primary-foreground: #142017;
+  --secondary: #253145;
+  --secondary-foreground: #f0f5fb;
+  --muted: #132034;
+  --muted-foreground: #8497aa;
+  --accent: #1b2b35;
+  --accent-foreground: #c7f5a2;
+  --destructive: #f07070;
+  --border: #203047;
+  --input: #31455e;
+  --ring: #baf47f;
+  --success: #b7ec8b;
+  --warning: #f2c45a;
+  --sidebar: #0c1424;
+  --label: #65758b;
+  --hero-from: #234b3c;
+  --hero-to: #111c2d;
 }
 
 @theme inline {
@@ -79,9 +89,14 @@
   --color-ring: var(--ring);
   --color-success: var(--success);
   --color-warning: var(--warning);
+  --color-sidebar: var(--sidebar);
+  --color-label: var(--label);
+  --font-sans: "DM Sans Variable", system-ui, sans-serif;
+  --font-display: "Space Grotesk Variable", "DM Sans Variable", sans-serif;
 }
 
 @layer base {
   * { @apply border-border outline-ring/50; }
-  body { @apply bg-background text-foreground; }
+  body { @apply bg-background font-sans text-foreground; }
+  h1, h2, h3 { @apply font-display; }
 }

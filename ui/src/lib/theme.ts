@@ -4,9 +4,10 @@ const KEY = "openfortie-theme";
 
 function readStored(): boolean {
   try {
-    return localStorage.getItem(KEY) === "dark";
+    // Default gelap, sesuai desain; terang hanya bila dipilih.
+    return localStorage.getItem(KEY) !== "light";
   } catch {
-    return false;
+    return true;
   }
 }
 

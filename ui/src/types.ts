@@ -142,10 +142,20 @@ export function isFullTunnel(p: Profile): boolean {
 export function subtitle(p: Profile): string {
   switch (p.kind) {
     case "fortigate":
-      return `${p.host}:${p.port}`;
+      return `Login ${p.username}${p.exit_node ? " · semua trafik" : ""}`;
     case "ssh_exit":
-      return `${p.user}@${p.host}:${p.port}`;
+      return `User ${p.user} · semua trafik`;
     case "tailscale":
-      return p.exit_node ? `exit: ${p.exit_node}` : "tailnet";
+      return p.exit_node ? `Exit node ${p.exit_node}` : "Akses tailnet";
+  }
+}
+
+export function endpoint(p: Profile): string {
+  switch (p.kind) {
+    case "fortigate":
+    case "ssh_exit":
+      return `${p.host}:${p.port}`;
+    case "tailscale":
+      return p.login_server.replace(/^https?:\/\//, "") || "controlplane.tailscale.com";
   }
 }
