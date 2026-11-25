@@ -189,10 +189,10 @@ Update otomatis lewat `tauri-plugin-updater` (`TBD`).
 ### Progres tahap 1
 
 - [x] Daemon + IPC Linux: `openfortie --daemon` (systemd), socket `/run/openfortie.sock`, polkit `id.openfortie.daemon`, jembatan `--via-daemon`, fallback pkexec
-- [ ] Trait Provider + Session manager (pindahkan state machine dari `vpn.rs`/`sshexit.rs`)
-- [ ] Model data v2 + migrasi `profiles.json` dan `tailscale.json`
-- [ ] Bersihkan kode khusus Linux (path, `xdg-open`, direktori config)
-- [ ] UI daftar koneksi (§5 butir 1–4, 10)
+- [x] Session manager (`session.rs`): satu state machine, timeout, dan reconnect untuk semua koneksi berbasis helper; beberapa koneksi boleh aktif bersamaan. Provider dibagi dua keluarga: *helper root* (FortiGate, Exit SSH; nanti WireGuard, OpenConnect) lewat `Spec` di `session.rs`, dan *CLI mesh* (Tailscale; nanti NetBird) yang statusnya dikelola daemon milik vendor
+- [x] Model data v2 (`kind` + field rata) dan migrasi otomatis dari v1: setting SSH dipecah jadi koneksi Exit SSH, `tailscale.json` jadi koneksi Tailscale, rahasia keyring ikut dipindah, file lama disimpan sebagai `*.v1.json`
+- [x] Bersihkan kode khusus Linux di sisi app: direktori config lewat `dirs`, URL lewat `tauri-plugin-opener`, CLI Tailscale dicari di PATH + lokasi per OS (`platform.rs`). Helper root tetap khusus Unix sampai tahap 3
+- [x] UI daftar koneksi: sidebar semua koneksi + label tipe, pilih tipe saat tambah, bar status koneksi aktif, error di kartu, opsi teknis di "Lanjutan", peringatan bentrok full-tunnel, log bisa difilter
 
 ## 10. Keputusan
 

@@ -1,13 +1,52 @@
+//! Koneksi tersimpan (profiles.json v2) dan rahasianya di keyring.
+//!
+//! Satu profil = satu koneksi dengan `kind`. Field khusus tipe disimpan rata di objek
+//! yang sama: `{"id":..,"name":..,"kind":"fortigate","host":..}`.
+
+use crate::tailscale::TsConfig;
 use serde::{Deserialize, Serialize};
 use std::{fs, io::ErrorKind, os::unix::fs::PermissionsExt, path::Path, path::PathBuf, process::Command};
 
 const KEYRING_SERVICE: &str = "openfortie";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(default)]
 pub struct Profile {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub name: String,
+    #[serde(default = "yes")]
+    pub auto_reconnect: bool,
+    #[serde(flatten)]
+    pub config: Config,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Config {
+    Fortigate(Forti),
+    SshExit(Ssh),
+    Tailscale(TsConfig),
+}
+
+impl Config {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Config::Fortigate(_) => "fortigate",
+            Config::SshExit(_) => "ssh_exit",
+            Config::Tailscale(_) => "tailscale",
+        }
+    }
+}
+
+/// FortiGate SSL VPN (openfortivpn). Juga isi request ke helper root.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Forti {
     pub host: String,
     pub port: u16,
     pub username: String,
@@ -15,21 +54,13 @@ pub struct Profile {
     pub set_routes: bool,
     pub set_dns: bool,
     pub pppd_use_peerdns: bool,
-    pub auto_reconnect: bool,
     /// Semua trafik lewat VPN (openfortivpn --half-internet-routes).
     pub exit_node: bool,
-    /// Exit node lewat SSH: sshuttle ke server di bawah.
-    pub ssh_exit: bool,
-    pub ssh_host: String,
-    pub ssh_user: String,
-    pub ssh_port: u16,
 }
 
-impl Default for Profile {
+impl Default for Forti {
     fn default() -> Self {
         Self {
-            id: String::new(),
-            name: String::new(),
             host: String::new(),
             port: 443,
             username: String::new(),
@@ -37,41 +68,35 @@ impl Default for Profile {
             set_routes: true,
             set_dns: true,
             pppd_use_peerdns: false,
-            auto_reconnect: true,
             exit_node: false,
-            ssh_exit: false,
-            ssh_host: String::new(),
-            ssh_user: String::new(),
-            ssh_port: 22,
         }
     }
 }
 
-fn valid_host(h: &str) -> bool {
+/// Exit lewat SSH (sshuttle).
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Ssh {
+    pub host: String,
+    pub user: String,
+    pub port: u16,
+}
+
+impl Default for Ssh {
+    fn default() -> Self {
+        Self { host: String::new(), user: String::new(), port: 22 }
+    }
+}
+
+pub fn valid_host(h: &str) -> bool {
     !h.is_empty() && !h.starts_with('-') && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
 }
 
-impl Profile {
-    /// Validasi bagian SSH, hanya jika exit lewat SSH diaktifkan.
-    pub fn validate_ssh(&self) -> Result<(), String> {
-        if !self.ssh_exit {
-            return Ok(());
-        }
-        if !valid_host(&self.ssh_host) {
-            return Err("Host SSH tidak valid".into());
-        }
-        let user_ok = !self.ssh_user.is_empty()
-            && !self.ssh_user.starts_with('-')
-            && self.ssh_user.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
-        if !user_ok {
-            return Err("User SSH tidak valid (huruf, angka, titik, garis bawah, atau minus)".into());
-        }
-        if self.ssh_port == 0 {
-            return Err("Port SSH harus di antara 1 dan 65535".into());
-        }
-        Ok(())
-    }
+pub fn valid_user(u: &str) -> bool {
+    !u.is_empty() && !u.starts_with('-') && u.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
 
+impl Forti {
     /// Dipakai di aplikasi dan di helper root, jadi input ke openfortivpn selalu tervalidasi.
     pub fn validate(&self) -> Result<(), String> {
         if !valid_host(&self.host) {
@@ -92,83 +117,225 @@ impl Profile {
     }
 }
 
+impl Ssh {
+    pub fn validate(&self) -> Result<(), String> {
+        if !valid_host(&self.host) {
+            return Err("Host SSH tidak valid".into());
+        }
+        if !valid_user(&self.user) {
+            return Err("User SSH tidak valid (huruf, angka, titik, garis bawah, atau minus)".into());
+        }
+        if self.port == 0 {
+            return Err("Port SSH harus di antara 1 dan 65535".into());
+        }
+        Ok(())
+    }
+}
+
+impl Profile {
+    pub fn validate(&self) -> Result<(), String> {
+        match &self.config {
+            Config::Fortigate(f) => f.validate(),
+            Config::SshExit(s) => s.validate(),
+            Config::Tailscale(t) => t.validate(),
+        }
+    }
+
+    /// Nama untuk ditampilkan: nama profil, atau host bila kosong.
+    pub fn label(&self) -> String {
+        if !self.name.trim().is_empty() {
+            return self.name.clone();
+        }
+        match &self.config {
+            Config::Fortigate(f) => f.host.clone(),
+            Config::SshExit(s) => s.host.clone(),
+            Config::Tailscale(_) => "Tailscale".into(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------- penyimpanan
+
+pub fn config_dir() -> PathBuf {
+    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("openfortie")
+}
+
 fn store_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"));
-    base.join("openfortie").join("profiles.json")
+    config_dir().join("profiles.json")
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Store {
+    version: u32,
+    profiles: Vec<Profile>,
 }
 
 pub fn load() -> Vec<Profile> {
-    fs::read_to_string(store_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    let text = fs::read_to_string(store_path()).ok();
+    if let Some(store) = text.as_deref().and_then(|t| serde_json::from_str::<Store>(t).ok()) {
+        return store.profiles;
+    }
+    // Format lama (v1): array profil FortiGate + tailscale.json terpisah.
+    let v1: Vec<V1Profile> = text.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
+    let ts = crate::tailscale::load_legacy();
+    if v1.is_empty() && ts.is_none() {
+        return Vec::new();
+    }
+    if let Some(t) = &text {
+        let _ = fs::write(config_dir().join("profiles.v1.json"), t);
+    }
+    let profiles = migrate(v1, ts);
+    if store(&profiles).is_ok() {
+        crate::tailscale::remove_legacy();
+    }
+    profiles
 }
 
 fn store(profiles: &[Profile]) -> Result<(), String> {
     let path = store_path();
     fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    let json = serde_json::to_string_pretty(profiles).map_err(|e| e.to_string())?;
-    fs::write(&path, json).map_err(|e| format!("Gagal menyimpan profil: {e}"))?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())
+    let json = serde_json::to_string_pretty(&Store { version: 2, profiles: profiles.to_vec() }).map_err(|e| e.to_string())?;
+    crate::platform::write_private(&path, &json).map_err(|e| format!("Gagal menyimpan profil: {e}"))
 }
 
+pub fn find(id: &str) -> Result<Profile, String> {
+    load().into_iter().find(|p| p.id == id).ok_or_else(|| "Koneksi tidak ditemukan".into())
+}
+
+// ---------------------------------------------------------------- migrasi v1
+
+/// Profil versi 1: FortiGate dengan pengaturan exit SSH menempel.
+#[derive(Deserialize)]
+#[serde(default)]
+struct V1Profile {
+    id: String,
+    name: String,
+    auto_reconnect: bool,
+    #[serde(flatten)]
+    forti: Forti,
+    ssh_exit: bool,
+    ssh_host: String,
+    ssh_user: String,
+    ssh_port: u16,
+}
+
+impl Default for V1Profile {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            auto_reconnect: true,
+            forti: Forti::default(),
+            ssh_exit: false,
+            ssh_host: String::new(),
+            ssh_user: String::new(),
+            ssh_port: 22,
+        }
+    }
+}
+
+/// Setting SSH dipecah jadi koneksi sendiri; rahasia keyring dipindah ke id barunya.
+fn migrate(v1: Vec<V1Profile>, ts: Option<TsConfig>) -> Vec<Profile> {
+    let mut out = Vec::new();
+    for p in v1 {
+        let has_ssh = p.ssh_exit || !p.ssh_host.is_empty();
+        out.push(Profile {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            auto_reconnect: p.auto_reconnect,
+            config: Config::Fortigate(p.forti),
+        });
+        if has_ssh && !p.ssh_host.is_empty() {
+            let id = format!("{}-ssh", p.id);
+            move_secret(&format!("{}:ssh", p.id), &id);
+            out.push(Profile {
+                id,
+                name: format!("{} (SSH)", p.name),
+                auto_reconnect: true,
+                config: Config::SshExit(Ssh { host: p.ssh_host, user: p.ssh_user, port: p.ssh_port }),
+            });
+        }
+    }
+    if let Some(t) = ts {
+        // ID tetap agar migrasi yang terulang memindahkan rahasia ke tempat yang sama.
+        let id = "tailscale".to_string();
+        move_secret("tailscale:authkey", &id);
+        out.push(Profile { id, name: "Tailscale".into(), auto_reconnect: true, config: Config::Tailscale(t) });
+    }
+    out
+}
+
+fn move_secret(from: &str, to: &str) {
+    if let Some(s) = get_secret(from) {
+        if set_secret(to, &s).is_ok() {
+            delete_secret(from);
+        }
+    }
+}
+
+fn new_id() -> String {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    format!("p{nanos}")
+}
+
+// ---------------------------------------------------------------- keyring
+
+/// Satu rahasia per koneksi: password VPN, password SSH, atau auth key Tailscale.
 fn entry(id: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new(KEYRING_SERVICE, id).map_err(|e| e.to_string())
 }
 
-pub fn get_password(id: &str) -> Option<String> {
+pub fn get_secret(id: &str) -> Option<String> {
     entry(id).ok()?.get_password().ok()
 }
 
-pub fn set_password(id: &str, password: &str) -> Result<(), String> {
+pub fn set_secret(id: &str, secret: &str) -> Result<(), String> {
     entry(id)?
-        .set_password(password)
-        .map_err(|e| format!("Password gagal disimpan ke keyring: {e}"))
+        .set_password(secret)
+        .map_err(|e| format!("Rahasia gagal disimpan ke keyring: {e}"))
 }
+
+pub fn delete_secret(id: &str) {
+    if let Ok(e) = entry(id) {
+        let _ = e.delete_credential();
+    }
+}
+
+// ---------------------------------------------------------------- perintah UI
 
 #[tauri::command]
 pub fn list_profiles() -> Vec<Profile> {
     load()
 }
 
-#[derive(Serialize)]
-pub struct SavedPasswords {
-    vpn: Option<String>,
-    ssh: Option<String>,
-}
-
-/// Password VPN dan SSH yang tersimpan di keyring, untuk ditampilkan (tersamar) di form.
+/// Rahasia tersimpan, untuk ditampilkan (tersamar) di form.
 #[tauri::command]
-pub fn saved_passwords(id: String) -> SavedPasswords {
-    SavedPasswords { vpn: get_password(&id), ssh: get_password(&ssh_key(&id)) }
-}
-
-/// Entri keyring untuk password SSH, terpisah dari password VPN.
-pub fn ssh_key(id: &str) -> String {
-    format!("{id}:ssh")
+pub fn saved_secret(id: String) -> Option<String> {
+    get_secret(&id)
 }
 
 #[tauri::command]
-pub fn save_profile(
-    mut profile: Profile,
-    password: Option<String>,
-    ssh_password: Option<String>,
-) -> Result<Profile, String> {
-    profile.host = profile.host.trim().to_string();
-    profile.username = profile.username.trim().to_string();
-    profile.trusted_certs = profile.trusted_certs.iter().map(|c| c.trim().to_lowercase()).filter(|c| !c.is_empty()).collect();
-    profile.ssh_host = profile.ssh_host.trim().to_string();
-    profile.ssh_user = profile.ssh_user.trim().to_string();
-    profile.validate()?;
-    profile.validate_ssh()?;
-    if profile.name.trim().is_empty() {
-        profile.name = profile.host.clone();
+pub fn save_profile(mut profile: Profile, secret: Option<String>) -> Result<Profile, String> {
+    match &mut profile.config {
+        Config::Fortigate(f) => {
+            f.host = f.host.trim().into();
+            f.username = f.username.trim().into();
+            f.trusted_certs = f.trusted_certs.iter().map(|c| c.trim().to_lowercase()).filter(|c| !c.is_empty()).collect();
+        }
+        Config::SshExit(s) => {
+            s.host = s.host.trim().into();
+            s.user = s.user.trim().into();
+        }
+        Config::Tailscale(t) => {
+            for f in [&mut t.login_server, &mut t.hostname, &mut t.exit_node] {
+                *f = f.trim().into();
+            }
+        }
     }
+    profile.validate()?;
+    profile.name = profile.label().trim().to_string();
     if profile.id.is_empty() {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        profile.id = format!("p{nanos}");
+        profile.id = new_id();
     }
 
     let mut all = load();
@@ -178,12 +345,11 @@ pub fn save_profile(
     }
     store(&all)?;
 
-    let ssh_key = ssh_key(&profile.id);
-    if let Some(pw) = password.filter(|p| !p.is_empty()) {
-        set_password(&profile.id, &pw).map_err(|e| format!("Profil tersimpan, tetapi {e}"))?;
-    }
-    if let Some(pw) = ssh_password.filter(|p| !p.is_empty()) {
-        set_password(&ssh_key, &pw).map_err(|e| format!("Profil tersimpan, tetapi {e}"))?;
+    match secret.as_deref().map(str::trim) {
+        Some(s) if !s.is_empty() => set_secret(&profile.id, s).map_err(|e| format!("Koneksi tersimpan, tetapi {e}"))?,
+        // Auth key Tailscale boleh dihapus dengan mengosongkan field.
+        _ if matches!(profile.config, Config::Tailscale(_)) => delete_secret(&profile.id),
+        _ => {}
     }
     Ok(profile)
 }
@@ -193,17 +359,15 @@ pub fn delete_profile(id: String) -> Result<(), String> {
     let mut all = load();
     all.retain(|p| p.id != id);
     store(&all)?;
-    for key in [id.clone(), ssh_key(&id)] {
-        if let Ok(e) = entry(&key) {
-            let _ = e.delete_credential();
-        }
-    }
+    delete_secret(&id);
     Ok(())
 }
 
+// ---------------------------------------------------------------- impor config openfortivpn
+
 /// Parser format config openfortivpn (`key = value`, `#` komentar).
-pub fn parse_config(text: &str) -> (Profile, Option<String>, Vec<String>) {
-    let mut p = Profile::default();
+pub fn parse_config(text: &str) -> (Forti, Option<String>, Vec<String>) {
+    let mut p = Forti::default();
     let mut password = None;
     let mut warnings = Vec::new();
     for (n, line) in text.lines().enumerate() {
@@ -260,11 +424,11 @@ pub fn import_config(path: String) -> Result<Imported, String> {
         Err(e) => return Err(format!("Gagal membaca {path}: {e}")),
     };
 
-    let (mut profile, password, mut warnings) = parse_config(&text);
-    profile.name = Path::new(&path)
+    let (forti, password, mut warnings) = parse_config(&text);
+    let name = Path::new(&path)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| profile.host.clone());
+        .unwrap_or_else(|| forti.host.clone());
 
     if password.is_some() {
         warnings.push(
@@ -278,6 +442,7 @@ pub fn import_config(path: String) -> Result<Imported, String> {
             ));
         }
     }
+    let profile = Profile { id: String::new(), name, auto_reconnect: true, config: Config::Fortigate(forti) };
     Ok(Imported { profile, password, warnings })
 }
 
@@ -301,11 +466,54 @@ mod tests {
 
     #[test]
     fn rejects_option_injection() {
-        let p = Profile { host: "-x".into(), username: "u".into(), ..Default::default() };
+        let p = Forti { host: "-x".into(), username: "u".into(), ..Default::default() };
         assert!(p.validate().is_err());
-        let p = Profile { host: "h".into(), username: "a\nb".into(), ..Default::default() };
+        let p = Forti { host: "h".into(), username: "a\nb".into(), ..Default::default() };
         assert!(p.validate().is_err());
-        let p = Profile { host: "h".into(), username: "u".into(), trusted_certs: vec!["zz".into()], ..Default::default() };
+        let p = Forti { host: "h".into(), username: "u".into(), trusted_certs: vec!["zz".into()], ..Default::default() };
         assert!(p.validate().is_err());
+        assert!(Ssh { host: "h".into(), user: "-oProxyCommand".into(), port: 22 }.validate().is_err());
+    }
+
+    #[test]
+    fn v2_roundtrip_keeps_kind_and_fields() {
+        let p = Profile {
+            id: "a".into(),
+            name: "Kantor".into(),
+            auto_reconnect: false,
+            config: Config::Fortigate(Forti { host: "vpn.x".into(), username: "u".into(), ..Default::default() }),
+        };
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(json.contains("\"kind\":\"fortigate\"") && json.contains("\"host\":\"vpn.x\""));
+        let back: Profile = serde_json::from_str(&json).unwrap();
+        assert!(!back.auto_reconnect);
+        assert!(matches!(back.config, Config::Fortigate(f) if f.host == "vpn.x" && f.port == 443));
+    }
+
+    #[test]
+    fn migrates_v1_splitting_ssh() {
+        let v1 = r#"[{"id":"p1","name":"Kantor","host":"vpn.x","port":26443,"username":"u","trusted_certs":[],
+            "set_routes":true,"set_dns":false,"pppd_use_peerdns":false,"auto_reconnect":true,"exit_node":true,
+            "ssh_exit":true,"ssh_host":"ssh.x","ssh_user":"root","ssh_port":2222},
+            {"id":"p2","name":"Lain","host":"vpn.y","username":"v"}]"#;
+        let old: Vec<V1Profile> = serde_json::from_str(v1).unwrap();
+        let out = migrate(old, None);
+        assert_eq!(out.len(), 3);
+        assert!(matches!(&out[0].config, Config::Fortigate(f) if f.port == 26443 && f.exit_node && !f.set_dns));
+        assert_eq!(out[1].id, "p1-ssh");
+        assert!(matches!(&out[1].config, Config::SshExit(s) if s.host == "ssh.x" && s.user == "root" && s.port == 2222));
+        assert!(matches!(&out[2].config, Config::Fortigate(f) if f.host == "vpn.y" && f.port == 443));
+    }
+}
+
+#[cfg(test)]
+mod real_data {
+    /// Jalankan manual: XDG_CONFIG_HOME=<salinan> cargo test real_migration -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_migration() {
+        let ps = super::load();
+        println!("{}", serde_json::to_string_pretty(&ps).unwrap());
+        assert_eq!(super::load().len(), ps.len(), "load kedua harus membaca v2 tanpa migrasi ulang");
     }
 }

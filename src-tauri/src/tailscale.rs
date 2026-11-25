@@ -1,20 +1,16 @@
-//! Tailscale: konfigurasi dan connect/disconnect lewat CLI `tailscale`.
-//! Perintah dijalankan sebagai user (butuh operator); bila ditolak, diulang lewat
-//! pkexec. `up` selalu menyertakan `--operator=<user>` agar berikutnya tanpa dialog.
+//! Tailscale: koneksi bertipe `tailscale` dan perintah lewat CLI `tailscale`.
+//! Perintah dijalankan sebagai user (di Linux butuh operator); bila ditolak, diulang
+//! lewat pkexec. `up` di Linux menyertakan `--operator=<user>` agar berikutnya tanpa dialog.
 
-use crate::profile;
+use crate::{platform, profile, session};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read};
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
-const TAILSCALE: &str = "/usr/bin/tailscale";
-const AUTHKEY_ENTRY: &str = "tailscale:authkey";
 /// `up`/`login` sudah punya --timeout=180s sendiri; ini hanya jaring pengaman.
 const LONG: Duration = Duration::from_secs(200);
 /// Batas untuk `down`.
@@ -22,11 +18,25 @@ const SHORT: Duration = Duration::from_secs(20);
 /// `switch` menunggu backend siap; macet selamanya bila server kontrol tak terjangkau.
 const SWITCH: Duration = Duration::from_secs(5);
 const TIMEOUT_ERR: &str = "timeout";
+pub const DEFAULT_LOGIN_SERVER: &str = "https://controlplane.tailscale.com";
 
-#[derive(Serialize, Deserialize, Clone, Default)]
+fn cli() -> Option<String> {
+    platform::find_program(
+        "tailscale",
+        &["/usr/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale", r"C:\Program Files\Tailscale\tailscale.exe"],
+    )
+}
+
+fn tailscale() -> Result<String, String> {
+    cli().ok_or_else(|| "tailscale belum terpasang (lihat tailscale.com/download)".into())
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct TsConfig {
-    /// Kosong = server Tailscale resmi. Isi untuk Headscale.
+    /// ID akun dari `tailscale switch --list`. Kosong = akun yang sedang aktif.
+    pub account_id: String,
+    /// Server untuk login akun baru. Ganti untuk Headscale.
     pub login_server: String,
     pub hostname: String,
     /// IP atau nama node exit. Kosong = tanpa exit node.
@@ -36,11 +46,35 @@ pub struct TsConfig {
     pub accept_dns: bool,
 }
 
+impl Default for TsConfig {
+    fn default() -> Self {
+        Self {
+            account_id: String::new(),
+            login_server: DEFAULT_LOGIN_SERVER.into(),
+            hostname: String::new(),
+            exit_node: String::new(),
+            exit_node_allow_lan: false,
+            accept_routes: true,
+            accept_dns: true,
+        }
+    }
+}
+
+fn valid_account(id: &str) -> bool {
+    id.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+fn valid_url(s: &str) -> bool {
+    (s.starts_with("https://") || s.starts_with("http://")) && !s.contains(char::is_whitespace)
+}
+
 impl TsConfig {
-    fn validate(&self) -> Result<(), String> {
-        let s = &self.login_server;
-        if !s.is_empty() && (!(s.starts_with("https://") || s.starts_with("http://")) || s.contains(char::is_whitespace)) {
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.login_server.is_empty() && !valid_url(&self.login_server) {
             return Err("Login server harus URL http(s) tanpa spasi".into());
+        }
+        if !valid_account(&self.account_id) {
+            return Err("ID akun tidak valid".into());
         }
         let ok = |v: &str, extra: &str| v.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c));
         if !ok(&self.hostname, "-") || self.hostname.starts_with('-') {
@@ -53,55 +87,21 @@ impl TsConfig {
     }
 }
 
-fn config_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"));
-    base.join("openfortie").join("tailscale.json")
+fn legacy_path() -> std::path::PathBuf {
+    profile::config_dir().join("tailscale.json")
 }
 
-const DEFAULT_LOGIN_SERVER: &str = "https://controlplane.tailscale.com";
-
-fn load() -> TsConfig {
-    let mut c = std::fs::read_to_string(config_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(TsConfig {
-        accept_dns: true,
-        ..Default::default()
-    });
+/// Config versi 1 (`tailscale.json`), dipakai sekali saat migrasi ke profiles.json v2.
+pub fn load_legacy() -> Option<TsConfig> {
+    let mut c: TsConfig = serde_json::from_str(&std::fs::read_to_string(legacy_path()).ok()?).ok()?;
     if c.login_server.is_empty() {
         c.login_server = DEFAULT_LOGIN_SERVER.into();
     }
-    c
+    Some(c)
 }
 
-#[derive(Serialize)]
-pub struct TsConfigView {
-    config: TsConfig,
-    auth_key: Option<String>,
-}
-
-#[tauri::command]
-pub fn ts_get_config() -> TsConfigView {
-    TsConfigView { config: load(), auth_key: profile::get_password(AUTHKEY_ENTRY) }
-}
-
-#[tauri::command]
-pub fn ts_save_config(mut config: TsConfig, auth_key: Option<String>) -> Result<(), String> {
-    for f in [&mut config.login_server, &mut config.hostname, &mut config.exit_node] {
-        *f = f.trim().to_string();
-    }
-    config.validate()?;
-    let path = config_path();
-    std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    std::fs::write(&path, serde_json::to_string_pretty(&config).unwrap()).map_err(|e| e.to_string())?;
-    let key = auth_key.unwrap_or_default();
-    if key.trim().is_empty() {
-        if let Ok(e) = keyring::Entry::new("openfortie", AUTHKEY_ENTRY) {
-            let _ = e.delete_credential();
-        }
-        Ok(())
-    } else {
-        profile::set_password(AUTHKEY_ENTRY, key.trim())
-    }
+pub fn remove_legacy() {
+    let _ = std::fs::rename(legacy_path(), profile::config_dir().join("tailscale.v1.json"));
 }
 
 #[derive(Serialize)]
@@ -125,10 +125,11 @@ pub struct TsStatus {
 
 #[tauri::command]
 pub fn ts_status() -> TsStatus {
-    if !std::path::Path::new(TAILSCALE).exists() {
-        return TsStatus { error: "tailscale belum terpasang (lihat tailscale.com/download)".into(), ..Default::default() };
-    }
-    let out = match Command::new(TAILSCALE).args(["status", "--json"]).output() {
+    let ts = match tailscale() {
+        Ok(t) => t,
+        Err(error) => return TsStatus { error, ..Default::default() },
+    };
+    let out = match Command::new(ts).args(["status", "--json"]).output() {
         Ok(o) => o,
         Err(e) => return TsStatus { installed: true, error: e.to_string(), ..Default::default() },
     };
@@ -163,7 +164,7 @@ pub fn ts_status() -> TsStatus {
 }
 
 fn log(app: &AppHandle, line: &str) {
-    let _ = app.emit("ts-log", line);
+    session::log(app, "", "tailscale", line);
 }
 
 /// Jalankan perintah, alirkan output ke log, dan buka URL login di browser bila muncul.
@@ -190,7 +191,7 @@ fn run(app: &AppHandle, mut cmd: Command, limit: Duration) -> Result<String, Str
                     log(&app, line);
                     if let Some(url) = line.split_whitespace().find(|w| w.starts_with("https://")) {
                         let _ = app.emit("ts-auth-url", url);
-                        let _ = Command::new("xdg-open").arg(url).spawn();
+                        platform::open_url(&app, url);
                     }
                     let mut a = all.lock().unwrap();
                     a.push_str(line);
@@ -232,28 +233,38 @@ fn denied(e: &str) -> bool {
 
 /// Coba sebagai user; bila ditolak (user belum operator), ulangi lewat pkexec.
 fn run_ts(app: &AppHandle, args: &[String], limit: Duration) -> Result<(), String> {
-    let mut cmd = Command::new(TAILSCALE);
+    let ts = tailscale()?;
+    let mut cmd = Command::new(&ts);
     cmd.args(args);
     match run(app, cmd, limit) {
-        Err(e) if denied(&e) => {
+        Err(e) if cfg!(target_os = "linux") && denied(&e) => {
             log(app, "Butuh izin admin; menjalankan lewat pkexec…");
             let mut cmd = Command::new("pkexec");
-            cmd.arg(TAILSCALE).args(args);
+            cmd.arg(&ts).args(args);
             run(app, cmd, limit).map(|_| ())
         }
         r => r.map(|_| ()),
     }
 }
 
+/// Connect koneksi Tailscale `id`: pindah ke akunnya (bila diatur), lalu `tailscale up`.
 #[tauri::command]
-pub async fn ts_up(app: AppHandle) -> Result<(), String> {
-    let c = load();
+pub async fn ts_up(app: AppHandle, id: String) -> Result<(), String> {
+    let p = profile::find(&id)?;
+    let profile::Config::Tailscale(c) = &p.config else {
+        return Err("Bukan koneksi Tailscale".into());
+    };
     c.validate()?;
+    if !c.account_id.is_empty() && !ts_accounts().iter().any(|a| a.selected && a.id == c.account_id) {
+        switch(&app, c.account_id.clone())?;
+    }
     // --reset: flag yang tidak disebut kembali ke default, jadi tidak ada error
     // "requires mentioning all non-default flags".
     let mut args: Vec<String> = vec!["up".into(), "--reset".into(), "--timeout=180s".into()];
-    if let Ok(user) = std::env::var("USER") {
-        args.push(format!("--operator={user}"));
+    if cfg!(target_os = "linux") {
+        if let Ok(user) = std::env::var("USER") {
+            args.push(format!("--operator={user}"));
+        }
     }
     // Pakai login server akun yang aktif; --reset tanpa ini akan mengembalikannya ke
     // server Tailscale resmi dan merusak akun Headscale.
@@ -271,17 +282,14 @@ pub async fn ts_up(app: AppHandle) -> Result<(), String> {
     args.push(format!("--accept-dns={}", c.accept_dns));
 
     // Auth key lewat file agar tidak terlihat di daftar proses.
-    let key_file = profile::get_password(AUTHKEY_ENTRY).map(|key| {
-        let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        let path = dir.join(format!("openfortie-ts-{}", std::process::id()));
-        let _ = std::fs::write(&path, key);
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    let key_file = profile::get_secret(&id).map(|key| {
+        let path = std::env::temp_dir().join(format!("openfortie-ts-{}", std::process::id()));
+        let _ = platform::write_private(&path, &key);
         path
     });
     if let Some(p) = &key_file {
         args.push(format!("--auth-key=file:{}", p.display()));
     }
-    // --operator ikut di args, jadi setelah sekali lewat pkexec berikutnya cukup sebagai user.
     let r = run_ts(&app, &args, LONG).map_err(explain);
     if let Some(p) = key_file {
         let _ = std::fs::remove_file(p);
@@ -292,7 +300,7 @@ pub async fn ts_up(app: AppHandle) -> Result<(), String> {
 
 /// Pesan health check tailscaled, mis. server kontrol tak terjangkau.
 fn health() -> Option<String> {
-    let out = Command::new(TAILSCALE).args(["status", "--json"]).output().ok()?;
+    let out = Command::new(cli()?).args(["status", "--json"]).output().ok()?;
     let v: Value = serde_json::from_slice(&out.stdout).ok()?;
     let h: Vec<&str> = v["Health"].as_array()?.iter().filter_map(|x| x.as_str()).collect();
     (!h.is_empty()).then(|| h.join("; "))
@@ -306,7 +314,7 @@ fn explain(e: String) -> String {
 }
 
 fn current_control_url() -> Option<String> {
-    let out = Command::new(TAILSCALE).args(["debug", "prefs"]).output().ok()?;
+    let out = Command::new(cli()?).args(["debug", "prefs"]).output().ok()?;
     let v: Value = serde_json::from_slice(&out.stdout).ok()?;
     v["ControlURL"].as_str().filter(|s| !s.is_empty()).map(String::from)
 }
@@ -322,7 +330,8 @@ pub struct Account {
 
 #[tauri::command]
 pub fn ts_accounts() -> Vec<Account> {
-    Command::new(TAILSCALE)
+    let Some(ts) = cli() else { return Vec::new() };
+    Command::new(ts)
         .args(["switch", "--list", "--json"])
         .output()
         .ok()
@@ -332,26 +341,32 @@ pub fn ts_accounts() -> Vec<Account> {
 
 #[tauri::command]
 pub async fn ts_switch(app: AppHandle, id: String) -> Result<(), String> {
-    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err("ID akun tidak valid".into());
-    }
-    // Profil sudah berganti meski perintah masih menunggu server kontrol; jangan tahan UI.
-    let r = run_ts(&app, &["switch".into(), id], SWITCH).map_err(|e| match e.as_str() {
-        TIMEOUT_ERR => format!("Akun sudah dipilih, tetapi belum bisa terhubung. {}", health().unwrap_or_default()),
-        _ => e,
-    });
+    let r = switch(&app, id);
     let _ = app.emit("ts-changed", ());
     r
 }
 
+fn switch(app: &AppHandle, id: String) -> Result<(), String> {
+    if id.is_empty() || !valid_account(&id) {
+        return Err("ID akun tidak valid".into());
+    }
+    // Profil sudah berganti meski perintah masih menunggu server kontrol; jangan tahan UI.
+    run_ts(app, &["switch".into(), id], SWITCH).map_err(|e| match e.as_str() {
+        TIMEOUT_ERR => format!("Akun sudah dipilih, tetapi belum bisa terhubung. {}", health().unwrap_or_default()),
+        _ => e,
+    })
+}
+
 /// Login akun baru (akun lama tetap tersimpan dan bisa dipilih lagi).
 #[tauri::command]
-pub async fn ts_add_account(app: AppHandle) -> Result<(), String> {
-    let c = load();
-    c.validate()?;
+pub async fn ts_add_account(app: AppHandle, login_server: String) -> Result<(), String> {
+    let server = login_server.trim();
+    if !server.is_empty() && !valid_url(server) {
+        return Err("Login server harus URL http(s) tanpa spasi".into());
+    }
     let mut args: Vec<String> = vec!["login".into(), "--timeout=180s".into()];
-    if !c.login_server.is_empty() {
-        args.push(format!("--login-server={}", c.login_server));
+    if !server.is_empty() {
+        args.push(format!("--login-server={server}"));
     }
     let r = run_ts(&app, &args, LONG).map_err(explain);
     let _ = app.emit("ts-changed", ());

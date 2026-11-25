@@ -1,0 +1,35 @@
+//! Hal-hal yang berbeda per OS, dikumpulkan di satu tempat.
+
+use std::path::Path;
+use tauri::AppHandle;
+use tauri_plugin_opener::OpenerExt;
+
+/// Cari program di PATH, lalu di lokasi instalasi umum per OS.
+pub fn find_program(name: &str, fallbacks: &[&str]) -> Option<String> {
+    let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .map(|d| d.join(&exe))
+        .chain(fallbacks.iter().map(|f| Path::new(f).to_path_buf()))
+        .find(|p| p.is_file())
+        .map(|p| p.display().to_string())
+}
+
+/// Buka URL di browser default.
+pub fn open_url(app: &AppHandle, url: &str) {
+    let _ = app.opener().open_url(url, None::<&str>);
+}
+
+/// Tulis file yang hanya bisa dibaca pemiliknya.
+pub fn write_private(path: &Path, content: &str) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+        f.write_all(content.as_bytes())
+    }
+    #[cfg(not(unix))]
+    std::fs::write(path, content)
+}

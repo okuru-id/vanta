@@ -2,7 +2,7 @@
 //! Baris pertama stdin = JSON request (profil + password). Baris "stop" atau EOF
 //! berikutnya menghentikan openfortivpn dengan SIGTERM agar route/DNS dibersihkan.
 
-use crate::profile::Profile;
+use crate::profile::{valid_host, valid_user, Forti};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -19,7 +19,7 @@ const OPENFORTIVPN: &str = "/usr/bin/openfortivpn";
 
 #[derive(Serialize, Deserialize)]
 pub struct Request {
-    pub profile: Profile,
+    pub profile: Forti,
     pub password: String,
 }
 
@@ -142,13 +142,7 @@ pub fn run_sshuttle() -> i32 {
         Ok(r) => r,
         Err(e) => return fail(&format!("request tidak valid: {e}")),
     };
-    let host_ok = !req.host.is_empty()
-        && !req.host.starts_with('-')
-        && req.host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
-    let user_ok = !req.user.is_empty()
-        && !req.user.starts_with('-')
-        && req.user.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
-    if !host_ok || !user_ok || req.port == 0 {
+    if !valid_host(&req.host) || !valid_user(&req.user) || req.port == 0 {
         return fail("host, user, atau port SSH tidak valid");
     }
     if req.password.as_deref().is_some_and(|p| p.contains(['\n', '\r'])) {

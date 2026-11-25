@@ -12,22 +12,21 @@ Dependensi `openfortivpn` dan `pkexec` dipasang otomatis oleh apt.
 
 ## Pemakaian
 
-1. Impor config yang sudah ada (mis. `/etc/openfortivpn/vpn-kit-config`), atau buat profil baru.
-2. Klik **Simpan**. Jika "Simpan password di keyring" dicentang, password disimpan di GNOME Keyring, bukan di file.
-3. Klik **Connect**. Dengan paket `.deb`, tidak ada dialog password admin (lihat Cara kerja).
-4. Klik **Disconnect** untuk memutus. openfortivpn dihentikan dengan SIGTERM sehingga route dan DNS dibersihkan.
+Semua koneksi tampil di sidebar. Klik **+ Tambah koneksi**, pilih tipe, isi form, lalu **Simpan** atau langsung **Connect**. Beberapa koneksi boleh aktif bersamaan; yang aktif tampil di bar "Aktif" di atas.
 
-Profil disimpan di `~/.config/openfortie/profiles.json` (mode 600, tanpa password).
+| Tipe | Isi | Rahasia di keyring |
+|---|---|---|
+| **FortiGate** | Host, port, username. "Semua trafik lewat VPN" = `--half-internet-routes=1` (server harus mengizinkan). Opsi openfortivpn lain di "Lanjutan". | Password VPN |
+| **Exit lewat SSH** | Host, user, port SSH. Semua trafik internet lewat server SSH (sshuttle); localhost dan LAN tidak. Butuh `sshuttle`. | Password SSH (kosong = key di `~/.ssh`) |
+| **Tailscale** | Akun (dari `tailscale switch --list`), exit node, akses subnet, DNS. Connect = pindah ke akun itu lalu `tailscale up --reset`. **+ Akun** login akun baru (login server di "Lanjutan", ganti untuk Headscale). | Auth key (opsional) |
 
-**System tray:** ikon di panel atas menunjukkan status (abu-abu = terputus, kuning = proses, hijau = terhubung). Menu tray berisi Connect (profil terakhir), Disconnect, Tampilkan jendela, dan Keluar. Menutup jendela hanya menyembunyikannya ke tray; VPN tetap berjalan sampai Disconnect atau Keluar.
+Konfigurasi FortiGate yang sudah ada bisa diimpor dengan **Impor config openfortivpn…** (mis. `/etc/openfortivpn/config`).
 
-**Reconnect otomatis** (per profil, aktif secara default): jika tunnel putus setelah pernah terhubung, OpenFortie mencoba lagi dengan jeda 2, 5, 10, 20, lalu 30 detik, maksimal 5 percobaan berturut-turut. Reconnect memakai password dari keyring, jadi perlu "Simpan password di keyring" dicentang. Tidak ada reconnect jika Anda memutus sendiri, membatalkan autentikasi admin, atau tidak ada password tersimpan.
+Data disimpan di `~/.config/openfortie/profiles.json` (versi 2, mode 600, tanpa rahasia). Data versi lama dimigrasi otomatis saat aplikasi dibuka; file lama disimpan sebagai `profiles.v1.json` dan `tailscale.v1.json`.
 
-**Exit node** (per profil): aktifkan switch "Exit node" agar semua trafik laptop keluar lewat server VPN dan memakai IP server. Ini memakai `--half-internet-routes=1` dari openfortivpn. Server FortiGate harus mengizinkan trafik dari VPN ke internet (kebijakan forwarding/NAT), dan itu dikonfigurasi di sisi server.
+**System tray:** ikon menunjukkan status gabungan (abu-abu = terputus, kuning = proses, hijau = ada koneksi aktif). Menu: Connect (koneksi terakhir), Disconnect semua, Tampilkan jendela, Keluar. Menutup jendela hanya menyembunyikannya ke tray.
 
-**Exit lewat SSH (sshuttle)** (per profil): isi host, user, dan port SSH di bagian "Exit lewat SSH", simpan, lalu klik **Mulai** di kartu Exit SSH. Semua trafik laptop lewat server SSH, dan **Hentikan** membersihkan route dan firewall. Butuh `sshuttle` (`sudo apt install sshuttle`) dan key SSH tanpa passphrase di `~/.ssh` (id_ed25519, id_ecdsa, atau id_rsa). Host key baru diterima otomatis (`accept-new`) dan disimpan di `~/.ssh/known_hosts`.
-
-**Tailscale** (tab Tailscale): atur login server (opsional, untuk Headscale), hostname, auth key (disimpan di keyring), exit node (dipilih dari node yang menawarkan exit), terima subnet routes, dan DNS Tailscale. **Connect** menjalankan `tailscale up --reset` dengan config itu; jika belum login, URL login dibuka di browser. **Disconnect** menjalankan `tailscale down`. Jika user belum jadi operator Tailscale, perintah diulang lewat pkexec sekali dan user dijadikan operator (`--operator`), jadi berikutnya tanpa dialog admin. Kartu **Akun** menampilkan semua akun Tailscale yang pernah login (`tailscale switch --list`); klik akun untuk berpindah, atau **+ Tambah akun** untuk login akun lain (memakai login server di config, default `https://controlplane.tailscale.com`; ganti untuk Headscale). Connect selalu memakai login server akun yang aktif. Config disimpan di `~/.config/openfortie/tailscale.json`. Butuh `tailscale` terpasang.
+**Reconnect otomatis** (per koneksi FortiGate/SSH, aktif secara default): jika tunnel putus setelah pernah terhubung, dicoba lagi dengan jeda 2, 5, 10, 20, lalu 30 detik, maksimal 5 kali. Butuh rahasia tersimpan di keyring.
 
 **Ikon dock/taskbar** diambil GNOME dari `openfortie.desktop`, jadi baru muncul setelah paket `.deb` terpasang (berlaku juga saat `cargo tauri dev`).
 

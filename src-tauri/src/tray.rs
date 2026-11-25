@@ -1,4 +1,4 @@
-use crate::vpn::{self, Phase, Snapshot};
+use crate::session::{self, Phase, Snapshot};
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -10,14 +10,13 @@ const ICON_ON: &[u8] = include_bytes!("../icons/tray-on.png");
 
 struct Items {
     status: MenuItem<Wry>,
-    connect: MenuItem<Wry>,
     disconnect: MenuItem<Wry>,
 }
 
 pub fn init(app: &AppHandle) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "status", "Terputus", false, None::<&str>)?;
     let connect = MenuItem::with_id(app, "connect", "Connect", true, None::<&str>)?;
-    let disconnect = MenuItem::with_id(app, "disconnect", "Disconnect", false, None::<&str>)?;
+    let disconnect = MenuItem::with_id(app, "disconnect", "Disconnect semua", false, None::<&str>)?;
     let show = MenuItem::with_id(app, "show", "Tampilkan jendela", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Keluar", true, None::<&str>)?;
     let menu = Menu::with_items(
@@ -38,15 +37,15 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
         .tooltip("OpenFortie: Terputus")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "connect" => vpn::connect_last(app),
-            "disconnect" => vpn::stop_vpn(app, &app.state::<vpn::Vpn>()),
+            "connect" => session::connect_last(app),
+            "disconnect" => session::disconnect_all(app),
             "show" => show_window(app),
             "quit" => app.exit(0),
             _ => {}
         })
         .build(app)?;
 
-    app.manage(Items { status, connect, disconnect });
+    app.manage(Items { status, disconnect });
     Ok(())
 }
 
@@ -58,25 +57,26 @@ pub fn show_window(app: &AppHandle) {
     }
 }
 
-/// Dipanggil setiap status VPN berubah. Dijalankan di main thread agar tidak
-/// memblokir thread yang sedang memegang lock VPN.
-pub fn update(app: &AppHandle, snap: Snapshot) {
+/// Dipanggil setiap status sesi berubah. Dijalankan di main thread agar tidak
+/// memblokir thread yang sedang memegang lock sesi.
+pub fn update(app: &AppHandle, snaps: Vec<Snapshot>) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let Some(items) = handle.try_state::<Items>() else { return };
-        let (label, icon) = match snap.phase {
-            Phase::Disconnected => ("Terputus", ICON_OFF),
-            Phase::Connecting => ("Menghubungkan…", ICON_BUSY),
-            Phase::Connected => ("Terhubung", ICON_ON),
-            Phase::Reconnecting => ("Menghubungkan ulang…", ICON_BUSY),
-            Phase::Disconnecting => ("Memutuskan…", ICON_BUSY),
-            Phase::Error => ("Gagal", ICON_OFF),
+        let has = |ps: &[Phase]| snaps.iter().any(|s| ps.contains(&s.phase));
+        let busy = [Phase::Connecting, Phase::Reconnecting, Phase::Disconnecting];
+        let connected = snaps.iter().filter(|s| s.phase == Phase::Connected).count();
+        let (text, icon) = if has(&busy) {
+            ("Memproses…".to_string(), ICON_BUSY)
+        } else if connected > 0 {
+            (format!("Terhubung ({connected} koneksi)"), ICON_ON)
+        } else if has(&[Phase::Error]) {
+            ("Gagal".to_string(), ICON_OFF)
+        } else {
+            ("Terputus".to_string(), ICON_OFF)
         };
-        let text = if snap.message.is_empty() { label.to_string() } else { format!("{label}: {}", snap.message) };
-        let busy = matches!(snap.phase, Phase::Connecting | Phase::Connected | Phase::Reconnecting);
         let _ = items.status.set_text(&text);
-        let _ = items.connect.set_enabled(matches!(snap.phase, Phase::Disconnected | Phase::Error));
-        let _ = items.disconnect.set_enabled(busy);
+        let _ = items.disconnect.set_enabled(connected > 0 || has(&busy));
         if let Some(tray) = handle.tray_by_id("main") {
             let _ = tray.set_tooltip(Some(format!("OpenFortie: {text}")));
             if let Ok(img) = Image::from_bytes(icon) {

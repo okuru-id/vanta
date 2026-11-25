@@ -1,0 +1,442 @@
+//! Session manager untuk koneksi yang dijalankan helper root (FortiGate, Exit SSH).
+//!
+//! Satu sesi per koneksi; beberapa koneksi boleh aktif bersamaan. Sesi memegang
+//! state machine, timeout, dan reconnect otomatis. Yang khusus per tipe hanya `Spec`.
+//! Tailscale tidak lewat sini: statusnya dikelola tailscaled (lihat tailscale.rs).
+
+use crate::helper::{Request, SshRequest, SSHUTTLE_STARTED_MARKER, STARTED_MARKER};
+use crate::profile::{self, Config};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+/// Batas tunggu helper mulai (dialog pkexec bila tanpa daemon).
+const AUTH_TIMEOUT: Duration = Duration::from_secs(60);
+/// Batas tunggu tunnel terbentuk setelah helper mulai.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_RECONNECT: u32 = 5;
+/// Jeda sebelum percobaan ke-1, 2, 3, ... (percobaan >5 memakai jeda terakhir).
+const RECONNECT_DELAYS: [u64; 5] = [2, 5, 10, 20, 30];
+
+#[derive(Serialize, Clone, Copy, PartialEq, Default, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    #[default]
+    Disconnected,
+    Connecting,
+    Connected,
+    Reconnecting,
+    Disconnecting,
+    Error,
+}
+
+#[derive(Serialize, Clone, Default)]
+pub struct Snapshot {
+    pub id: String,
+    pub phase: Phase,
+    pub message: String,
+}
+
+/// Yang berbeda per tipe koneksi.
+struct Spec {
+    mode: &'static str,
+    request: String,
+    started: &'static str,
+    connected: &'static str,
+    connected_msg: String,
+    host: String,
+    /// Kenali penyebab gagal dari output ssh (fatal, permission denied, ...).
+    ssh_hints: bool,
+}
+
+fn json<T: Serialize>(v: &T) -> Result<String, String> {
+    serde_json::to_string(v).map_err(|e| e.to_string())
+}
+
+fn spec(p: &profile::Profile, secret: Option<String>) -> Result<Spec, String> {
+    match &p.config {
+        Config::Fortigate(f) => {
+            let password = secret.ok_or(
+                "Password kosong. Isi password, atau simpan password di keyring lalu klik Simpan",
+            )?;
+            Ok(Spec {
+                mode: "--helper",
+                request: json(&Request { profile: f.clone(), password })?,
+                started: STARTED_MARKER,
+                connected: "Tunnel is up and running",
+                connected_msg: format!("Terhubung ke {}", f.host),
+                host: f.host.clone(),
+                ssh_hints: false,
+            })
+        }
+        Config::SshExit(s) => Ok(Spec {
+            mode: "--sshuttle",
+            request: json(&SshRequest { host: s.host.clone(), user: s.user.clone(), port: s.port, password: secret })?,
+            started: SSHUTTLE_STARTED_MARKER,
+            connected: "Connected to server",
+            connected_msg: format!("Trafik dialihkan lewat {}", s.host),
+            host: s.host.clone(),
+            ssh_hints: true,
+        }),
+        Config::Tailscale(_) => Err("Koneksi Tailscale tidak dijalankan lewat helper".into()),
+    }
+}
+
+#[derive(Default)]
+struct Sess {
+    snap: Snapshot,
+    stdin: Option<ChildStdin>,
+    child: Option<Arc<Mutex<Child>>>,
+    generation: u64,
+    started: Option<Instant>,
+    last_error: String,
+    /// Tunnel pernah naik di sesi ini. Hanya sesi seperti ini yang di-reconnect otomatis.
+    session_up: bool,
+    attempt: u32,
+    /// Token untuk membatalkan timer reconnect yang tertunda.
+    reconnect_token: u64,
+}
+
+#[derive(Default)]
+struct Inner {
+    sessions: HashMap<String, Sess>,
+    /// Koneksi terakhir yang di-Connect pengguna, untuk menu tray.
+    last: String,
+}
+
+#[derive(Default, Clone)]
+pub struct Sessions(Arc<Mutex<Inner>>);
+
+#[derive(Serialize, Clone)]
+struct LogLine<'a> {
+    id: &'a str,
+    kind: &'a str,
+    line: &'a str,
+}
+
+/// Log untuk panel log UI. `id` kosong = bukan milik satu koneksi.
+pub fn log(app: &AppHandle, id: &str, kind: &str, line: &str) {
+    let _ = app.emit("conn-log", LogLine { id, kind, line });
+}
+
+/// Ubah fase sesi `id` dan kabari UI + tray.
+fn update(app: &AppHandle, g: &mut Inner, id: &str, phase: Phase, message: impl Into<String>) {
+    let snap = Snapshot { id: id.to_string(), phase, message: message.into() };
+    let _ = app.emit("conn-status", snap.clone());
+    g.sessions.entry(id.to_string()).or_default().snap = snap;
+    let all: Vec<Snapshot> = g.sessions.values().map(|s| s.snap.clone()).collect();
+    crate::tray::update(app, all);
+}
+
+fn stop(s: &mut Sess) {
+    if let Some(mut stdin) = s.stdin.take() {
+        let _ = writeln!(stdin, "stop");
+    }
+}
+
+#[tauri::command]
+pub fn statuses(state: State<Sessions>) -> Vec<Snapshot> {
+    state.0.lock().unwrap().sessions.values().map(|s| s.snap.clone()).collect()
+}
+
+#[tauri::command]
+pub fn connect(app: AppHandle, state: State<Sessions>, id: String, secret: Option<String>, remember: bool) -> Result<(), String> {
+    start(&app, state.inner(), &id, secret, remember, 0)
+}
+
+#[tauri::command]
+pub fn disconnect(app: AppHandle, state: State<Sessions>, id: String) {
+    stop_session(&app, state.inner(), &id);
+}
+
+/// Connect dari menu tray: koneksi terakhir, atau koneksi helper pertama.
+pub fn connect_last(app: &AppHandle) {
+    let sessions = app.state::<Sessions>().inner().clone();
+    let last = sessions.0.lock().unwrap().last.clone();
+    let profiles: Vec<_> = profile::load().into_iter().filter(|p| !matches!(p.config, Config::Tailscale(_))).collect();
+    let id = profiles.iter().find(|p| p.id == last).or(profiles.first()).map(|p| p.id.clone());
+    let result = match &id {
+        Some(id) => start(app, &sessions, id, None, false, 0),
+        None => Err("Belum ada koneksi. Buat koneksi di jendela aplikasi.".into()),
+    };
+    if let Err(e) = result {
+        if let Some(id) = id {
+            let mut g = sessions.0.lock().unwrap();
+            let phase = g.sessions.get(&id).map(|s| s.snap.phase).unwrap_or_default();
+            if matches!(phase, Phase::Disconnected | Phase::Error) {
+                update(app, &mut g, &id, Phase::Error, e);
+            }
+        }
+        crate::tray::show_window(app);
+    }
+}
+
+/// Putus semua sesi (menu tray).
+pub fn disconnect_all(app: &AppHandle) {
+    let sessions = app.state::<Sessions>().inner().clone();
+    let ids: Vec<String> = sessions.0.lock().unwrap().sessions.keys().cloned().collect();
+    for id in ids {
+        stop_session(app, &sessions, &id);
+    }
+}
+
+/// `attempt` = 0 untuk koneksi yang dimulai pengguna; >0 untuk percobaan reconnect.
+fn start(app: &AppHandle, sessions: &Sessions, id: &str, secret: Option<String>, remember: bool, attempt: u32) -> Result<(), String> {
+    let p = profile::find(id)?;
+    p.validate()?;
+    let secret = match secret.filter(|s| !s.is_empty()) {
+        Some(s) => {
+            if remember {
+                if let Err(e) = profile::set_secret(id, &s) {
+                    log(app, id, p.config.kind(), &format!("WARN:   {e}"));
+                }
+            }
+            Some(s)
+        }
+        None => profile::get_secret(id),
+    };
+    let spec = spec(&p, secret)?;
+
+    let mut g = sessions.0.lock().unwrap();
+    let s = g.sessions.entry(id.to_string()).or_default();
+    if attempt == 0 {
+        if !matches!(s.snap.phase, Phase::Disconnected | Phase::Error) {
+            return Err("Koneksi ini masih berjalan".into());
+        }
+        s.session_up = false;
+        s.reconnect_token += 1;
+    } else if s.snap.phase != Phase::Reconnecting {
+        return Err("Reconnect dibatalkan".into());
+    }
+
+    let mut child = crate::daemon::privileged_command(spec.mode)?
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Gagal menjalankan helper: {e}"))?;
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, "{}", spec.request).map_err(|e| e.to_string())?;
+    let streams: [Box<dyn Read + Send>; 2] =
+        [Box::new(child.stdout.take().unwrap()), Box::new(child.stderr.take().unwrap())];
+    let child = Arc::new(Mutex::new(child));
+
+    s.stdin = Some(stdin);
+    s.child = Some(child.clone());
+    s.generation += 1;
+    s.started = None;
+    s.last_error.clear();
+    s.attempt = attempt;
+    let gen = s.generation;
+    if attempt == 0 {
+        g.last = id.to_string();
+    }
+    let msg = match attempt {
+        0 if !crate::daemon::available() => "Menunggu autentikasi admin…".to_string(),
+        0 => format!("Menghubungkan ke {}…", spec.host),
+        n => format!("Menghubungkan ulang (percobaan {n}/{MAX_RECONNECT})…"),
+    };
+    update(app, &mut g, id, Phase::Connecting, msg);
+    drop(g);
+
+    let spec = Arc::new(spec);
+    let readers: Vec<_> = streams
+        .into_iter()
+        .map(|st| {
+            let (app, sessions, spec, id) = (app.clone(), sessions.clone(), spec.clone(), id.to_string());
+            let kind = p.config.kind();
+            std::thread::spawn(move || read_output(st, &app, &sessions, &id, kind, &spec, gen))
+        })
+        .collect();
+    spawn_watchdog(sessions, id, gen, child.clone());
+    spawn_waiter(app, sessions, id, gen, child, readers, p.auto_reconnect);
+    Ok(())
+}
+
+/// Timeout: helper tidak mulai (dialog pkexec dibiarkan) atau tunnel tidak naik.
+fn spawn_watchdog(sessions: &Sessions, id: &str, gen: u64, child: Arc<Mutex<Child>>) {
+    let (sessions, id) = (sessions.clone(), id.to_string());
+    std::thread::spawn(move || {
+        let begin = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(300));
+            let mut g = sessions.0.lock().unwrap();
+            let Some(s) = g.sessions.get_mut(&id) else { return };
+            if s.generation != gen || s.snap.phase != Phase::Connecting {
+                return;
+            }
+            match s.started {
+                Some(t) if t.elapsed() > CONNECT_TIMEOUT => {
+                    s.last_error = format!("Timeout: tunnel tidak terbentuk dalam {} detik", CONNECT_TIMEOUT.as_secs());
+                    stop(s);
+                    return;
+                }
+                None if begin.elapsed() > AUTH_TIMEOUT => {
+                    s.last_error = format!("Helper tidak mulai dalam {} detik (autentikasi admin tidak selesai?)", AUTH_TIMEOUT.as_secs());
+                    // pkexec yang menunggu dialog tidak membaca stdin; matikan paksa.
+                    let _ = child.lock().unwrap().kill();
+                    return;
+                }
+                _ => {}
+            }
+            drop(g);
+        }
+    });
+}
+
+fn spawn_waiter(
+    app: &AppHandle,
+    sessions: &Sessions,
+    id: &str,
+    gen: u64,
+    child: Arc<Mutex<Child>>,
+    readers: Vec<std::thread::JoinHandle<()>>,
+    auto: bool,
+) {
+    let (app, sessions, id) = (app.clone(), sessions.clone(), id.to_string());
+    std::thread::spawn(move || {
+        // Polling, bukan wait() yang memegang lock child terus-menerus.
+        let code = loop {
+            if let Some(st) = child.lock().unwrap().try_wait().ok().flatten() {
+                break st.code();
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        };
+        for r in readers {
+            let _ = r.join();
+        }
+        let mut g = sessions.0.lock().unwrap();
+        let Some(s) = g.sessions.get_mut(&id) else { return };
+        if s.generation != gen {
+            return;
+        }
+        s.stdin = None;
+        s.child = None;
+        if s.snap.phase == Phase::Disconnecting {
+            s.session_up = false;
+            update(&app, &mut g, &id, Phase::Disconnected, "");
+            return;
+        }
+        let reason = if !s.last_error.is_empty() {
+            s.last_error.clone()
+        } else if s.started.is_none() {
+            "Autentikasi admin dibatalkan atau ditolak".into()
+        } else if s.session_up {
+            "Koneksi terputus".into()
+        } else {
+            format!("Helper berhenti (kode {})", code.unwrap_or(-1))
+        };
+        // Reconnect hanya untuk sesi yang sudah pernah terhubung.
+        if s.session_up && auto && s.started.is_some() {
+            if s.attempt < MAX_RECONNECT {
+                let next = s.attempt + 1;
+                schedule_reconnect(&app, &sessions, &mut g, &id, reason, next);
+                return;
+            }
+            s.session_up = false;
+            let msg = format!("{reason}. Gagal terhubung kembali setelah {MAX_RECONNECT} percobaan");
+            update(&app, &mut g, &id, Phase::Error, msg);
+            return;
+        }
+        s.session_up = false;
+        update(&app, &mut g, &id, Phase::Error, reason);
+    });
+}
+
+/// Menjadwalkan percobaan reconnect ke-`attempt` setelah jeda. Dipanggil dengan lock tertahan.
+fn schedule_reconnect(app: &AppHandle, sessions: &Sessions, g: &mut Inner, id: &str, reason: String, attempt: u32) {
+    let s = g.sessions.get_mut(id).unwrap();
+    s.reconnect_token += 1;
+    let token = s.reconnect_token;
+    let delay = RECONNECT_DELAYS[(attempt as usize - 1).min(RECONNECT_DELAYS.len() - 1)];
+    update(app, g, id, Phase::Reconnecting, format!("{reason}. Percobaan {attempt}/{MAX_RECONNECT} dalam {delay} detik"));
+
+    let (app, sessions, id) = (app.clone(), sessions.clone(), id.to_string());
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(delay));
+        {
+            let g = sessions.0.lock().unwrap();
+            match g.sessions.get(&id) {
+                Some(s) if s.reconnect_token == token && s.snap.phase == Phase::Reconnecting => {}
+                _ => return,
+            }
+        }
+        if let Err(e) = start(&app, &sessions, &id, None, false, attempt) {
+            let mut g = sessions.0.lock().unwrap();
+            if g.sessions.get(&id).is_some_and(|s| s.snap.phase == Phase::Reconnecting) {
+                g.sessions.get_mut(&id).unwrap().session_up = false;
+                update(&app, &mut g, &id, Phase::Error, e);
+            }
+        }
+    });
+}
+
+fn read_output(stream: Box<dyn Read + Send>, app: &AppHandle, sessions: &Sessions, id: &str, kind: &str, spec: &Spec, gen: u64) {
+    for line in BufReader::new(stream).lines().map_while(Result::ok) {
+        // Prompt password openfortivpn tidak diakhiri newline, jadi tergabung dengan baris berikutnya.
+        let line = line.replace("VPN account password: ", "");
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut g = sessions.0.lock().unwrap();
+        let Some(s) = g.sessions.get_mut(id) else { return };
+        if s.generation != gen {
+            return;
+        }
+        if line == spec.started {
+            s.started = Some(Instant::now());
+            update(app, &mut g, id, Phase::Connecting, format!("Membuka tunnel ke {}…", spec.host));
+            continue;
+        }
+        let lower = line.to_lowercase();
+        if let Some(rest) = line.strip_prefix("ERROR:") {
+            s.last_error = rest.trim().to_string();
+        } else if line.contains("must be setuid root") {
+            s.last_error = "pkexec tidak dapat naik ke root: setuid dimatikan lingkungan ini (no-new-privs). Jalankan aplikasi ter-install (.deb) dari desktop atau terminal biasa.".into();
+        } else if spec.ssh_hints
+            && ["fatal", "permission denied", "host key verification failed", "connection refused", "could not resolve", "timed out"]
+                .iter()
+                .any(|h| lower.contains(h))
+        {
+            s.last_error = line.to_string();
+        }
+        if line.contains(spec.connected) && s.snap.phase == Phase::Connecting {
+            s.session_up = true;
+            s.attempt = 0;
+            update(app, &mut g, id, Phase::Connected, spec.connected_msg.clone());
+        }
+        drop(g);
+        log(app, id, kind, line);
+    }
+}
+
+pub fn stop_session(app: &AppHandle, sessions: &Sessions, id: &str) {
+    let mut g = sessions.0.lock().unwrap();
+    let Some(s) = g.sessions.get_mut(id) else { return };
+    match s.snap.phase {
+        // Sedang menunggu percobaan ulang: batalkan timer-nya saja.
+        Phase::Reconnecting => {
+            s.reconnect_token += 1;
+            s.session_up = false;
+            update(app, &mut g, id, Phase::Disconnected, "");
+        }
+        Phase::Connecting | Phase::Connected => {
+            s.session_up = false;
+            let waiting = s.started.is_none();
+            stop(s);
+            // pkexec yang masih menunggu autentikasi tidak membaca stdin; matikan paksa.
+            if waiting {
+                if let Some(c) = &s.child {
+                    let _ = c.lock().unwrap().kill();
+                }
+            }
+            update(app, &mut g, id, Phase::Disconnecting, "Memutuskan koneksi…");
+        }
+        _ => {}
+    }
+}

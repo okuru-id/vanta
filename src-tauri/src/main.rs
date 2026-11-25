@@ -1,10 +1,10 @@
 mod daemon;
 mod helper;
 mod profile;
-mod sshexit;
+mod platform;
+mod session;
 mod tailscale;
 mod tray;
-mod vpn;
 
 fn main() {
     // Mode helper dijalankan sebagai root lewat daemon atau `pkexec openfortie --helper`.
@@ -19,8 +19,8 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(vpn::Vpn::default())
-        .manage(sshexit::SshExit::default())
+        .plugin(tauri_plugin_opener::init())
+        .manage(session::Sessions::default())
         .setup(|app| Ok(tray::init(app.handle())?))
         // Tutup jendela = sembunyikan ke tray; VPN tetap berjalan. Keluar lewat menu tray.
         .on_window_event(|window, event| {
@@ -33,16 +33,11 @@ fn main() {
             profile::list_profiles,
             profile::save_profile,
             profile::delete_profile,
-            profile::saved_passwords,
+            profile::saved_secret,
             profile::import_config,
-            vpn::connect,
-            vpn::disconnect,
-            vpn::status,
-            sshexit::ssh_status,
-            sshexit::ssh_start,
-            sshexit::ssh_stop,
-            tailscale::ts_get_config,
-            tailscale::ts_save_config,
+            session::connect,
+            session::disconnect,
+            session::statuses,
             tailscale::ts_status,
             tailscale::ts_up,
             tailscale::ts_down,
