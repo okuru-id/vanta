@@ -13,12 +13,12 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 /// `up`/`login` sudah punya --timeout=180s sendiri; ini hanya jaring pengaman.
-const LONG: Duration = Duration::from_secs(200);
+pub const LONG: Duration = Duration::from_secs(200);
 /// Batas untuk `down`.
-const SHORT: Duration = Duration::from_secs(20);
+pub const SHORT: Duration = Duration::from_secs(20);
 /// `switch` menunggu backend siap; macet selamanya bila server kontrol tak terjangkau.
 const SWITCH: Duration = Duration::from_secs(5);
-const TIMEOUT_ERR: &str = "timeout";
+pub const TIMEOUT_ERR: &str = "timeout";
 pub const DEFAULT_LOGIN_SERVER: &str = "https://controlplane.tailscale.com";
 
 fn cli() -> Option<String> {
@@ -65,7 +65,7 @@ fn valid_account(id: &str) -> bool {
     id.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-fn valid_url(s: &str) -> bool {
+pub fn valid_url(s: &str) -> bool {
     (s.starts_with("https://") || s.starts_with("http://")) && !s.contains(char::is_whitespace)
 }
 
@@ -78,7 +78,7 @@ impl TsConfig {
             return Err(tr("ID akun tidak valid", "Invalid account ID").into());
         }
         let ok = |v: &str, extra: &str| v.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c));
-        if !ok(&self.hostname, "-") || self.hostname.starts_with('-') {
+        if !valid_hostname(&self.hostname) {
             return Err(tr("Hostname hanya huruf, angka, dan tanda minus", "Hostname may only contain letters, digits and hyphens").into());
         }
         if !ok(&self.exit_node, ".-:") || self.exit_node.starts_with('-') {
@@ -168,14 +168,19 @@ fn log(app: &AppHandle, line: &str) {
     session::log(app, "", "tailscale", line);
 }
 
-/// Jalankan perintah, alirkan output ke log, dan buka URL login di browser bila muncul.
-fn run(app: &AppHandle, mut cmd: Command, limit: Duration) -> Result<String, String> {
+/// Nama perangkat: huruf, angka, dan tanda minus.
+pub fn valid_hostname(h: &str) -> bool {
+    !h.starts_with('-') && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// Jalankan perintah CLI `kind`, alirkan output ke log, dan buka URL login di browser bila muncul.
+pub fn run(app: &AppHandle, kind: &'static str, mut cmd: Command, limit: Duration) -> Result<String, String> {
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| trf!("Gagal menjalankan tailscale: {e}", "Failed to run tailscale: {e}"))?;
+        .map_err(|e| trf!("Gagal menjalankan {kind}: {e}", "Failed to run {kind}: {e}"))?;
     let all = Arc::new(Mutex::new(String::new()));
     let streams: [Box<dyn Read + Send>; 2] =
         [Box::new(child.stdout.take().unwrap()), Box::new(child.stderr.take().unwrap())];
@@ -189,9 +194,9 @@ fn run(app: &AppHandle, mut cmd: Command, limit: Duration) -> Result<String, Str
                     if line.is_empty() {
                         continue;
                     }
-                    log(&app, line);
+                    session::log(&app, "", kind, line);
                     if let Some(url) = line.split_whitespace().find(|w| w.starts_with("https://")) {
-                        let _ = app.emit("ts-auth-url", url);
+                        let _ = app.emit("auth-url", url);
                         platform::open_url(&app, url);
                     }
                     let mut a = all.lock().unwrap();
@@ -223,7 +228,7 @@ fn run(app: &AppHandle, mut cmd: Command, limit: Duration) -> Result<String, Str
     if status.success() {
         Ok(out)
     } else {
-        Err(out.trim().lines().last().unwrap_or("tailscale gagal").to_string())
+        Err(out.trim().lines().last().map_or_else(|| trf!("{kind} gagal", "{kind} failed"), str::to_string))
     }
 }
 
@@ -237,12 +242,12 @@ fn run_ts(app: &AppHandle, args: &[String], limit: Duration) -> Result<(), Strin
     let ts = tailscale()?;
     let mut cmd = Command::new(&ts);
     cmd.args(args);
-    match run(app, cmd, limit) {
+    match run(app, "tailscale", cmd, limit) {
         Err(e) if cfg!(target_os = "linux") && denied(&e) => {
             log(app, tr("Butuh izin admin; menjalankan lewat pkexec…", "Admin rights needed; running through pkexec…"));
             let mut cmd = Command::new("pkexec");
             cmd.arg(&ts).args(args);
-            run(app, cmd, limit).map(|_| ())
+            run(app, "tailscale", cmd, limit).map(|_| ())
         }
         r => r.map(|_| ()),
     }

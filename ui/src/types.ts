@@ -1,6 +1,6 @@
 import { t } from "@/lib/i18n";
 
-export type Kind = "fortigate" | "ssh_exit" | "tailscale" | "wireguard";
+export type Kind = "fortigate" | "ssh_exit" | "tailscale" | "wireguard" | "netbird";
 
 interface Base {
   id: string;
@@ -44,7 +44,25 @@ export interface WgProfile extends Base {
   config: string;
 }
 
-export type Profile = FortiProfile | SshProfile | TailscaleProfile | WgProfile;
+export interface NbProfile extends Base {
+  kind: "netbird";
+  management_url: string;
+  nb_profile: string;
+  hostname: string;
+}
+
+export type Profile = FortiProfile | SshProfile | TailscaleProfile | WgProfile | NbProfile;
+
+export interface NbStatus {
+  installed: boolean;
+  state: string;
+  profile: string;
+  ip: string;
+  fqdn: string;
+  peers_connected: number;
+  peers_total: number;
+  error: string;
+}
 
 /** Nilai key pertama di config WireGuard, mis. "Endpoint". */
 function wgValue(conf: string, key: string) {
@@ -112,6 +130,12 @@ export const KINDS: Record<Kind, { label: string; desc: string }> = {
       );
     },
   },
+  netbird: {
+    label: "NetBird",
+    get desc() {
+      return t("Jaringan mesh NetBird (cloud atau server sendiri).", "NetBird mesh network (cloud or self-hosted).");
+    },
+  },
 };
 
 export const PHASE_TEXT: Record<Phase, string> = {
@@ -164,6 +188,8 @@ export function emptyProfile(kind: Kind): Profile {
       return { ...base, kind, host: "", user: "", port: 22 };
     case "wireguard":
       return { ...base, kind, config: "" };
+    case "netbird":
+      return { ...base, kind, name: "NetBird", management_url: "https://api.netbird.io:443", nb_profile: "default", hostname: "" };
     case "tailscale":
       return {
         ...base,
@@ -195,6 +221,8 @@ export function subtitle(p: Profile): string {
       return `User ${p.user}${t(" · semua trafik", " · all traffic")}`;
     case "tailscale":
       return p.exit_node ? `Exit node ${p.exit_node}` : t("Akses tailnet", "Tailnet access");
+    case "netbird":
+      return `${t("Profil", "Profile")} ${p.nb_profile}`;
     case "wireguard":
       return wgValue(p.config, "Address") + (isFullTunnel(p) ? t(" · semua trafik", " · all traffic") : "");
   }
@@ -209,5 +237,7 @@ export function endpoint(p: Profile): string {
       return p.login_server.replace(/^https?:\/\//, "") || "controlplane.tailscale.com";
     case "wireguard":
       return wgValue(p.config, "Endpoint");
+    case "netbird":
+      return p.management_url.replace(/^https?:\/\//, "");
   }
 }

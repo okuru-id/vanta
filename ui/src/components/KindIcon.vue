@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Building2, Network, Terminal, Waypoints } from "@lucide/vue";
+import { Bird, Building2, Network, Terminal, Waypoints } from "@lucide/vue";
 import type { Kind } from "@/types";
 
 defineProps<{ kind: Kind }>();
@@ -9,5 +9,6 @@ defineProps<{ kind: Kind }>();
   <Building2 v-if="kind === 'fortigate'" />
   <Terminal v-else-if="kind === 'ssh_exit'" />
   <Waypoints v-else-if="kind === 'wireguard'" />
+  <Bird v-else-if="kind === 'netbird'" />
   <Network v-else />
 </template>

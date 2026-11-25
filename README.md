@@ -19,6 +19,7 @@ Semua koneksi tampil di sidebar. Klik **+ Tambah koneksi**, pilih tipe, isi form
 | **FortiGate** | Host, port, username. "Semua trafik lewat VPN" = `--half-internet-routes=1` (server harus mengizinkan). Opsi openfortivpn lain di "Lanjutan". | Password VPN |
 | **Exit lewat SSH** | Host, user, port SSH. Semua trafik internet lewat server SSH (sshuttle); localhost dan LAN tidak. Butuh `sshuttle`. | Password SSH (kosong = key di `~/.ssh`) |
 | **WireGuard** | Isi file `.conf` (tempel atau **Impor config**). Dijalankan `wg-quick` sebagai root; PreUp/PostUp dan SaveConfig ditolak. Butuh `wireguard-tools` (dan `resolvconf` bila config memakai DNS). | Private key (dipisah dari config, disimpan di keyring) |
+| **NetBird** | Management URL (default cloud NetBird), profil NetBird (satu profil = satu akun, dibuat otomatis saat Connect). Login lewat browser, atau setup key di "Lanjutan". Butuh `netbird` terpasang. | Setup key (opsional) |
 | **Tailscale** | Akun (dari `tailscale switch --list`), exit node, akses subnet, DNS. Connect = pindah ke akun itu lalu `tailscale up --reset`. **+ Akun** login akun baru (login server di "Lanjutan", ganti untuk Headscale). | Auth key (opsional) |
 
 Konfigurasi FortiGate yang sudah ada bisa diimpor dengan **Impor config openfortivpn…** (mis. `/etc/openfortivpn/config`).

@@ -2,6 +2,7 @@
 mod i18n;
 mod daemon;
 mod helper;
+mod netbird;
 
 mod profile;
 mod platform;
@@ -45,6 +46,10 @@ fn main() {
             session::connect,
             session::disconnect,
             session::statuses,
+            netbird::nb_status,
+            netbird::nb_profiles,
+            netbird::nb_up,
+            netbird::nb_down,
             tailscale::ts_status,
             tailscale::ts_up,
             tailscale::ts_down,

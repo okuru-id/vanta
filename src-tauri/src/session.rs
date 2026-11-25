@@ -102,7 +102,9 @@ fn spec(p: &profile::Profile, secret: Option<String>) -> Result<Spec, String> {
                 ssh_hints: false,
             })
         }
-        Config::Tailscale(_) => Err(tr("Koneksi Tailscale tidak dijalankan lewat helper", "Tailscale connections do not run through the helper").into()),
+        Config::Tailscale(_) | Config::Netbird(_) => {
+            Err(tr("Koneksi mesh tidak dijalankan lewat helper", "Mesh connections do not run through the helper").into())
+        }
     }
 }
 
@@ -183,7 +185,7 @@ pub fn disconnect(app: AppHandle, state: State<Sessions>, id: String) {
 pub fn connect_last(app: &AppHandle) {
     let sessions = app.state::<Sessions>().inner().clone();
     let last = sessions.0.lock().unwrap().last.clone();
-    let profiles: Vec<_> = profile::load().into_iter().filter(|p| !matches!(p.config, Config::Tailscale(_))).collect();
+    let profiles: Vec<_> = profile::load().into_iter().filter(|p| !matches!(p.config, Config::Tailscale(_) | Config::Netbird(_))).collect();
     let id = profiles.iter().find(|p| p.id == last).or(profiles.first()).map(|p| p.id.clone());
     let result = match &id {
         Some(id) => start(app, &sessions, id, None, false, 0),

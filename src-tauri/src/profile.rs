@@ -3,6 +3,7 @@
 //! Satu profil = satu koneksi dengan `kind`. Field khusus tipe disimpan rata di objek
 //! yang sama: `{"id":..,"name":..,"kind":"fortigate","host":..}`.
 
+use crate::netbird::NbConfig;
 use crate::tailscale::TsConfig;
 use crate::wireguard::{self, Wg};
 use crate::i18n::tr;
@@ -34,6 +35,7 @@ pub enum Config {
     SshExit(Ssh),
     Tailscale(TsConfig),
     Wireguard(Wg),
+    Netbird(NbConfig),
 }
 
 impl Config {
@@ -43,6 +45,7 @@ impl Config {
             Config::SshExit(_) => "ssh_exit",
             Config::Tailscale(_) => "tailscale",
             Config::Wireguard(_) => "wireguard",
+            Config::Netbird(_) => "netbird",
         }
     }
 }
@@ -143,6 +146,7 @@ impl Profile {
             Config::SshExit(s) => s.validate(),
             Config::Tailscale(t) => t.validate(),
             Config::Wireguard(w) => w.validate(),
+            Config::Netbird(n) => n.validate(),
         }
     }
 
@@ -155,6 +159,7 @@ impl Profile {
             Config::Fortigate(f) => f.host.clone(),
             Config::SshExit(s) => s.host.clone(),
             Config::Tailscale(_) => "Tailscale".into(),
+            Config::Netbird(_) => "NetBird".into(),
             Config::Wireguard(w) => wireguard::endpoint(&w.config).split(':').next().unwrap_or("WireGuard").to_string(),
         }
     }
@@ -337,6 +342,11 @@ pub fn save_profile(mut profile: Profile, mut secret: Option<String>) -> Result<
                 *f = f.trim().into();
             }
         }
+        Config::Netbird(n) => {
+            for f in [&mut n.management_url, &mut n.nb_profile, &mut n.hostname] {
+                *f = f.trim().into();
+            }
+        }
         Config::Wireguard(w) => {
             // Config lengkap yang ditempel: PrivateKey dipindah ke keyring.
             let (conf, key) = wireguard::take_private_key(&w.config);
@@ -367,7 +377,7 @@ pub fn save_profile(mut profile: Profile, mut secret: Option<String>) -> Result<
     match secret.as_deref().map(str::trim) {
         Some(s) if !s.is_empty() => set_secret(&profile.id, s).map_err(|e| format!("Koneksi tersimpan, tetapi {e}"))?,
         // Auth key Tailscale boleh dihapus dengan mengosongkan field.
-        _ if matches!(profile.config, Config::Tailscale(_)) => delete_secret(&profile.id),
+        _ if matches!(profile.config, Config::Tailscale(_) | Config::Netbird(_)) => delete_secret(&profile.id),
         _ => {}
     }
     Ok(profile)

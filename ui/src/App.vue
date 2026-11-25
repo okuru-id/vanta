@@ -29,6 +29,7 @@ import FortiForm from "@/components/FortiForm.vue";
 import KindIcon from "@/components/KindIcon.vue";
 import SshForm from "@/components/SshForm.vue";
 import WireguardForm from "@/components/WireguardForm.vue";
+import NetbirdForm from "@/components/NetbirdForm.vue";
 import TailscaleForm from "@/components/TailscaleForm.vue";
 import { isDark, setDark } from "@/lib/theme";
 import { lang, setLang, t, type Lang } from "@/lib/i18n";
@@ -41,6 +42,7 @@ import {
   endpoint,
   isFullTunnel,
   type Kind,
+  type NbStatus,
   type Phase,
   type Profile,
   type Snapshot,
@@ -95,9 +97,11 @@ const info = ref("");
 const snaps = ref<Record<string, Snapshot>>({});
 const tsStatus = ref<TsStatus | null>(null);
 const tsAccounts = ref<TailAccount[]>([]);
+const nbStatus = ref<NbStatus | null>(null);
+const nbProfiles = ref<string[]>([]);
 /** id koneksi Tailscale yang sedang diproses ("*" = perintah akun). */
-const tsBusy = ref("");
-const tsAuthUrl = ref("");
+const meshBusy = ref("");
+const authUrl = ref("");
 
 const logs = ref<LogEntry[]>([]);
 const logEl = ref<HTMLElement | null>(null);
@@ -116,17 +120,31 @@ function tsActiveFor(p: Profile) {
   return !p.account_id || p.account_id === sel;
 }
 
+function nbActiveFor(p: Profile) {
+  return p.kind === "netbird" && nbStatus.value?.profile === p.nb_profile;
+}
+
 function phaseOf(p: Profile): Phase {
+  if (meshBusy.value === p.id) return "connecting";
+  if (p.kind === "netbird") return nbStatus.value?.state === "Connected" && nbActiveFor(p) ? "connected" : "disconnected";
   if (p.kind !== "tailscale") return snaps.value[p.id]?.phase ?? "disconnected";
-  if (tsBusy.value === p.id) return "connecting";
   return tsStatus.value?.state === "Running" && tsActiveFor(p) ? "connected" : "disconnected";
 }
 
 function messageOf(p: Profile): string {
+  if (p.kind === "netbird") {
+    const st = nbStatus.value;
+    if (meshBusy.value === p.id) return t("Menjalankan netbird up…", "Running netbird up…");
+    if (!st) return "";
+    if (!st.installed) return t("netbird belum terpasang", "netbird is not installed");
+    if (!nbActiveFor(p)) return st.state === "Connected" ? t("NetBird aktif di profil lain", "NetBird is active on another profile") : "";
+    if (st.state === "Connected") return [st.fqdn, `${st.peers_connected}/${st.peers_total} peer`].filter(Boolean).join(" · ");
+    return st.error || (st.state ? `${t("Status NetBird", "NetBird state")}: ${st.state}` : "");
+  }
   if (p.kind !== "tailscale") return snaps.value[p.id]?.message ?? "";
   const st = tsStatus.value;
   if (!st) return "";
-  if (tsBusy.value === p.id) return t("Menjalankan tailscale up…", "Running tailscale up…");
+  if (meshBusy.value === p.id) return t("Menjalankan tailscale up…", "Running tailscale up…");
   if (st.state !== "Running") return st.error || (st.state ? `${t("Status Tailscale", "Tailscale state")}: ${st.state}` : "");
   if (!tsActiveFor(p)) return t("Tailscale aktif di akun lain", "Tailscale is active on another account");
   return [st.dns_name, st.current_exit && "exit: " + st.current_exit].filter(Boolean).join(" · ");
@@ -154,6 +172,7 @@ function duration(id: string) {
 
 function heroAddress(p: Profile) {
   if (p.kind === "tailscale") return tsStatus.value?.ips[0] ?? "—";
+  if (p.kind === "netbird") return nbStatus.value?.ip || "—";
   return endpoint(p);
 }
 
@@ -238,11 +257,8 @@ async function onDelete() {
     return;
   }
   const what =
-    p.kind === "tailscale"
-      ? t(
-          "Hapus pengaturan Tailscale ini? Akun Tailscale tidak ikut terhapus.",
-          "Delete these Tailscale settings? The Tailscale account itself is kept.",
-        )
+    p.kind === "tailscale" || p.kind === "netbird"
+      ? t(`Hapus pengaturan ${p.name}? Akun ${KINDS[p.kind].label} tidak ikut terhapus.`, `Delete the ${p.name} settings? The ${KINDS[p.kind].label} account itself is kept.`)
       : t(`Hapus koneksi "${p.name}" beserta rahasianya di keyring?`, `Delete connection "${p.name}" and its keyring secret?`);
   if (!confirm(what)) return;
   await invoke("delete_profile", { id: p.id });
@@ -307,39 +323,43 @@ async function quickConnect(p: Profile) {
 }
 
 async function connectSaved(p: Profile, sec: string) {
-  if (p.kind === "tailscale") await tsRun("ts_up", { id: p.id }, p.id, t("Tailscale terhubung", "Tailscale connected"));
+  if (p.kind === "tailscale") await meshRun("ts_up", { id: p.id }, p.id, t("Tailscale terhubung", "Tailscale connected"));
+  else if (p.kind === "netbird") await meshRun("nb_up", { id: p.id }, p.id, t("NetBird terhubung", "NetBird connected"));
   else await invoke("connect", { id: p.id, secret: sec || null, remember: !!sec });
 }
 
 function disconnect(p: Profile) {
-  if (p.kind === "tailscale") tsRun("ts_down", {}, p.id);
+  if (p.kind === "tailscale") meshRun("ts_down", {}, p.id);
+  else if (p.kind === "netbird") meshRun("nb_down", {}, p.id);
   else invoke("disconnect", { id: p.id });
 }
 
-async function tsRefresh() {
+async function meshRefresh() {
   tsStatus.value = await invoke<TsStatus>("ts_status");
   tsAccounts.value = tsStatus.value.installed ? await invoke<TailAccount[]>("ts_accounts") : [];
+  nbStatus.value = await invoke<NbStatus>("nb_status");
+  nbProfiles.value = nbStatus.value.installed ? await invoke<string[]>("nb_profiles") : [];
 }
 
-async function tsRun(cmd: string, args: Record<string, unknown>, busyId: string, ok?: string) {
-  tsAuthUrl.value = "";
-  tsBusy.value = busyId;
+async function meshRun(cmd: string, args: Record<string, unknown>, busyId: string, ok?: string) {
+  authUrl.value = "";
+  meshBusy.value = busyId;
   try {
     await invoke(cmd, args);
     if (ok) toast.success(ok);
   } catch (err) {
     if (view.value === "detail") cardError.value = String(err);
-    else toast.error(t("Tailscale gagal", "Tailscale failed"), { description: String(err) });
+    else toast.error(t("Gagal", "Failed"), { description: String(err) });
   } finally {
-    tsBusy.value = "";
-    tsAuthUrl.value = "";
-    await tsRefresh();
+    meshBusy.value = "";
+    authUrl.value = "";
+    await meshRefresh();
   }
 }
 
 function onAddAccount(loginServer: string) {
   cardError.value = "";
-  tsRun("ts_add_account", { loginServer }, "*", t("Akun Tailscale ditambahkan", "Tailscale account added"));
+  meshRun("ts_add_account", { loginServer }, "*", t("Akun Tailscale ditambahkan", "Tailscale account added"));
 }
 
 // ---------------------------------------------------------------- log
@@ -374,13 +394,13 @@ onMounted(async () => {
   await listen<{ id: string; kind: string; line: string }>("conn-log", (e) => {
     logs.value = [...logs.value.slice(-(LOG_LIMIT - 1)), { time: new Date().toLocaleTimeString(), ...e.payload }];
   });
-  await listen<string>("ts-auth-url", (e) => (tsAuthUrl.value = e.payload));
+  await listen<string>("auth-url", (e) => (authUrl.value = e.payload));
 
   await reload();
-  await tsRefresh();
+  await meshRefresh();
   for (const p of active.value) if (phaseOf(p) === "connected") connectedAt.value[p.id] = Date.now();
   ready.value = true;
-  timers = [window.setInterval(tsRefresh, 5000), window.setInterval(() => (now.value = Date.now()), 1000)];
+  timers = [window.setInterval(meshRefresh, 5000), window.setInterval(() => (now.value = Date.now()), 1000)];
 });
 onUnmounted(() => timers.forEach(clearInterval));
 
@@ -527,7 +547,7 @@ const panel = "rounded-[15px] border bg-card";
               </div>
               <dl class="mt-7 grid max-w-md grid-cols-2 gap-x-5 gap-y-5">
                 <div>
-                  <dt class="text-[11px] text-label uppercase">{{ hero.kind === "tailscale" ? t("IP Tailscale", "Tailscale IP") : "Server" }}</dt>
+                  <dt class="text-[11px] text-label uppercase">{{ hero.kind === "tailscale" || hero.kind === "netbird" ? t(`IP ${KINDS[hero.kind].label}`, `${KINDS[hero.kind].label} IP`) : "Server" }}</dt>
                   <dd class="mt-1 truncate font-semibold">{{ heroAddress(hero) }}</dd>
                 </div>
                 <div>
@@ -597,7 +617,7 @@ const panel = "rounded-[15px] border bg-card";
           <ConnectionTable
             :profiles="profiles"
             :phase-of="phaseOf"
-            :busy="!!tsBusy"
+            :busy="!!meshBusy"
             @open="openDetail"
             @connect="quickConnect"
             @disconnect="disconnect"
@@ -613,7 +633,7 @@ const panel = "rounded-[15px] border bg-card";
           <section v-if="!form" :class="panel" class="p-6">
             <h2 class="text-xl font-bold">{{ t("Tambah koneksi", "Add connection") }}</h2>
             <p class="mt-1 text-sm text-muted-foreground">{{ t("Pilih tipe koneksi yang ingin dibuat.", "Choose the type of connection to create.") }}</p>
-            <div class="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div class="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               <button
                 v-for="(meta, kind) in KINDS"
                 :key="kind"
@@ -635,21 +655,21 @@ const panel = "rounded-[15px] border bg-card";
               <span class="min-w-0 flex-1 truncate text-sm text-muted-foreground">
                 {{ current ? messageOf(current) : t("Belum disimpan", "Not saved yet") }}
               </span>
-              <Button class="rounded-[9px] font-bold" :disabled="!canConnect || !!tsBusy" @click="onConnect">Connect</Button>
+              <Button class="rounded-[9px] font-bold" :disabled="!canConnect || !!meshBusy" @click="onConnect">Connect</Button>
               <Button
                 variant="secondary"
                 class="rounded-[9px] border border-input font-bold"
-                :disabled="!canDisconnect || !!tsBusy"
+                :disabled="!canDisconnect || !!meshBusy"
                 @click="current && disconnect(current)"
               >
                 Disconnect
               </Button>
             </section>
 
-            <Alert v-if="tsAuthUrl">
+            <Alert v-if="authUrl">
               <AlertDescription>
                 {{ t("Login di browser untuk melanjutkan:", "Log in in your browser to continue:") }}
-                <a :href="tsAuthUrl" target="_blank" class="break-all underline">{{ tsAuthUrl }}</a>
+                <a :href="authUrl" target="_blank" class="break-all underline">{{ authUrl }}</a>
               </AlertDescription>
             </Alert>
 
@@ -675,13 +695,14 @@ const panel = "rounded-[15px] border bg-card";
                 <FortiForm v-if="form.kind === 'fortigate'" v-model="form" v-model:secret="secret" />
                 <SshForm v-else-if="form.kind === 'ssh_exit'" v-model="form" v-model:secret="secret" />
                 <WireguardForm v-else-if="form.kind === 'wireguard'" v-model="form" v-model:secret="secret" />
+                <NetbirdForm v-else-if="form.kind === 'netbird'" v-model="form" v-model:secret="secret" :profiles="nbProfiles" />
                 <TailscaleForm
                   v-else
                   v-model="form"
                   v-model:secret="secret"
                   :accounts="tsAccounts"
                   :status="tsStatus"
-                  :busy="!!tsBusy"
+                  :busy="!!meshBusy"
                   @add-account="onAddAccount"
                 />
 
