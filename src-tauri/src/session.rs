@@ -5,6 +5,7 @@
 //! Tailscale tidak lewat sini: statusnya dikelola tailscaled (lihat tailscale.rs).
 
 use crate::helper::{Request, SshRequest, SSHUTTLE_STARTED_MARKER, STARTED_MARKER};
+use crate::i18n::tr;
 use crate::profile::{self, Config};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -60,15 +61,18 @@ fn json<T: Serialize>(v: &T) -> Result<String, String> {
 fn spec(p: &profile::Profile, secret: Option<String>) -> Result<Spec, String> {
     match &p.config {
         Config::Fortigate(f) => {
-            let password = secret.ok_or(
-                "Password kosong. Isi password, atau simpan password di keyring lalu klik Simpan",
-            )?;
+            let password = secret.ok_or_else(|| {
+                tr(
+                    "Password kosong. Isi password, atau simpan password di keyring lalu klik Simpan",
+                    "Password is empty. Enter a password, or store it in the keyring and click Save",
+                )
+            })?;
             Ok(Spec {
                 mode: "--helper",
                 request: json(&Request { profile: f.clone(), password })?,
                 started: STARTED_MARKER,
                 connected: "Tunnel is up and running",
-                connected_msg: format!("Terhubung ke {}", f.host),
+                connected_msg: trf!("Terhubung ke {}", "Connected to {}", f.host),
                 host: f.host.clone(),
                 ssh_hints: false,
             })
@@ -78,11 +82,11 @@ fn spec(p: &profile::Profile, secret: Option<String>) -> Result<Spec, String> {
             request: json(&SshRequest { host: s.host.clone(), user: s.user.clone(), port: s.port, password: secret })?,
             started: SSHUTTLE_STARTED_MARKER,
             connected: "Connected to server",
-            connected_msg: format!("Trafik dialihkan lewat {}", s.host),
+            connected_msg: trf!("Trafik dialihkan lewat {}", "Traffic routed through {}", s.host),
             host: s.host.clone(),
             ssh_hints: true,
         }),
-        Config::Tailscale(_) => Err("Koneksi Tailscale tidak dijalankan lewat helper".into()),
+        Config::Tailscale(_) => Err(tr("Koneksi Tailscale tidak dijalankan lewat helper", "Tailscale connections do not run through the helper").into()),
     }
 }
 
@@ -138,6 +142,12 @@ fn stop(s: &mut Sess) {
     }
 }
 
+/// Gambar ulang tray, mis. setelah bahasa diganti.
+pub fn refresh_tray(app: &AppHandle) {
+    let all = app.state::<Sessions>().0.lock().unwrap().sessions.values().map(|s| s.snap.clone()).collect();
+    crate::tray::update(app, all);
+}
+
 #[tauri::command]
 pub fn statuses(state: State<Sessions>) -> Vec<Snapshot> {
     state.0.lock().unwrap().sessions.values().map(|s| s.snap.clone()).collect()
@@ -161,7 +171,7 @@ pub fn connect_last(app: &AppHandle) {
     let id = profiles.iter().find(|p| p.id == last).or(profiles.first()).map(|p| p.id.clone());
     let result = match &id {
         Some(id) => start(app, &sessions, id, None, false, 0),
-        None => Err("Belum ada koneksi. Buat koneksi di jendela aplikasi.".into()),
+        None => Err(tr("Belum ada koneksi. Buat koneksi di jendela aplikasi.", "No connections yet. Create one in the app window.").into()),
     };
     if let Err(e) = result {
         if let Some(id) = id {
@@ -218,7 +228,7 @@ fn start(app: &AppHandle, sessions: &Sessions, id: &str, secret: Option<String>,
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Gagal menjalankan helper: {e}"))?;
+        .map_err(|e| trf!("Gagal menjalankan helper: {e}", "Failed to run helper: {e}"))?;
     let mut stdin = child.stdin.take().unwrap();
     writeln!(stdin, "{}", spec.request).map_err(|e| e.to_string())?;
     let streams: [Box<dyn Read + Send>; 2] =
@@ -236,9 +246,9 @@ fn start(app: &AppHandle, sessions: &Sessions, id: &str, secret: Option<String>,
         g.last = id.to_string();
     }
     let msg = match attempt {
-        0 if !crate::daemon::available() => "Menunggu autentikasi admin…".to_string(),
-        0 => format!("Menghubungkan ke {}…", spec.host),
-        n => format!("Menghubungkan ulang (percobaan {n}/{MAX_RECONNECT})…"),
+        0 if !crate::daemon::available() => tr("Menunggu autentikasi admin…", "Waiting for admin authentication…").to_string(),
+        0 => trf!("Menghubungkan ke {}…", "Connecting to {}…", spec.host),
+        n => trf!("Menghubungkan ulang (percobaan {n}/{MAX_RECONNECT})…", "Reconnecting (attempt {n}/{MAX_RECONNECT})…"),
     };
     update(app, &mut g, id, Phase::Connecting, msg);
     drop(g);
@@ -271,12 +281,12 @@ fn spawn_watchdog(sessions: &Sessions, id: &str, gen: u64, child: Arc<Mutex<Chil
             }
             match s.started {
                 Some(t) if t.elapsed() > CONNECT_TIMEOUT => {
-                    s.last_error = format!("Timeout: tunnel tidak terbentuk dalam {} detik", CONNECT_TIMEOUT.as_secs());
+                    s.last_error = trf!("Timeout: tunnel tidak terbentuk dalam {} detik", "Timeout: tunnel not up within {} seconds", CONNECT_TIMEOUT.as_secs());
                     stop(s);
                     return;
                 }
                 None if begin.elapsed() > AUTH_TIMEOUT => {
-                    s.last_error = format!("Helper tidak mulai dalam {} detik (autentikasi admin tidak selesai?)", AUTH_TIMEOUT.as_secs());
+                    s.last_error = trf!("Helper tidak mulai dalam {} detik (autentikasi admin tidak selesai?)", "Helper did not start within {} seconds (admin authentication not finished?)", AUTH_TIMEOUT.as_secs());
                     // pkexec yang menunggu dialog tidak membaca stdin; matikan paksa.
                     let _ = child.lock().unwrap().kill();
                     return;
@@ -324,11 +334,11 @@ fn spawn_waiter(
         let reason = if !s.last_error.is_empty() {
             s.last_error.clone()
         } else if s.started.is_none() {
-            "Autentikasi admin dibatalkan atau ditolak".into()
+            tr("Autentikasi admin dibatalkan atau ditolak", "Admin authentication cancelled or denied").into()
         } else if s.session_up {
-            "Koneksi terputus".into()
+            tr("Koneksi terputus", "Connection lost").into()
         } else {
-            format!("Helper berhenti (kode {})", code.unwrap_or(-1))
+            trf!("Helper berhenti (kode {})", "Helper stopped (code {})", code.unwrap_or(-1))
         };
         // Reconnect hanya untuk sesi yang sudah pernah terhubung.
         if s.session_up && auto && s.started.is_some() {
@@ -338,7 +348,7 @@ fn spawn_waiter(
                 return;
             }
             s.session_up = false;
-            let msg = format!("{reason}. Gagal terhubung kembali setelah {MAX_RECONNECT} percobaan");
+            let msg = trf!("{reason}. Gagal terhubung kembali setelah {MAX_RECONNECT} percobaan", "{reason}. Could not reconnect after {MAX_RECONNECT} attempts");
             update(&app, &mut g, &id, Phase::Error, msg);
             return;
         }
@@ -353,7 +363,7 @@ fn schedule_reconnect(app: &AppHandle, sessions: &Sessions, g: &mut Inner, id: &
     s.reconnect_token += 1;
     let token = s.reconnect_token;
     let delay = RECONNECT_DELAYS[(attempt as usize - 1).min(RECONNECT_DELAYS.len() - 1)];
-    update(app, g, id, Phase::Reconnecting, format!("{reason}. Percobaan {attempt}/{MAX_RECONNECT} dalam {delay} detik"));
+    update(app, g, id, Phase::Reconnecting, trf!("{reason}. Percobaan {attempt}/{MAX_RECONNECT} dalam {delay} detik", "{reason}. Attempt {attempt}/{MAX_RECONNECT} in {delay} seconds"));
 
     let (app, sessions, id) = (app.clone(), sessions.clone(), id.to_string());
     std::thread::spawn(move || {
@@ -390,14 +400,14 @@ fn read_output(stream: Box<dyn Read + Send>, app: &AppHandle, sessions: &Session
         }
         if line == spec.started {
             s.started = Some(Instant::now());
-            update(app, &mut g, id, Phase::Connecting, format!("Membuka tunnel ke {}…", spec.host));
+            update(app, &mut g, id, Phase::Connecting, trf!("Membuka tunnel ke {}…", "Opening tunnel to {}…", spec.host));
             continue;
         }
         let lower = line.to_lowercase();
         if let Some(rest) = line.strip_prefix("ERROR:") {
             s.last_error = rest.trim().to_string();
         } else if line.contains("must be setuid root") {
-            s.last_error = "pkexec tidak dapat naik ke root: setuid dimatikan lingkungan ini (no-new-privs). Jalankan aplikasi ter-install (.deb) dari desktop atau terminal biasa.".into();
+            s.last_error = tr("pkexec tidak dapat naik ke root: setuid dimatikan lingkungan ini (no-new-privs). Jalankan aplikasi ter-install (.deb) dari desktop atau terminal biasa.", "pkexec cannot become root: setuid is disabled in this environment (no-new-privs). Run the installed app (.deb) from the desktop or a normal terminal.").into();
         } else if spec.ssh_hints
             && ["fatal", "permission denied", "host key verification failed", "connection refused", "could not resolve", "timed out"]
                 .iter()

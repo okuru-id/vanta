@@ -1,3 +1,5 @@
+import { t } from "@/lib/i18n";
+
 export type Kind = "fortigate" | "ssh_exit" | "tailscale";
 
 interface Base {
@@ -64,31 +66,55 @@ export interface TailAccount {
   selected: boolean;
 }
 
-export const KINDS: Record<Kind, { label: string; desc: string; secret: string }> = {
+// Getter supaya teks mengikuti bahasa yang aktif saat dibaca.
+export const KINDS: Record<Kind, { label: string; desc: string }> = {
   fortigate: {
     label: "FortiGate",
-    desc: "VPN SSL FortiGate kantor (openfortivpn).",
-    secret: "Password",
+    get desc() {
+      return t("VPN SSL FortiGate kantor (openfortivpn).", "FortiGate SSL VPN for the office (openfortivpn).");
+    },
   },
   ssh_exit: {
-    label: "Exit lewat SSH",
-    desc: "Semua trafik internet keluar lewat server SSH Anda dan memakai IP server itu.",
-    secret: "Password SSH",
+    get label() {
+      return t("Exit lewat SSH", "SSH exit");
+    },
+    get desc() {
+      return t(
+        "Semua trafik internet keluar lewat server SSH Anda dan memakai IP server itu.",
+        "All internet traffic leaves through your SSH server and uses its IP.",
+      );
+    },
   },
   tailscale: {
     label: "Tailscale",
-    desc: "Jaringan mesh Tailscale atau Headscale: akses perangkat dan subnet di tailnet.",
-    secret: "Auth key",
+    get desc() {
+      return t(
+        "Jaringan mesh Tailscale atau Headscale: akses perangkat dan subnet di tailnet.",
+        "Tailscale or Headscale mesh network: reach devices and subnets on your tailnet.",
+      );
+    },
   },
 };
 
 export const PHASE_TEXT: Record<Phase, string> = {
-  disconnected: "Terputus",
-  connecting: "Menghubungkan",
-  connected: "Terhubung",
-  reconnecting: "Menghubungkan ulang",
-  disconnecting: "Memutuskan",
-  error: "Gagal",
+  get disconnected() {
+    return t("Terputus", "Disconnected");
+  },
+  get connecting() {
+    return t("Menghubungkan", "Connecting");
+  },
+  get connected() {
+    return t("Terhubung", "Connected");
+  },
+  get reconnecting() {
+    return t("Menghubungkan ulang", "Reconnecting");
+  },
+  get disconnecting() {
+    return t("Memutuskan", "Disconnecting");
+  },
+  get error() {
+    return t("Gagal", "Failed");
+  },
 };
 
 export const PHASE_DOT: Record<Phase, string> = {
@@ -142,11 +168,11 @@ export function isFullTunnel(p: Profile): boolean {
 export function subtitle(p: Profile): string {
   switch (p.kind) {
     case "fortigate":
-      return `Login ${p.username}${p.exit_node ? " · semua trafik" : ""}`;
+      return `Login ${p.username}${p.exit_node ? t(" · semua trafik", " · all traffic") : ""}`;
     case "ssh_exit":
-      return `User ${p.user} · semua trafik`;
+      return `User ${p.user}${t(" · semua trafik", " · all traffic")}`;
     case "tailscale":
-      return p.exit_node ? `Exit node ${p.exit_node}` : "Akses tailnet";
+      return p.exit_node ? `Exit node ${p.exit_node}` : t("Akses tailnet", "Tailnet access");
   }
 }
 

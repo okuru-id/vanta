@@ -3,6 +3,7 @@
 //! lewat pkexec. `up` di Linux menyertakan `--operator=<user>` agar berikutnya tanpa dialog.
 
 use crate::{platform, profile, session};
+use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read};
@@ -28,7 +29,7 @@ fn cli() -> Option<String> {
 }
 
 fn tailscale() -> Result<String, String> {
-    cli().ok_or_else(|| "tailscale belum terpasang (lihat tailscale.com/download)".into())
+    cli().ok_or_else(|| tr("tailscale belum terpasang (lihat tailscale.com/download)", "tailscale is not installed (see tailscale.com/download)").into())
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -71,17 +72,17 @@ fn valid_url(s: &str) -> bool {
 impl TsConfig {
     pub fn validate(&self) -> Result<(), String> {
         if !self.login_server.is_empty() && !valid_url(&self.login_server) {
-            return Err("Login server harus URL http(s) tanpa spasi".into());
+            return Err(tr("Login server harus URL http(s) tanpa spasi", "Login server must be an http(s) URL without spaces").into());
         }
         if !valid_account(&self.account_id) {
-            return Err("ID akun tidak valid".into());
+            return Err(tr("ID akun tidak valid", "Invalid account ID").into());
         }
         let ok = |v: &str, extra: &str| v.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c));
         if !ok(&self.hostname, "-") || self.hostname.starts_with('-') {
-            return Err("Hostname hanya huruf, angka, dan tanda minus".into());
+            return Err(tr("Hostname hanya huruf, angka, dan tanda minus", "Hostname may only contain letters, digits and hyphens").into());
         }
         if !ok(&self.exit_node, ".-:") || self.exit_node.starts_with('-') {
-            return Err("Exit node tidak valid".into());
+            return Err(tr("Exit node tidak valid", "Invalid exit node").into());
         }
         Ok(())
     }
@@ -174,7 +175,7 @@ fn run(app: &AppHandle, mut cmd: Command, limit: Duration) -> Result<String, Str
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Gagal menjalankan tailscale: {e}"))?;
+        .map_err(|e| trf!("Gagal menjalankan tailscale: {e}", "Failed to run tailscale: {e}"))?;
     let all = Arc::new(Mutex::new(String::new()));
     let streams: [Box<dyn Read + Send>; 2] =
         [Box::new(child.stdout.take().unwrap()), Box::new(child.stderr.take().unwrap())];
@@ -238,7 +239,7 @@ fn run_ts(app: &AppHandle, args: &[String], limit: Duration) -> Result<(), Strin
     cmd.args(args);
     match run(app, cmd, limit) {
         Err(e) if cfg!(target_os = "linux") && denied(&e) => {
-            log(app, "Butuh izin admin; menjalankan lewat pkexec…");
+            log(app, tr("Butuh izin admin; menjalankan lewat pkexec…", "Admin rights needed; running through pkexec…"));
             let mut cmd = Command::new("pkexec");
             cmd.arg(&ts).args(args);
             run(app, cmd, limit).map(|_| ())
@@ -310,7 +311,7 @@ fn explain(e: String) -> String {
     if e != TIMEOUT_ERR {
         return e;
     }
-    format!("Tailscale tidak merespons. {}", health().unwrap_or_default()).trim().to_string()
+    trf!("Tailscale tidak merespons. {}", "Tailscale is not responding. {}", health().unwrap_or_default()).trim().to_string()
 }
 
 fn current_control_url() -> Option<String> {
@@ -348,11 +349,11 @@ pub async fn ts_switch(app: AppHandle, id: String) -> Result<(), String> {
 
 fn switch(app: &AppHandle, id: String) -> Result<(), String> {
     if id.is_empty() || !valid_account(&id) {
-        return Err("ID akun tidak valid".into());
+        return Err(tr("ID akun tidak valid", "Invalid account ID").into());
     }
     // Profil sudah berganti meski perintah masih menunggu server kontrol; jangan tahan UI.
     run_ts(app, &["switch".into(), id], SWITCH).map_err(|e| match e.as_str() {
-        TIMEOUT_ERR => format!("Akun sudah dipilih, tetapi belum bisa terhubung. {}", health().unwrap_or_default()),
+        TIMEOUT_ERR => trf!("Akun sudah dipilih, tetapi belum bisa terhubung. {}", "Account selected, but it cannot connect yet. {}", health().unwrap_or_default()),
         _ => e,
     })
 }
@@ -362,7 +363,7 @@ fn switch(app: &AppHandle, id: String) -> Result<(), String> {
 pub async fn ts_add_account(app: AppHandle, login_server: String) -> Result<(), String> {
     let server = login_server.trim();
     if !server.is_empty() && !valid_url(server) {
-        return Err("Login server harus URL http(s) tanpa spasi".into());
+        return Err(tr("Login server harus URL http(s) tanpa spasi", "Login server must be an http(s) URL without spaces").into());
     }
     let mut args: Vec<String> = vec!["login".into(), "--timeout=180s".into()];
     if !server.is_empty() {

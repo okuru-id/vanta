@@ -15,6 +15,7 @@ import {
   ScrollText,
   ShieldCheck,
   ShieldOff,
+  Languages,
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -29,6 +30,8 @@ import KindIcon from "@/components/KindIcon.vue";
 import SshForm from "@/components/SshForm.vue";
 import TailscaleForm from "@/components/TailscaleForm.vue";
 import { isDark, setDark } from "@/lib/theme";
+import { lang, setLang, t, type Lang } from "@/lib/i18n";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   KINDS,
   PHASE_DOT,
@@ -68,12 +71,14 @@ type View = "overview" | "connections" | "logs" | "detail";
 
 const LOG_LIMIT = 500;
 const ACTIVE: Phase[] = ["connecting", "connected", "reconnecting", "disconnecting"];
-const NAV: { view: View; label: string; icon: typeof LayoutGrid }[] = [
-  { view: "overview", label: "Ringkasan", icon: LayoutGrid },
-  { view: "connections", label: "Koneksi", icon: Network },
-  { view: "logs", label: "Log", icon: ScrollText },
+const NAV: { view: View; icon: typeof LayoutGrid }[] = [
+  { view: "overview", icon: LayoutGrid },
+  { view: "connections", icon: Network },
+  { view: "logs", icon: ScrollText },
 ];
-const TITLES: Record<View, string> = { overview: "Ringkasan", connections: "Koneksi", logs: "Log", detail: "Koneksi" };
+function title(v: View) {
+  return { overview: t("Ringkasan", "Overview"), connections: t("Koneksi", "Connections"), logs: "Log", detail: t("Koneksi", "Connections") }[v];
+}
 
 const view = ref<View>("overview");
 const profiles = ref<Profile[]>([]);
@@ -120,9 +125,9 @@ function messageOf(p: Profile): string {
   if (p.kind !== "tailscale") return snaps.value[p.id]?.message ?? "";
   const st = tsStatus.value;
   if (!st) return "";
-  if (tsBusy.value === p.id) return "Menjalankan tailscale up…";
-  if (st.state !== "Running") return st.error || (st.state ? `Status Tailscale: ${st.state}` : "");
-  if (!tsActiveFor(p)) return "Tailscale aktif di akun lain";
+  if (tsBusy.value === p.id) return t("Menjalankan tailscale up…", "Running tailscale up…");
+  if (st.state !== "Running") return st.error || (st.state ? `${t("Status Tailscale", "Tailscale state")}: ${st.state}` : "");
+  if (!tsActiveFor(p)) return t("Tailscale aktif di akun lain", "Tailscale is active on another account");
   return [st.dns_name, st.current_exit && "exit: " + st.current_exit].filter(Boolean).join(" · ");
 }
 
@@ -139,11 +144,11 @@ const canDisconnect = computed(() => ["connecting", "connected", "reconnecting"]
 const dirty = computed(() => !!form.value && JSON.stringify(form.value) !== savedJson.value);
 
 function duration(id: string) {
-  const t = connectedAt.value[id];
-  if (!t) return "—";
-  const s = Math.max(0, Math.floor((now.value - t) / 1000));
+  const start = connectedAt.value[id];
+  if (!start) return "—";
+  const s = Math.max(0, Math.floor((now.value - start) / 1000));
   const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(Math.floor(s / 3600))}j ${pad(Math.floor((s % 3600) / 60))}m ${pad(s % 60)}d`;
+  return `${pad(Math.floor(s / 3600))}${t("j", "h")} ${pad(Math.floor((s % 3600) / 60))}m ${pad(s % 60)}${t("d", "s")}`;
 }
 
 function heroAddress(p: Profile) {
@@ -161,9 +166,9 @@ watch(phaseMap, (next, prev) => {
     if (b === "connected") connectedAt.value[p.id] = Date.now();
     if (b !== "connected") delete connectedAt.value[p.id];
     const entry: Record<string, [string, Activity["tone"]]> = {
-      connected: [`Terhubung ke ${p.name}`, "ok"],
-      error: [`${p.name} gagal`, "err"],
-      disconnected: [`${p.name} terputus`, "muted"],
+      connected: [`${t("Terhubung ke", "Connected to")} ${p.name}`, "ok"],
+      error: [`${p.name} ${t("gagal", "failed")}`, "err"],
+      disconnected: [`${p.name} ${t("terputus", "disconnected")}`, "muted"],
     };
     if (!entry[b]) continue;
     const [title, tone] = entry[b];
@@ -218,7 +223,7 @@ async function onSave() {
     const sec = secret.value;
     const saved = await save();
     await fill(saved, sec);
-    toast.success("Koneksi tersimpan", { description: saved.name });
+    toast.success(t("Koneksi tersimpan", "Connection saved"), { description: saved.name });
   } catch (err) {
     cardError.value = String(err);
   }
@@ -228,14 +233,17 @@ async function onDelete() {
   const p = current.value;
   if (!p) return;
   if (ACTIVE.includes(phaseOf(p))) {
-    cardError.value = "Putuskan koneksi ini dulu sebelum menghapusnya.";
+    cardError.value = t("Putuskan koneksi ini dulu sebelum menghapusnya.", "Disconnect this connection before deleting it.");
     return;
   }
   const what =
     p.kind === "tailscale"
-      ? "pengaturan Tailscale ini (akun Tailscale tidak ikut terhapus)"
-      : `koneksi "${p.name}" beserta rahasianya di keyring`;
-  if (!confirm(`Hapus ${what}?`)) return;
+      ? t(
+          "Hapus pengaturan Tailscale ini? Akun Tailscale tidak ikut terhapus.",
+          "Delete these Tailscale settings? The Tailscale account itself is kept.",
+        )
+      : t(`Hapus koneksi "${p.name}" beserta rahasianya di keyring?`, `Delete connection "${p.name}" and its keyring secret?`);
+  if (!confirm(what)) return;
   await invoke("delete_profile", { id: p.id });
   await reload();
   selectedId.value = "";
@@ -244,16 +252,16 @@ async function onDelete() {
 
 async function onImport() {
   try {
-    const path = await open({ title: "Pilih config openfortivpn", defaultPath: "/etc/openfortivpn/", multiple: false, directory: false });
+    const path = await open({ title: t("Pilih config openfortivpn", "Choose an openfortivpn config"), defaultPath: "/etc/openfortivpn/", multiple: false, directory: false });
     if (!path) return;
     const r = await invoke<Imported>("import_config", { path });
     selectedId.value = "";
     await fill(r.profile, r.password ?? "");
     cardError.value = "";
-    info.value = ["Config terbaca. Periksa isian lalu klik Simpan.", ...r.warnings].join("\n• ");
+    info.value = [t("Config terbaca. Periksa isian lalu klik Simpan.", "Config loaded. Check the fields, then click Save."), ...r.warnings].join("\n• ");
     view.value = "detail";
   } catch (err) {
-    toast.error("Gagal impor", { description: String(err) });
+    toast.error(t("Gagal impor", "Import failed"), { description: String(err) });
   }
 }
 
@@ -264,7 +272,12 @@ function confirmConflict(p: Profile) {
   const others = active.value.filter((o) => o.id !== p.id && isFullTunnel(o));
   if (!isFullTunnel(p) || !others.length) return true;
   const names = others.map((o) => o.name).join(", ");
-  return confirm(`${names} juga mengalihkan semua trafik internet. Hanya satu yang benar-benar berlaku. Tetap lanjut?`);
+  return confirm(
+    t(
+      `${names} juga mengalihkan semua trafik internet. Hanya satu yang benar-benar berlaku. Tetap lanjut?`,
+      `${names} also routes all internet traffic. Only one can take effect. Continue anyway?`,
+    ),
+  );
 }
 
 /** Connect dari form: simpan dulu, lalu pakai rahasia di form. */
@@ -288,12 +301,12 @@ async function quickConnect(p: Profile) {
   try {
     await connectSaved(p, "");
   } catch (err) {
-    toast.error(`Gagal connect ${p.name}`, { description: String(err) });
+    toast.error(`${t("Gagal connect", "Could not connect")} ${p.name}`, { description: String(err) });
   }
 }
 
 async function connectSaved(p: Profile, sec: string) {
-  if (p.kind === "tailscale") await tsRun("ts_up", { id: p.id }, p.id, "Tailscale terhubung");
+  if (p.kind === "tailscale") await tsRun("ts_up", { id: p.id }, p.id, t("Tailscale terhubung", "Tailscale connected"));
   else await invoke("connect", { id: p.id, secret: sec || null, remember: !!sec });
 }
 
@@ -315,7 +328,7 @@ async function tsRun(cmd: string, args: Record<string, unknown>, busyId: string,
     if (ok) toast.success(ok);
   } catch (err) {
     if (view.value === "detail") cardError.value = String(err);
-    else toast.error("Tailscale gagal", { description: String(err) });
+    else toast.error(t("Tailscale gagal", "Tailscale failed"), { description: String(err) });
   } finally {
     tsBusy.value = "";
     tsAuthUrl.value = "";
@@ -325,7 +338,7 @@ async function tsRun(cmd: string, args: Record<string, unknown>, busyId: string,
 
 function onAddAccount(loginServer: string) {
   cardError.value = "";
-  tsRun("ts_add_account", { loginServer }, "*", "Akun Tailscale ditambahkan");
+  tsRun("ts_add_account", { loginServer }, "*", t("Akun Tailscale ditambahkan", "Tailscale account added"));
 }
 
 // ---------------------------------------------------------------- log
@@ -389,7 +402,7 @@ const panel = "rounded-[15px] border bg-card";
         </span>
       </div>
 
-      <div :class="tinyLabel" class="px-3.5 pb-2 text-[10px]">Ruang kerja</div>
+      <div :class="tinyLabel" class="px-3.5 pb-2 text-[10px]">{{ t("Ruang kerja", "Workspace") }}</div>
       <button
         v-for="n in NAV"
         :key="n.view"
@@ -403,27 +416,38 @@ const panel = "rounded-[15px] border bg-card";
         @click="view = n.view"
       >
         <component :is="n.icon" class="size-[18px]" />
-        {{ n.label }}
+        {{ title(n.view) }}
         <span
           v-if="n.view === 'connections'"
           class="ml-auto rounded-md bg-secondary px-1.5 text-xs text-secondary-foreground"
         >{{ profiles.length }}</span>
       </button>
 
-      <div :class="tinyLabel" class="mt-6 px-3.5 pb-2 text-[10px]">Preferensi</div>
+      <div :class="tinyLabel" class="mt-6 px-3.5 pb-2 text-[10px]">{{ t("Preferensi", "Preferences") }}</div>
       <button
         type="button"
         class="flex h-[42px] items-center gap-3 rounded-[9px] px-3.5 text-sm font-semibold text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
         @click="onImport"
       >
         <FileDown class="size-[18px]" />
-        Impor config
+        {{ t("Impor config", "Import config") }}
       </button>
       <label class="flex h-[42px] cursor-pointer items-center gap-3 rounded-[9px] px-3.5 text-sm font-semibold text-muted-foreground hover:text-foreground">
         <Moon class="size-[18px]" />
-        Mode gelap
+        {{ t("Mode gelap", "Dark mode") }}
         <Switch class="ml-auto" :model-value="isDark" @update:model-value="(v: boolean) => setDark(v)" />
       </label>
+      <div class="flex h-[42px] items-center gap-3 px-3.5 text-sm font-semibold text-muted-foreground">
+        <Languages class="size-[18px]" />
+        {{ t("Bahasa", "Language") }}
+        <Select :model-value="lang" @update:model-value="(v) => setLang(v as Lang)">
+          <SelectTrigger size="sm" class="ml-auto" :aria-label="t('Bahasa', 'Language')"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="id">Indonesia</SelectItem>
+            <SelectItem value="en">English</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
 
       <div class="mt-auto rounded-xl border p-4 text-center" :class="connectedCount ? 'bg-accent' : 'bg-card'">
         <component
@@ -431,9 +455,9 @@ const panel = "rounded-[15px] border bg-card";
           class="mx-auto mb-2 size-6"
           :class="connectedCount ? 'text-success' : 'text-muted-foreground'"
         />
-        <strong class="block text-sm">{{ connectedCount ? "Terlindungi" : "Tidak terhubung" }}</strong>
+        <strong class="block text-sm">{{ connectedCount ? t("Terlindungi", "Protected") : t("Tidak terhubung", "Not connected") }}</strong>
         <p class="mt-1 text-xs text-muted-foreground">
-          {{ connectedCount ? `${connectedCount} koneksi aktif.` : "Belum ada koneksi VPN yang aktif." }}
+          {{ connectedCount ? `${connectedCount} ${t("koneksi aktif.", "active connection(s).")}` : t("Belum ada koneksi VPN yang aktif.", "No VPN connection is active.") }}
         </p>
       </div>
     </aside>
@@ -442,14 +466,14 @@ const panel = "rounded-[15px] border bg-card";
       <!-- Header -->
       <header class="flex h-[83px] items-center gap-4 border-b">
         <nav class="text-sm text-muted-foreground">
-          Ruang kerja <span class="mx-2">/</span>
-          <span class="font-semibold text-foreground">{{ view === "detail" && form?.id ? form.name : TITLES[view] }}</span>
+          {{ t("Ruang kerja", "Workspace") }} <span class="mx-2">/</span>
+          <span class="font-semibold text-foreground">{{ view === "detail" && form?.id ? form.name : title(view) }}</span>
         </nav>
         <span
           class="ml-auto rounded-full border px-4 py-1.5 text-xs font-medium"
           :class="connectedCount ? 'border-success/40 bg-accent text-success' : 'text-muted-foreground'"
         >
-          ◉ {{ connectedCount ? `${connectedCount} koneksi aktif` : "Tidak ada koneksi aktif" }}
+          ◉ {{ connectedCount ? `${connectedCount} ${t("koneksi aktif", "active")}` : t("Tidak ada koneksi aktif", "No active connections") }}
         </span>
       </header>
 
@@ -458,18 +482,18 @@ const panel = "rounded-[15px] border bg-card";
         <div v-if="view !== 'detail'" class="flex flex-wrap items-end justify-between gap-4">
           <div>
             <h1 class="text-[29px] font-bold tracking-[-1px]">
-              {{ view === "overview" ? "Ruang kerja VPN Anda" : TITLES[view] }}
+              {{ view === "overview" ? t("Ruang kerja VPN Anda", "Your VPN workspace") : title(view) }}
             </h1>
             <p class="mt-1 text-muted-foreground">
               {{
                 view === "logs"
-                  ? "Output openfortivpn, sshuttle, dan Tailscale dari sesi ini."
-                  : "Kelola, pantau, dan amankan semua koneksi VPN di satu tempat."
+                  ? t("Output openfortivpn, sshuttle, dan Tailscale dari sesi ini.", "Output from openfortivpn, sshuttle and Tailscale in this session.")
+                  : t("Kelola, pantau, dan amankan semua koneksi VPN di satu tempat.", "Manage, monitor and secure all your VPN connections in one place.")
               }}
             </p>
           </div>
           <Button v-if="view !== 'logs'" class="h-11 rounded-[9px] px-5 font-extrabold" @click="startAdd">
-            <Plus class="size-4" /> Tambah koneksi
+            <Plus class="size-4" /> {{ t("Tambah koneksi", "Add connection") }}
           </Button>
         </div>
 
@@ -484,7 +508,7 @@ const panel = "rounded-[15px] border bg-card";
                 : ''
             "
           >
-            <div :class="tinyLabel">Koneksi saat ini</div>
+            <div :class="tinyLabel">{{ t("Koneksi saat ini", "Current connection") }}</div>
             <template v-if="hero">
               <div class="mt-6 flex items-center gap-4">
                 <span
@@ -495,22 +519,22 @@ const panel = "rounded-[15px] border bg-card";
                 </span>
                 <div class="min-w-0">
                   <h2 class="text-[25px] leading-8 font-bold">
-                    {{ phaseOf(hero) === "connected" ? "Terlindungi & Terhubung" : PHASE_TEXT[phaseOf(hero)] + "…" }}
+                    {{ phaseOf(hero) === "connected" ? t("Terlindungi & Terhubung", "Protected & Connected") : PHASE_TEXT[phaseOf(hero)] + "…" }}
                   </h2>
                   <p class="truncate text-muted-foreground">{{ hero.name }}</p>
                 </div>
               </div>
               <dl class="mt-7 grid max-w-md grid-cols-2 gap-x-5 gap-y-5">
                 <div>
-                  <dt class="text-[11px] text-label uppercase">{{ hero.kind === "tailscale" ? "IP Tailscale" : "Server" }}</dt>
+                  <dt class="text-[11px] text-label uppercase">{{ hero.kind === "tailscale" ? t("IP Tailscale", "Tailscale IP") : "Server" }}</dt>
                   <dd class="mt-1 truncate font-semibold">{{ heroAddress(hero) }}</dd>
                 </div>
                 <div>
-                  <dt class="text-[11px] text-label uppercase">Tipe</dt>
+                  <dt class="text-[11px] text-label uppercase">{{ t("Tipe", "Type") }}</dt>
                   <dd class="mt-1 font-semibold">{{ KINDS[hero.kind].label }}</dd>
                 </div>
                 <div>
-                  <dt class="text-[11px] text-label uppercase">Lama terhubung</dt>
+                  <dt class="text-[11px] text-label uppercase">{{ t("Lama terhubung", "Connected for") }}</dt>
                   <dd class="mt-1 font-semibold tabular-nums">{{ duration(hero.id) }}</dd>
                 </div>
                 <div>
@@ -522,10 +546,10 @@ const panel = "rounded-[15px] border bg-card";
                 <Button variant="secondary" class="h-[42px] rounded-[9px] border border-input px-5 font-bold" @click="disconnect(hero)">
                   Disconnect
                 </Button>
-                <Button variant="outline" class="h-[42px] rounded-[9px] px-4" @click="openDetail(hero)">Lihat detail</Button>
+                <Button variant="outline" class="h-[42px] rounded-[9px] px-4" @click="openDetail(hero)">{{ t("Lihat detail", "View details") }}</Button>
               </div>
               <p v-if="active.length > 1" class="mt-4 text-xs text-muted-foreground">
-                +{{ active.length - 1 }} koneksi aktif lain: {{ active.filter((p) => p.id !== hero!.id).map((p) => p.name).join(", ") }}
+                +{{ active.length - 1 }} {{ t("koneksi aktif lain", "other active") }}: {{ active.filter((p) => p.id !== hero!.id).map((p) => p.name).join(", ") }}
               </p>
             </template>
             <div v-else class="mt-6 flex items-center gap-4">
@@ -533,16 +557,16 @@ const panel = "rounded-[15px] border bg-card";
                 <ShieldOff class="size-7" />
               </span>
               <div>
-                <h2 class="text-[25px] leading-8 font-bold">Tidak terhubung</h2>
-                <p class="text-muted-foreground">Pilih koneksi di tabel di bawah, lalu klik Connect.</p>
+                <h2 class="text-[25px] leading-8 font-bold">{{ t("Tidak terhubung", "Not connected") }}</h2>
+                <p class="text-muted-foreground">{{ t("Pilih koneksi di tabel di bawah, lalu klik Connect.", "Pick a connection in the table below, then click Connect.") }}</p>
               </div>
             </div>
           </section>
 
           <section :class="panel" class="p-6">
             <div class="flex items-center justify-between">
-              <h3 class="text-base font-bold">Aktivitas terbaru</h3>
-              <button type="button" class="text-xs text-muted-foreground hover:text-foreground" @click="view = 'logs'">Lihat log</button>
+              <h3 class="text-base font-bold">{{ t("Aktivitas terbaru", "Recent activity") }}</h3>
+              <button type="button" class="text-xs text-muted-foreground hover:text-foreground" @click="view = 'logs'">{{ t("Lihat log", "View log") }}</button>
             </div>
             <ul class="mt-4 grid gap-1">
               <li v-for="(a, i) in activity" :key="i" class="flex gap-3 border-b py-3 last:border-0">
@@ -556,7 +580,7 @@ const panel = "rounded-[15px] border bg-card";
                 </div>
                 <time class="shrink-0 text-[11px] text-muted-foreground">{{ a.time }}</time>
               </li>
-              <li v-if="activity.length === 0" class="py-6 text-sm text-muted-foreground">Belum ada aktivitas di sesi ini.</li>
+              <li v-if="activity.length === 0" class="py-6 text-sm text-muted-foreground">{{ t("Belum ada aktivitas di sesi ini.", "No activity in this session yet.") }}</li>
             </ul>
           </section>
         </div>
@@ -565,9 +589,9 @@ const panel = "rounded-[15px] border bg-card";
         <template v-if="view === 'overview' || view === 'connections'">
           <div v-if="view === 'overview'" class="-mb-2 flex items-baseline justify-between">
             <h2 class="text-xl font-bold">
-              Koneksi tersimpan <span class="text-sm font-normal text-muted-foreground">({{ profiles.length }})</span>
+              {{ t("Koneksi tersimpan", "Saved connections") }} <span class="text-sm font-normal text-muted-foreground">({{ profiles.length }})</span>
             </h2>
-            <span class="text-xs text-muted-foreground">Klik baris untuk mengedit</span>
+            <span class="text-xs text-muted-foreground">{{ t("Klik baris untuk mengedit", "Click a row to edit") }}</span>
           </div>
           <ConnectionTable
             :profiles="profiles"
@@ -582,12 +606,12 @@ const panel = "rounded-[15px] border bg-card";
         <!-- Detail / tambah koneksi -->
         <template v-if="view === 'detail'">
           <Button variant="link" class="self-start px-0 text-muted-foreground hover:text-foreground" @click="view = 'connections'">
-            <ArrowLeft /> Semua koneksi
+            <ArrowLeft /> {{ t("Semua koneksi", "All connections") }}
           </Button>
 
           <section v-if="!form" :class="panel" class="p-6">
-            <h2 class="text-xl font-bold">Tambah koneksi</h2>
-            <p class="mt-1 text-sm text-muted-foreground">Pilih tipe koneksi yang ingin dibuat.</p>
+            <h2 class="text-xl font-bold">{{ t("Tambah koneksi", "Add connection") }}</h2>
+            <p class="mt-1 text-sm text-muted-foreground">{{ t("Pilih tipe koneksi yang ingin dibuat.", "Choose the type of connection to create.") }}</p>
             <div class="mt-5 grid gap-3 sm:grid-cols-3">
               <button
                 v-for="(meta, kind) in KINDS"
@@ -608,7 +632,7 @@ const panel = "rounded-[15px] border bg-card";
               <span class="size-2.5 shrink-0 rounded-full" :class="PHASE_DOT[phase]" />
               <span class="font-semibold">{{ PHASE_TEXT[phase] }}</span>
               <span class="min-w-0 flex-1 truncate text-sm text-muted-foreground">
-                {{ current ? messageOf(current) : "Belum disimpan" }}
+                {{ current ? messageOf(current) : t("Belum disimpan", "Not saved yet") }}
               </span>
               <Button class="rounded-[9px] font-bold" :disabled="!canConnect || !!tsBusy" @click="onConnect">Connect</Button>
               <Button
@@ -623,7 +647,7 @@ const panel = "rounded-[15px] border bg-card";
 
             <Alert v-if="tsAuthUrl">
               <AlertDescription>
-                Login di browser untuk melanjutkan:
+                {{ t("Login di browser untuk melanjutkan:", "Log in in your browser to continue:") }}
                 <a :href="tsAuthUrl" target="_blank" class="break-all underline">{{ tsAuthUrl }}</a>
               </AlertDescription>
             </Alert>
@@ -631,9 +655,9 @@ const panel = "rounded-[15px] border bg-card";
             <section :class="panel" class="p-6">
               <div class="mb-5 flex flex-wrap items-center gap-2">
                 <span class="grid size-9 place-items-center rounded-[10px] bg-secondary"><KindIcon :kind="form.kind" class="size-4" /></span>
-                <h2 class="text-xl font-bold">{{ form.id ? form.name : `${KINDS[form.kind].label} baru` }}</h2>
+                <h2 class="text-xl font-bold">{{ form.id ? form.name : t(`${KINDS[form.kind].label} baru`, `New ${KINDS[form.kind].label}`) }}</h2>
                 <Badge variant="outline" class="text-muted-foreground">{{ KINDS[form.kind].label }}</Badge>
-                <Badge v-if="dirty && form.id" class="bg-accent text-accent-foreground">Belum disimpan</Badge>
+                <Badge v-if="dirty && form.id" class="bg-accent text-accent-foreground">{{ t("Belum disimpan", "Unsaved") }}</Badge>
               </div>
               <form :key="formKey" class="grid gap-5" autocomplete="off" @submit.prevent="onSave">
                 <Alert v-if="cardError" variant="destructive">
@@ -644,8 +668,8 @@ const panel = "rounded-[15px] border bg-card";
                 </Alert>
 
                 <Field>
-                  <FieldLabel for="name">Nama koneksi</FieldLabel>
-                  <Input id="name" v-model="form.name" placeholder="Kantor" />
+                  <FieldLabel for="name">{{ t("Nama koneksi", "Connection name") }}</FieldLabel>
+                  <Input id="name" v-model="form.name" :placeholder="t('Kantor', 'Office')" />
                 </Field>
                 <FortiForm v-if="form.kind === 'fortigate'" v-model="form" v-model:secret="secret" />
                 <SshForm v-else-if="form.kind === 'ssh_exit'" v-model="form" v-model:secret="secret" />
@@ -660,9 +684,9 @@ const panel = "rounded-[15px] border bg-card";
                 />
 
                 <div class="flex gap-2 border-t pt-5">
-                  <Button type="submit" class="rounded-[9px] font-bold">Simpan</Button>
+                  <Button type="submit" class="rounded-[9px] font-bold">{{ t("Simpan", "Save") }}</Button>
                   <Button v-if="form.id" type="button" variant="ghost" class="ml-auto text-destructive" @click="onDelete">
-                    Hapus koneksi
+                    {{ t("Hapus koneksi", "Delete connection") }}
                   </Button>
                 </div>
               </form>
@@ -673,17 +697,17 @@ const panel = "rounded-[15px] border bg-card";
         <!-- Log -->
         <section v-if="view === 'logs' || (view === 'detail' && form?.id)" :class="panel" class="overflow-hidden">
           <div class="flex items-center gap-3 border-b px-6 py-4">
-            <h3 class="text-base font-bold">{{ view === "logs" ? "Semua log" : "Log koneksi" }}</h3>
+            <h3 class="text-base font-bold">{{ view === "logs" ? t("Semua log", "All logs") : t("Log koneksi", "Connection log") }}</h3>
             <label v-if="view === 'logs' && selectedId" class="ml-auto flex items-center gap-2 text-sm text-muted-foreground">
-              <Switch v-model="onlyThis" /> Hanya {{ current?.name }}
+              <Switch v-model="onlyThis" /> {{ t("Hanya", "Only") }} {{ current?.name }}
             </label>
             <Button size="sm" variant="ghost" :class="view === 'logs' && selectedId ? '' : 'ml-auto'" @click="logs = []">
-              Bersihkan
+              {{ t("Bersihkan", "Clear") }}
             </Button>
           </div>
           <div ref="logEl" class="h-72 overflow-auto bg-[#080d18] p-4 font-mono text-xs leading-relaxed text-zinc-200">
             <p v-if="(view === 'logs' ? visibleLogs : logs.filter((l) => l.id === selectedId)).length === 0" class="text-zinc-500 italic">
-              Belum ada log.
+              {{ t("Belum ada log.", "No logs yet.") }}
             </p>
             <div v-for="(l, i) in view === 'logs' ? visibleLogs : logs.filter((x) => x.id === selectedId)" :key="i" class="flex gap-2">
               <span class="shrink-0 text-zinc-500">{{ l.time }}</span>

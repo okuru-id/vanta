@@ -7,6 +7,7 @@ import Advanced from "@/components/Advanced.vue";
 import PasswordInput from "@/components/PasswordInput.vue";
 import PortField from "@/components/PortField.vue";
 import SwitchField from "@/components/SwitchField.vue";
+import { t } from "@/lib/i18n";
 import type { FortiProfile } from "@/types";
 
 const p = defineModel<FortiProfile>({ required: true });
@@ -43,25 +44,25 @@ const trustedText = computed({
     </div>
 
     <div class="grid gap-4 sm:grid-cols-2">
-      <SwitchField id="f-auto" v-model="p.auto_reconnect" label="Sambung ulang otomatis" />
+      <SwitchField id="f-auto" v-model="p.auto_reconnect" :label="t('Sambung ulang otomatis', 'Reconnect automatically')" />
       <SwitchField
         id="f-exit"
         v-model="p.exit_node"
-        label="Semua trafik lewat VPN"
-        description="Laptop memakai IP kantor. Server harus mengizinkannya."
+        :label="t('Semua trafik lewat VPN', 'Route all traffic through VPN')"
+        :description="t('Laptop memakai IP kantor. Server harus mengizinkannya.', 'Your laptop uses the office IP. The server must allow it.')"
       />
     </div>
 
     <Advanced>
       <FieldGroup>
         <Field>
-          <FieldLabel for="f-cert">Sertifikat server tepercaya (SHA256, satu per baris)</FieldLabel>
+          <FieldLabel for="f-cert">{{ t("Sertifikat server tepercaya (SHA256, satu per baris)", "Trusted server certificates (SHA256, one per line)") }}</FieldLabel>
           <Textarea id="f-cert" v-model="trustedText" rows="2" spellcheck="false" />
         </Field>
         <div class="grid gap-4 sm:grid-cols-2">
-          <SwitchField id="f-routes" v-model="p.set_routes" label="Pasang route dari server" />
-          <SwitchField id="f-dns" v-model="p.set_dns" label="Pakai DNS kantor" />
-          <SwitchField id="f-peerdns" v-model="p.pppd_use_peerdns" label="DNS lewat pppd (pppd-use-peerdns)" />
+          <SwitchField id="f-routes" v-model="p.set_routes" :label="t('Pasang route dari server', 'Install routes from server')" />
+          <SwitchField id="f-dns" v-model="p.set_dns" :label="t('Pakai DNS kantor', 'Use office DNS')" />
+          <SwitchField id="f-peerdns" v-model="p.pppd_use_peerdns" :label="t('DNS lewat pppd (pppd-use-peerdns)', 'DNS through pppd (pppd-use-peerdns)')" />
         </div>
       </FieldGroup>
     </Advanced>

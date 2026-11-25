@@ -143,7 +143,7 @@ trait Provider {
 6. **Opsi teknis** (`set-routes`, `pppd-use-peerdns`, dll.) masuk ke bagian "Lanjutan" dengan label bahasa biasa.
 7. **Error di kartu koneksi yang bersangkutan**, bukan banner global.
 8. **Proses lama** punya spinner dan tombol Batal.
-9. **Dua bahasa: Indonesia dan Inggris** (vue-i18n untuk UI, pesan error backend memakai kode + teks per bahasa). Bahasa mengikuti sistem, bisa diganti di pengaturan. Semua label dalam satu bahasa per tampilan, tidak campur.
+9. **Dua bahasa: Indonesia dan Inggris** (teks ditulis berpasangan di tempat dipakai: `t("…", "…")` di UI dan `tr`/`trf!` di Rust, tanpa file terjemahan; UI mengirim bahasa ke backend lewat `set_locale`). Bahasa mengikuti sistem, bisa diganti di pengaturan. Semua label dalam satu bahasa per tampilan, tidak campur.
 10. Tombol Hapus hanya ada di satu tempat dan selalu minta konfirmasi.
 11. Tailscale: default "Terima subnet routes" menyala; tampilkan subnet yang tersedia; perubahan langsung diterapkan dengan `tailscale set` saat sudah terhubung.
 

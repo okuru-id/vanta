@@ -4,6 +4,7 @@
 //! yang sama: `{"id":..,"name":..,"kind":"fortigate","host":..}`.
 
 use crate::tailscale::TsConfig;
+use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::{fs, io::ErrorKind, os::unix::fs::PermissionsExt, path::Path, path::PathBuf, process::Command};
 
@@ -100,13 +101,13 @@ impl Forti {
     /// Dipakai di aplikasi dan di helper root, jadi input ke openfortivpn selalu tervalidasi.
     pub fn validate(&self) -> Result<(), String> {
         if !valid_host(&self.host) {
-            return Err("Host tidak valid (hanya huruf, angka, titik, dan tanda minus)".into());
+            return Err(tr("Host tidak valid (hanya huruf, angka, titik, dan tanda minus)", "Invalid host (letters, digits, dots and hyphens only)").into());
         }
         if self.port == 0 {
-            return Err("Port harus di antara 1 dan 65535".into());
+            return Err(tr("Port harus di antara 1 dan 65535", "Port must be between 1 and 65535").into());
         }
         if self.username.is_empty() || self.username.chars().any(char::is_control) {
-            return Err("Username wajib diisi dan tidak boleh berisi karakter kontrol".into());
+            return Err(tr("Username wajib diisi dan tidak boleh berisi karakter kontrol", "Username is required and must not contain control characters").into());
         }
         for c in &self.trusted_certs {
             if c.len() != 64 || !c.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -120,13 +121,13 @@ impl Forti {
 impl Ssh {
     pub fn validate(&self) -> Result<(), String> {
         if !valid_host(&self.host) {
-            return Err("Host SSH tidak valid".into());
+            return Err(tr("Host SSH tidak valid", "Invalid SSH host").into());
         }
         if !valid_user(&self.user) {
-            return Err("User SSH tidak valid (huruf, angka, titik, garis bawah, atau minus)".into());
+            return Err(tr("User SSH tidak valid (huruf, angka, titik, garis bawah, atau minus)", "Invalid SSH user (letters, digits, dots, underscores or hyphens)").into());
         }
         if self.port == 0 {
-            return Err("Port SSH harus di antara 1 dan 65535".into());
+            return Err(tr("Port SSH harus di antara 1 dan 65535", "SSH port must be between 1 and 65535").into());
         }
         Ok(())
     }
@@ -195,11 +196,11 @@ fn store(profiles: &[Profile]) -> Result<(), String> {
     let path = store_path();
     fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
     let json = serde_json::to_string_pretty(&Store { version: 2, profiles: profiles.to_vec() }).map_err(|e| e.to_string())?;
-    crate::platform::write_private(&path, &json).map_err(|e| format!("Gagal menyimpan profil: {e}"))
+    crate::platform::write_private(&path, &json).map_err(|e| trf!("Gagal menyimpan profil: {e}", "Failed to save profiles: {e}"))
 }
 
 pub fn find(id: &str) -> Result<Profile, String> {
-    load().into_iter().find(|p| p.id == id).ok_or_else(|| "Koneksi tidak ditemukan".into())
+    load().into_iter().find(|p| p.id == id).ok_or_else(|| tr("Koneksi tidak ditemukan", "Connection not found").into())
 }
 
 // ---------------------------------------------------------------- migrasi v1
@@ -292,7 +293,7 @@ pub fn get_secret(id: &str) -> Option<String> {
 pub fn set_secret(id: &str, secret: &str) -> Result<(), String> {
     entry(id)?
         .set_password(secret)
-        .map_err(|e| format!("Rahasia gagal disimpan ke keyring: {e}"))
+        .map_err(|e| trf!("Rahasia gagal disimpan ke keyring: {e}", "Failed to store secret in keyring: {e}"))
 }
 
 pub fn delete_secret(id: &str) {
@@ -384,7 +385,7 @@ pub fn parse_config(text: &str) -> (Forti, Option<String>, Vec<String>) {
             "host" => p.host = v.into(),
             "port" => match v.parse() {
                 Ok(port) => p.port = port,
-                Err(_) => warnings.push(format!("Port tidak valid: {v}")),
+                Err(_) => warnings.push(trf!("Port tidak valid: {v}", "Invalid port: {v}")),
             },
             "username" => p.username = v.into(),
             "password" => password = Some(v.to_string()),
@@ -393,7 +394,7 @@ pub fn parse_config(text: &str) -> (Forti, Option<String>, Vec<String>) {
             "set-dns" => p.set_dns = v == "1",
             "pppd-use-peerdns" => p.pppd_use_peerdns = v == "1",
             "half-internet-routes" => p.exit_node = v == "1",
-            _ => warnings.push(format!("Key tidak didukung dan diabaikan: {k}")),
+            _ => warnings.push(trf!("Key tidak didukung dan diabaikan: {k}", "Unsupported key ignored: {k}")),
         }
     }
     (p, password, warnings)
@@ -415,13 +416,13 @@ pub fn import_config(path: String) -> Result<Imported, String> {
             let out = Command::new("pkexec")
                 .args(["cat", "--", &path])
                 .output()
-                .map_err(|e| format!("Gagal menjalankan pkexec: {e}"))?;
+                .map_err(|e| trf!("Gagal menjalankan pkexec: {e}", "Failed to run pkexec: {e}"))?;
             if !out.status.success() {
-                return Err("Gagal membaca file: autentikasi dibatalkan atau ditolak".into());
+                return Err(tr("Gagal membaca file: autentikasi dibatalkan atau ditolak", "Could not read file: authentication cancelled or denied").into());
             }
             String::from_utf8(out.stdout).map_err(|_| "File bukan teks UTF-8".to_string())?
         }
-        Err(e) => return Err(format!("Gagal membaca {path}: {e}")),
+        Err(e) => return Err(trf!("Gagal membaca {path}: {e}", "Failed to read {path}: {e}")),
     };
 
     let (forti, password, mut warnings) = parse_config(&text);
@@ -432,13 +433,17 @@ pub fn import_config(path: String) -> Result<Imported, String> {
 
     if password.is_some() {
         warnings.push(
-            "File ini menyimpan password dalam teks biasa. Simpan password ke keyring, lalu hapus baris password dari file tersebut."
-                .into(),
+            tr(
+                "File ini menyimpan password dalam teks biasa. Simpan password ke keyring, lalu hapus baris password dari file tersebut.",
+                "This file stores the password in plain text. Save the password to the keyring, then remove the password line from the file.",
+            )
+            .into(),
         );
         let mode = fs::metadata(&path).map(|m| m.permissions().mode() & 0o777).unwrap_or(0);
         if mode & 0o077 != 0 {
-            warnings.push(format!(
-                "Izin file {mode:o} membuat password bisa dibaca user lain. Perbaiki dengan: sudo chmod 600 {path}"
+            warnings.push(trf!(
+                "Izin file {mode:o} membuat password bisa dibaca user lain. Perbaiki dengan: sudo chmod 600 {path}",
+                "File mode {mode:o} lets other users read the password. Fix with: sudo chmod 600 {path}"
             ));
         }
     }

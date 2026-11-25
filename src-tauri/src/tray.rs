@@ -1,4 +1,5 @@
 use crate::session::{self, Phase, Snapshot};
+use crate::i18n::tr;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -11,14 +12,16 @@ const ICON_ON: &[u8] = include_bytes!("../icons/tray-on.png");
 struct Items {
     status: MenuItem<Wry>,
     disconnect: MenuItem<Wry>,
+    show: MenuItem<Wry>,
+    quit: MenuItem<Wry>,
 }
 
 pub fn init(app: &AppHandle) -> tauri::Result<()> {
-    let status = MenuItem::with_id(app, "status", "Terputus", false, None::<&str>)?;
+    let status = MenuItem::with_id(app, "status", tr("Terputus", "Disconnected"), false, None::<&str>)?;
     let connect = MenuItem::with_id(app, "connect", "Connect", true, None::<&str>)?;
-    let disconnect = MenuItem::with_id(app, "disconnect", "Disconnect semua", false, None::<&str>)?;
-    let show = MenuItem::with_id(app, "show", "Tampilkan jendela", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Keluar", true, None::<&str>)?;
+    let disconnect = MenuItem::with_id(app, "disconnect", tr("Disconnect semua", "Disconnect all"), false, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", tr("Tampilkan jendela", "Show window"), true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", tr("Keluar", "Quit"), true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
@@ -34,7 +37,7 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
 
     TrayIconBuilder::with_id("main")
         .icon(Image::from_bytes(ICON_OFF)?)
-        .tooltip("OpenFortie: Terputus")
+        .tooltip(format!("OpenFortie: {}", tr("Terputus", "Disconnected")))
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "connect" => session::connect_last(app),
@@ -45,7 +48,7 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
         })
         .build(app)?;
 
-    app.manage(Items { status, disconnect });
+    app.manage(Items { status, disconnect, show, quit });
     Ok(())
 }
 
@@ -67,15 +70,18 @@ pub fn update(app: &AppHandle, snaps: Vec<Snapshot>) {
         let busy = [Phase::Connecting, Phase::Reconnecting, Phase::Disconnecting];
         let connected = snaps.iter().filter(|s| s.phase == Phase::Connected).count();
         let (text, icon) = if has(&busy) {
-            ("Memproses…".to_string(), ICON_BUSY)
+            (tr("Memproses…", "Working…").to_string(), ICON_BUSY)
         } else if connected > 0 {
-            (format!("Terhubung ({connected} koneksi)"), ICON_ON)
+            (trf!("Terhubung ({connected} koneksi)", "Connected ({connected})"), ICON_ON)
         } else if has(&[Phase::Error]) {
-            ("Gagal".to_string(), ICON_OFF)
+            (tr("Gagal", "Failed").to_string(), ICON_OFF)
         } else {
-            ("Terputus".to_string(), ICON_OFF)
+            (tr("Terputus", "Disconnected").to_string(), ICON_OFF)
         };
         let _ = items.status.set_text(&text);
+        let _ = items.disconnect.set_text(tr("Disconnect semua", "Disconnect all"));
+        let _ = items.show.set_text(tr("Tampilkan jendela", "Show window"));
+        let _ = items.quit.set_text(tr("Keluar", "Quit"));
         let _ = items.disconnect.set_enabled(connected > 0 || has(&busy));
         if let Some(tray) = handle.tray_by_id("main") {
             let _ = tray.set_tooltip(Some(format!("OpenFortie: {text}")));

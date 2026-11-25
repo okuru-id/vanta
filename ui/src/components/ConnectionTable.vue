@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { t } from "@/lib/i18n";
 import { KINDS, PHASE_TEXT, endpoint, subtitle, type Kind, type Phase, type Profile } from "@/types";
 
 const props = defineProps<{
@@ -47,26 +48,26 @@ function running(p: Profile) {
     <div class="flex flex-wrap items-center gap-3 border-b p-4">
       <InputGroup class="min-w-56 flex-1 sm:max-w-80">
         <InputGroupAddon><Search /></InputGroupAddon>
-        <InputGroupInput v-model="query" aria-label="Cari koneksi" placeholder="Cari koneksi atau server…" />
+        <InputGroupInput v-model="query" :aria-label="t('Cari koneksi', 'Search connections')" :placeholder="t('Cari koneksi atau server…', 'Search connections or servers…')" />
       </InputGroup>
       <Select v-model="kind">
-        <SelectTrigger aria-label="Filter tipe"><SelectValue /></SelectTrigger>
+        <SelectTrigger :aria-label="t('Filter tipe', 'Filter type')"><SelectValue /></SelectTrigger>
         <SelectContent>
-          <SelectItem value="all">Semua tipe</SelectItem>
+          <SelectItem value="all">{{ t("Semua tipe", "All types") }}</SelectItem>
           <SelectItem v-for="(meta, k) in KINDS" :key="k" :value="k">{{ meta.label }}</SelectItem>
         </SelectContent>
       </Select>
-      <span class="ml-auto text-xs text-muted-foreground">{{ rows.length }} koneksi</span>
+      <span class="ml-auto text-xs text-muted-foreground">{{ rows.length }} {{ t("koneksi", rows.length === 1 ? "connection" : "connections") }}</span>
     </div>
 
     <Table>
       <TableHeader class="bg-muted">
         <TableRow class="text-[10px] tracking-[1.2px] uppercase hover:bg-transparent [&>th]:font-bold [&>th]:text-label">
-          <TableHead class="pl-5">Koneksi</TableHead>
-          <TableHead>Tipe</TableHead>
+          <TableHead class="pl-5">{{ t("Koneksi", "Connection") }}</TableHead>
+          <TableHead>{{ t("Tipe", "Type") }}</TableHead>
           <TableHead class="hidden md:table-cell">Endpoint</TableHead>
           <TableHead>Status</TableHead>
-          <TableHead class="pr-5 text-right">Aksi</TableHead>
+          <TableHead class="pr-5 text-right">{{ t("Aksi", "Actions") }}</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -115,7 +116,11 @@ function running(p: Profile) {
           </TableCell>
         </TableRow>
         <TableEmpty v-if="rows.length === 0" :colspan="5" class="text-muted-foreground">
-          {{ profiles.length ? "Tidak ada koneksi yang cocok." : "Belum ada koneksi. Klik Tambah koneksi untuk mulai." }}
+          {{
+            profiles.length
+              ? t("Tidak ada koneksi yang cocok.", "No matching connections.")
+              : t("Belum ada koneksi. Klik Tambah koneksi untuk mulai.", "No connections yet. Click Add connection to start.")
+          }}
         </TableEmpty>
       </TableBody>
     </Table>

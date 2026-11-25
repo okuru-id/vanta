@@ -1,5 +1,8 @@
+#[macro_use]
+mod i18n;
 mod daemon;
 mod helper;
+
 mod profile;
 mod platform;
 mod session;
@@ -17,6 +20,7 @@ fn main() {
         _ => {}
     }
 
+    i18n::init();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -30,6 +34,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            i18n::set_locale,
             profile::list_profiles,
             profile::save_profile,
             profile::delete_profile,
