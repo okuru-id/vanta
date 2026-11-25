@@ -537,9 +537,9 @@ const navItem = computed(
       </div>
     </aside>
 
-    <main class="min-h-0 overflow-auto px-9">
+    <main class="flex min-h-0 flex-col">
       <!-- Jendela tanpa frame bawaan: header ini jadi area geser + tombol jendela. -->
-      <header data-tauri-drag-region class="sticky top-0 z-10 -mx-9 flex h-12 items-center gap-3 border-b bg-background px-9 pr-2">
+      <header data-tauri-drag-region class="flex h-12 shrink-0 items-center gap-3 border-b bg-background px-9 pr-2">
         <button
           type="button"
           class="-ml-5 grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
@@ -562,6 +562,8 @@ const navItem = computed(
         <WindowControls class="ml-1" />
       </header>
 
+      <!-- Hanya isi halaman yang di-scroll; header tetap di luar. -->
+      <div class="min-h-0 flex-1 overflow-auto px-9">
       <div class="flex flex-col gap-6 py-6">
         <!-- Judul halaman -->
         <div v-if="view !== 'detail'" class="flex flex-wrap items-end justify-between gap-4">
@@ -803,6 +805,7 @@ const navItem = computed(
             </div>
           </div>
         </section>
+      </div>
       </div>
     </main>
   </div>
