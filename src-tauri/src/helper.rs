@@ -1,0 +1,282 @@
+//! Mode helper: berjalan sebagai root lewat pkexec.
+//! Baris pertama stdin = JSON request (profil + password). Baris "stop" atau EOF
+//! berikutnya menghentikan openfortivpn dengan SIGTERM agar route/DNS dibersihkan.
+
+use crate::profile::Profile;
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub const STARTED_MARKER: &str = "openfortie-helper: started";
+/// Ditulis ke stderr setelah sshuttle berhasil di-spawn (sebelum koneksi ke server SSH).
+pub const SSHUTTLE_STARTED_MARKER: &str = "openfortie-helper: sshuttle started";
+const OPENFORTIVPN: &str = "/usr/bin/openfortivpn";
+
+#[derive(Serialize, Deserialize)]
+pub struct Request {
+    pub profile: Profile,
+    pub password: String,
+}
+
+pub fn run() -> i32 {
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
+        return fail("request kosong");
+    }
+    let req: Request = match serde_json::from_str(&line) {
+        Ok(r) => r,
+        Err(e) => return fail(&format!("request tidak valid: {e}")),
+    };
+    line.clear();
+    if let Err(e) = req.profile.validate() {
+        return fail(&e);
+    }
+    if req.password.is_empty() || req.password.contains(['\n', '\r']) {
+        return fail("password kosong atau tidak valid");
+    }
+
+    let p = &req.profile;
+    let mut cmd = Command::new(OPENFORTIVPN);
+    cmd.arg(format!("{}:{}", p.host, p.port))
+        .arg(format!("--username={}", p.username))
+        // Abaikan /etc/openfortivpn/config agar hanya profil ini yang dipakai.
+        .args(["-c", "/dev/null"])
+        .arg(format!("--set-routes={}", p.set_routes as u8))
+        .arg(format!("--set-dns={}", p.set_dns as u8))
+        .arg(format!("--pppd-use-peerdns={}", p.pppd_use_peerdns as u8))
+        .arg(format!("--half-internet-routes={}", p.exit_node as u8));
+    for c in &p.trusted_certs {
+        cmd.arg(format!("--trusted-cert={c}"));
+    }
+    let mut child = match cmd.stdin(Stdio::piped()).spawn() {
+        Ok(c) => c,
+        Err(e) => return fail(&format!("gagal menjalankan {OPENFORTIVPN}: {e}")),
+    };
+    // openfortivpn membaca password dari stdin bila tidak diberikan lewat argumen.
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = writeln!(stdin, "{}", req.password);
+    }
+    drop(req);
+    eprintln!("{STARTED_MARKER}");
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_reader = stop.clone();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            match line {
+                Ok(l) if l.trim() != "stop" => continue,
+                _ => break,
+            }
+        }
+        stop_reader.store(true, Ordering::SeqCst);
+    });
+
+    let mut term_sent: Option<Instant> = None;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.code().unwrap_or(1),
+            Ok(None) => {}
+            Err(e) => return fail(&e.to_string()),
+        }
+        if stop.load(Ordering::SeqCst) {
+            match term_sent {
+                None => {
+                    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+                    term_sent = Some(Instant::now());
+                }
+                Some(t) if t.elapsed() > Duration::from_secs(10) => {
+                    let _ = child.kill();
+                }
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn fail(msg: &str) -> i32 {
+    eprintln!("ERROR:  {msg}");
+    let _ = std::io::stderr().flush();
+    2
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct SshRequest {
+    pub host: String,
+    pub user: String,
+    pub port: u16,
+    /// Password login SSH. Kosong = pakai key di ~/.ssh.
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+const SSHUTTLE: &str = "/usr/bin/sshuttle";
+
+/// Home dan nama user asli pemanggil pkexec (bukan root).
+fn invoking_user() -> Option<(String, String)> {
+    let uid: u32 = std::env::var("PKEXEC_UID").ok()?.parse().ok()?;
+    // SAFETY: getpwuid mengembalikan pointer statis; langsung disalin ke String.
+    unsafe {
+        let pw = libc::getpwuid(uid);
+        if pw.is_null() {
+            return None;
+        }
+        let home = std::ffi::CStr::from_ptr((*pw).pw_dir).to_string_lossy().into_owned();
+        let name = std::ffi::CStr::from_ptr((*pw).pw_name).to_string_lossy().into_owned();
+        Some((name, home))
+    }
+}
+
+/// Mode `--sshuttle`: menjalankan sshuttle sebagai root.
+pub fn run_sshuttle() -> i32 {
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
+        return fail("request kosong");
+    }
+    let req: SshRequest = match serde_json::from_str(&line) {
+        Ok(r) => r,
+        Err(e) => return fail(&format!("request tidak valid: {e}")),
+    };
+    let host_ok = !req.host.is_empty()
+        && !req.host.starts_with('-')
+        && req.host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    let user_ok = !req.user.is_empty()
+        && !req.user.starts_with('-')
+        && req.user.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    if !host_ok || !user_ok || req.port == 0 {
+        return fail("host, user, atau port SSH tidak valid");
+    }
+    if req.password.as_deref().is_some_and(|p| p.contains(['\n', '\r'])) {
+        return fail("password SSH tidak valid");
+    }
+
+    let Some((_name, home)) = invoking_user() else {
+        return fail("tidak dapat menentukan home user pemanggil");
+    };
+    // Path dipakai dalam string --ssh-cmd yang diurai shlex, jadi tidak boleh berisi spasi atau kutip.
+    if home.chars().any(|c| c.is_whitespace() || c == '\'' || c == '"') {
+        return fail("path home mengandung spasi atau kutip, tidak didukung");
+    }
+    let ssh_dir = format!("{home}/.ssh");
+    // Direktori sementara milik root untuk askpass. Tidak di /run karena /run dipasang noexec.
+    // Dihapus setelah sesi selesai.
+    let askdir = PathBuf::from(format!("/var/lib/openfortie/askpass-{}", std::process::id()));
+    let code = sshuttle_session(&req, &ssh_dir, &askdir);
+    let _ = std::fs::remove_dir_all(&askdir);
+    code
+}
+
+fn find_key(ssh_dir: &str) -> Option<String> {
+    ["id_ed25519", "id_ecdsa", "id_rsa"]
+        .iter()
+        .map(|k| format!("{ssh_dir}/{k}"))
+        .find(|p| Path::new(p).exists())
+}
+
+/// Askpass: ssh memanggil skrip ini dan skrip membaca file password yang hanya bisa dibaca root.
+fn write_askpass(askdir: &Path, password: &str) -> Result<(), String> {
+    let err = |e: std::io::Error| format!("gagal menyiapkan askpass: {e}");
+    std::fs::create_dir_all(askdir).map_err(err)?;
+    std::fs::set_permissions(askdir, std::fs::Permissions::from_mode(0o700)).map_err(err)?;
+    let pass_file = askdir.join("pass");
+    std::fs::write(&pass_file, password).map_err(err)?;
+    std::fs::set_permissions(&pass_file, std::fs::Permissions::from_mode(0o600)).map_err(err)?;
+    let script = askdir.join("askpass.sh");
+    std::fs::write(&script, format!("#!/bin/sh\nexec cat '{}'\n", pass_file.display())).map_err(err)?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).map_err(err)?;
+    Ok(())
+}
+
+fn sshuttle_session(req: &SshRequest, ssh_dir: &str, askdir: &Path) -> i32 {
+    let mut envs: Vec<(String, String)> = Vec::new();
+    let auth = match req.password.as_deref().filter(|p| !p.is_empty()) {
+        Some(pw) => {
+            if let Err(e) = write_askpass(askdir, pw) {
+                return fail(&e);
+            }
+            envs.push(("SSH_ASKPASS".into(), askdir.join("askpass.sh").display().to_string()));
+            envs.push(("SSH_ASKPASS_REQUIRE".into(), "force".into()));
+            "-o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1".to_string()
+        }
+        None => match find_key(ssh_dir) {
+            Some(key) => format!("-i {key} -o IdentitiesOnly=yes -o BatchMode=yes"),
+            None => return fail("isi password SSH atau siapkan key di ~/.ssh (id_ed25519, id_ecdsa, atau id_rsa)"),
+        },
+    };
+    let ssh_cmd = format!(
+        "ssh {auth} -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile={ssh_dir}/known_hosts -o ServerAliveInterval=30"
+    );
+    let mut child = match Command::new(SSHUTTLE)
+        .arg("-r")
+        .arg(format!("{}@{}:{}", req.user, req.host, req.port))
+        .arg("0.0.0.0/0")
+        // Jangan tangkap trafik lokal: seluruh loopback (termasuk 127.0.1.1 yang biasa
+        // di-mapping /etc/hosts ke hostname), link-local, multicast, dan jaringan privat.
+        // Tanpa ini, koneksi ke layanan lokal (mis. PostgreSQL 127.0.0.1:5432), hostname
+        // sendiri, dan LAN ikut diteruskan ke server SSH sehingga gagal.
+        .args([
+            "-x", "127.0.0.0/8",
+            "-x", "169.254.0.0/16",
+            "-x", "224.0.0.0/4",
+            "-x", "10.0.0.0/8",
+            "-x", "172.16.0.0/12",
+            "-x", "192.168.0.0/16",
+        ])
+        .arg("--dns")
+        // Verbose agar penyebab kegagalan SSH terlihat di log aplikasi.
+        .arg("-v")
+        .arg("-e")
+        .arg(&ssh_cmd)
+        .envs(envs)
+        .stdin(Stdio::null())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .spawn()
+    {
+        Ok(c) => {
+            // Beri tahu aplikasi bahwa sshuttle sudah jalan; koneksi ke server SSH sedang berlangsung.
+            eprintln!("{SSHUTTLE_STARTED_MARKER}");
+            c
+        }
+        Err(e) => return fail(&format!("gagal menjalankan {SSHUTTLE}: {e}")),
+    };
+
+    // Baris "stop" (atau pipe ditutup) dari aplikasi menghentikan sshuttle dengan SIGTERM.
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_reader = stop.clone();
+    std::thread::spawn(move || {
+        for l in std::io::stdin().lines() {
+            if !matches!(l, Ok(ref s) if s.trim() == "stop") {
+                break;
+            }
+        }
+        stop_reader.store(true, Ordering::SeqCst);
+    });
+
+    let mut term_sent: Option<Instant> = None;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.code().unwrap_or(1),
+            Ok(None) => {}
+            Err(e) => return fail(&e.to_string()),
+        }
+        if stop.load(Ordering::SeqCst) {
+            match term_sent {
+                None => {
+                    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+                    term_sent = Some(Instant::now());
+                }
+                Some(t) if t.elapsed() > Duration::from_secs(10) => {
+                    let _ = child.kill();
+                }
+                _ => {}
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}

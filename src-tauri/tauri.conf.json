@@ -1,0 +1,68 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "openfortie",
+  "mainBinaryName": "openfortie",
+  "version": "0.1.0",
+  "identifier": "id.openfortie.app",
+  "build": {
+    "frontendDist": "../ui/dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": {
+      "script": "npm run dev",
+      "cwd": "../ui",
+      "wait": false
+    },
+    "beforeBuildCommand": {
+      "script": "npm run build",
+      "cwd": "../ui",
+      "wait": true
+    }
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "OpenFortie",
+        "width": 960,
+        "height": 640,
+        "minWidth": 720,
+        "minHeight": 480
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost ws://localhost:1420"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "deb"
+    ],
+    "category": "Utility",
+    "shortDescription": "GUI client untuk FortiGate SSL VPN",
+    "longDescription": "OpenFortie menyimpan profil VPN, menyimpan password di keyring sistem, dan menjalankan openfortivpn lewat daemon sistem (atau pkexec bila daemon tidak terpasang).",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png"
+    ],
+    "linux": {
+      "deb": {
+        "depends": [
+          "openfortivpn",
+          "pkexec",
+          "polkitd"
+        ],
+        "desktopTemplate": "openfortie.desktop",
+        "files": {
+          "/usr/share/polkit-1/actions/id.openfortie.policy": "polkit/id.openfortie.policy",
+          "/usr/lib/systemd/system/openfortie.service": "linux/openfortie.service"
+        },
+        "postInstallScript": "linux/postinst",
+        "preRemoveScript": "linux/prerm",
+        "postRemoveScript": "linux/postrm"
+      }
+    }
+  }
+}

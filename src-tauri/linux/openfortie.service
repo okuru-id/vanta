@@ -1,0 +1,11 @@
+[Unit]
+Description=OpenFortie VPN daemon
+After=network-online.target polkit.service
+
+[Service]
+ExecStart=/usr/bin/openfortie --daemon
+Restart=on-failure
+StateDirectory=openfortie
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=OpenFortie
+GenericName=VPN Client
+Comment=GUI client untuk FortiGate SSL VPN
+Exec=openfortie
+Icon=openfortie
+StartupWMClass=openfortie
+Categories=Network;Utility;
+Keywords=vpn;fortinet;fortigate;openfortivpn;
+Terminal=false

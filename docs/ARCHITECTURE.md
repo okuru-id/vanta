@@ -1,0 +1,212 @@
+# Arsitektur: OpenFortie Multi-VPN Lintas Platform
+
+- **Status**: Draft v0.1 untuk review
+- **Tanggal**: 2026-11-25
+- **Melengkapi**: [PRD.md](PRD.md) (MVP FortiGate di Ubuntu)
+- **Target**: banyak tipe VPN, di Linux, Windows, dan macOS
+
+Item bertanda `TBD` belum diputuskan.
+
+---
+
+## 1. Tujuan
+
+1. Satu aplikasi untuk banyak tipe koneksi. Prioritas setelah FortiGate: **Tailscale, WireGuard, NetBird**. Berikutnya: OpenConnect (Cisco AnyConnect, Palo Alto GlobalProtect, Pulse), OpenVPN, dan exit lewat SSH.
+2. Berjalan di Linux, Windows, dan macOS dengan satu basis kode.
+3. Pengguna awam tidak bingung: satu daftar koneksi, form sesuai tipe, status semua koneksi terlihat sekaligus.
+4. Hak admin diberikan sekali saat instalasi, tidak setiap Connect.
+
+**Bukan tujuan (untuk saat ini):** aplikasi mobile, server VPN, macOS Network Extension (lihat §8).
+
+## 2. Kondisi Saat Ini
+
+```
+UI (Vue) ──IPC Tauri──> openfortie (user) ──pkexec──> openfortie --helper (root) ──> openfortivpn
+                                          ──pkexec──> openfortie --sshuttle (root) ──> sshuttle
+                                          ──────────> tailscale CLI (user/operator)
+```
+
+Yang khusus Linux dan harus diganti:
+
+| Bagian | Lokasi | Pengganti |
+|---|---|---|
+| `pkexec` + polkit | `vpn.rs`, `sshexit.rs`, `tailscale.rs`, `profile.rs` | Daemon (§3) |
+| `libc::kill`, `PKEXEC_UID`, `getpwuid` | `helper.rs` | Lapisan OS di daemon |
+| Path tetap `/usr/bin/...`, `/var/lib/openfortie` | `helper.rs`, `tailscale.rs` | Pencarian lewat PATH + lokasi per OS |
+| `XDG_CONFIG_HOME`, `~/.config` | `profile.rs`, `tailscale.rs` | Path API Tauri / crate `dirs` |
+| `xdg-open` | `tailscale.rs` | `tauri-plugin-opener` |
+| Operator Tailscale | `tailscale.rs` | Hanya di Linux; Windows/macOS tidak perlu |
+
+Yang sudah lintas platform: Tauri, Vue UI, crate `keyring` (Secret Service / Credential Manager / Keychain).
+
+## 3. Arsitektur Target
+
+```
+┌──────────── user ─────────────┐        ┌──────────── root / SYSTEM ────────────┐
+│ UI (Vue)                      │        │ openfortie-daemon                     │
+│   │ IPC Tauri                 │        │   ├─ Session manager (status, retry)  │
+│ openfortie (app)              │ IPC    │   ├─ Provider: FortiGate / OpenConnect│
+│   ├─ Profil + keyring         │◄──────►│   ├─ Provider: WireGuard              │
+│   ├─ Tray                     │ lokal  │   ├─ Provider: OpenVPN                │
+│   └─ Provider tanpa root      │        │   ├─ Provider: SSH exit               │
+│       (Tailscale CLI)         │        │   └─ Lapisan OS (proses, sinyal, path)│
+└───────────────────────────────┘        └───────────────────────────────────────┘
+```
+
+### 3.1 Daemon
+
+| OS | Bentuk | IPC | Instalasi |
+|---|---|---|---|
+| Linux | systemd service | Unix socket `/run/openfortie.sock` | Paket `.deb`/`.rpm` |
+| Windows | Windows Service | Named pipe `\\.\pipe\openfortie` | `.msi` |
+| macOS | LaunchDaemon (`SMAppService`) | Unix socket | `.dmg` |
+
+- **Protokol**: JSON per baris (sama dengan helper sekarang), versi di pesan pertama.
+- **Otorisasi**: daemon hanya menerima user lokal yang sedang login. Linux/macOS memakai `SO_PEERCRED`/`getpeereid`, Windows memakai ACL named pipe. Socket hanya bisa dibuka user dalam grup `openfortie` (Linux/macOS) atau user interaktif (Windows).
+- **Rahasia** (password, auth key) dikirim per Connect lewat IPC dan tidak pernah disimpan daemon. Keyring tetap di sisi app (milik user).
+- **Validasi input** tetap di daemon (seperti `Profile::validate` sekarang). Daemon tidak pernah menjalankan string shell.
+- Daemon hidup terus, jadi state status dan reconnect pindah ke daemon. App hanya menampilkan. Menutup app tidak memutus VPN.
+
+### 3.2 Provider
+
+```rust
+trait Provider {
+    fn kind(&self) -> Kind;
+    fn validate(&self, p: &Profile) -> Result<(), String>;
+    fn connect(&self, p: &Profile, secret: Option<Secret>, ev: EventSink) -> Result<Session, String>;
+    fn disconnect(&self, s: &Session);
+    fn import(text: &str) -> Option<Profile>; // deteksi format file
+    fn supported(os: Os) -> bool;
+}
+```
+
+`EventSink` mengirim status (`Connecting`, `Connected`, `Reconnecting`, ...) dan baris log. State machine dan reconnect otomatis (`vpn.rs` sekarang) dipindah ke Session manager agar dipakai semua provider.
+
+### 3.3 Model data
+
+```jsonc
+// profiles.json (versi 2)
+{
+  "version": 2,
+  "profiles": [
+    {
+      "id": "p123", "name": "Kantor", "kind": "fortigate",
+      "auto_reconnect": true, "full_tunnel": false,
+      "fortigate": { "host": "vpn.example.com", "port": 443, "username": "u", "trusted_certs": [] }
+    },
+    { "id": "p456", "name": "Tailnet kerja", "kind": "tailscale",
+      "tailscale": { "account_id": "6b64", "exit_node": "", "accept_routes": true } }
+  ]
+}
+```
+
+- Field umum di atas, field khusus tipe di objek bernama sesuai `kind`.
+- **Migrasi**: file versi 1 (tanpa `version`) dibaca sebagai profil FortiGate; field `ssh_*` dipecah menjadi profil `ssh_exit` terpisah; `tailscale.json` menjadi satu profil `tailscale`.
+- Rahasia di keyring dengan kunci `<id>` / `<id>:<nama>`, seperti sekarang.
+
+## 4. Mesin VPN per Tipe
+
+| Tipe | Mesin | Linux | Windows | macOS | Catatan |
+|---|---|---|---|---|---|
+| FortiGate | `openconnect --protocol=fortinet` | ✅ | ✅ | ✅ | Mesin utama lintas OS |
+| FortiGate | `openfortivpn` | ✅ | ❌ | ✅ | Opsi di Linux (kompatibilitas) |
+| Cisco / Palo Alto / Pulse | `openconnect` | ✅ | ✅ | ✅ | Satu provider, `--protocol` berbeda |
+| WireGuard | `boringtun` / `wireguard-go` | ✅ | ✅ wintun | ✅ utun | Atau `wireguard-tools` di Linux |
+| OpenVPN | `openvpn` | ✅ | ✅ | ✅ | Windows: driver ovpn-dco/tap |
+| Tailscale | CLI `tailscale` | ✅ | ✅ | ✅ | Tanpa daemon kita; path CLI per OS |
+| NetBird | CLI `netbird` (`up`/`down`/`status --json`) | ✅ | ✅ | ✅ | Punya service sendiri seperti Tailscale; provider mesh berbasis CLI. `TBD`: apakah CLI butuh root di Linux |
+| Exit SSH | `sshuttle` | ✅ | ❌ | ✅ | Disembunyikan di Windows |
+
+- Mesin dibundel bersama installer di Windows/macOS; di Linux memakai paket distro (dependensi `.deb`).
+- Route dan DNS diserahkan ke mesin (`vpnc-script` untuk openconnect, `wg-quick`/konfigurasi daemon untuk WireGuard), bukan ditulis sendiri per OS.
+
+`TBD`: versi openconnect minimum untuk protokol fortinet yang stabil; lisensi bundel (openconnect LGPL, OpenVPN GPLv2) untuk installer Windows/macOS.
+
+## 5. UI/UX
+
+```
+┌ Sidebar ───────────────┐┌────────────────────────────────────────┐
+│ ● Kantor   [FortiGate] ││ ● Kantor terhubung · ● Tailnet kerja   │ ← bar status semua koneksi
+│ ○ Rumah    [WireGuard] │├────────────────────────────────────────┤
+│ ● Tailnet  [Tailscale] ││ Form sesuai tipe                        │
+│ ○ VPS      [Exit SSH]  ││ [Connect] [Disconnect]                  │
+│ + Tambah koneksi       ││ ▸ Lanjutan                              │
+│ ⤓ Impor file…          ││ Log (bisa difilter per koneksi)         │
+└────────────────────────┘└────────────────────────────────────────┘
+```
+
+1. **Satu daftar koneksi** dengan label tipe; tab VPN/sshuttle/Tailscale dihapus.
+2. **Tambah koneksi**: pilih tipe dari kartu berikon dengan satu kalimat penjelasan, lalu form tipe itu.
+3. **Impor file**: tipe dideteksi otomatis (`.ovpn`, WireGuard `.conf`, config openfortivpn).
+4. **Bar status** selalu terlihat, berisi semua koneksi aktif.
+5. **Aturan bentrok**: hanya satu koneksi full-tunnel / exit node aktif. Menyalakan yang kedua memunculkan konfirmasi.
+6. **Opsi teknis** (`set-routes`, `pppd-use-peerdns`, dll.) masuk ke bagian "Lanjutan" dengan label bahasa biasa.
+7. **Error di kartu koneksi yang bersangkutan**, bukan banner global.
+8. **Proses lama** punya spinner dan tombol Batal.
+9. **Dua bahasa: Indonesia dan Inggris** (vue-i18n untuk UI, pesan error backend memakai kode + teks per bahasa). Bahasa mengikuti sistem, bisa diganti di pengaturan. Semua label dalam satu bahasa per tampilan, tidak campur.
+10. Tombol Hapus hanya ada di satu tempat dan selalu minta konfirmasi.
+11. Tailscale: default "Terima subnet routes" menyala; tampilkan subnet yang tersedia; perubahan langsung diterapkan dengan `tailscale set` saat sudah terhubung.
+
+## 6. Keamanan
+
+- Daemon adalah satu-satunya kode yang berjalan sebagai root/SYSTEM. Permukaannya kecil: perintah `connect`, `disconnect`, `status`, `subscribe`.
+- Semua argumen ke mesin VPN lewat `argv` (bukan shell), divalidasi dengan allowlist karakter seperti sekarang.
+- Rahasia tidak muncul di `argv` (terlihat di daftar proses): dikirim lewat stdin, file 0600 sementara, atau askpass seperti sekarang.
+- Installer Windows ditandatangani (code signing); app macOS ditandatangani Developer ID dan dinotarisasi.
+- `TBD`: apakah user non-admin boleh Connect tanpa konfirmasi (default: ya, sesuai grup `openfortie`).
+
+## 7. Distribusi
+
+| OS | Paket | Syarat |
+|---|---|---|
+| Linux | `.deb`, `.rpm`, AppImage (tanpa daemon → fallback pkexec, **tetap didukung**) | Gratis |
+| Windows | `.msi` | Sertifikat code signing (berbayar), atau muncul peringatan SmartScreen |
+| macOS | `.dmg` | Apple Developer Program ($99/tahun), notarisasi |
+
+Update otomatis lewat `tauri-plugin-updater` (`TBD`).
+
+## 8. Risiko
+
+| Risiko | Dampak | Mitigasi |
+|---|---|---|
+| Protokol fortinet di openconnect kurang matang dibanding openfortivpn | Sebagian server FortiGate gagal | Pertahankan openfortivpn sebagai opsi di Linux/macOS; uji dengan beberapa versi FortiOS |
+| macOS membatasi VPN di luar Network Extension di versi mendatang | Provider macOS harus ditulis ulang | Pisahkan lapisan OS; evaluasi Network Extension setelah versi pertama |
+| Driver TUN di Windows (wintun, tap) | Instalasi gagal / butuh restart | Bundel wintun (ditandatangani WireGuard LLC) |
+| Daemon root menambah permukaan serangan | Eskalasi hak akses lokal | Validasi ketat, IPC hanya untuk user yang berhak, audit sebelum rilis |
+| Biaya signing Windows/macOS | Rilis tertunda | Anggarkan sejak tahap 3 |
+
+## 9. Roadmap
+
+| Tahap | Isi | Platform | Selesai bila |
+|---|---|---|---|
+| **1. Fondasi** | Daemon + IPC, trait Provider, Session manager, model data v2 + migrasi, bersihkan kode khusus Linux (§2), UI daftar koneksi (§5 butir 1–4, 10) | Linux | Fitur sekarang (FortiGate, Exit SSH, Tailscale) jalan lewat daemon tanpa dialog pkexec per Connect |
+| **2. Mesh & WireGuard** | Tailscale sebagai provider penuh (sudah ada, dirapikan), WireGuard, NetBird, i18n Indonesia/Inggris | Linux | Ketiganya bisa dibuat, di-connect, dan dipantau dari daftar koneksi |
+| **2b. OpenConnect** | Provider openconnect: FortiGate, Cisco, Palo Alto, Pulse | Linux | Connect ke FortiGate lewat openconnect setara openfortivpn |
+| **3. Windows** | Service + named pipe, MSI, Tailscale, WireGuard, NetBird, openconnect | Windows | Installer bertanda tangan, semua provider kecuali Exit SSH jalan |
+| **4. macOS** | LaunchDaemon, notarisasi, utun | macOS | `.dmg` ternotarisasi, semua provider jalan |
+| **5. Pemolesan** | Aturan bentrok, impor otomatis, tray semua koneksi, OpenVPN, updater | Semua | — |
+
+### Progres tahap 1
+
+- [x] Daemon + IPC Linux: `openfortie --daemon` (systemd), socket `/run/openfortie.sock`, polkit `id.openfortie.daemon`, jembatan `--via-daemon`, fallback pkexec
+- [ ] Trait Provider + Session manager (pindahkan state machine dari `vpn.rs`/`sshexit.rs`)
+- [ ] Model data v2 + migrasi `profiles.json` dan `tailscale.json`
+- [ ] Bersihkan kode khusus Linux (path, `xdg-open`, direktori config)
+- [ ] UI daftar koneksi (§5 butir 1–4, 10)
+
+## 10. Keputusan
+
+| Pertanyaan | Keputusan (2026-11-25) |
+|---|---|
+| Prioritas tipe VPN setelah FortiGate | Tailscale, WireGuard, NetBird |
+| Bahasa UI | Indonesia dan Inggris |
+| Versi Linux tanpa daemon (AppImage, fallback pkexec) | Tetap didukung |
+| Distribusi Windows/macOS | Di luar store (unduh `.msi` / `.dmg` langsung) |
+| Code signing: pembayar | Pribadi |
+| Code signing Windows | Rilis tanpa sertifikat dulu, dengan panduan "More info → Run anyway". Beli sertifikat bila ada keluhan user atau IT kantor |
+| Code signing macOS | Pertimbangkan Apple Developer **Individual** ($99/tahun, tanpa D-U-N-S) di tahap 4 |
+
+Catatan code signing:
+- Di luar store, tanda tangan tetap diperlukan agar tidak muncul peringatan. Di store, store yang menandatangani; di luar store, kita sendiri.
+- Akun Apple Individual tidak butuh D-U-N-S, tetapi nama penerbit yang tampil adalah nama pribadi, bukan "okuru.id". Nama "okuru.id" hanya bisa tampil bila okuru.id berbadan hukum (akun Organization + D-U-N-S, atau sertifikat Windows OV/EV atas nama badan usaha).
+- Tanpa notarisasi, macOS 15+ mengharuskan user membuka System Settings → Privacy & Security → "Open Anyway", dan LaunchDaemon (`SMAppService`) kemungkinan tidak bisa dipasang. Perlu diuji di tahap 4.
