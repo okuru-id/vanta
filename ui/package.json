@@ -1,7 +1,7 @@
 {
   "name": "ui",
   "version": "1.0.0",
-  "description": "OpenFortie GUI frontend",
+  "description": "Vanta GUI frontend",
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",

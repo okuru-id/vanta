@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub const STARTED_MARKER: &str = "openfortie-helper: started";
+pub const STARTED_MARKER: &str = "vanta-helper: started";
 /// Ditulis ke stderr setelah sshuttle berhasil di-spawn (sebelum koneksi ke server SSH).
-pub const SSHUTTLE_STARTED_MARKER: &str = "openfortie-helper: sshuttle started";
+pub const SSHUTTLE_STARTED_MARKER: &str = "vanta-helper: sshuttle started";
 const OPENFORTIVPN: &str = "/usr/bin/openfortivpn";
 
 #[derive(Serialize, Deserialize)]
@@ -175,7 +175,7 @@ pub fn run_sshuttle() -> i32 {
     let ssh_dir = format!("{home}/.ssh");
     // Direktori sementara milik root untuk askpass. Tidak di /run karena /run dipasang noexec.
     // Dihapus setelah sesi selesai.
-    let askdir = PathBuf::from(format!("/var/lib/openfortie/askpass-{}", std::process::id()));
+    let askdir = PathBuf::from(format!("/var/lib/vanta/askpass-{}", std::process::id()));
     let code = sshuttle_session(&req, &ssh_dir, &askdir);
     let _ = std::fs::remove_dir_all(&askdir);
     code

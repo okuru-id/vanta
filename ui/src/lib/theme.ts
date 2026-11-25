@@ -1,6 +1,6 @@
 import { ref } from "vue";
 
-const KEY = "openfortie-theme";
+const KEY = "vanta-theme";
 
 function readStored(): boolean {
   try {

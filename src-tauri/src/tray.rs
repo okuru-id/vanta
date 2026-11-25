@@ -37,7 +37,7 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
 
     TrayIconBuilder::with_id("main")
         .icon(Image::from_bytes(ICON_OFF)?)
-        .tooltip(format!("OpenFortie: {}", tr("Terputus", "Disconnected")))
+        .tooltip(format!("Vanta: {}", tr("Terputus", "Disconnected")))
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "connect" => session::connect_last(app),
@@ -84,7 +84,7 @@ pub fn update(app: &AppHandle, snaps: Vec<Snapshot>) {
         let _ = items.quit.set_text(tr("Keluar", "Quit"));
         let _ = items.disconnect.set_enabled(connected > 0 || has(&busy));
         if let Some(tray) = handle.tray_by_id("main") {
-            let _ = tray.set_tooltip(Some(format!("OpenFortie: {text}")));
+            let _ = tray.set_tooltip(Some(format!("Vanta: {text}")));
             if let Ok(img) = Image::from_bytes(icon) {
                 let _ = tray.set_icon(Some(img));
             }

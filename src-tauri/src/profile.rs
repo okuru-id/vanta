@@ -10,7 +10,7 @@ use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::{fs, io::ErrorKind, os::unix::fs::PermissionsExt, path::Path, path::PathBuf, process::Command};
 
-const KEYRING_SERVICE: &str = "openfortie";
+const KEYRING_SERVICE: &str = "vanta";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Profile {
@@ -168,7 +168,14 @@ impl Profile {
 // ---------------------------------------------------------------- penyimpanan
 
 pub fn config_dir() -> PathBuf {
-    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("openfortie")
+    let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+    let dir = base.join("vanta");
+    // Nama lama aplikasi: OpenFortie. Pindahkan datanya sekali.
+    let old = base.join("openfortie");
+    if !dir.exists() && old.is_dir() {
+        let _ = fs::rename(&old, &dir);
+    }
+    dir
 }
 
 fn store_path() -> PathBuf {
@@ -297,7 +304,16 @@ fn entry(id: &str) -> Result<keyring::Entry, String> {
 }
 
 pub fn get_secret(id: &str) -> Option<String> {
-    entry(id).ok()?.get_password().ok()
+    if let Some(s) = entry(id).ok()?.get_password().ok() {
+        return Some(s);
+    }
+    // Rahasia dari nama lama (OpenFortie): pindahkan ke nama baru saat pertama dibaca.
+    let old = keyring::Entry::new("openfortie", id).ok()?;
+    let s = old.get_password().ok()?;
+    if set_secret(id, &s).is_ok() {
+        let _ = old.delete_credential();
+    }
+    Some(s)
 }
 
 pub fn set_secret(id: &str, secret: &str) -> Result<(), String> {

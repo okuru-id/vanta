@@ -1,4 +1,4 @@
-# Arsitektur: OpenFortie Multi-VPN Lintas Platform
+# Arsitektur: Vanta Multi-VPN Lintas Platform
 
 - **Status**: Draft v0.1 untuk review
 - **Tanggal**: 2026-11-25
@@ -21,8 +21,8 @@ Item bertanda `TBD` belum diputuskan.
 ## 2. Kondisi Saat Ini
 
 ```
-UI (Vue) ──IPC Tauri──> openfortie (user) ──pkexec──> openfortie --helper (root) ──> openfortivpn
-                                          ──pkexec──> openfortie --sshuttle (root) ──> sshuttle
+UI (Vue) ──IPC Tauri──> vanta (user) ──pkexec──> vanta --helper (root) ──> openfortivpn
+                                          ──pkexec──> vanta --sshuttle (root) ──> sshuttle
                                           ──────────> tailscale CLI (user/operator)
 ```
 
@@ -32,7 +32,7 @@ Yang khusus Linux dan harus diganti:
 |---|---|---|
 | `pkexec` + polkit | `vpn.rs`, `sshexit.rs`, `tailscale.rs`, `profile.rs` | Daemon (§3) |
 | `libc::kill`, `PKEXEC_UID`, `getpwuid` | `helper.rs` | Lapisan OS di daemon |
-| Path tetap `/usr/bin/...`, `/var/lib/openfortie` | `helper.rs`, `tailscale.rs` | Pencarian lewat PATH + lokasi per OS |
+| Path tetap `/usr/bin/...`, `/var/lib/vanta` | `helper.rs`, `tailscale.rs` | Pencarian lewat PATH + lokasi per OS |
 | `XDG_CONFIG_HOME`, `~/.config` | `profile.rs`, `tailscale.rs` | Path API Tauri / crate `dirs` |
 | `xdg-open` | `tailscale.rs` | `tauri-plugin-opener` |
 | Operator Tailscale | `tailscale.rs` | Hanya di Linux; Windows/macOS tidak perlu |
@@ -43,9 +43,9 @@ Yang sudah lintas platform: Tauri, Vue UI, crate `keyring` (Secret Service / Cre
 
 ```
 ┌──────────── user ─────────────┐        ┌──────────── root / SYSTEM ────────────┐
-│ UI (Vue)                      │        │ openfortie-daemon                     │
+│ UI (Vue)                      │        │ vanta-daemon                     │
 │   │ IPC Tauri                 │        │   ├─ Session manager (status, retry)  │
-│ openfortie (app)              │ IPC    │   ├─ Provider: FortiGate / OpenConnect│
+│ vanta (app)              │ IPC    │   ├─ Provider: FortiGate / OpenConnect│
 │   ├─ Profil + keyring         │◄──────►│   ├─ Provider: WireGuard              │
 │   ├─ Tray                     │ lokal  │   ├─ Provider: OpenVPN                │
 │   └─ Provider tanpa root      │        │   ├─ Provider: SSH exit               │
@@ -57,12 +57,12 @@ Yang sudah lintas platform: Tauri, Vue UI, crate `keyring` (Secret Service / Cre
 
 | OS | Bentuk | IPC | Instalasi |
 |---|---|---|---|
-| Linux | systemd service | Unix socket `/run/openfortie.sock` | Paket `.deb`/`.rpm` |
-| Windows | Windows Service | Named pipe `\\.\pipe\openfortie` | `.msi` |
+| Linux | systemd service | Unix socket `/run/vanta.sock` | Paket `.deb`/`.rpm` |
+| Windows | Windows Service | Named pipe `\\.\pipe\vanta` | `.msi` |
 | macOS | LaunchDaemon (`SMAppService`) | Unix socket | `.dmg` |
 
 - **Protokol**: JSON per baris (sama dengan helper sekarang), versi di pesan pertama.
-- **Otorisasi**: daemon hanya menerima user lokal yang sedang login. Linux/macOS memakai `SO_PEERCRED`/`getpeereid`, Windows memakai ACL named pipe. Socket hanya bisa dibuka user dalam grup `openfortie` (Linux/macOS) atau user interaktif (Windows).
+- **Otorisasi**: daemon hanya menerima user lokal yang sedang login. Linux/macOS memakai `SO_PEERCRED`/`getpeereid`, Windows memakai ACL named pipe. Socket hanya bisa dibuka user dalam grup `vanta` (Linux/macOS) atau user interaktif (Windows).
 - **Rahasia** (password, auth key) dikirim per Connect lewat IPC dan tidak pernah disimpan daemon. Keyring tetap di sisi app (milik user).
 - **Validasi input** tetap di daemon (seperti `Profile::validate` sekarang). Daemon tidak pernah menjalankan string shell.
 - Daemon hidup terus, jadi state status dan reconnect pindah ke daemon. App hanya menampilkan. Menutup app tidak memutus VPN.
@@ -153,7 +153,7 @@ trait Provider {
 - Semua argumen ke mesin VPN lewat `argv` (bukan shell), divalidasi dengan allowlist karakter seperti sekarang.
 - Rahasia tidak muncul di `argv` (terlihat di daftar proses): dikirim lewat stdin, file 0600 sementara, atau askpass seperti sekarang.
 - Installer Windows ditandatangani (code signing); app macOS ditandatangani Developer ID dan dinotarisasi.
-- `TBD`: apakah user non-admin boleh Connect tanpa konfirmasi (default: ya, sesuai grup `openfortie`).
+- `TBD`: apakah user non-admin boleh Connect tanpa konfirmasi (default: ya, sesuai grup `vanta`).
 
 ## 7. Distribusi
 
@@ -188,7 +188,7 @@ Update otomatis lewat `tauri-plugin-updater` (`TBD`).
 
 ### Progres tahap 1
 
-- [x] Daemon + IPC Linux: `openfortie --daemon` (systemd), socket `/run/openfortie.sock`, polkit `id.openfortie.daemon`, jembatan `--via-daemon`, fallback pkexec
+- [x] Daemon + IPC Linux: `vanta --daemon` (systemd), socket `/run/vanta.sock`, polkit `id.okuru.vanta.daemon`, jembatan `--via-daemon`, fallback pkexec
 - [x] Session manager (`session.rs`): satu state machine, timeout, dan reconnect untuk semua koneksi berbasis helper; beberapa koneksi boleh aktif bersamaan. Provider dibagi dua keluarga: *helper root* (FortiGate, Exit SSH; nanti WireGuard, OpenConnect) lewat `Spec` di `session.rs`, dan *CLI mesh* (Tailscale; nanti NetBird) yang statusnya dikelola daemon milik vendor
 - [x] Model data v2 (`kind` + field rata) dan migrasi otomatis dari v1: setting SSH dipecah jadi koneksi Exit SSH, `tailscale.json` jadi koneksi Tailscale, rahasia keyring ikut dipindah, file lama disimpan sebagai `*.v1.json`
 - [x] Bersihkan kode khusus Linux di sisi app: direktori config lewat `dirs`, URL lewat `tauri-plugin-opener`, CLI Tailscale dicari di PATH + lokasi per OS (`platform.rs`). Helper root tetap khusus Unix sampai tahap 3
@@ -197,7 +197,7 @@ Update otomatis lewat `tauri-plugin-updater` (`TBD`).
 ### Progres tahap 2
 
 - [x] i18n Indonesia/Inggris (UI, pesan backend, tray)
-- [x] WireGuard (`wireguard.rs`): helper root `--wireguard` menjalankan `wg-quick up/down` dengan config sementara di `/run/openfortie/<iface>.conf` (mode 600). Config disimpan tanpa PrivateKey (key di keyring); hanya key yang dikenal diterima, PreUp/PostUp/PreDown/PostDown/SaveConfig ditolak karena dijalankan sebagai root. Impor `.conf` terdeteksi otomatis
+- [x] WireGuard (`wireguard.rs`): helper root `--wireguard` menjalankan `wg-quick up/down` dengan config sementara di `/run/vanta/<iface>.conf` (mode 600). Config disimpan tanpa PrivateKey (key di keyring); hanya key yang dikenal diterima, PreUp/PostUp/PreDown/PostDown/SaveConfig ditolak karena dijalankan sebagai root. Impor `.conf` terdeteksi otomatis
 - [x] NetBird (`netbird.rs`): CLI `netbird` sebagai user, satu koneksi = satu profil NetBird (`netbird profile`), `up --no-browser` dengan URL login dibuka di browser, setup key opsional lewat file sementara
 
 ## 10. Keputusan

@@ -3,5 +3,5 @@ set -e
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
 fi
-rm -f /run/openfortie.sock
+rm -f /run/vanta.sock
 exit 0

@@ -2,7 +2,7 @@
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
-  <action id="id.openfortie.connect">
+  <action id="id.okuru.vanta.connect">
     <description>Connect to a FortiGate VPN</description>
     <description xml:lang="id">Menghubungkan ke VPN FortiGate</description>
     <message>Authentication is required to start the VPN tunnel</message>
@@ -13,13 +13,13 @@
       <allow_inactive>auth_admin</allow_inactive>
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
-    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/openfortie</annotate>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/vanta</annotate>
   </action>
-  <!-- Dipakai daemon OpenFortie untuk setiap Connect. User di sesi lokal
+  <!-- Dipakai daemon Vanta untuk setiap Connect. User di sesi lokal
        yang aktif boleh tanpa password, sama seperti VPN di NetworkManager. -->
-  <action id="id.openfortie.daemon">
-    <description>Connect or disconnect a VPN with OpenFortie</description>
-    <description xml:lang="id">Menghubungkan atau memutus VPN dengan OpenFortie</description>
+  <action id="id.okuru.vanta.daemon">
+    <description>Connect or disconnect a VPN with Vanta</description>
+    <description xml:lang="id">Menghubungkan atau memutus VPN dengan Vanta</description>
     <message>Authentication is required to manage the VPN connection</message>
     <message xml:lang="id">Autentikasi diperlukan untuk mengelola koneksi VPN</message>
     <icon_name>network-vpn</icon_name>

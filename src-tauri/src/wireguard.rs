@@ -14,9 +14,9 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-pub const UP_MARKER: &str = "openfortie-helper: wireguard up";
+pub const UP_MARKER: &str = "vanta-helper: wireguard up";
 const WG_QUICK: &str = "/usr/bin/wg-quick";
-const RUN_DIR: &str = "/run/openfortie";
+const RUN_DIR: &str = "/run/vanta";
 
 const INTERFACE_KEYS: [&str; 6] = ["Address", "DNS", "MTU", "ListenPort", "FwMark", "Table"];
 const PEER_KEYS: [&str; 5] = ["PublicKey", "PresharedKey", "AllowedIPs", "Endpoint", "PersistentKeepalive"];

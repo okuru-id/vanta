@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 // Dua bahasa tanpa file terjemahan: t("teks Indonesia", "English text").
 export type Lang = "id" | "en";
-const KEY = "openfortie-lang";
+const KEY = "vanta-lang";
 
 function initial(): Lang {
   try {

@@ -1,5 +1,5 @@
 [package]
-name = "openfortie"
+name = "vanta"
 version = "0.1.0"
 description = "GUI client for FortiGate SSL VPN (openfortivpn)"
 edition = "2021"

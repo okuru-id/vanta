@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Vanta
+GenericName=VPN Client
+Comment=Virtual Access & Network Tunnel Administrator
+Exec=vanta
+Icon=vanta
+StartupWMClass=vanta
+Categories=Network;Utility;
+Keywords=vpn;fortinet;fortigate;openfortivpn;wireguard;tailscale;netbird;openfortie;
+Terminal=false

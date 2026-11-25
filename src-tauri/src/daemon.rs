@@ -1,7 +1,7 @@
-//! Daemon root (`openfortie --daemon`, dijalankan systemd) dan jembatannya.
+//! Daemon root (`vanta --daemon`, dijalankan systemd) dan jembatannya.
 //!
 //! ```text
-//! app ──spawn──> openfortie --via-daemon <mode> ──unix socket──> daemon ──spawn──> openfortie <mode> (root)
+//! app ──spawn──> vanta --via-daemon <mode> ──unix socket──> daemon ──spawn──> vanta <mode> (root)
 //! ```
 //!
 //! Protokol helper (`--helper`, `--sshuttle`) tidak berubah: stdin/stdout/stderr helper
@@ -15,19 +15,19 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::io::AsRawFd;
 use std::process::{Command, Stdio};
 
-const SOCKET: &str = "/run/openfortie.sock";
-const POLKIT_ACTION: &str = "id.openfortie.daemon";
+const SOCKET: &str = "/run/vanta.sock";
+const POLKIT_ACTION: &str = "id.okuru.vanta.daemon";
 const MODES: [&str; 3] = ["--helper", "--sshuttle", "--wireguard"];
-/// Baris terakhir dari daemon ke jembatan: `openfortie-daemon: exit <kode>`.
-const EXIT_PREFIX: &str = "openfortie-daemon: exit ";
+/// Baris terakhir dari daemon ke jembatan: `vanta-daemon: exit <kode>`.
+const EXIT_PREFIX: &str = "vanta-daemon: exit ";
 
 fn socket_path() -> String {
-    std::env::var("OPENFORTIE_SOCKET").unwrap_or_else(|_| SOCKET.into())
+    std::env::var("VANTA_SOCKET").unwrap_or_else(|_| SOCKET.into())
 }
 
-/// Daemon dipakai bila socket-nya ada, kecuali dimatikan dengan OPENFORTIE_NO_DAEMON=1.
+/// Daemon dipakai bila socket-nya ada, kecuali dimatikan dengan VANTA_NO_DAEMON=1.
 pub fn available() -> bool {
-    std::env::var_os("OPENFORTIE_NO_DAEMON").is_none() && std::path::Path::new(&socket_path()).exists()
+    std::env::var_os("VANTA_NO_DAEMON").is_none() && std::path::Path::new(&socket_path()).exists()
 }
 
 /// Perintah untuk menjalankan helper sebagai root: lewat daemon bila ada, jika tidak lewat pkexec.
@@ -48,7 +48,7 @@ pub fn privileged_command(mode: &str) -> Result<Command, String> {
 
 // ---------------------------------------------------------------- jembatan (user)
 
-/// `openfortie --via-daemon <mode>`.
+/// `vanta --via-daemon <mode>`.
 pub fn run_bridge(mode: &str) -> i32 {
     let fail = |m: String| {
         eprintln!("ERROR:  {m}");
@@ -56,7 +56,7 @@ pub fn run_bridge(mode: &str) -> i32 {
     };
     let mut sock = match UnixStream::connect(socket_path()) {
         Ok(s) => s,
-        Err(e) => return fail(format!("daemon openfortie tidak merespons ({e}). Periksa: systemctl status openfortie")),
+        Err(e) => return fail(format!("daemon vanta tidak merespons ({e}). Periksa: systemctl status vanta")),
     };
     if writeln!(sock, "{mode}").is_err() {
         return fail("gagal mengirim ke daemon".into());
@@ -82,7 +82,7 @@ pub fn run_bridge(mode: &str) -> i32 {
 
 // ---------------------------------------------------------------- daemon (root)
 
-/// `openfortie --daemon`.
+/// `vanta --daemon`.
 pub fn run_daemon() -> i32 {
     let path = socket_path();
     let _ = std::fs::remove_file(&path);
@@ -95,7 +95,7 @@ pub fn run_daemon() -> i32 {
     };
     // Semua user boleh tersambung; izin diputuskan polkit per koneksi.
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666));
-    eprintln!("openfortie daemon mendengarkan di {path}");
+    eprintln!("vanta daemon mendengarkan di {path}");
     for stream in listener.incoming().flatten() {
         std::thread::spawn(move || {
             if let Err(e) = serve(stream) {
@@ -128,7 +128,7 @@ fn serve(mut stream: UnixStream) -> Result<(), String> {
         return Err(format!("mode {mode:?}"));
     }
     if !authorized(pid, uid) {
-        reply(&mut stream, "tidak diizinkan oleh polkit (id.openfortie.daemon)");
+        reply(&mut stream, "tidak diizinkan oleh polkit (id.okuru.vanta.daemon)");
         return Err(format!("polkit menolak uid {uid}"));
     }
 
@@ -171,7 +171,7 @@ fn peer(stream: &UnixStream) -> Result<(i32, u32), String> {
 
 fn authorized(pid: i32, uid: u32) -> bool {
     // Build debug: lewati polkit agar bisa diuji tanpa memasang policy.
-    if cfg!(debug_assertions) && std::env::var_os("OPENFORTIE_SKIP_POLKIT").is_some() {
+    if cfg!(debug_assertions) && std::env::var_os("VANTA_SKIP_POLKIT").is_some() {
         return true;
     }
     // Start time mencegah PID dipakai ulang proses lain di antara cek dan aksi.

@@ -289,7 +289,7 @@ pub async fn ts_up(app: AppHandle, id: String) -> Result<(), String> {
 
     // Auth key lewat file agar tidak terlihat di daftar proses.
     let key_file = profile::get_secret(&id).map(|key| {
-        let path = std::env::temp_dir().join(format!("openfortie-ts-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("vanta-ts-{}", std::process::id()));
         let _ = platform::write_private(&path, &key);
         path
     });

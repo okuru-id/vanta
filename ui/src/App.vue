@@ -413,13 +413,13 @@ const panel = "rounded-[15px] border bg-card";
 // Sidebar diciutkan: diingat per perangkat.
 const collapsed = ref(false);
 try {
-  collapsed.value = localStorage.getItem("openfortie-sidebar") === "collapsed";
+  collapsed.value = localStorage.getItem("vanta-sidebar") === "collapsed";
 } catch {
   // Penyimpanan tidak tersedia: mulai terbuka.
 }
 watch(collapsed, (v) => {
   try {
-    localStorage.setItem("openfortie-sidebar", v ? "collapsed" : "open");
+    localStorage.setItem("vanta-sidebar", v ? "collapsed" : "open");
   } catch {
     // Tetap berlaku untuk sesi ini.
   }
@@ -438,12 +438,12 @@ const navItem = computed(
   >
     <!-- Sidebar (bisa diciutkan jadi ikon saja) -->
     <aside class="flex flex-col gap-1 overflow-x-hidden overflow-y-auto border-r bg-sidebar py-6" :class="collapsed ? 'px-2.5' : 'px-4'">
-      <div data-tauri-drag-region class="mb-8 flex items-center gap-3" :class="collapsed ? 'justify-center' : 'px-2'">
+      <div data-tauri-drag-region title="Virtual Access & Network Tunnel Administrator" class="mb-8 flex items-center gap-3" :class="collapsed ? 'justify-center' : 'px-2'">
         <span class="grid size-10 shrink-0 place-items-center rounded-[11px] bg-primary text-primary-foreground">
           <Diamond class="size-5" />
         </span>
         <span v-if="!collapsed" class="grid">
-          <span class="font-display text-[22px] leading-6 font-bold">OpenFortie</span>
+          <span class="font-display text-[22px] leading-6 font-bold">Vanta</span>
           <span class="text-[10px] font-semibold tracking-[2px] text-label">VPN MANAGER</span>
         </span>
       </div>

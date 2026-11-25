@@ -1,11 +1,11 @@
 [Unit]
-Description=OpenFortie VPN daemon
+Description=Vanta VPN daemon
 After=network-online.target polkit.service
 
 [Service]
-ExecStart=/usr/bin/openfortie --daemon
+ExecStart=/usr/bin/vanta --daemon
 Restart=on-failure
-StateDirectory=openfortie
+StateDirectory=vanta
 
 [Install]
 WantedBy=multi-user.target

@@ -12,7 +12,7 @@ mod tray;
 mod wireguard;
 
 fn main() {
-    // Mode helper dijalankan sebagai root lewat daemon atau `pkexec openfortie --helper`.
+    // Mode helper dijalankan sebagai root lewat daemon atau `pkexec vanta --helper`.
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("--helper") => std::process::exit(helper::run()),

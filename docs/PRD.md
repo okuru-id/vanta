@@ -1,4 +1,4 @@
-# PRD: OpenFortie GUI (VPN Client untuk Ubuntu Desktop)
+# PRD: Vanta GUI (VPN Client untuk Ubuntu Desktop)
 
 - **Status**: Draft v0.1 untuk review
 - **Tanggal**: 2026-11-21
@@ -17,7 +17,7 @@ Item bertanda `TBD` belum diputuskan dan perlu konfirmasi sebelum implementasi.
 - **Success Criteria** (target usulan, perlu dikonfirmasi):
   1. Koneksi ke FortiGate SSL VPN berhasil pada ≥ 95% percobaan di jaringan uji (dari 100 percobaan berturut-turut).
   2. Waktu dari klik "Connect" sampai status "Connected" ≤ 10 detik pada kondisi jaringan normal.
-  3. Instalasi `sudo apt install ./openfortie_*.deb` selesai tanpa error di Ubuntu LTS target (TBD: 22.04 / 24.04).
+  3. Instalasi `sudo apt install ./vanta_*.deb` selesai tanpa error di Ubuntu LTS target (TBD: 22.04 / 24.04).
   4. Pemutusan koneksi membersihkan route dan interface TUN tanpa meninggalkan konfigurasi jaringan yang rusak (0 kasus dari 50 siklus connect/disconnect).
   5. Tidak ada password atau kredensial tersimpan dalam bentuk plaintext.
 
@@ -166,10 +166,10 @@ Timeout Connecting: 30 detik (usulan, TBD).
 - **Keyring**: Secret Service API (GNOME Keyring / KWallet) melalui crate Rust.
 - **Polkit**: aksi `connect`/`disconnect` didaftarkan dengan policy yang meminta autentikasi admin sekali per sesi (TBD: apakah cukup `auth_admin_keep`).
 - **Notifikasi**: notifikasi desktop Freedesktop.
-- **Penyimpanan konfigurasi**: `~/.config/openfortie/profiles.json` (tanpa password).
+- **Penyimpanan konfigurasi**: `~/.config/vanta/profiles.json` (tanpa password).
 - **Format config openfortivpn** (referensi impor, US-10):
 
-| Key | Tipe | Perilaku di OpenFortie |
+| Key | Tipe | Perilaku di Vanta |
 |-----|------|------------------------|
 | `host` | string | Host profil (wajib) |
 | `port` | integer | Port VPN; default 443 |
@@ -195,7 +195,7 @@ Timeout Connecting: 30 detik (usulan, TBD).
 
 - Target: Ubuntu LTS terbaru yang didukung (TBD: 22.04 dan/atau 24.04), arsitektur amd64.
 - Dependensi runtime: `libwebkit2gtk-4.1` (atau versi yang disyaratkan Tauri), `openfortivpn` (jika opsi 4.1a dipilih), polkit.
-- Output: `openfortie_<versi>_amd64.deb`.
+- Output: `vanta_<versi>_amd64.deb`.
 - Kualitas kode: `cargo clippy` bersih, `cargo test` untuk logika core dan state machine.
 
 ---
@@ -239,5 +239,5 @@ Pembagian minggu MVP (usulan):
 4. Apakah ada kebutuhan lisensi tertentu (misalnya GPL dari `openfortivpn`) untuk distribusi `.deb`?
 5. Siapa pengguna awal (internal, komunitas, publik)?
 6. Frontend framework mana yang dipilih (React, Svelte, Vue, atau vanilla)?
-7. Dari contoh config: apakah `vpn-kit-config` harus tetap menjadi sumber yang dipakai `openfortivpn` secara langsung (dengan password dikeluarkan), atau OpenFortie menjadi satu-satunya sumber konfigurasi?
+7. Dari contoh config: apakah `vpn-kit-config` harus tetap menjadi sumber yang dipakai `openfortivpn` secara langsung (dengan password dikeluarkan), atau Vanta menjadi satu-satunya sumber konfigurasi?
 8. Apakah `set-routes` dan `set-dns` = 1 selalu diinginkan, atau perlu bisa diubah per profil? (Usulan: per profil, default ikut config.)

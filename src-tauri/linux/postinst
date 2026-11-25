@@ -2,8 +2,8 @@
 set -e
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload || true
-    systemctl enable openfortie.service || true
+    systemctl enable vanta.service || true
     # restart juga menangani upgrade; VPN yang aktif ikut terputus dengan bersih (SIGTERM).
-    systemctl restart openfortie.service || true
+    systemctl restart vanta.service || true
 fi
 exit 0

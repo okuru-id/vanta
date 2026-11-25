@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "openfortie",
-  "mainBinaryName": "openfortie",
+  "productName": "vanta",
+  "mainBinaryName": "vanta",
   "version": "0.1.0",
-  "identifier": "id.openfortie.app",
+  "identifier": "id.okuru.vanta",
   "build": {
     "frontendDist": "../ui/dist",
     "devUrl": "http://localhost:1420",
@@ -22,7 +22,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "OpenFortie",
+        "title": "Vanta",
         "width": 1280,
         "height": 820,
         "minWidth": 960,
@@ -40,8 +40,8 @@
       "deb"
     ],
     "category": "Utility",
-    "shortDescription": "GUI client untuk FortiGate SSL VPN",
-    "longDescription": "OpenFortie menyimpan profil VPN, menyimpan password di keyring sistem, dan menjalankan openfortivpn lewat daemon sistem (atau pkexec bila daemon tidak terpasang).",
+    "shortDescription": "Virtual Access & Network Tunnel Administrator",
+    "longDescription": "Vanta (Virtual Access & Network Tunnel Administrator) mengelola koneksi FortiGate, WireGuard, Tailscale, NetBird, dan exit lewat SSH di satu aplikasi. Rahasia disimpan di keyring sistem; koneksi dijalankan lewat daemon sistem (atau pkexec bila daemon tidak terpasang).",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -55,14 +55,20 @@
           "pkexec",
           "polkitd"
         ],
+        "conflicts": [
+          "openfortie"
+        ],
+        "replaces": [
+          "openfortie"
+        ],
         "recommends": [
           "sshuttle",
           "wireguard-tools"
         ],
-        "desktopTemplate": "openfortie.desktop",
+        "desktopTemplate": "vanta.desktop",
         "files": {
-          "/usr/share/polkit-1/actions/id.openfortie.policy": "polkit/id.openfortie.policy",
-          "/usr/lib/systemd/system/openfortie.service": "linux/openfortie.service"
+          "/usr/share/polkit-1/actions/id.okuru.vanta.policy": "polkit/id.okuru.vanta.policy",
+          "/usr/lib/systemd/system/vanta.service": "linux/vanta.service"
         },
         "postInstallScript": "linux/postinst",
         "preRemoveScript": "linux/prerm",

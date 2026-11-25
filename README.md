@@ -1,11 +1,11 @@
-# OpenFortie
+# Vanta
 
 GUI client FortiGate SSL VPN untuk Ubuntu, dibangun dengan Tauri 2 + Rust. Aplikasi ini menjalankan `openfortivpn` lewat `pkexec`, jadi tidak perlu `sudo` di terminal. Spesifikasi lengkap ada di [docs/PRD.md](docs/PRD.md).
 
 ## Instal
 
 ```bash
-sudo apt install ./src-tauri/target/release/bundle/deb/openfortie_0.1.0_amd64.deb
+sudo apt install ./src-tauri/target/release/bundle/deb/vanta_0.1.0_amd64.deb
 ```
 
 Dependensi `openfortivpn` dan `pkexec` dipasang otomatis oleh apt.
@@ -24,24 +24,24 @@ Semua koneksi tampil di sidebar. Klik **+ Tambah koneksi**, pilih tipe, isi form
 
 Konfigurasi FortiGate yang sudah ada bisa diimpor dengan **Impor config openfortivpn…** (mis. `/etc/openfortivpn/config`).
 
-Data disimpan di `~/.config/openfortie/profiles.json` (versi 2, mode 600, tanpa rahasia). Data versi lama dimigrasi otomatis saat aplikasi dibuka; file lama disimpan sebagai `profiles.v1.json` dan `tailscale.v1.json`.
+Data disimpan di `~/.config/vanta/profiles.json` (versi 2, mode 600, tanpa rahasia). Data versi lama dimigrasi otomatis saat aplikasi dibuka; file lama disimpan sebagai `profiles.v1.json` dan `tailscale.v1.json`.
 
 **System tray:** ikon menunjukkan status gabungan (abu-abu = terputus, kuning = proses, hijau = ada koneksi aktif). Menu: Connect (koneksi terakhir), Disconnect semua, Tampilkan jendela, Keluar. Menutup jendela hanya menyembunyikannya ke tray.
 
 **Reconnect otomatis** (per koneksi FortiGate/SSH, aktif secara default): jika tunnel putus setelah pernah terhubung, dicoba lagi dengan jeda 2, 5, 10, 20, lalu 30 detik, maksimal 5 kali. Butuh rahasia tersimpan di keyring.
 
-**Ikon dock/taskbar** diambil GNOME dari `openfortie.desktop`, jadi baru muncul setelah paket `.deb` terpasang (berlaku juga saat `cargo tauri dev`).
+**Ikon dock/taskbar** diambil GNOME dari `vanta.desktop`, jadi baru muncul setelah paket `.deb` terpasang (berlaku juga saat `cargo tauri dev`).
 
 ## Cara kerja
 
 ```
-UI (Vue) ──IPC──> openfortie (user) ──> openfortie --via-daemon ──/run/openfortie.sock──> openfortie --daemon (root, systemd)
-                                                                                            └─> openfortie --helper ──> openfortivpn
+UI (Vue) ──IPC──> vanta (user) ──> vanta --via-daemon ──/run/vanta.sock──> vanta --daemon (root, systemd)
+                                                                                            └─> vanta --helper ──> openfortivpn
 ```
 
-Paket `.deb` memasang service systemd `openfortie.service`. Setiap koneksi ke socket diperiksa lewat polkit (aksi `id.openfortie.daemon`): user di sesi lokal yang aktif diizinkan tanpa password, sama seperti VPN di NetworkManager. Status: `systemctl status openfortie`.
+Paket `.deb` memasang service systemd `vanta.service`. Setiap koneksi ke socket diperiksa lewat polkit (aksi `id.okuru.vanta.daemon`): user di sesi lokal yang aktif diizinkan tanpa password, sama seperti VPN di NetworkManager. Status: `systemctl status vanta`.
 
-Tanpa daemon (mis. AppImage, atau `OPENFORTIE_NO_DAEMON=1`), app memakai `pkexec openfortie --helper` dan meminta password admin seperti sebelumnya.
+Tanpa daemon (mis. AppImage, atau `VANTA_NO_DAEMON=1`), app memakai `pkexec vanta --helper` dan meminta password admin seperti sebelumnya.
 
 Helper menerima profil dan password lewat stdin, memvalidasi input, lalu menjalankan openfortivpn dengan `-c /dev/null` agar hanya profil itu yang dipakai. Baris `stop` atau tertutupnya pipe (mis. aplikasi ditutup) menghentikan tunnel.
 
@@ -63,10 +63,10 @@ cargo tauri build --bundles deb   # menjalankan `npm run build` di ui/ lebih dul
 
 Tambah komponen shadcn-vue baru dari `ui/`: `npx shadcn-vue@latest add <nama>`.
 
-Saat `cargo tauri dev`, jika daemon dari paket terpasang, helper yang dijalankan adalah `/usr/bin/openfortie` milik paket, bukan build dev. Untuk menguji perubahan helper, jalankan dengan `OPENFORTIE_NO_DAEMON=1`. Daemon juga bisa diuji tanpa root di build debug:
+Saat `cargo tauri dev`, jika daemon dari paket terpasang, helper yang dijalankan adalah `/usr/bin/vanta` milik paket, bukan build dev. Untuk menguji perubahan helper, jalankan dengan `VANTA_NO_DAEMON=1`. Daemon juga bisa diuji tanpa root di build debug:
 
 ```bash
-OPENFORTIE_SOCKET=/tmp/of.sock OPENFORTIE_SKIP_POLKIT=1 ./target/debug/openfortie --daemon
+VANTA_SOCKET=/tmp/of.sock VANTA_SKIP_POLKIT=1 ./target/debug/vanta --daemon
 ```
 
 Butuh `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libdbus-1-dev`, `libayatana-appindicator3-dev`, dan `tauri-cli` 2.

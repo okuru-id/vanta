@@ -153,7 +153,7 @@ pub async fn nb_up(app: AppHandle, id: String) -> Result<(), String> {
     }
     // Setup key lewat file agar tidak terlihat di daftar proses.
     let key_file = profile::get_secret(&id).map(|key| {
-        let path = std::env::temp_dir().join(format!("openfortie-nb-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("vanta-nb-{}", std::process::id()));
         let _ = platform::write_private(&path, &key);
         path.display().to_string()
     });
