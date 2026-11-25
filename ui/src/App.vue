@@ -486,21 +486,21 @@ const panel = "rounded-[15px] border bg-card";
 
     <main class="min-h-0 overflow-auto px-9">
       <!-- Jendela tanpa frame bawaan: header ini jadi area geser + tombol jendela. -->
-      <header data-tauri-drag-region class="sticky top-0 z-10 -mx-9 flex h-[83px] items-center gap-4 border-b bg-background px-9 pr-4">
+      <header data-tauri-drag-region class="sticky top-0 z-10 -mx-9 flex h-12 items-center gap-3 border-b bg-background px-9 pr-2">
         <nav data-tauri-drag-region class="text-sm text-muted-foreground">
           {{ t("Ruang kerja", "Workspace") }} <span class="mx-2">/</span>
           <span class="font-semibold text-foreground">{{ view === "detail" && form?.id ? form.name : title(view) }}</span>
         </nav>
         <span
-          class="ml-auto rounded-full border px-4 py-1.5 text-xs font-medium"
+          class="ml-auto rounded-full border px-3 py-0.5 text-xs font-medium"
           :class="connectedCount ? 'border-success/40 bg-accent text-success' : 'text-muted-foreground'"
         >
           ◉ {{ connectedCount ? `${connectedCount} ${t("koneksi aktif", "active")}` : t("Tidak ada koneksi aktif", "No active connections") }}
         </span>
-        <WindowControls class="ml-2" />
+        <WindowControls class="ml-1" />
       </header>
 
-      <div class="flex flex-col gap-6 py-7">
+      <div class="flex flex-col gap-6 py-6">
         <!-- Judul halaman -->
         <div v-if="view !== 'detail'" class="flex flex-wrap items-end justify-between gap-4">
           <div>

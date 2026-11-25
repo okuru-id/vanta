@@ -5,7 +5,7 @@ import { t } from "@/lib/i18n";
 
 // Tutup = sembunyikan ke tray (ditangani backend); VPN tetap berjalan.
 const win = getCurrentWindow();
-const btn = "grid h-8 w-10 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground";
+const btn = "grid h-7 w-9 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground";
 </script>
 
 <template>
