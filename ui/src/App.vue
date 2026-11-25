@@ -16,6 +16,8 @@ import {
   ShieldCheck,
   ShieldOff,
   Languages,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -407,60 +409,105 @@ onUnmounted(() => timers.forEach(clearInterval));
 
 const tinyLabel = "text-[11px] font-extrabold tracking-[1.5px] text-label uppercase";
 const panel = "rounded-[15px] border bg-card";
+
+// Sidebar diciutkan: diingat per perangkat.
+const collapsed = ref(false);
+try {
+  collapsed.value = localStorage.getItem("openfortie-sidebar") === "collapsed";
+} catch {
+  // Penyimpanan tidak tersedia: mulai terbuka.
+}
+watch(collapsed, (v) => {
+  try {
+    localStorage.setItem("openfortie-sidebar", v ? "collapsed" : "open");
+  } catch {
+    // Tetap berlaku untuk sesi ini.
+  }
+});
+const navItem = computed(
+  () =>
+    `flex h-[42px] items-center gap-3 rounded-[9px] text-sm font-semibold transition-colors ${collapsed.value ? "justify-center" : "px-3.5"}`,
+);
 </script>
 
 <template>
   <Toaster />
-  <div class="grid h-screen grid-cols-[244px_1fr] overflow-hidden">
-    <!-- Sidebar -->
-    <aside class="flex flex-col gap-1 overflow-auto border-r bg-sidebar px-4 py-6">
-      <div data-tauri-drag-region class="mb-8 flex items-center gap-3 px-2">
-        <span class="grid size-10 place-items-center rounded-[11px] bg-primary text-primary-foreground">
+  <div
+    class="grid h-screen overflow-hidden transition-[grid-template-columns] duration-200"
+    :class="collapsed ? 'grid-cols-[68px_1fr]' : 'grid-cols-[244px_1fr]'"
+  >
+    <!-- Sidebar (bisa diciutkan jadi ikon saja) -->
+    <aside class="flex flex-col gap-1 overflow-x-hidden overflow-y-auto border-r bg-sidebar py-6" :class="collapsed ? 'px-2.5' : 'px-4'">
+      <div data-tauri-drag-region class="mb-8 flex items-center gap-3" :class="collapsed ? 'justify-center' : 'px-2'">
+        <span class="grid size-10 shrink-0 place-items-center rounded-[11px] bg-primary text-primary-foreground">
           <Diamond class="size-5" />
         </span>
-        <span class="grid">
+        <span v-if="!collapsed" class="grid">
           <span class="font-display text-[22px] leading-6 font-bold">OpenFortie</span>
           <span class="text-[10px] font-semibold tracking-[2px] text-label">VPN MANAGER</span>
         </span>
       </div>
 
-      <div :class="tinyLabel" class="px-3.5 pb-2 text-[10px]">{{ t("Ruang kerja", "Workspace") }}</div>
+      <div v-if="!collapsed" :class="tinyLabel" class="px-3.5 pb-2 text-[10px]">{{ t("Ruang kerja", "Workspace") }}</div>
       <button
         v-for="n in NAV"
         :key="n.view"
         type="button"
-        class="flex h-[42px] items-center gap-3 rounded-[9px] px-3.5 text-sm font-semibold transition-colors"
-        :class="
+        :class="[
+          navItem,
           view === n.view || (n.view === 'connections' && view === 'detail')
             ? 'bg-accent text-accent-foreground shadow-[inset_3px_0_0_var(--primary)]'
-            : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground'
-        "
+            : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+        ]"
+        :title="collapsed ? title(n.view) : undefined"
         @click="view = n.view"
       >
-        <component :is="n.icon" class="size-[18px]" />
-        {{ title(n.view) }}
-        <span
-          v-if="n.view === 'connections'"
-          class="ml-auto rounded-md bg-secondary px-1.5 text-xs text-secondary-foreground"
-        >{{ profiles.length }}</span>
+        <component :is="n.icon" class="size-[18px] shrink-0" />
+        <template v-if="!collapsed">
+          {{ title(n.view) }}
+          <span
+            v-if="n.view === 'connections'"
+            class="ml-auto rounded-md bg-secondary px-1.5 text-xs text-secondary-foreground"
+          >{{ profiles.length }}</span>
+        </template>
       </button>
 
-      <div :class="tinyLabel" class="mt-6 px-3.5 pb-2 text-[10px]">{{ t("Preferensi", "Preferences") }}</div>
+      <div v-if="!collapsed" :class="tinyLabel" class="mt-6 px-3.5 pb-2 text-[10px]">{{ t("Preferensi", "Preferences") }}</div>
+      <div v-else class="mx-2 my-3 border-t" />
       <button
         type="button"
-        class="flex h-[42px] items-center gap-3 rounded-[9px] px-3.5 text-sm font-semibold text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+        :class="[navItem, 'text-muted-foreground hover:bg-accent/60 hover:text-foreground']"
+        :title="collapsed ? t('Impor config', 'Import config') : undefined"
         @click="onImport"
       >
-        <FileDown class="size-[18px]" />
-        {{ t("Impor config", "Import config") }}
+        <FileDown class="size-[18px] shrink-0" />
+        <template v-if="!collapsed">{{ t("Impor config", "Import config") }}</template>
       </button>
-      <label class="flex h-[42px] cursor-pointer items-center gap-3 rounded-[9px] px-3.5 text-sm font-semibold text-muted-foreground hover:text-foreground">
-        <Moon class="size-[18px]" />
+      <button
+        v-if="collapsed"
+        type="button"
+        :class="[navItem, 'text-muted-foreground hover:bg-accent/60 hover:text-foreground']"
+        :title="t('Mode gelap', 'Dark mode')"
+        @click="setDark(!isDark)"
+      >
+        <Moon class="size-[18px] shrink-0" />
+      </button>
+      <label v-else :class="[navItem, 'cursor-pointer text-muted-foreground hover:text-foreground']">
+        <Moon class="size-[18px] shrink-0" />
         {{ t("Mode gelap", "Dark mode") }}
         <Switch class="ml-auto" :model-value="isDark" @update:model-value="(v: boolean) => setDark(v)" />
       </label>
-      <div class="flex h-[42px] items-center gap-3 px-3.5 text-sm font-semibold text-muted-foreground">
-        <Languages class="size-[18px]" />
+      <button
+        v-if="collapsed"
+        type="button"
+        :class="[navItem, 'text-xs text-muted-foreground uppercase hover:bg-accent/60 hover:text-foreground']"
+        :title="t('Bahasa', 'Language')"
+        @click="setLang(lang === 'id' ? 'en' : 'id')"
+      >
+        {{ lang }}
+      </button>
+      <div v-else :class="[navItem, 'text-muted-foreground']">
+        <Languages class="size-[18px] shrink-0" />
         {{ t("Bahasa", "Language") }}
         <Select :model-value="lang" @update:model-value="(v) => setLang(v as Lang)">
           <SelectTrigger size="sm" class="ml-auto" :aria-label="t('Bahasa', 'Language')"><SelectValue /></SelectTrigger>
@@ -471,22 +518,37 @@ const panel = "rounded-[15px] border bg-card";
         </Select>
       </div>
 
-      <div class="mt-auto rounded-xl border p-4 text-center" :class="connectedCount ? 'bg-accent' : 'bg-card'">
+      <div
+        class="mt-auto rounded-xl border text-center"
+        :class="[connectedCount ? 'bg-accent' : 'bg-card', collapsed ? 'py-3' : 'p-4']"
+        :title="collapsed ? (connectedCount ? t('Terlindungi', 'Protected') : t('Tidak terhubung', 'Not connected')) : undefined"
+      >
         <component
           :is="connectedCount ? ShieldCheck : ShieldOff"
-          class="mx-auto mb-2 size-6"
-          :class="connectedCount ? 'text-success' : 'text-muted-foreground'"
+          class="mx-auto size-6"
+          :class="[connectedCount ? 'text-success' : 'text-muted-foreground', collapsed ? '' : 'mb-2']"
         />
-        <strong class="block text-sm">{{ connectedCount ? t("Terlindungi", "Protected") : t("Tidak terhubung", "Not connected") }}</strong>
-        <p class="mt-1 text-xs text-muted-foreground">
-          {{ connectedCount ? `${connectedCount} ${t("koneksi aktif.", "active connection(s).")}` : t("Belum ada koneksi VPN yang aktif.", "No VPN connection is active.") }}
-        </p>
+        <template v-if="!collapsed">
+          <strong class="block text-sm">{{ connectedCount ? t("Terlindungi", "Protected") : t("Tidak terhubung", "Not connected") }}</strong>
+          <p class="mt-1 text-xs text-muted-foreground">
+            {{ connectedCount ? `${connectedCount} ${t("koneksi aktif.", "active connection(s).")}` : t("Belum ada koneksi VPN yang aktif.", "No VPN connection is active.") }}
+          </p>
+        </template>
       </div>
     </aside>
 
     <main class="min-h-0 overflow-auto px-9">
       <!-- Jendela tanpa frame bawaan: header ini jadi area geser + tombol jendela. -->
       <header data-tauri-drag-region class="sticky top-0 z-10 -mx-9 flex h-12 items-center gap-3 border-b bg-background px-9 pr-2">
+        <button
+          type="button"
+          class="-ml-5 grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          :aria-label="collapsed ? t('Buka menu', 'Expand menu') : t('Ciutkan menu', 'Collapse menu')"
+          :title="collapsed ? t('Buka menu', 'Expand menu') : t('Ciutkan menu', 'Collapse menu')"
+          @click="collapsed = !collapsed"
+        >
+          <component :is="collapsed ? PanelLeftOpen : PanelLeftClose" class="size-[18px]" />
+        </button>
         <nav data-tauri-drag-region class="text-sm text-muted-foreground">
           {{ t("Ruang kerja", "Workspace") }} <span class="mx-2">/</span>
           <span class="font-semibold text-foreground">{{ view === "detail" && form?.id ? form.name : title(view) }}</span>
