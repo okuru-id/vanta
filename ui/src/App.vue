@@ -30,6 +30,7 @@ import KindIcon from "@/components/KindIcon.vue";
 import SshForm from "@/components/SshForm.vue";
 import WireguardForm from "@/components/WireguardForm.vue";
 import NetbirdForm from "@/components/NetbirdForm.vue";
+import WindowControls from "@/components/WindowControls.vue";
 import TailscaleForm from "@/components/TailscaleForm.vue";
 import { isDark, setDark } from "@/lib/theme";
 import { lang, setLang, t, type Lang } from "@/lib/i18n";
@@ -413,7 +414,7 @@ const panel = "rounded-[15px] border bg-card";
   <div class="grid h-screen grid-cols-[244px_1fr] overflow-hidden">
     <!-- Sidebar -->
     <aside class="flex flex-col gap-1 overflow-auto border-r bg-sidebar px-4 py-6">
-      <div class="mb-8 flex items-center gap-3 px-2">
+      <div data-tauri-drag-region class="mb-8 flex items-center gap-3 px-2">
         <span class="grid size-10 place-items-center rounded-[11px] bg-primary text-primary-foreground">
           <Diamond class="size-5" />
         </span>
@@ -484,9 +485,9 @@ const panel = "rounded-[15px] border bg-card";
     </aside>
 
     <main class="min-h-0 overflow-auto px-9">
-      <!-- Header -->
-      <header class="flex h-[83px] items-center gap-4 border-b">
-        <nav class="text-sm text-muted-foreground">
+      <!-- Jendela tanpa frame bawaan: header ini jadi area geser + tombol jendela. -->
+      <header data-tauri-drag-region class="sticky top-0 z-10 -mx-9 flex h-[83px] items-center gap-4 border-b bg-background px-9 pr-4">
+        <nav data-tauri-drag-region class="text-sm text-muted-foreground">
           {{ t("Ruang kerja", "Workspace") }} <span class="mx-2">/</span>
           <span class="font-semibold text-foreground">{{ view === "detail" && form?.id ? form.name : title(view) }}</span>
         </nav>
@@ -496,6 +497,7 @@ const panel = "rounded-[15px] border bg-card";
         >
           ◉ {{ connectedCount ? `${connectedCount} ${t("koneksi aktif", "active")}` : t("Tidak ada koneksi aktif", "No active connections") }}
         </span>
+        <WindowControls class="ml-2" />
       </header>
 
       <div class="flex flex-col gap-6 py-7">
