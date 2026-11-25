@@ -234,22 +234,37 @@ pub fn run(app: &AppHandle, kind: &'static str, mut cmd: Command, limit: Duratio
 
 fn denied(e: &str) -> bool {
     let e = e.to_lowercase();
-    e.contains("access denied") || e.contains("checkprefs") || e.contains("permission denied")
+    e.contains("access denied") || e.contains("checkprefs") || e.contains("permission denied") || e.contains("--operator")
 }
 
-/// Coba sebagai user; bila ditolak (user belum operator), ulangi lewat pkexec.
+/// Coba sebagai user. Bila ditolak (user belum operator), jadikan user operator sekali
+/// lewat pkexec, lalu ulangi sebagai user; berikutnya tidak perlu dialog admin lagi.
 fn run_ts(app: &AppHandle, args: &[String], limit: Duration) -> Result<(), String> {
     let ts = tailscale()?;
-    let mut cmd = Command::new(&ts);
-    cmd.args(args);
-    match run(app, "tailscale", cmd, limit) {
+    let attempt = || {
+        let mut cmd = Command::new(&ts);
+        cmd.args(args);
+        run(app, "tailscale", cmd, limit).map(|_| ())
+    };
+    match attempt() {
         Err(e) if cfg!(target_os = "linux") && denied(&e) => {
-            log(app, tr("Butuh izin admin; menjalankan lewat pkexec…", "Admin rights needed; running through pkexec…"));
+            let Ok(user) = std::env::var("USER") else { return Err(e) };
+            log(app, tr(
+                "Butuh izin admin sekali untuk menjadikan user ini operator Tailscale…",
+                "Admin rights needed once to make this user a Tailscale operator…",
+            ));
             let mut cmd = Command::new("pkexec");
-            cmd.arg(&ts).args(args);
-            run(app, "tailscale", cmd, limit).map(|_| ())
+            cmd.arg(&ts).args(["set", &format!("--operator={user}")]);
+            run(app, "tailscale", cmd, SHORT).map_err(|e| {
+                if e.contains("126") || e.contains("dismissed") || e.contains("Not authorized") {
+                    tr("Autentikasi admin dibatalkan", "Admin authentication cancelled").to_string()
+                } else {
+                    e
+                }
+            })?;
+            attempt()
         }
-        r => r.map(|_| ()),
+        r => r,
     }
 }
 
