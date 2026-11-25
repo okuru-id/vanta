@@ -18,7 +18,8 @@ import {
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
+import { Badge } from "@/components/ui/badge";
+import { Field, FieldLabel } from "@/components/ui/field";
 import { Switch } from "@/components/ui/switch";
 import { Toaster } from "@/components/ui/sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -580,13 +581,9 @@ const panel = "rounded-[15px] border bg-card";
 
         <!-- Detail / tambah koneksi -->
         <template v-if="view === 'detail'">
-          <button
-            type="button"
-            class="flex items-center gap-1.5 self-start text-sm text-muted-foreground hover:text-foreground"
-            @click="view = 'connections'"
-          >
-            <ArrowLeft class="size-4" /> Semua koneksi
-          </button>
+          <Button variant="link" class="self-start px-0 text-muted-foreground hover:text-foreground" @click="view = 'connections'">
+            <ArrowLeft /> Semua koneksi
+          </Button>
 
           <section v-if="!form" :class="panel" class="p-6">
             <h2 class="text-xl font-bold">Tambah koneksi</h2>
@@ -635,12 +632,8 @@ const panel = "rounded-[15px] border bg-card";
               <div class="mb-5 flex flex-wrap items-center gap-2">
                 <span class="grid size-9 place-items-center rounded-[10px] bg-secondary"><KindIcon :kind="form.kind" class="size-4" /></span>
                 <h2 class="text-xl font-bold">{{ form.id ? form.name : `${KINDS[form.kind].label} baru` }}</h2>
-                <span class="rounded-md border border-input px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
-                  {{ KINDS[form.kind].label }}
-                </span>
-                <span v-if="dirty && form.id" class="rounded-md bg-accent px-2 py-0.5 text-[10px] font-semibold text-accent-foreground">
-                  Belum disimpan
-                </span>
+                <Badge variant="outline" class="text-muted-foreground">{{ KINDS[form.kind].label }}</Badge>
+                <Badge v-if="dirty && form.id" class="bg-accent text-accent-foreground">Belum disimpan</Badge>
               </div>
               <form :key="formKey" class="grid gap-5" autocomplete="off" @submit.prevent="onSave">
                 <Alert v-if="cardError" variant="destructive">
@@ -650,10 +643,10 @@ const panel = "rounded-[15px] border bg-card";
                   <AlertDescription class="whitespace-pre-line">{{ info }}</AlertDescription>
                 </Alert>
 
-                <div class="grid gap-1.5">
-                  <Label for="name">Nama koneksi</Label>
+                <Field>
+                  <FieldLabel for="name">Nama koneksi</FieldLabel>
                   <Input id="name" v-model="form.name" placeholder="Kantor" />
-                </div>
+                </Field>
                 <FortiForm v-if="form.kind === 'fortigate'" v-model="form" v-model:secret="secret" />
                 <SshForm v-else-if="form.kind === 'ssh_exit'" v-model="form" v-model:secret="secret" />
                 <TailscaleForm

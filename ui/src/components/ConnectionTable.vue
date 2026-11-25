@@ -2,6 +2,11 @@
 import { computed, ref } from "vue";
 import { Pencil, Search } from "@lucide/vue";
 import KindIcon from "@/components/KindIcon.vue";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { KINDS, PHASE_TEXT, endpoint, subtitle, type Kind, type Phase, type Profile } from "@/types";
 
 const props = defineProps<{
@@ -12,13 +17,13 @@ const props = defineProps<{
 const emit = defineEmits<{ open: [p: Profile]; connect: [p: Profile]; disconnect: [p: Profile] }>();
 
 const query = ref("");
-const kind = ref<"" | Kind>("");
+const kind = ref<"all" | Kind>("all");
 
 const rows = computed(() => {
   const q = query.value.trim().toLowerCase();
   return props.profiles.filter(
     (p) =>
-      (!kind.value || p.kind === kind.value) &&
+      (kind.value === "all" || p.kind === kind.value) &&
       (!q || `${p.name} ${endpoint(p)} ${subtitle(p)}`.toLowerCase().includes(q)),
   );
 });
@@ -40,44 +45,33 @@ function running(p: Profile) {
 <template>
   <div class="overflow-hidden rounded-[15px] border bg-card">
     <div class="flex flex-wrap items-center gap-3 border-b p-4">
-      <label class="flex h-10 min-w-56 flex-1 items-center gap-2 rounded-[9px] border border-input px-3 sm:max-w-80">
-        <Search class="size-4 shrink-0 text-muted-foreground" />
-        <input
-          v-model="query"
-          aria-label="Cari koneksi"
-          placeholder="Cari koneksi atau server…"
-          class="w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
-        />
-      </label>
-      <select
-        v-model="kind"
-        aria-label="Filter tipe"
-        class="h-10 rounded-[9px] border border-input bg-muted px-3 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-      >
-        <option value="">Semua tipe</option>
-        <option v-for="(meta, k) in KINDS" :key="k" :value="k">{{ meta.label }}</option>
-      </select>
+      <InputGroup class="min-w-56 flex-1 sm:max-w-80">
+        <InputGroupAddon><Search /></InputGroupAddon>
+        <InputGroupInput v-model="query" aria-label="Cari koneksi" placeholder="Cari koneksi atau server…" />
+      </InputGroup>
+      <Select v-model="kind">
+        <SelectTrigger aria-label="Filter tipe"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="all">Semua tipe</SelectItem>
+          <SelectItem v-for="(meta, k) in KINDS" :key="k" :value="k">{{ meta.label }}</SelectItem>
+        </SelectContent>
+      </Select>
       <span class="ml-auto text-xs text-muted-foreground">{{ rows.length }} koneksi</span>
     </div>
 
-    <table class="w-full text-sm">
-      <thead class="bg-muted text-left text-[10px] font-bold tracking-[1.2px] text-label uppercase">
-        <tr>
-          <th class="px-5 py-3.5">Koneksi</th>
-          <th class="px-3 py-3.5">Tipe</th>
-          <th class="hidden px-3 py-3.5 md:table-cell">Endpoint</th>
-          <th class="px-3 py-3.5">Status</th>
-          <th class="px-5 py-3.5 text-right">Aksi</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr
-          v-for="p in rows"
-          :key="p.id"
-          class="cursor-pointer border-t transition-colors hover:bg-muted/50"
-          @click="emit('open', p)"
-        >
-          <td class="px-5 py-3.5">
+    <Table>
+      <TableHeader class="bg-muted">
+        <TableRow class="text-[10px] tracking-[1.2px] uppercase hover:bg-transparent [&>th]:font-bold [&>th]:text-label">
+          <TableHead class="pl-5">Koneksi</TableHead>
+          <TableHead>Tipe</TableHead>
+          <TableHead class="hidden md:table-cell">Endpoint</TableHead>
+          <TableHead>Status</TableHead>
+          <TableHead class="pr-5 text-right">Aksi</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        <TableRow v-for="p in rows" :key="p.id" class="cursor-pointer" @click="emit('open', p)">
+          <TableCell class="py-3.5 pl-5">
             <div class="flex items-center gap-3">
               <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground">
                 <KindIcon :kind="p.kind" class="size-4" />
@@ -87,54 +81,43 @@ function running(p: Profile) {
                 <span class="truncate text-xs text-muted-foreground">{{ subtitle(p) }}</span>
               </span>
             </div>
-          </td>
-          <td class="px-3 py-3.5">
-            <span class="rounded-md border border-input px-2 py-1 text-[10px] font-semibold whitespace-nowrap text-muted-foreground">
-              {{ KINDS[p.kind].label }}
-            </span>
-          </td>
-          <td class="hidden max-w-48 truncate px-3 py-3.5 text-muted-foreground md:table-cell">{{ endpoint(p) }}</td>
-          <td class="px-3 py-3.5 text-xs whitespace-nowrap" :class="STATUS_TEXT[phaseOf(p)]">
-            ● {{ PHASE_TEXT[phaseOf(p)] }}
-          </td>
-          <td class="px-5 py-3.5">
+          </TableCell>
+          <TableCell>
+            <Badge variant="outline" class="text-muted-foreground">{{ KINDS[p.kind].label }}</Badge>
+          </TableCell>
+          <TableCell class="hidden max-w-48 truncate text-muted-foreground md:table-cell">{{ endpoint(p) }}</TableCell>
+          <TableCell class="text-xs" :class="STATUS_TEXT[phaseOf(p)]">● {{ PHASE_TEXT[phaseOf(p)] }}</TableCell>
+          <TableCell class="pr-5">
             <div class="flex items-center justify-end gap-1.5" @click.stop>
-              <button
-                v-if="running(p)"
-                type="button"
-                class="rounded-[7px] border border-input bg-secondary px-3 py-1.5 text-xs font-bold hover:brightness-110 disabled:opacity-50"
-                :disabled="busy"
-                @click="emit('disconnect', p)"
-              >
+              <Button v-if="running(p)" size="sm" variant="secondary" :disabled="busy" @click="emit('disconnect', p)">
                 Disconnect
-              </button>
-              <button
+              </Button>
+              <Button
                 v-else
-                type="button"
-                class="rounded-[7px] border border-input bg-secondary px-3 py-1.5 text-xs font-bold hover:brightness-110 disabled:opacity-50"
+                size="sm"
+                variant="secondary"
                 :disabled="busy || phaseOf(p) === 'disconnecting'"
                 @click="emit('connect', p)"
               >
                 Connect
-              </button>
-              <button
-                type="button"
-                class="grid size-8 place-items-center rounded-[7px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                class="size-8 text-muted-foreground"
                 :aria-label="`Edit ${p.name}`"
                 :title="`Edit ${p.name}`"
                 @click="emit('open', p)"
               >
                 <Pencil class="size-3.5" />
-              </button>
+              </Button>
             </div>
-          </td>
-        </tr>
-        <tr v-if="rows.length === 0">
-          <td colspan="5" class="px-5 py-10 text-center text-muted-foreground">
-            {{ profiles.length ? "Tidak ada koneksi yang cocok." : "Belum ada koneksi. Klik Tambah koneksi untuk mulai." }}
-          </td>
-        </tr>
-      </tbody>
-    </table>
+          </TableCell>
+        </TableRow>
+        <TableEmpty v-if="rows.length === 0" :colspan="5" class="text-muted-foreground">
+          {{ profiles.length ? "Tidak ada koneksi yang cocok." : "Belum ada koneksi. Klik Tambah koneksi untuk mulai." }}
+        </TableEmpty>
+      </TableBody>
+    </Table>
   </div>
 </template>

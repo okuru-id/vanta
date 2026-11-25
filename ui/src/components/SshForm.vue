@@ -1,9 +1,9 @@
 <script setup lang="ts">
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
 import PasswordInput from "@/components/PasswordInput.vue";
 import PortField from "@/components/PortField.vue";
+import SwitchField from "@/components/SwitchField.vue";
 import type { SshProfile } from "@/types";
 
 const p = defineModel<SshProfile>({ required: true });
@@ -11,32 +11,29 @@ const secret = defineModel<string>("secret", { default: "" });
 </script>
 
 <template>
-  <div class="grid gap-5">
+  <FieldGroup>
     <div class="grid gap-4 sm:grid-cols-2">
-      <div class="grid gap-1.5">
-        <Label for="s-host">Host SSH</Label>
+      <Field>
+        <FieldLabel for="s-host">Host SSH</FieldLabel>
         <Input id="s-host" v-model="p.host" required placeholder="server.example.com" spellcheck="false" />
-      </div>
-      <div class="grid gap-1.5">
-        <Label for="s-port">Port SSH</Label>
+      </Field>
+      <Field>
+        <FieldLabel for="s-port">Port SSH</FieldLabel>
         <PortField id="s-port" v-model="p.port" />
-      </div>
-      <div class="grid gap-1.5">
-        <Label for="s-user">User SSH</Label>
+      </Field>
+      <Field>
+        <FieldLabel for="s-user">User SSH</FieldLabel>
         <Input id="s-user" v-model="p.user" required spellcheck="false" />
-      </div>
-      <div class="grid gap-1.5">
-        <Label for="s-pass">Password SSH (opsional)</Label>
+      </Field>
+      <Field>
+        <FieldLabel for="s-pass">Password SSH (opsional)</FieldLabel>
         <PasswordInput id="s-pass" v-model="secret" autocomplete="new-password" />
-      </div>
+      </Field>
     </div>
-    <div class="flex items-center justify-between gap-3">
-      <Label for="s-auto">Sambung ulang otomatis</Label>
-      <Switch id="s-auto" v-model="p.auto_reconnect" />
-    </div>
-    <p class="text-xs text-muted-foreground">
+    <SwitchField id="s-auto" v-model="p.auto_reconnect" label="Sambung ulang otomatis" />
+    <FieldDescription class="text-xs">
       Kosongkan password untuk memakai key di ~/.ssh (id_ed25519, id_ecdsa, atau id_rsa tanpa passphrase). Trafik lokal
       (localhost dan LAN) tetap tidak lewat SSH. Butuh <code>sshuttle</code> terpasang.
-    </p>
-  </div>
+    </FieldDescription>
+  </FieldGroup>
 </template>
