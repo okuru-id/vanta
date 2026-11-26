@@ -8,7 +8,7 @@ use crate::helper::{fail, wait_stop, STARTED_MARKER};
 use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
@@ -16,7 +16,9 @@ use std::time::Duration;
 
 pub const UP_MARKER: &str = "vanta-helper: wireguard up";
 const WG_QUICK: &str = "/usr/bin/wg-quick";
-const RUN_DIR: &str = "/run/vanta";
+// Config sementara wajib di /etc/wireguard: Ubuntu mengurung wg-quick dengan AppArmor
+// yang hanya mengizinkan file di /etc/wireguard, dan itu berlaku meski wg-quick root.
+const RUN_DIR: &str = "/etc/wireguard";
 
 const INTERFACE_KEYS: [&str; 6] = ["Address", "DNS", "MTU", "ListenPort", "FwMark", "Table"];
 const PEER_KEYS: [&str; 5] = ["PublicKey", "PresharedKey", "AllowedIPs", "Endpoint", "PersistentKeepalive"];
@@ -159,7 +161,6 @@ pub fn run_helper() -> i32 {
 
     let dir = Path::new(RUN_DIR);
     let _ = std::fs::create_dir_all(dir);
-    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     let path = dir.join(format!("{}.conf", req.iface));
     let mut full = String::new();
     for l in req.config.lines() {
