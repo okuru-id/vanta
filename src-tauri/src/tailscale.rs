@@ -124,6 +124,13 @@ pub struct TsStatus {
     error: String,
 }
 
+impl TsStatus {
+    /// tailscaled sedang tersambung ke tailnet?
+    pub fn running(&self) -> bool {
+        self.state == "Running"
+    }
+}
+
 #[tauri::command]
 pub fn ts_status() -> TsStatus {
     let ts = match tailscale() {
@@ -269,9 +276,9 @@ fn run_ts(app: &AppHandle, args: &[String], limit: Duration) -> Result<(), Strin
 }
 
 /// Connect koneksi Tailscale `id`: pindah ke akunnya (bila diatur), lalu `tailscale up`.
-#[tauri::command]
-pub async fn ts_up(app: AppHandle, id: String) -> Result<(), String> {
-    let p = profile::find(&id)?;
+/// Dipakai command UI dan menu tray.
+pub fn up(app: &AppHandle, id: &str) -> Result<(), String> {
+    let p = profile::find(id)?;
     let profile::Config::Tailscale(c) = &p.config else {
         return Err("Bukan koneksi Tailscale".into());
     };
@@ -311,12 +318,17 @@ pub async fn ts_up(app: AppHandle, id: String) -> Result<(), String> {
     if let Some(p) = &key_file {
         args.push(format!("--auth-key=file:{}", p.display()));
     }
-    let r = run_ts(&app, &args, LONG).map_err(explain);
+    let r = run_ts(app, &args, LONG).map_err(explain);
     if let Some(p) = key_file {
         let _ = std::fs::remove_file(p);
     }
     let _ = app.emit("ts-changed", ());
     r
+}
+
+#[tauri::command]
+pub async fn ts_up(app: AppHandle, id: String) -> Result<(), String> {
+    up(&app, &id)
 }
 
 /// Pesan health check tailscaled, mis. server kontrol tak terjangkau.
@@ -360,6 +372,15 @@ pub fn ts_accounts() -> Vec<Account> {
         .unwrap_or_default()
 }
 
+/// ID akun yang sedang dipilih (untuk mencocokkan profil di menu tray).
+pub fn selected_account() -> String {
+    ts_accounts()
+        .iter()
+        .find(|a| a.selected)
+        .map(|a| a.id.clone())
+        .unwrap_or_default()
+}
+
 #[tauri::command]
 pub async fn ts_switch(app: AppHandle, id: String) -> Result<(), String> {
     let r = switch(&app, id);
@@ -394,9 +415,14 @@ pub async fn ts_add_account(app: AppHandle, login_server: String) -> Result<(), 
     r
 }
 
-#[tauri::command]
-pub async fn ts_down(app: AppHandle) -> Result<(), String> {
-    let r = run_ts(&app, &["down".into()], SHORT).map_err(explain);
+/// Disconnect Tailscale (command UI dan menu tray).
+pub fn down(app: &AppHandle) -> Result<(), String> {
+    let r = run_ts(app, &["down".into()], SHORT).map_err(explain);
     let _ = app.emit("ts-changed", ());
     r
+}
+
+#[tauri::command]
+pub async fn ts_down(app: AppHandle) -> Result<(), String> {
+    down(&app)
 }

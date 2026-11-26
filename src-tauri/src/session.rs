@@ -181,26 +181,16 @@ pub fn disconnect(app: AppHandle, state: State<Sessions>, id: String) {
     stop_session(&app, state.inner(), &id);
 }
 
-/// Connect dari menu tray: koneksi terakhir, atau koneksi helper pertama.
-pub fn connect_last(app: &AppHandle) {
+/// Connect satu profil dari menu tray.
+pub fn connect_id(app: &AppHandle, id: &str) -> Result<(), String> {
     let sessions = app.state::<Sessions>().inner().clone();
-    let last = sessions.0.lock().unwrap().last.clone();
-    let profiles: Vec<_> = profile::load().into_iter().filter(|p| !matches!(p.config, Config::Tailscale(_) | Config::Netbird(_))).collect();
-    let id = profiles.iter().find(|p| p.id == last).or(profiles.first()).map(|p| p.id.clone());
-    let result = match &id {
-        Some(id) => start(app, &sessions, id, None, false, 0),
-        None => Err(tr("Belum ada koneksi. Buat koneksi di jendela aplikasi.", "No connections yet. Create one in the app window.").into()),
-    };
-    if let Err(e) = result {
-        if let Some(id) = id {
-            let mut g = sessions.0.lock().unwrap();
-            let phase = g.sessions.get(&id).map(|s| s.snap.phase).unwrap_or_default();
-            if matches!(phase, Phase::Disconnected | Phase::Error) {
-                update(app, &mut g, &id, Phase::Error, e);
-            }
-        }
-        crate::tray::show_window(app);
-    }
+    start(app, &sessions, id, None, false, 0)
+}
+
+/// Disconnect satu profil dari menu tray.
+pub fn disconnect_id(app: &AppHandle, id: &str) {
+    let sessions = app.state::<Sessions>().inner().clone();
+    stop_session(app, &sessions, id);
 }
 
 /// Putus semua sesi (menu tray).

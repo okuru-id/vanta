@@ -128,9 +128,9 @@ fn nb(app: &AppHandle, args: &[&str], limit: std::time::Duration) -> Result<(), 
 }
 
 /// Connect koneksi NetBird `id`: pindah ke profilnya (buat bila belum ada), lalu `netbird up`.
-#[tauri::command]
-pub async fn nb_up(app: AppHandle, id: String) -> Result<(), String> {
-    let p = profile::find(&id)?;
+/// Dipakai command UI dan menu tray.
+pub fn up(app: &AppHandle, id: &str) -> Result<(), String> {
+    let p = profile::find(id)?;
     let profile::Config::Netbird(c) = &p.config else {
         return Err("Bukan koneksi NetBird".into());
     };
@@ -139,7 +139,7 @@ pub async fn nb_up(app: AppHandle, id: String) -> Result<(), String> {
     if st.profile != c.nb_profile {
         // Ganti profil hanya bisa saat terputus.
         if st.state != "Idle" && !st.state.is_empty() {
-            nb(&app, &["down"], SHORT)?;
+            nb(app, &["down"], SHORT)?;
         }
         if !profiles().contains(&c.nb_profile) {
             nb(&app, &["profile", "add", &c.nb_profile], SHORT)?;
@@ -160,7 +160,7 @@ pub async fn nb_up(app: AppHandle, id: String) -> Result<(), String> {
     if let Some(f) = &key_file {
         args.extend(["--setup-key-file", f]);
     }
-    let r = nb(&app, &args, LONG);
+    let r = nb(app, &args, LONG);
     if let Some(f) = key_file {
         let _ = std::fs::remove_file(f);
     }
@@ -168,8 +168,24 @@ pub async fn nb_up(app: AppHandle, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn nb_up(app: AppHandle, id: String) -> Result<(), String> {
+    up(&app, &id)
+}
+
+/// Disconnect NetBird (command UI dan menu tray).
+pub fn down(app: &AppHandle) -> Result<(), String> {
+    nb(app, &["down"], SHORT)
+}
+
+#[tauri::command]
 pub async fn nb_down(app: AppHandle) -> Result<(), String> {
-    nb(&app, &["down"], SHORT)
+    down(&app)
+}
+
+/// Daemon NetBird sedang terhubung? Kembalikan (terhubung, nama profil aktif).
+pub fn mesh_state() -> (bool, String) {
+    let st = status();
+    (st.state == "Connected", st.profile)
 }
 
 #[cfg(test)]

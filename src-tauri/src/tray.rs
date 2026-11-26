@@ -1,13 +1,19 @@
-use crate::session::{self, Phase, Snapshot};
 use crate::i18n::tr;
+use crate::profile::{self, Config, Profile};
+use crate::session::{self, Phase, Snapshot};
+use std::sync::Mutex;
+use std::time::Duration;
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, Wry};
 
 const ICON_OFF: &[u8] = include_bytes!("../icons/tray-off.png");
 const ICON_BUSY: &[u8] = include_bytes!("../icons/tray-busy.png");
 const ICON_ON: &[u8] = include_bytes!("../icons/tray-on.png");
+
+/// Interval poller status untuk tray (mesh berubah di luar sesi helper).
+const POLL: Duration = Duration::from_secs(5);
 
 struct Items {
     status: MenuItem<Wry>,
@@ -16,59 +22,263 @@ struct Items {
     quit: MenuItem<Wry>,
 }
 
+/// Handle item menu dasar; diganti tiap menu dibangun ulang.
+struct ItemsHandle(Mutex<Items>);
+
+/// Snapshot terakhir sesi helper (FortiGate, WireGuard, sshuttle, SSH exit).
+struct SessionSnaps(Mutex<Vec<Snapshot>>);
+
+/// Kondisi mesh (Tailscale/NetBird) yang berubah di luar sesi helper.
+#[derive(Default, Clone)]
+struct MeshState {
+    /// tailscaled Running (tersambung ke suatu tailnet).
+    ts_running: bool,
+    /// ID akun Tailscale yang dipilih, untuk mencocokkan profil.
+    ts_selected: String,
+    /// Daemon NetBird Connected.
+    nb_connected: bool,
+    /// Nama profil NetBird yang aktif.
+    nb_profile: String,
+}
+struct MeshHandle(Mutex<MeshState>);
+
+/// Item checkbox per profil (id profil + handle).
+struct ConnItems(Mutex<Vec<(String, CheckMenuItem<Wry>)>>);
+
+/// Cache daftar profil dari poller, agar refresh tidak membaca file di main thread.
+struct ProfilesCache(Mutex<Vec<Profile>>);
+
+/// Sidik jari daftar profil saat menu terakhir dibangun.
+struct MenuFingerprint(Mutex<String>);
+
 pub fn init(app: &AppHandle) -> tauri::Result<()> {
-    let status = MenuItem::with_id(app, "status", tr("Terputus", "Disconnected"), false, None::<&str>)?;
-    let connect = MenuItem::with_id(app, "connect", "Connect", true, None::<&str>)?;
-    let disconnect = MenuItem::with_id(app, "disconnect", tr("Disconnect semua", "Disconnect all"), false, None::<&str>)?;
-    let show = MenuItem::with_id(app, "show", tr("Tampilkan jendela", "Show window"), true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", tr("Keluar", "Quit"), true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[
-            &status,
-            &PredefinedMenuItem::separator(app)?,
-            &connect,
-            &disconnect,
-            &PredefinedMenuItem::separator(app)?,
-            &show,
-            &quit,
-        ],
-    )?;
+    let profiles = profile::load();
+    app.manage(SessionSnaps(Mutex::new(Vec::new())));
+    app.manage(MeshHandle(Mutex::new(MeshState::default())));
+    app.manage(ProfilesCache(Mutex::new(profiles.clone())));
+    app.manage(MenuFingerprint(Mutex::new(fingerprint(&profiles))));
+
+    let (menu, items, conns) = build_menu(app, &profiles, &[], &MeshState::default())?;
+    app.manage(ItemsHandle(Mutex::new(items)));
+    app.manage(ConnItems(Mutex::new(conns)));
 
     TrayIconBuilder::with_id("main")
         .icon(Image::from_bytes(ICON_OFF)?)
         .tooltip(format!("Vanta: {}", tr("Terputus", "Disconnected")))
         .menu(&menu)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "connect" => session::connect_last(app),
-            "disconnect" => session::disconnect_all(app),
-            "show" => show_window(app),
-            "quit" => app.exit(0),
-            _ => {}
-        })
+        .on_menu_event(|app, event| on_menu(app, event.id.as_ref()))
         .build(app)?;
 
-    app.manage(Items { status, disconnect, show, quit });
+    let app = app.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(POLL);
+        poll_once(&app);
+    });
     Ok(())
 }
 
-pub fn show_window(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
+fn on_menu(app: &AppHandle, id: &str) {
+    match id {
+        "disconnect" => {
+            session::disconnect_all(app);
+            // Mesh tidak termasuk sesi helper; putuskan juga bila sedang aktif.
+            let mesh = app
+                .try_state::<MeshHandle>()
+                .map(|m| m.0.lock().unwrap().clone())
+                .unwrap_or_default();
+            let app = app.clone();
+            std::thread::spawn(move || {
+                if mesh.ts_running {
+                    let _ = crate::tailscale::down(&app);
+                }
+                if mesh.nb_connected {
+                    let _ = crate::netbird::down(&app);
+                }
+            });
+        }
+        "show" => show_window(app),
+        "quit" => app.exit(0),
+        // "status" hanya item teks; "conn:<id>" toggle profil terkait.
+        other => {
+            if let Some(id) = other.strip_prefix("conn:") {
+                toggle_profile(app, id);
+            }
+        }
     }
 }
 
-/// Dipanggil setiap status sesi berubah. Dijalankan di main thread agar tidak
-/// memblokir thread yang sedang memegang lock sesi.
+/// Apakah profil sedang terhubung: mesh dibandingkan kondisi daemon, sisanya dari sesi helper.
+fn profile_connected(p: &Profile, snaps: &[Snapshot], mesh: &MeshState) -> bool {
+    match &p.config {
+        Config::Tailscale(c) => mesh.ts_running && (c.account_id.is_empty() || mesh.ts_selected == c.account_id),
+        Config::Netbird(c) => mesh.nb_connected && mesh.nb_profile == c.nb_profile,
+        _ => snaps.iter().any(|s| s.id == p.id && s.phase == Phase::Connected),
+    }
+}
+
+/// Klik item profil: connect bila terputus, disconnect bila terhubung.
+fn toggle_profile(app: &AppHandle, id: &str) {
+    let Ok(profile) = profile::find(id) else { return };
+    let snaps = app
+        .try_state::<SessionSnaps>()
+        .map(|s| s.0.lock().unwrap().clone())
+        .unwrap_or_default();
+    let mesh = app
+        .try_state::<MeshHandle>()
+        .map(|m| m.0.lock().unwrap().clone())
+        .unwrap_or_default();
+    let connected = profile_connected(&profile, &snaps, &mesh);
+    let app = app.clone();
+    let id = id.to_string();
+    // Connect bisa menunggu autentikasi/timeout lama; jangan blok menu.
+    std::thread::spawn(move || {
+        let r = match &profile.config {
+            Config::Tailscale(_) => {
+                if connected {
+                    crate::tailscale::down(&app)
+                } else {
+                    crate::tailscale::up(&app, &id)
+                }
+            }
+            Config::Netbird(_) => {
+                if connected {
+                    crate::netbird::down(&app)
+                } else {
+                    crate::netbird::up(&app, &id)
+                }
+            }
+            _ => {
+                if connected {
+                    session::disconnect_id(&app, &id);
+                    Ok(())
+                } else {
+                    session::connect_id(&app, &id)
+                }
+            }
+        };
+        if let Err(e) = r {
+            session::log(&app, &id, profile.config.kind(), &format!("ERROR: {e}"));
+        }
+    });
+}
+
+fn build_menu(
+    app: &AppHandle,
+    profiles: &[Profile],
+    snaps: &[Snapshot],
+    mesh: &MeshState,
+) -> tauri::Result<(Menu<Wry>, Items, Vec<(String, CheckMenuItem<Wry>)>)> {
+    let status = MenuItem::with_id(app, "status", tr("Terputus", "Disconnected"), false, None::<&str>)?;
+    let mut conns: Vec<(String, CheckMenuItem<Wry>)> = Vec::new();
+    for p in profiles {
+        let checked = profile_connected(p, snaps, mesh);
+        let item = CheckMenuItem::with_id(app, format!("conn:{}", p.id), p.name.clone(), checked, true, None::<&str>)?;
+        conns.push((p.id.clone(), item));
+    }
+    let disconnect = MenuItem::with_id(app, "disconnect", tr("Disconnect semua", "Disconnect all"), true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", tr("Tampilkan jendela", "Show window"), true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", tr("Keluar", "Quit"), true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let sep3 = PredefinedMenuItem::separator(app)?;
+
+    let mut list: Vec<&dyn IsMenuItem<Wry>> = vec![&status, &sep1];
+    for (_, item) in &conns {
+        list.push(item);
+    }
+    list.push(&sep2);
+    list.push(&disconnect);
+    list.push(&sep3);
+    list.push(&show);
+    list.push(&quit);
+    let menu = Menu::with_items(app, &list)?;
+    Ok((menu, Items { status, disconnect, show, quit }, conns))
+}
+
+fn fingerprint(profiles: &[Profile]) -> String {
+    profiles.iter().map(|p| format!("{}:{}|", p.id, p.name)).collect()
+}
+
+/// Ambil status terkini (sesi helper + mesh), perbarui menu bila daftar profil berubah.
+fn poll_once(app: &AppHandle) {
+    let profiles = profile::load();
+    if let Some(c) = app.try_state::<ProfilesCache>() {
+        *c.0.lock().unwrap() = profiles.clone();
+    }
+    let ts = crate::tailscale::ts_status();
+    let (nb_connected, nb_profile) = crate::netbird::mesh_state();
+    let mesh = MeshState {
+        ts_running: ts.running(),
+        ts_selected: crate::tailscale::selected_account(),
+        nb_connected,
+        nb_profile,
+    };
+    if let Some(m) = app.try_state::<MeshHandle>() {
+        *m.0.lock().unwrap() = mesh.clone();
+    }
+    let fp = fingerprint(&profiles);
+    let changed = app
+        .try_state::<MenuFingerprint>()
+        .map(|f| {
+            let mut g = f.0.lock().unwrap();
+            let changed = *g != fp;
+            if changed {
+                *g = fp;
+            }
+            changed
+        })
+        .unwrap_or(false);
+    if changed {
+        let snaps = app
+            .try_state::<SessionSnaps>()
+            .map(|s| s.0.lock().unwrap().clone())
+            .unwrap_or_default();
+        let handle = app.clone();
+        // Menu adalah objek toolkit; bangun di main thread.
+        let _ = app.run_on_main_thread(move || match build_menu(&handle, &profiles, &snaps, &mesh) {
+            Ok((menu, items, conns)) => {
+                if let Some(tray) = handle.tray_by_id("main") {
+                    if tray.set_menu(Some(menu)).is_ok() {
+                        if let Some(h) = handle.try_state::<ItemsHandle>() {
+                            *h.0.lock().unwrap() = items;
+                        }
+                        if let Some(c) = handle.try_state::<ConnItems>() {
+                            *c.0.lock().unwrap() = conns;
+                        }
+                    }
+                }
+            }
+            Err(e) => eprintln!("menu tray: {e}"),
+        });
+    }
+    refresh(app);
+}
+
+/// Terapkan teks/ikon tray dari snapshot sesi + status mesh. Dipanggil dari thread mana pun.
 pub fn update(app: &AppHandle, snaps: Vec<Snapshot>) {
+    if let Some(s) = app.try_state::<SessionSnaps>() {
+        *s.0.lock().unwrap() = snaps;
+    }
+    refresh(app);
+}
+
+fn refresh(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        let Some(items) = handle.try_state::<Items>() else { return };
-        let has = |ps: &[Phase]| snaps.iter().any(|s| ps.contains(&s.phase));
+        let Some(items) = handle.try_state::<ItemsHandle>() else { return };
+        let items = items.0.lock().unwrap();
+        let snaps = handle
+            .try_state::<SessionSnaps>()
+            .map(|s| s.0.lock().unwrap().clone())
+            .unwrap_or_default();
+        let mesh = handle
+            .try_state::<MeshHandle>()
+            .map(|m| m.0.lock().unwrap().clone())
+            .unwrap_or_default();
         let busy = [Phase::Connecting, Phase::Reconnecting, Phase::Disconnecting];
-        let connected = snaps.iter().filter(|s| s.phase == Phase::Connected).count();
+        let has = |ps: &[Phase]| snaps.iter().any(|s| ps.contains(&s.phase));
+        let mesh_count = [mesh.ts_running, mesh.nb_connected].iter().filter(|c| **c).count();
+        let connected = snaps.iter().filter(|s| s.phase == Phase::Connected).count() + mesh_count;
         let (text, icon) = if has(&busy) {
             (tr("Memproses…", "Working…").to_string(), ICON_BUSY)
         } else if connected > 0 {
@@ -83,6 +293,18 @@ pub fn update(app: &AppHandle, snaps: Vec<Snapshot>) {
         let _ = items.show.set_text(tr("Tampilkan jendela", "Show window"));
         let _ = items.quit.set_text(tr("Keluar", "Quit"));
         let _ = items.disconnect.set_enabled(connected > 0 || has(&busy));
+        if let Some(conns) = handle.try_state::<ConnItems>() {
+            let profiles = handle
+                .try_state::<ProfilesCache>()
+                .map(|c| c.0.lock().unwrap().clone())
+                .unwrap_or_default();
+            let conns = conns.0.lock().unwrap();
+            for (id, item) in conns.iter() {
+                if let Some(p) = profiles.iter().find(|p| p.id == *id) {
+                    let _ = item.set_checked(profile_connected(p, &snaps, &mesh));
+                }
+            }
+        }
         if let Some(tray) = handle.tray_by_id("main") {
             let _ = tray.set_tooltip(Some(format!("Vanta: {text}")));
             if let Ok(img) = Image::from_bytes(icon) {
@@ -90,4 +312,12 @@ pub fn update(app: &AppHandle, snaps: Vec<Snapshot>) {
             }
         }
     });
+}
+
+pub fn show_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
 }
