@@ -32,7 +32,13 @@ pub fn available() -> bool {
 
 /// Perintah untuk menjalankan helper sebagai root: lewat daemon bila ada, jika tidak lewat pkexec.
 pub fn privileged_command(mode: &str) -> Result<Command, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // App yang diinstall ulang saat masih berjalan memegang file lama yang sudah dihapus:
+    // current_exe() berakhir " (deleted)" dan spawn-nya ENOENT. Pakai path tanpa akhiran
+    // itu — file di path yang sama adalah versi barunya.
+    let mut exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    if let Some(s) = exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+        exe = std::path::PathBuf::from(s);
+    }
     let mut cmd = if available() {
         let mut c = Command::new(exe);
         c.arg("--via-daemon");
