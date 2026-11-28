@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 
 const SOCKET: &str = "/run/vanta.sock";
 const POLKIT_ACTION: &str = "id.okuru.vanta.daemon";
-const MODES: [&str; 3] = ["--helper", "--sshuttle", "--wireguard"];
+const MODES: [&str; 4] = ["--helper", "--sshuttle", "--wireguard", "--openvpn"];
 /// Baris terakhir dari daemon ke jembatan: `vanta-daemon: exit <kode>`.
 const EXIT_PREFIX: &str = "vanta-daemon: exit ";
 

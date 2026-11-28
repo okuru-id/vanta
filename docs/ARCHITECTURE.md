@@ -198,6 +198,7 @@ Update otomatis lewat `tauri-plugin-updater` (`TBD`).
 
 - [x] i18n Indonesia/Inggris (UI, pesan backend, tray)
 - [x] WireGuard (`wireguard.rs`): helper root `--wireguard` menjalankan `wg-quick up/down` dengan config sementara di `/run/vanta/<iface>.conf` (mode 600). Config disimpan tanpa PrivateKey (key di keyring); hanya key yang dikenal diterima, PreUp/PostUp/PreDown/PostDown/SaveConfig ditolak karena dijalankan sebagai root. Impor `.conf` terdeteksi otomatis
+- [x] OpenVPN (`openvpn.rs`): helper root `--openvpn` menjalankan `openvpn --config` dengan config + file auth sementara di `/run/vanta/ovpn-<pid>/` (mode 600). Hanya direktif dalam allowlist yang diterima; skrip (`up`, `script-security`, `plugin`, `dns-updown`), path file, dan `setenv` selain CLIENT_CERT/FORWARD_COMPATIBLE/UV_* ditolak. Impor `.ovpn` meng-inline file `ca`/`cert`/`key`/`tls-auth` dan membaca file `auth-user-pass`
 - [x] NetBird (`netbird.rs`): CLI `netbird` sebagai user, satu koneksi = satu profil NetBird (`netbird profile`), `up --no-browser` dengan URL login dibuka di browser, setup key opsional lewat file sementara
 
 ## 10. Keputusan

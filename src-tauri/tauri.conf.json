@@ -27,7 +27,8 @@
         "height": 820,
         "minWidth": 960,
         "minHeight": 600,
-        "decorations": false
+        "decorations": false,
+        "visible": false
       }
     ],
     "security": {
@@ -63,7 +64,8 @@
         ],
         "recommends": [
           "sshuttle",
-          "wireguard-tools"
+          "wireguard-tools",
+          "openvpn"
         ],
         "desktopTemplate": "vanta.desktop",
         "files": {

@@ -8,6 +8,7 @@ use crate::helper::{Request, SshRequest, SSHUTTLE_STARTED_MARKER, STARTED_MARKER
 use crate::i18n::tr;
 use crate::profile::{self, Config};
 use crate::wireguard::{self, WgRequest};
+use crate::openvpn::{self, OvpnRequest};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -97,6 +98,25 @@ fn spec(p: &profile::Profile, secret: Option<String>) -> Result<Spec, String> {
                 request: json(&WgRequest { iface: wireguard::iface(&p.id), config: w.config.clone(), private_key })?,
                 started: STARTED_MARKER,
                 connected: wireguard::UP_MARKER,
+                connected_msg: trf!("Terhubung ke {}", "Connected to {}", host),
+                host,
+                ssh_hints: false,
+            })
+        }
+        Config::Openvpn(o) => {
+            if o.needs_auth() && secret.is_none() {
+                return Err(tr(
+                    "Password kosong. Isi password, atau simpan password di keyring lalu klik Simpan",
+                    "Password is empty. Enter a password, or store it in the keyring and click Save",
+                )
+                .into());
+            }
+            let host = openvpn::remote_host(&o.config);
+            Ok(Spec {
+                mode: "--openvpn",
+                request: json(&OvpnRequest { config: o.config.clone(), username: o.username.clone(), password: secret })?,
+                started: STARTED_MARKER,
+                connected: openvpn::UP_MARKER,
                 connected_msg: trf!("Terhubung ke {}", "Connected to {}", host),
                 host,
                 ssh_hints: false,
@@ -412,7 +432,9 @@ fn read_output(stream: Box<dyn Read + Send>, app: &AppHandle, sessions: &Session
             continue;
         }
         let lower = line.to_lowercase();
-        if let Some(rest) = line.strip_prefix("ERROR:") {
+        if line.contains("AUTH_FAILED") {
+            s.last_error = tr("Username atau password ditolak server", "Username or password rejected by the server").into();
+        } else if let Some(rest) = line.strip_prefix("ERROR:") {
             s.last_error = rest.trim().to_string();
         } else if line.contains("must be setuid root") {
             s.last_error = tr("pkexec tidak dapat naik ke root: setuid dimatikan lingkungan ini (no-new-privs). Jalankan aplikasi ter-install (.deb) dari desktop atau terminal biasa.", "pkexec cannot become root: setuid is disabled in this environment (no-new-privs). Run the installed app (.deb) from the desktop or a normal terminal.").into();

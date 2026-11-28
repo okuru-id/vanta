@@ -4,12 +4,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
+import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from "reka-ui";
 import {
   ArrowLeft,
-  Diamond,
   FileDown,
   LayoutGrid,
   Moon,
+  ChevronDown,
+  Power,
+  Sun,
   Network,
   Plus,
   ScrollText,
@@ -31,12 +34,14 @@ import FortiForm from "@/components/FortiForm.vue";
 import KindIcon from "@/components/KindIcon.vue";
 import SshForm from "@/components/SshForm.vue";
 import WireguardForm from "@/components/WireguardForm.vue";
+import OpenvpnForm from "@/components/OpenvpnForm.vue";
 import NetbirdForm from "@/components/NetbirdForm.vue";
+import AppLogo from "@/components/AppLogo.vue";
 import WindowControls from "@/components/WindowControls.vue";
 import TailscaleForm from "@/components/TailscaleForm.vue";
 import { isDark, setDark } from "@/lib/theme";
 import { lang, setLang, t, type Lang } from "@/lib/i18n";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import {
   KINDS,
   PHASE_DOT,
@@ -270,11 +275,27 @@ async function onDelete() {
   view.value = "connections";
 }
 
-async function onImport() {
+const IMPORT_KINDS = [
+  { kind: "wireguard", label: "WireGuard", hint: ".conf (wg-quick)" },
+  { kind: "openvpn", label: "OpenVPN", hint: ".ovpn" },
+  { kind: "fortigate", label: "FortiGate", hint: "openfortivpn config" },
+] as const;
+async function onImport(kind: (typeof IMPORT_KINDS)[number]["kind"]) {
   try {
-    const path = await open({ title: t("Pilih config openfortivpn atau WireGuard", "Choose an openfortivpn or WireGuard config"), multiple: false, directory: false });
+    const label = IMPORT_KINDS.find((k) => k.kind === kind)!.label;
+    const path = await open({
+      title: t(`Pilih config ${label}`, `Choose a ${label} config`),
+      multiple: false,
+      directory: false,
+      filters:
+        kind === "wireguard"
+          ? [{ name: "WireGuard", extensions: ["conf"] }]
+          : kind === "openvpn"
+            ? [{ name: "OpenVPN", extensions: ["ovpn", "conf"] }]
+            : undefined,
+    });
     if (!path) return;
-    const r = await invoke<Imported>("import_config", { path });
+    const r = await invoke<Imported>("import_config", { path, kind });
     selectedId.value = "";
     await fill(r.profile, r.password ?? "");
     cardError.value = "";
@@ -424,6 +445,17 @@ watch(collapsed, (v) => {
     // Tetap berlaku untuk sesi ini.
   }
 });
+// Jalankan otomatis saat login (masuk ke tray, tanpa jendela).
+const autostart = ref(false);
+invoke<boolean>("autostart_enabled").then((v) => (autostart.value = v)).catch(() => {});
+async function setAutostart(v: boolean) {
+  try {
+    await invoke("set_autostart", { enabled: v });
+    autostart.value = v;
+  } catch (e) {
+    toast.error(String(e));
+  }
+}
 const navItem = computed(
   () =>
     `flex h-[42px] items-center gap-3 rounded-[9px] text-sm font-semibold transition-colors ${collapsed.value ? "justify-center" : "px-3.5"}`,
@@ -433,14 +465,14 @@ const navItem = computed(
 <template>
   <Toaster />
   <div
-    class="grid h-screen overflow-hidden transition-[grid-template-columns] duration-200"
+    class="grid h-screen overflow-hidden bg-sidebar transition-[grid-template-columns] duration-200"
     :class="collapsed ? 'grid-cols-[68px_1fr]' : 'grid-cols-[244px_1fr]'"
   >
     <!-- Sidebar (bisa diciutkan jadi ikon saja) -->
-    <aside class="flex flex-col gap-1 overflow-x-hidden overflow-y-auto border-r bg-sidebar py-6" :class="collapsed ? 'px-2.5' : 'px-4'">
+    <aside class="flex flex-col gap-1 overflow-x-hidden overflow-y-auto py-6" :class="collapsed ? 'px-2.5' : 'px-4'">
       <div data-tauri-drag-region title="Virtual Access & Network Tunnel Administrator" class="mb-8 flex items-center gap-3" :class="collapsed ? 'justify-center' : 'px-2'">
         <span class="grid size-10 shrink-0 place-items-center rounded-[11px] bg-primary text-primary-foreground">
-          <Diamond class="size-5" />
+          <AppLogo class="size-5" />
         </span>
         <span v-if="!collapsed" class="grid">
           <span class="font-display text-[22px] leading-6 font-bold">Vanta</span>
@@ -472,31 +504,6 @@ const navItem = computed(
         </template>
       </button>
 
-      <div v-if="!collapsed" :class="tinyLabel" class="mt-6 px-3.5 pb-2 text-[10px]">{{ t("Preferensi", "Preferences") }}</div>
-      <div v-else class="mx-2 my-3 border-t" />
-      <button
-        type="button"
-        :class="[navItem, 'text-muted-foreground hover:bg-accent/60 hover:text-foreground']"
-        :title="collapsed ? t('Impor config', 'Import config') : undefined"
-        @click="onImport"
-      >
-        <FileDown class="size-[18px] shrink-0" />
-        <template v-if="!collapsed">{{ t("Impor config", "Import config") }}</template>
-      </button>
-      <button
-        v-if="collapsed"
-        type="button"
-        :class="[navItem, 'text-muted-foreground hover:bg-accent/60 hover:text-foreground']"
-        :title="t('Mode gelap', 'Dark mode')"
-        @click="setDark(!isDark)"
-      >
-        <Moon class="size-[18px] shrink-0" />
-      </button>
-      <label v-else :class="[navItem, 'cursor-pointer text-muted-foreground hover:text-foreground']">
-        <Moon class="size-[18px] shrink-0" />
-        {{ t("Mode gelap", "Dark mode") }}
-        <Switch class="ml-auto" :model-value="isDark" @update:model-value="(v: boolean) => setDark(v)" />
-      </label>
 
       <div
         class="mt-auto rounded-xl border text-center"
@@ -519,7 +526,7 @@ const navItem = computed(
 
     <main class="flex min-h-0 flex-col">
       <!-- Jendela tanpa frame bawaan: header ini jadi area geser + tombol jendela. -->
-      <header data-tauri-drag-region class="flex h-12 shrink-0 items-center gap-3 border-b bg-background px-9 pr-2">
+      <header data-tauri-drag-region class="flex h-12 shrink-0 items-center gap-3 px-9 pr-2">
         <button
           type="button"
           class="-ml-5 grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
@@ -540,19 +547,39 @@ const navItem = computed(
           ◉ {{ connectedCount ? `${connectedCount} ${t("koneksi aktif", "active")}` : t("Tidak ada koneksi aktif", "No active connections") }}
         </span>
         <Select :model-value="lang" @update:model-value="(v) => setLang(v as Lang)">
-          <SelectTrigger size="sm" class="ml-1 gap-1.5" :aria-label="t('Bahasa', 'Language')" :title="t('Bahasa', 'Language')">
-            <Languages class="size-4" /><SelectValue />
+          <SelectTrigger size="sm" class="ml-1 h-7 gap-1 px-2 text-xs uppercase [&>svg:last-child]:hidden" :aria-label="t('Bahasa', 'Language')" :title="t('Bahasa', 'Language')">
+            <Languages class="size-3.5" />{{ lang }}
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="id">Indonesia</SelectItem>
             <SelectItem value="en">English</SelectItem>
           </SelectContent>
         </Select>
+        <button
+          type="button"
+          class="grid size-7 shrink-0 place-items-center rounded-md border transition-colors hover:bg-accent"
+          :class="autostart ? 'border-primary/50 text-primary' : 'text-muted-foreground hover:text-foreground'"
+          :aria-pressed="autostart"
+          :aria-label="t('Jalankan saat login', 'Launch at login')"
+          :title="autostart ? t('Jalankan saat login: aktif', 'Launch at login: on') : t('Jalankan saat login: mati', 'Launch at login: off')"
+          @click="setAutostart(!autostart)"
+        >
+          <Power class="size-3.5" />
+        </button>
+        <button
+          type="button"
+          class="grid size-7 shrink-0 place-items-center rounded-md border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          :aria-label="isDark ? t('Mode terang', 'Light mode') : t('Mode gelap', 'Dark mode')"
+          :title="isDark ? t('Mode terang', 'Light mode') : t('Mode gelap', 'Dark mode')"
+          @click="setDark(!isDark)"
+        >
+          <component :is="isDark ? Sun : Moon" class="size-3.5" />
+        </button>
         <WindowControls />
       </header>
 
       <!-- Hanya isi halaman yang di-scroll; header tetap di luar. -->
-      <div class="min-h-0 flex-1 overflow-auto px-9">
+      <div class="mr-2 mb-2 min-h-0 flex-1 overflow-auto rounded-xl border bg-background px-9 shadow-sm">
       <div class="flex flex-col gap-6 py-6">
         <!-- Judul halaman -->
         <div v-if="view !== 'detail'" class="flex flex-wrap items-end justify-between gap-4">
@@ -563,14 +590,41 @@ const navItem = computed(
             <p class="mt-1 text-muted-foreground">
               {{
                 view === "logs"
-                  ? t("Output openfortivpn, sshuttle, WireGuard, dan Tailscale dari sesi ini.", "Output from openfortivpn, sshuttle, WireGuard and Tailscale in this session.")
+                  ? t("Output openfortivpn, sshuttle, WireGuard, OpenVPN, dan Tailscale dari sesi ini.", "Output from openfortivpn, sshuttle, WireGuard, OpenVPN and Tailscale in this session.")
                   : t("Kelola, pantau, dan amankan semua koneksi VPN di satu tempat.", "Manage, monitor and secure all your VPN connections in one place.")
               }}
             </p>
           </div>
-          <Button v-if="view !== 'logs'" class="h-11 rounded-[9px] px-5 font-extrabold" @click="startAdd">
-            <Plus class="size-4" /> {{ t("Tambah koneksi", "Add connection") }}
-          </Button>
+          <div v-if="view !== 'logs'" class="flex gap-2">
+            <DropdownMenuRoot>
+              <DropdownMenuTrigger as-child>
+                <Button variant="outline" class="h-11 rounded-[9px] px-5 font-bold">
+                  <FileDown class="size-4" /> {{ t("Impor config", "Import config") }} <ChevronDown class="size-4 opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuPortal>
+                <DropdownMenuContent
+                  align="end"
+                  :side-offset="6"
+                  class="z-50 min-w-52 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md"
+                >
+                  <DropdownMenuItem
+                    v-for="k in IMPORT_KINDS"
+                    :key="k.kind"
+                    class="flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-sm outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
+                    @select="onImport(k.kind)"
+                  >
+                    <KindIcon :kind="k.kind" class="size-4 text-muted-foreground" />
+                    <span class="font-medium">{{ k.label }}</span>
+                    <span class="ml-auto text-xs text-muted-foreground">{{ k.hint }}</span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenuPortal>
+            </DropdownMenuRoot>
+            <Button class="h-11 rounded-[9px] px-5 font-extrabold" @click="startAdd">
+              <Plus class="size-4" /> {{ t("Tambah koneksi", "Add connection") }}
+            </Button>
+          </div>
         </div>
 
         <!-- Ringkasan: koneksi saat ini + aktivitas -->
@@ -750,6 +804,7 @@ const navItem = computed(
                 <FortiForm v-if="form.kind === 'fortigate'" v-model="form" v-model:secret="secret" />
                 <SshForm v-else-if="form.kind === 'ssh_exit'" v-model="form" v-model:secret="secret" />
                 <WireguardForm v-else-if="form.kind === 'wireguard'" v-model="form" v-model:secret="secret" />
+                <OpenvpnForm v-else-if="form.kind === 'openvpn'" v-model="form" v-model:secret="secret" />
                 <NetbirdForm v-else-if="form.kind === 'netbird'" v-model="form" v-model:secret="secret" :profiles="nbProfiles" />
                 <TailscaleForm
                   v-else

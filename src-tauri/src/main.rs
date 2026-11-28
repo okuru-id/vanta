@@ -3,6 +3,7 @@ mod i18n;
 mod daemon;
 mod helper;
 mod netbird;
+mod openvpn;
 
 mod profile;
 mod platform;
@@ -18,6 +19,7 @@ fn main() {
         Some("--helper") => std::process::exit(helper::run()),
         Some("--sshuttle") => std::process::exit(helper::run_sshuttle()),
         Some("--wireguard") => std::process::exit(wireguard::run_helper()),
+        Some("--openvpn") => std::process::exit(openvpn::run_helper()),
         Some("--daemon") => std::process::exit(daemon::run_daemon()),
         Some("--via-daemon") => std::process::exit(daemon::run_bridge(args.get(2).map_or("", String::as_str))),
         _ => {}
@@ -27,8 +29,20 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        // Dijalankan saat login dengan `--hidden`: langsung ke tray tanpa jendela.
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--hidden"]),
+        ))
         .manage(session::Sessions::default())
-        .setup(|app| Ok(tray::init(app.handle())?))
+        .setup(|app| {
+            tray::init(app.handle())?;
+            // Jendela dibuat tersembunyi (lihat tauri.conf.json) supaya tidak berkedip saat autostart.
+            if !std::env::args().any(|a| a == "--hidden") {
+                tray::show_window(app.handle());
+            }
+            Ok(())
+        })
         // Tutup jendela = sembunyikan ke tray; VPN tetap berjalan. Keluar lewat menu tray.
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -38,6 +52,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             i18n::set_locale,
+            autostart_enabled,
+            set_autostart,
             profile::list_profiles,
             profile::save_profile,
             profile::delete_profile,
@@ -59,4 +75,17 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("gagal menjalankan aplikasi");
+}
+
+#[tauri::command]
+fn autostart_enabled(app: tauri::AppHandle) -> bool {
+    use tauri_plugin_autostart::ManagerExt;
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let al = app.autolaunch();
+    if enabled { al.enable() } else { al.disable() }.map_err(|e| e.to_string())
 }

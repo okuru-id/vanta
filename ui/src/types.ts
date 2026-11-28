@@ -1,6 +1,6 @@
 import { t } from "@/lib/i18n";
 
-export type Kind = "fortigate" | "ssh_exit" | "tailscale" | "wireguard" | "netbird";
+export type Kind = "fortigate" | "ssh_exit" | "tailscale" | "wireguard" | "openvpn" | "netbird";
 
 interface Base {
   id: string;
@@ -44,6 +44,13 @@ export interface WgProfile extends Base {
   config: string;
 }
 
+export interface OvpnProfile extends Base {
+  kind: "openvpn";
+  /** Isi .ovpn dengan sertifikat/key inline. */
+  config: string;
+  username: string;
+}
+
 export interface NbProfile extends Base {
   kind: "netbird";
   management_url: string;
@@ -51,7 +58,7 @@ export interface NbProfile extends Base {
   hostname: string;
 }
 
-export type Profile = FortiProfile | SshProfile | TailscaleProfile | WgProfile | NbProfile;
+export type Profile = FortiProfile | SshProfile | TailscaleProfile | WgProfile | OvpnProfile | NbProfile;
 
 export interface NbStatus {
   installed: boolean;
@@ -68,6 +75,12 @@ export interface NbStatus {
 function wgValue(conf: string, key: string) {
   const re = new RegExp(`^\\s*${key}\\s*=\\s*(.+)$`, "im");
   return conf.match(re)?.[1].trim() ?? "";
+}
+
+/** Direktif OpenVPN pertama bernama `name`, dipecah per spasi. */
+export function ovpnDirective(conf: string, name: string): string[] {
+  const line = conf.split("\n").find((l) => l.trim().split(/\s+/)[0] === name);
+  return line ? line.trim().split(/\s+/).slice(1) : [];
 }
 
 export type Phase = "disconnected" | "connecting" | "connected" | "reconnecting" | "disconnecting" | "error";
@@ -119,6 +132,12 @@ export const KINDS: Record<Kind, { label: string; desc: string }> = {
     label: "WireGuard",
     get desc() {
       return t("Tunnel WireGuard dari file .conf (wg-quick).", "WireGuard tunnel from a .conf file (wg-quick).");
+    },
+  },
+  openvpn: {
+    label: "OpenVPN",
+    get desc() {
+      return t("Tunnel OpenVPN dari file .ovpn.", "OpenVPN tunnel from a .ovpn file.");
     },
   },
   tailscale: {
@@ -188,6 +207,8 @@ export function emptyProfile(kind: Kind): Profile {
       return { ...base, kind, host: "", user: "", port: 22 };
     case "wireguard":
       return { ...base, kind, config: "" };
+    case "openvpn":
+      return { ...base, kind, config: "", username: "" };
     case "netbird":
       return { ...base, kind, name: "NetBird", management_url: "https://api.netbird.io:443", nb_profile: "default", hostname: "" };
     case "tailscale":
@@ -210,7 +231,8 @@ export function emptyProfile(kind: Kind): Profile {
 export function isFullTunnel(p: Profile): boolean {
   return (p.kind === "fortigate" && p.exit_node) || p.kind === "ssh_exit" ||
     (p.kind === "tailscale" && !!p.exit_node) ||
-    (p.kind === "wireguard" && /(^|[\s,=])(0\.0\.0\.0\/0|::\/0)\b/.test(wgValue(p.config, "AllowedIPs")))
+    (p.kind === "wireguard" && /(^|[\s,=])(0\.0\.0\.0\/0|::\/0)\b/.test(wgValue(p.config, "AllowedIPs"))) ||
+    (p.kind === "openvpn" && /^\s*redirect-gateway\b/m.test(p.config))
 }
 
 export function subtitle(p: Profile): string {
@@ -225,6 +247,8 @@ export function subtitle(p: Profile): string {
       return `${t("Profil", "Profile")} ${p.nb_profile}`;
     case "wireguard":
       return wgValue(p.config, "Address") + (isFullTunnel(p) ? t(" · semua trafik", " · all traffic") : "");
+    case "openvpn":
+      return (p.username ? `Login ${p.username}` : t("Sertifikat", "Certificate")) + (isFullTunnel(p) ? t(" · semua trafik", " · all traffic") : "");
   }
 }
 
@@ -237,6 +261,10 @@ export function endpoint(p: Profile): string {
       return p.login_server.replace(/^https?:\/\//, "") || "controlplane.tailscale.com";
     case "wireguard":
       return wgValue(p.config, "Endpoint");
+    case "openvpn": {
+      const [host, port] = ovpnDirective(p.config, "remote");
+      return host ? `${host}:${port ?? ovpnDirective(p.config, "port")[0] ?? 1194}` : "";
+    }
     case "netbird":
       return p.management_url.replace(/^https?:\/\//, "");
   }

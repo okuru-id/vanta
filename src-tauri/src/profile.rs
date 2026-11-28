@@ -4,6 +4,7 @@
 //! yang sama: `{"id":..,"name":..,"kind":"fortigate","host":..}`.
 
 use crate::netbird::NbConfig;
+use crate::openvpn::{self, Ovpn};
 use crate::tailscale::TsConfig;
 use crate::wireguard::{self, Wg};
 use crate::i18n::tr;
@@ -36,6 +37,7 @@ pub enum Config {
     Tailscale(TsConfig),
     Wireguard(Wg),
     Netbird(NbConfig),
+    Openvpn(Ovpn),
 }
 
 impl Config {
@@ -46,6 +48,7 @@ impl Config {
             Config::Tailscale(_) => "tailscale",
             Config::Wireguard(_) => "wireguard",
             Config::Netbird(_) => "netbird",
+            Config::Openvpn(_) => "openvpn",
         }
     }
 }
@@ -147,6 +150,7 @@ impl Profile {
             Config::Tailscale(t) => t.validate(),
             Config::Wireguard(w) => w.validate(),
             Config::Netbird(n) => n.validate(),
+            Config::Openvpn(o) => o.validate(),
         }
     }
 
@@ -160,6 +164,7 @@ impl Profile {
             Config::SshExit(s) => s.host.clone(),
             Config::Tailscale(_) => "Tailscale".into(),
             Config::Netbird(_) => "NetBird".into(),
+            Config::Openvpn(o) => Some(openvpn::remote_host(&o.config)).filter(|h| !h.is_empty()).unwrap_or_else(|| "OpenVPN".into()),
             Config::Wireguard(w) => wireguard::endpoint(&w.config).split(':').next().unwrap_or("WireGuard").to_string(),
         }
     }
@@ -363,6 +368,7 @@ pub fn save_profile(mut profile: Profile, mut secret: Option<String>) -> Result<
                 *f = f.trim().into();
             }
         }
+        Config::Openvpn(o) => o.username = o.username.trim().into(),
         Config::Wireguard(w) => {
             // Config lengkap yang ditempel: PrivateKey dipindah ke keyring.
             let (conf, key) = wireguard::take_private_key(&w.config);
@@ -452,7 +458,7 @@ pub struct Imported {
 }
 
 #[tauri::command]
-pub fn import_config(path: String) -> Result<Imported, String> {
+pub fn import_config(path: String, kind: String) -> Result<Imported, String> {
     let text = match fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == ErrorKind::PermissionDenied => {
@@ -469,7 +475,27 @@ pub fn import_config(path: String) -> Result<Imported, String> {
         Err(e) => return Err(trf!("Gagal membaca {path}: {e}", "Failed to read {path}: {e}")),
     };
 
-    if text.lines().any(|l| l.trim().eq_ignore_ascii_case("[interface]")) {
+    let is_wg = text.lines().any(|l| l.trim().eq_ignore_ascii_case("[interface]"));
+    if kind == "openvpn" {
+        let dir = Path::new(&path).parent().unwrap_or(Path::new("."));
+        let (config, username, password, mut warnings) = openvpn::import(&text, dir);
+        let name = Path::new(&path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let o = Ovpn { config, username };
+        if openvpn::remote_host(&o.config).is_empty() {
+            return Err(tr("Bukan config OpenVPN: tidak ada baris remote", "Not an OpenVPN config: no remote line").into());
+        }
+        warnings.extend(o.validate().err());
+        let profile = Profile { id: String::new(), name, auto_reconnect: true, config: Config::Openvpn(o) };
+        return Ok(Imported { profile, password, warnings });
+    }
+    if kind == "wireguard" && !is_wg {
+        return Err(tr("Bukan config WireGuard: tidak ada bagian [Interface]", "Not a WireGuard config: no [Interface] section").into());
+    }
+    if kind == "fortigate" && is_wg {
+        return Err(tr("File ini config WireGuard, bukan openfortivpn", "This file is a WireGuard config, not openfortivpn").into());
+    }
+
+    if is_wg {
         let (config, password) = wireguard::take_private_key(&text);
         let name = Path::new(&path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let wg = Wg { config };
@@ -479,6 +505,9 @@ pub fn import_config(path: String) -> Result<Imported, String> {
     }
 
     let (forti, password, mut warnings) = parse_config(&text);
+    if forti.host.is_empty() {
+        return Err(tr("Bukan config openfortivpn: tidak ada baris host", "Not an openfortivpn config: no host line").into());
+    }
     let name = Path::new(&path)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
