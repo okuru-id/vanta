@@ -497,26 +497,6 @@ const navItem = computed(
         {{ t("Mode gelap", "Dark mode") }}
         <Switch class="ml-auto" :model-value="isDark" @update:model-value="(v: boolean) => setDark(v)" />
       </label>
-      <button
-        v-if="collapsed"
-        type="button"
-        :class="[navItem, 'text-xs text-muted-foreground uppercase hover:bg-accent/60 hover:text-foreground']"
-        :title="t('Bahasa', 'Language')"
-        @click="setLang(lang === 'id' ? 'en' : 'id')"
-      >
-        {{ lang }}
-      </button>
-      <div v-else :class="[navItem, 'text-muted-foreground']">
-        <Languages class="size-[18px] shrink-0" />
-        {{ t("Bahasa", "Language") }}
-        <Select :model-value="lang" @update:model-value="(v) => setLang(v as Lang)">
-          <SelectTrigger size="sm" class="ml-auto" :aria-label="t('Bahasa', 'Language')"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="id">Indonesia</SelectItem>
-            <SelectItem value="en">English</SelectItem>
-          </SelectContent>
-        </Select>
-      </div>
 
       <div
         class="mt-auto rounded-xl border text-center"
@@ -559,7 +539,16 @@ const navItem = computed(
         >
           ◉ {{ connectedCount ? `${connectedCount} ${t("koneksi aktif", "active")}` : t("Tidak ada koneksi aktif", "No active connections") }}
         </span>
-        <WindowControls class="ml-1" />
+        <Select :model-value="lang" @update:model-value="(v) => setLang(v as Lang)">
+          <SelectTrigger size="sm" class="ml-1 gap-1.5" :aria-label="t('Bahasa', 'Language')" :title="t('Bahasa', 'Language')">
+            <Languages class="size-4" /><SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="id">Indonesia</SelectItem>
+            <SelectItem value="en">English</SelectItem>
+          </SelectContent>
+        </Select>
+        <WindowControls />
       </header>
 
       <!-- Hanya isi halaman yang di-scroll; header tetap di luar. -->
