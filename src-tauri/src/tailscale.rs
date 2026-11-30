@@ -138,7 +138,7 @@ pub fn ts_status() -> TsStatus {
         Ok(t) => t,
         Err(error) => return TsStatus { error, ..Default::default() },
     };
-    let out = match Command::new(ts).args(["status", "--json"]).output() {
+    let out = match platform::command(&ts).args(["status", "--json"]).output() {
         Ok(o) => o,
         Err(e) => return TsStatus { installed: true, error: e.to_string(), ..Default::default() },
     };
@@ -271,7 +271,7 @@ fn denied(e: &str) -> bool {
 fn run_ts(app: &AppHandle, args: &[String], limit: Duration) -> Result<(), String> {
     let ts = tailscale()?;
     let attempt = || {
-        let mut cmd = Command::new(&ts);
+        let mut cmd = platform::command(&ts);
         cmd.args(args);
         run(app, "tailscale", cmd, limit).map(|_| ())
     };
@@ -349,7 +349,7 @@ pub async fn ts_up(app: AppHandle, id: String) -> Result<(), String> {
 
 /// Pesan health check tailscaled, mis. server kontrol tak terjangkau.
 fn health() -> Option<String> {
-    let out = Command::new(cli()?).args(["status", "--json"]).output().ok()?;
+    let out = platform::command(&cli()?).args(["status", "--json"]).output().ok()?;
     let v: Value = serde_json::from_slice(&out.stdout).ok()?;
     let h: Vec<&str> = v["Health"].as_array()?.iter().filter_map(|x| x.as_str()).collect();
     (!h.is_empty()).then(|| h.join("; "))
@@ -363,7 +363,7 @@ fn explain(e: String) -> String {
 }
 
 fn current_control_url() -> Option<String> {
-    let out = Command::new(cli()?).args(["debug", "prefs"]).output().ok()?;
+    let out = platform::command(&cli()?).args(["debug", "prefs"]).output().ok()?;
     let v: Value = serde_json::from_slice(&out.stdout).ok()?;
     v["ControlURL"].as_str().filter(|s| !s.is_empty()).map(String::from)
 }
@@ -380,7 +380,7 @@ pub struct Account {
 #[tauri::command(async)]
 pub fn ts_accounts() -> Vec<Account> {
     let Some(ts) = cli() else { return Vec::new() };
-    Command::new(ts)
+    platform::command(&ts)
         .args(["switch", "--list", "--json"])
         .output()
         .ok()

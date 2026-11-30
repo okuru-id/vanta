@@ -30,8 +30,12 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
   };
   const run = (s, line) => {
     const [cmd, ...rest] = line.trim().split(/\s+/);
+    if (/^(vi|vim|nvim)$/.test(cmd)) {
+      s.vim = "";
+      return push(s, `\x1b[?1049h\x1b[2J\x1b[HVim simulasi. Ketik :q lalu Enter untuk keluar.\x1b[${s.rows};1H"${rest[0] ?? "contoh.txt"}" 1L, 48B\x1b[H`);
+    }
     if (cmd === "exit") { push(s, "Connection closed.\r\n"); s.ended = true; return s.wake?.(); }
-    const out = { "": "", help: "help  ls  warna  ukuran  echo  clear  exit\r\n", ls: "\x1b[34mapp\x1b[0m  \x1b[34mlogs\x1b[0m  README.md\r\n",
+    const out = { "": "", help: "help  ls  warna  ukuran  echo  vim  clear  exit\r\n", ls: "\x1b[34mapp\x1b[0m  \x1b[34mlogs\x1b[0m  README.md\r\n",
       warna: [31, 32, 33, 34, 35, 36].map((c) => `\x1b[${c}mwarna-${c}\x1b[0m`).join(" ") + "\r\n", ukuran: `${s.rows} baris x ${s.cols} kolom\r\n`,
       clear: "\x1b[2J\x1b[H", echo: rest.join(" ") + "\r\n" }[cmd];
     push(s, (out ?? `${cmd}: tidak ada di simulasi, coba help\r\n`) + s.prompt);
@@ -50,6 +54,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       emit("conn-log", { id: "", kind, line: "[simulasi] memasang…" });
       await new Promise((r) => setTimeout(r, 2000));
       apps.find((a) => a.kind === kind).installed = true;
+      return true;
     },
     statuses: () => Object.values(phases),
     connect: ({ id }) => { phase(id, "connecting"); setTimeout(() => phase(id, "connected", "Simulasi"), 1200); },
@@ -89,6 +94,12 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       const s = sessions[session];
       if (!s || data.startsWith("\x1b")) return;
       for (const c of data) {
+        if (s.vim !== undefined) {
+          // Vim tiruan: hanya mengenali perintah yang diawali ":q" atau ":wq".
+          s.vim = c === "\r" ? "" : s.vim + c;
+          if (/:w?q/.test(s.vim) || c === "\x03") { delete s.vim; push(s, "\x1b[?1049l" + s.prompt); }
+          continue;
+        }
         if (c === "\r") { push(s, "\r\n"); run(s, s.line); s.line = ""; }
         else if (c === "\x7f") { if (s.line) { s.line = s.line.slice(0, -1); push(s, "\b \b"); } }
         else if (c === "\x03") { s.line = ""; push(s, "^C\r\n" + s.prompt); }

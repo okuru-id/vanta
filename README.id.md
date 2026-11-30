@@ -12,6 +12,10 @@ sudo apt install ./src-tauri/target/release/bundle/deb/vanta_0.1.0_amd64.deb
 
 Dependensi `openfortivpn` dan `pkexec` dipasang otomatis oleh apt.
 
+**macOS** (`.dmg`, Apple Silicon dan Intel) dan **Windows** (`.exe`, 64-bit) diunduh dari hasil [GitHub Actions](#development). Di sana baru tersedia SSH, transfer file, terminal lokal, Tailscale, dan NetBird. FortiGate, WireGuard, OpenVPN, dan exit lewat SSH butuh helper root, yang baru ada di Linux. SSH di Windows butuh fitur **OpenSSH Client**, dan terminal lokalnya membuka PowerShell.
+
+Kedua paket itu tidak ditandatangani dengan sertifikat developer, jadi OS memberi peringatan saat pertama dibuka. Di Windows, klik **More info > Run anyway**. Di macOS, buka **System Settings > Privacy & Security**, lalu klik **Open Anyway**.
+
 ## Pemakaian
 
 Semua koneksi tampil di sidebar. Klik **+ Tambah koneksi**, pilih tipe, isi form, lalu **Simpan** atau langsung **Connect**. Beberapa koneksi boleh aktif bersamaan; yang aktif tampil di bar "Aktif" di atas.
@@ -27,9 +31,13 @@ Semua koneksi tampil di sidebar. Klik **+ Tambah koneksi**, pilih tipe, isi form
 
 **Pasang program yang dibutuhkan:** kartu tipe di **Tambah koneksi** menandai apakah programnya sudah terpasang. Bila belum, klik **Install** di kartu itu. Password admin selalu diminta (`pkexec`, bukan lewat daemon) dan prosesnya tampil di Log. `openfortivpn`, `sshuttle`, `wireguard-tools`, dan `openvpn` dipasang dengan `apt`; Tailscale dan NetBird memakai script resminya (`tailscale.com/install.sh`, `pkgs.netbird.io/install.sh`), yang dijalankan sebagai root. Hanya untuk distro dengan `apt`. Jangan keluar dari Vanta selama pemasangan berjalan.
 
-**Menu SSH** menyimpan server SSH biasa (bukan sshuttle). **Buka terminal** menjalankan `ssh` di tab terminal dalam aplikasi; beberapa tab bisa dibuka sekaligus dan tetap berjalan saat pindah menu atau jendela ditutup ke tray. Tab bisa dibagi ke kanan atau ke bawah (bawaan Ctrl+Shift+→ / Ctrl+Shift+↓, atau tombol di sebelah tab), dan tiap panel bisa dibagi lagi; setiap panel adalah sesi SSH terpisah ke server yang sama. Ctrl+←/→/↑/↓ pindah ke panel di arah itu, Ctrl+Shift+N pindah ke panel berikutnya, dan Ctrl+W menutup panel yang aktif beserta sesinya. Bila terminal tidak dibagi, Ctrl+panah dan Ctrl+W tetap dikirim ke terminal. Geser garis pembatas untuk mengubah ukuran, klik dua kali untuk membagi rata. Panel tertutup sendiri setelah `exit` (panel terakhir menutup tab), tetapi tetap terbuka bila login gagal atau koneksi terputus. Server SSH juga tampil di Ringkasan. **Pengaturan terminal** mengatur tema warna, font, ukuran, jarak baris, kursor, tombol salin/tempel (bawaan Ctrl+Shift+C / Ctrl+Shift+V), pintasan panel, salin otomatis saat teks dipilih, klik kanan untuk menempel, tutup panel atau tab setelah exit, dan riwayat scroll. Login dengan password atau private key; password/passphrase diambil dari keyring lewat `SSH_ASKPASS`, atau ditanya di terminal bila dikosongkan. Pengaturan di `~/.ssh/config` tidak dipakai. Host key server baru diterima otomatis; host key yang berubah ditolak.
+**Menu SSH** menyimpan server SSH biasa (bukan sshuttle). **Buka terminal** menjalankan `ssh` di tab terminal dalam aplikasi; beberapa tab bisa dibuka sekaligus dan tetap berjalan saat pindah menu atau jendela ditutup ke tray. Bila tab tidak muat dalam satu baris, geser dengan tombol < dan > atau roda mouse. Tab bisa dibagi ke kanan atau ke bawah (bawaan Ctrl+Shift+→ / Ctrl+Shift+↓, atau tombol di sebelah tab), dan tiap panel bisa dibagi lagi; setiap panel adalah sesi SSH terpisah ke server yang sama. Ctrl+←/→/↑/↓ pindah ke panel di arah itu, Ctrl+Shift+N pindah ke panel berikutnya, dan Ctrl+W menutup panel yang aktif beserta sesinya. Bila terminal tidak dibagi, Ctrl+panah dan Ctrl+W tetap dikirim ke terminal. Geser garis pembatas untuk mengubah ukuran, klik dua kali untuk membagi rata. Panel tertutup sendiri setelah `exit` (panel terakhir menutup tab), tetapi tetap terbuka bila login gagal atau koneksi terputus. Server SSH juga tampil di Ringkasan. **Pengaturan terminal** mengatur tema warna, font, ukuran, jarak baris, kursor, tombol salin/tempel (bawaan Ctrl+Shift+C / Ctrl+Shift+V), pintasan panel, salin otomatis saat teks dipilih, klik kanan untuk menempel, tutup panel atau tab setelah exit, dan riwayat scroll. Login dengan password atau private key; password/passphrase diambil dari keyring lewat `SSH_ASKPASS`, atau ditanya di terminal bila dikosongkan. Pengaturan di `~/.ssh/config` tidak dipakai. Host key server baru diterima otomatis; host key yang berubah ditolak.
 
 **Menu Terminal lokal** membuka shell bawaan (`$SHELL`) di folder home komputer ini, langsung saat menunya diklik. Tombol **+** menambah tab. Bagi panel, pintasan, dan **Pengaturan terminal** sama dengan terminal SSH. Menutup panel atau tab, atau keluar dari Vanta, menghentikan shell dan program yang sedang berjalan di dalamnya.
+
+**Judul tab** mengikuti app yang sedang berjalan di panel aktif: `top` di terminal lokal, atau `top · nama server` di SSH. Judulnya kembali seperti semula setelah app ditutup, dan perintah yang selesai dalam setengah detik tidak mengubahnya. Nama app diambil dari baris prompt di layar, tanpa argumennya dan tanpa memasang apa pun di server. Prompt perlu diakhiri spasi setelah simbol yang umum, seperti `$`, `#`, `%`, `>`, `❯`, atau `λ`; tema `robbyrussell` dari Oh My Zsh juga didukung. Pada prompt lain, judulnya tidak berubah, kecuali saat Vim dikenali dari tampilannya. App di dalam `tmux` atau `screen` tidak dikenali.
+
+**Bantuan Vim:** saat vi, Vim, atau Neovim dibuka di terminal SSH atau lokal, daftar tombol dan perintah untuk mengedit file tampil di bawah panelnya. Klik panah untuk melihat semuanya. Bantuan ini hilang saat Vim ditutup, dan bisa dimatikan dengan tombol × atau lewat **Pengaturan terminal**. Vim dikenali dari isi layar di aplikasi, tanpa memasang apa pun di server. Vim di dalam `tmux` atau `screen`, dan Neovim yang dibuka lewat alias, bisa tidak dikenali.
 
 **Transfer file (SCP):** klik tombol ↑↓ di server SSH atau di sebelah tab terminal, lalu pilih **Upload** (satu atau beberapa file atau folder) atau **Download** (path di server; wildcard seperti `logs/*.gz` bisa dipakai). Folder disalin beserta isinya, dan file dengan nama yang sama ditimpa. Transfer menjalankan `scp` di tab sendiri dengan aturan login dan host key yang sama seperti terminal: progress tampil di tab, Ctrl+C atau menutup tab membatalkannya, dan file yang baru tersalin sebagian bisa tertinggal. Bila hanya satu file atau folder yang dikirim, folder tujuannya harus sudah ada di server; bila beberapa sekaligus, `scp` membuatnya. Server perlu mendukung SFTP, yang aktif secara bawaan di OpenSSH.
 
@@ -74,12 +82,14 @@ npm run dev:ui                     # hanya UI, di browser: http://localhost:1420
 npm run build:ui                   # cek tipe + build UI ke ui/dist
 npm run build:linux                # paket .deb (sama dengan `npm run build`)
 npm run build:linux -- --install   # sekaligus memasangnya (sudo); daemon di-restart, jadi VPN aktif terputus
+npm run build:mac                  # .dmg universal; hanya di macOS, dengan kedua target Rust terpasang
+npm run build:windows              # installer .exe; hanya di Windows
 cd src-tauri && cargo test
 ```
 
 `dev:ui` mengganti backend Tauri dengan data contoh (`ui/src/preview-mock.js`): tidak ada yang benar-benar tersambung atau disimpan, dan terminal (SSH maupun lokal) memakai shell tiruan. Simulasi ini tidak aktif di dalam aplikasi dan tidak ikut di build.
 
-GitHub Actions (`.github/workflows/build.yml`) menjalankan test dan membuat `.deb` setiap ada push ke `main`, pull request, atau dijalankan manual dari tab Actions. Unduh paketnya di bagian **Artifacts** pada run tersebut.
+GitHub Actions (`.github/workflows/build.yml`) menjalankan test lalu membuat `.deb`, `.dmg`, dan installer Windows setiap ada push ke `main`, pull request, atau dijalankan manual dari tab Actions. Unduh paketnya di bagian **Artifacts** pada run tersebut. Bila build satu OS gagal, build OS lain tetap berjalan.
 
 Tambah komponen shadcn-vue baru dari `ui/`: `npx shadcn-vue@latest add <nama>`.
 
@@ -89,4 +99,4 @@ Saat `npm run dev`, jika daemon dari paket terpasang, helper yang dijalankan ada
 VANTA_SOCKET=/tmp/of.sock VANTA_SKIP_POLKIT=1 ./target/debug/vanta --daemon
 ```
 
-Butuh `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libdbus-1-dev`, `libayatana-appindicator3-dev`, dan `tauri-cli` 2.
+Di Linux butuh `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libdbus-1-dev`, `libayatana-appindicator3-dev`, dan `tauri-cli` 2.

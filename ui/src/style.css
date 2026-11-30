@@ -100,3 +100,6 @@
   body { @apply bg-background font-sans text-foreground; }
   h1, h2, h3 { @apply font-display; }
 }
+
+/* Bawaan vue-sonner #3f3f3f, hampir tak terbaca di tema gelap. */
+[data-sonner-toast] [data-description] { color: var(--muted-foreground) !important; }

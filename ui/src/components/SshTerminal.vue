@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "vue-sonner";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { Button } from "@/components/ui/button";
+import VimHelp from "@/components/VimHelp.vue";
+import { atPrompt, startedApp } from "@/lib/app-name";
 import { t } from "@/lib/i18n";
 import { THEMES, combo, termConfig, termOptions } from "@/lib/terminal";
+import { runsVim, showsVim } from "@/lib/vim";
 import type { Transfer } from "@/types";
 
 const props = defineProps<{
@@ -20,12 +23,16 @@ const props = defineProps<{
   /** Jalankan scp, bukan shell. */
   transfer?: Transfer;
 }>();
-const emit = defineEmits<{ close: []; split: [row: boolean]; next: [] }>();
+const emit = defineEmits<{ close: []; split: [row: boolean]; next: []; app: [name: string] }>();
 
 const el = ref<HTMLElement | null>(null);
 const ended = ref(false);
 /** Transfer selesai tanpa kesalahan. */
 const done = ref(false);
+/** Vim sedang terbuka. */
+const vim = ref(false);
+/** App yang sedang berjalan; kosong = di prompt, atau tidak diketahui. */
+const app = ref("");
 const term = new Terminal(termOptions());
 const fit = new FitAddon();
 /** Nomor sesi di backend; 0 = tidak ada. */
@@ -36,6 +43,8 @@ let writes: Promise<unknown> = Promise.resolve();
 
 async function start() {
   ended.value = false;
+  vim.value = false;
+  app.value = "";
   /** Kode keluar; 255 = ssh sendiri gagal, null = dihentikan paksa atau tidak jadi berjalan. */
   let code: number | null = null;
   term.reset();
@@ -62,6 +71,7 @@ async function start() {
     term.write(`\x1b[31m${String(err).replace(/\n/g, "\r\n")}\x1b[0m\r\n`);
   }
   session = 0;
+  app.value = "";
   if (props.transfer) {
     done.value = code === 0;
     ended.value = true;
@@ -81,6 +91,7 @@ function resize() {
 
 term.onResize(resize);
 term.onData((data) => {
+  if (data.includes("\r")) entered = true;
   const s = session;
   if (s) writes = writes.then(() => invoke("ssh_write", { session: s, data })).catch(() => {});
 });
@@ -88,10 +99,10 @@ term.onData((data) => {
 function copy() {
   if (term.hasSelection()) navigator.clipboard.writeText(term.getSelection()).catch(() => {});
 }
-/** Hasilnya event `paste` biasa, yang sudah ditangani xterm. */
+/** Linux: hasilnya event `paste` biasa, yang sudah ditangani xterm. OS lain: hasilnya teks clipboard. */
 function paste() {
   term.focus();
-  invoke("paste").catch(() => {});
+  invoke<string | null>("paste").then((text) => text && term.paste(text)).catch(() => {});
 }
 term.attachCustomKeyEventHandler((e) => {
   const key = combo(e);
@@ -119,6 +130,34 @@ term.attachCustomKeyEventHandler((e) => {
   }
   e.preventDefault();
   return false;
+});
+/** Enter baru ditekan, tetapi perintahnya belum tentu sudah tampil (lewat SSH bisa agak lama). */
+let entered = false;
+term.onLineFeed(() => {
+  if (!entered || props.transfer) return;
+  entered = false;
+  // Selama app berjalan, Enter adalah input untuk app itu.
+  if (!app.value && term.buffer.active.type === "normal") app.value = startedApp(term.buffer.active);
+});
+/** Vim bisa dibuka lewat alias atau app lain, mis. `git commit`. */
+const title = computed(() => (vim.value && !/^n?vi/.test(app.value) ? "vim" : app.value));
+// Perintah singkat seperti `ls` tidak mengubah judul tab.
+let titleTimer = 0;
+watch(title, (name) => {
+  clearTimeout(titleTimer);
+  titleTimer = window.setTimeout(() => emit("app", name), name ? 500 : 0);
+});
+/** Saat app layar penuh dibuka; 0 = tidak ada. */
+let fullScreenAt = 0;
+term.buffer.onBufferChange((buffer) => {
+  const full = buffer.type === "alternate";
+  fullScreenAt = full ? Date.now() : 0;
+  vim.value = full && runsVim(term.buffer.normal);
+});
+term.onWriteParsed(() => {
+  if (app.value && term.buffer.active.type === "normal" && atPrompt(term.buffer.active)) app.value = "";
+  // Hanya di awal, supaya teks di dalam app lain tidak dikira Vim. Lewat SSH bisa agak lama.
+  if (!vim.value && fullScreenAt && Date.now() - fullScreenAt < 3000) vim.value = showsVim(term.buffer.active, term.rows);
 });
 term.onSelectionChange(() => {
   if (termConfig.copyOnSelect) copy();
@@ -150,6 +189,7 @@ onUnmounted(() => {
   disposed = true;
   observer.disconnect();
   clearTimeout(resizeTimer);
+  clearTimeout(titleTimer);
   if (session) invoke("ssh_close", { session });
   term.dispose();
 });
@@ -178,6 +218,7 @@ watch(
   <div class="flex h-full flex-col">
     <!-- Tanpa padding di elemen xterm: FitAddon memakai ukurannya apa adanya. -->
     <div ref="el" class="min-h-0 flex-1 overflow-hidden" @contextmenu="onContextMenu" />
+    <VimHelp v-if="vim && !ended && termConfig.vimHelp" />
     <div v-if="ended" class="flex flex-wrap items-center gap-2 pt-3">
       <span class="mr-auto text-sm" :style="{ color: THEMES[termConfig.theme].colors.foreground }">{{
         !transfer ? t("Sesi berakhir.", "Session ended.") : done ? t("Transfer selesai.", "Transfer finished.") : t("Transfer gagal.", "Transfer failed.")

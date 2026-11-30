@@ -6,7 +6,6 @@ use crate::tailscale::{run, valid_hostname, valid_url, LONG, SHORT, TIMEOUT_ERR}
 use crate::{platform, profile};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::process::Command;
 use tauri::AppHandle;
 
 pub const DEFAULT_MANAGEMENT_URL: &str = "https://api.netbird.io:443";
@@ -78,7 +77,7 @@ pub async fn nb_status() -> NbStatus {
 fn status() -> NbStatus {
     let Ok(nb) = cli() else { return NbStatus::default() };
     let mut st = NbStatus { installed: true, ..Default::default() };
-    let out = match Command::new(nb).args(["status", "--json"]).output() {
+    let out = match platform::command(&nb).args(["status", "--json"]).output() {
         Ok(o) => o,
         Err(e) => {
             st.error = e.to_string();
@@ -102,7 +101,7 @@ fn status() -> NbStatus {
 
 fn profiles() -> Vec<String> {
     let Ok(nb) = cli() else { return Vec::new() };
-    let Ok(out) = Command::new(nb).args(["profile", "list"]).output() else { return Vec::new() };
+    let Ok(out) = platform::command(&nb).args(["profile", "list"]).output() else { return Vec::new() };
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .skip(1)
@@ -116,7 +115,7 @@ pub async fn nb_profiles() -> Vec<String> {
 }
 
 fn nb(app: &AppHandle, args: &[&str], limit: std::time::Duration) -> Result<(), String> {
-    let mut cmd = Command::new(cli()?);
+    let mut cmd = platform::command(&cli()?);
     cmd.args(args);
     run(app, "netbird", cmd, limit).map(|_| ()).map_err(|e| {
         if e == TIMEOUT_ERR {

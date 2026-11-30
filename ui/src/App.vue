@@ -46,6 +46,7 @@ import FortiForm from "@/components/FortiForm.vue";
 import KindIcon from "@/components/KindIcon.vue";
 import SshForm from "@/components/SshForm.vue";
 import SplitTerminal from "@/components/SplitTerminal.vue";
+import TabStrip from "@/components/TabStrip.vue";
 import TerminalSettings from "@/components/TerminalSettings.vue";
 import TransferForm from "@/components/TransferForm.vue";
 import WireguardForm from "@/components/WireguardForm.vue";
@@ -55,7 +56,8 @@ import { useTimeoutFn } from "@vueuse/core";
 import AppLogo from "@/components/AppLogo.vue";
 import WindowControls from "@/components/WindowControls.vue";
 import TailscaleForm from "@/components/TailscaleForm.vue";
-import { closePane, newTab, splitPane, type TermTab } from "@/lib/split";
+import { isLinux, isMac } from "@/lib/os";
+import { closePane, newTab, tabTitle, splitPane, type TermTab } from "@/lib/split";
 import { isDark, setDark } from "@/lib/theme";
 import { THEMES, termConfig } from "@/lib/terminal";
 import { lang, setLang, t, type Lang } from "@/lib/i18n";
@@ -394,8 +396,8 @@ async function refreshApps() {
 async function installApp({ kind, package: name }: RequiredApp) {
   installing.value = kind;
   try {
-    await invoke("install_app", { kind });
-    toast.success(t(`${name} terpasang`, `${name} installed`));
+    if (await invoke<boolean>("install_app", { kind })) toast.success(t(`${name} terpasang`, `${name} installed`));
+    else toast.info(t("Lanjutkan pemasangan di browser", "Continue the installation in your browser"));
   } catch (err) {
     toast.error(t(`Gagal memasang ${name}`, `Could not install ${name}`), { description: String(err) });
   } finally {
@@ -667,8 +669,6 @@ function withKey(label: string, key: string) {
 }
 
 // Sidebar diciutkan: diingat per perangkat.
-// Di macOS tombol jendela ada di kiri atas (user agent WKWebView selalu memuat "Macintosh").
-const isMac = navigator.userAgent.includes("Macintosh");
 const collapsed = ref(false);
 try {
   collapsed.value = localStorage.getItem("vanta-sidebar") === "collapsed";
@@ -842,25 +842,27 @@ const navItem = computed(
       </header>
 
       <!-- Tab terminal yang terbuka; di menu SSH ditambah daftar server -->
-      <div v-if="tabs.length" class="mr-2 flex shrink-0 flex-wrap gap-1.5 pb-2">
+      <div v-if="tabs.length" class="mr-2 flex shrink-0 gap-1.5 pb-2">
         <button v-if="view === 'ssh'" type="button" :class="[termTab, termTabTone(!termKey)]" class="px-3" @click="termKey = 0">
           {{ t("Daftar server", "Servers") }}
         </button>
-        <div v-for="x in tabs" :key="x.key" :class="[termTab, termTabTone(termKey === x.key)]">
-          <button type="button" class="flex h-full items-center gap-2 pl-3" @click="termKey = x.key">
-            <component :is="!x.id ? Terminal : !x.transfer ? SquareTerminal : x.transfer.upload ? Upload : Download" class="size-3.5 shrink-0" /><span class="max-w-40 truncate">{{ x.name }}</span>
-          </button>
-          <button
-            type="button"
-            class="mx-1 grid size-6 place-items-center rounded-md hover:bg-secondary"
-            :aria-label="`${t('Tutup terminal', 'Close terminal')} ${x.name}`"
-            :title="t('Tutup terminal', 'Close terminal')"
-            @mousedown.prevent
-            @click="closeTerm(x.key)"
-          >
-            <X class="size-3.5" />
-          </button>
-        </div>
+        <TabStrip :active="termKey">
+          <div v-for="x in tabs" :key="x.key" :data-active="termKey === x.key" :class="[termTab, termTabTone(termKey === x.key)]">
+            <button type="button" class="flex h-full items-center gap-2 pl-3" @click="termKey = x.key">
+              <component :is="!x.id ? Terminal : !x.transfer ? SquareTerminal : x.transfer.upload ? Upload : Download" class="size-3.5 shrink-0" /><span class="max-w-40 truncate" :title="tabTitle(x)">{{ tabTitle(x) }}</span>
+            </button>
+            <button
+              type="button"
+              class="mx-1 grid size-6 place-items-center rounded-md hover:bg-secondary"
+              :aria-label="`${t('Tutup terminal', 'Close terminal')} ${tabTitle(x)}`"
+              :title="t('Tutup terminal', 'Close terminal')"
+              @mousedown.prevent
+              @click="closeTerm(x.key)"
+            >
+              <X class="size-3.5" />
+            </button>
+          </div>
+        </TabStrip>
         <button
           v-if="view === 'local'"
           type="button"
@@ -873,7 +875,7 @@ const navItem = computed(
           <Plus class="size-3.5" />
         </button>
         <!-- mousedown.prevent: fokus tetap di terminal. -->
-        <div class="ml-auto flex gap-1.5" @mousedown.prevent>
+        <div class="ml-auto flex shrink-0 gap-1.5" @mousedown.prevent>
           <button
             v-if="shownHost"
             type="button"
@@ -987,7 +989,7 @@ const navItem = computed(
             </Button>
           </div>
           <div v-else-if="view === 'overview' || view === 'connections'" class="flex gap-2">
-            <DropdownMenuRoot>
+            <DropdownMenuRoot v-if="isLinux">
               <DropdownMenuTrigger as-child>
                 <Button variant="outline" class="h-11 rounded-[9px] px-5 font-bold">
                   <FileDown class="size-4" /> {{ t("Impor config", "Import config") }} <ChevronDown class="size-4 opacity-60" />
@@ -1155,7 +1157,11 @@ const navItem = computed(
 
           <section v-if="!form" :class="panel" class="p-6">
             <h2 class="text-xl font-bold">{{ t("Tambah koneksi", "Add connection") }}</h2>
-            <p class="mt-1 text-sm text-muted-foreground">{{ t("Pilih tipe koneksi yang ingin dibuat. Bila programnya belum terpasang, klik Install; password admin akan diminta dan prosesnya tampil di Log.", "Choose the type of connection to create. If its program is missing, click Install; you will be asked for the admin password and progress is shown in the Log.") }}</p>
+            <p class="mt-1 text-sm text-muted-foreground">{{
+              isLinux
+                ? t("Pilih tipe koneksi yang ingin dibuat. Bila programnya belum terpasang, klik Install; password admin akan diminta dan prosesnya tampil di Log.", "Choose the type of connection to create. If its program is missing, click Install; you will be asked for the admin password and progress is shown in the Log.")
+                : t("Pilih tipe koneksi yang ingin dibuat. Bila programnya belum terpasang, klik Install untuk membuka halaman unduhannya. Tipe koneksi lain baru tersedia di Linux.", "Choose the type of connection to create. If its program is missing, click Install to open its download page. Other connection types are only available on Linux for now.")
+            }}</p>
             <div class="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               <div
                 v-for="kind in VPN_KINDS"

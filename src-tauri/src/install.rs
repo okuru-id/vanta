@@ -1,4 +1,5 @@
-//! Pemasangan program yang dibutuhkan tiap tipe koneksi.
+//! Pemasangan program yang dibutuhkan tiap tipe koneksi. Di macOS dan Windows, hanya membuka
+//! halaman unduhannya.
 //!
 //! Lewat pkexec, bukan daemon Vanta: daemon mengizinkan user aktif tanpa password,
 //! sedangkan memasang paket harus selalu meminta password admin.
@@ -20,6 +21,10 @@ const APPS: [(&str, &str, Option<&str>); 6] = [
     ("tailscale", "tailscale", Some("https://tailscale.com/install.sh")),
     ("netbird", "netbird", Some("https://pkgs.netbird.io/install.sh")),
 ];
+
+/// Halaman unduhan untuk macOS dan Windows, sekaligus tipe yang didukung di sana.
+const DOWNLOADS: [(&str, &str); 2] =
+    [("tailscale", "https://tailscale.com/download"), ("netbird", "https://docs.netbird.io/get-started/install")];
 
 /// Cek lokasi yang benar-benar dipakai saat Connect.
 fn installed(kind: &str) -> bool {
@@ -43,7 +48,10 @@ pub struct RequiredApp {
 
 #[tauri::command]
 pub fn required_apps() -> Vec<RequiredApp> {
-    APPS.iter().map(|&(kind, package, _)| RequiredApp { kind, package, installed: installed(kind) }).collect()
+    APPS.iter()
+        .filter(|a| cfg!(target_os = "linux") || DOWNLOADS.iter().any(|d| d.0 == a.0))
+        .map(|&(kind, package, _)| RequiredApp { kind, package, installed: installed(kind) })
+        .collect()
 }
 
 /// Perintah root. Isinya hanya dari APPS, tidak ada input user.
@@ -81,9 +89,16 @@ fn install(app: &AppHandle, kind: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Hasilnya false bila hanya halaman unduhannya yang dibuka.
 #[tauri::command]
-pub async fn install_app(app: AppHandle, kind: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || install(&app, &kind)).await.map_err(|e| e.to_string())?
+pub async fn install_app(app: AppHandle, kind: String) -> Result<bool, String> {
+    if !cfg!(target_os = "linux") {
+        let (_, url) = DOWNLOADS.iter().find(|d| d.0 == kind).ok_or_else(|| tr("Tipe koneksi tidak dikenal", "Unknown connection type"))?;
+        platform::open_url(&app, url);
+        return Ok(false);
+    }
+    tauri::async_runtime::spawn_blocking(move || install(&app, &kind)).await.map_err(|e| e.to_string())??;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -92,6 +107,7 @@ mod tests {
 
     /// Semua script harus valid untuk sh, dan script resmi hanya lewat HTTPS.
     #[test]
+    #[cfg(unix)]
     fn scripts_are_valid_shell() {
         for (kind, package, url) in APPS {
             let s = script(package, url);

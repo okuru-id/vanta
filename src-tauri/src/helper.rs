@@ -5,6 +5,7 @@
 use crate::profile::{valid_host, valid_user, Forti};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -23,6 +24,7 @@ pub struct Request {
     pub password: String,
 }
 
+#[cfg(target_os = "linux")]
 pub fn run() -> i32 {
     let mut line = String::new();
     if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
@@ -140,6 +142,7 @@ pub struct SshRequest {
 pub const SSHUTTLE: &str = "/usr/bin/sshuttle";
 
 /// Home dan nama user asli pemanggil pkexec (bukan root).
+#[cfg(target_os = "linux")]
 fn invoking_user() -> Option<(String, String)> {
     let uid: u32 = std::env::var("PKEXEC_UID").ok()?.parse().ok()?;
     // SAFETY: getpwuid mengembalikan pointer statis; langsung disalin ke String.
@@ -155,6 +158,7 @@ fn invoking_user() -> Option<(String, String)> {
 }
 
 /// Mode `--sshuttle`: menjalankan sshuttle sebagai root.
+#[cfg(target_os = "linux")]
 pub fn run_sshuttle() -> i32 {
     let mut line = String::new();
     if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
@@ -188,6 +192,7 @@ pub fn run_sshuttle() -> i32 {
 }
 
 /// Tulis rahasia ke file di `askdir` (0700) yang hanya bisa dibaca root.
+#[cfg(target_os = "linux")]
 fn write_secret(askdir: &Path, name: &str, content: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(askdir)?;
     std::fs::set_permissions(askdir, std::fs::Permissions::from_mode(0o700))?;
@@ -197,6 +202,7 @@ fn write_secret(askdir: &Path, name: &str, content: &str) -> std::io::Result<Pat
 }
 
 /// Askpass: ssh memanggil skrip ini dan skrip membaca file rahasia yang hanya bisa dibaca root.
+#[cfg(target_os = "linux")]
 fn write_askpass(askdir: &Path, secret: &str) -> Result<Vec<(String, String)>, String> {
     let err = |e: std::io::Error| format!("gagal menyiapkan askpass: {e}");
     let pass_file = write_secret(askdir, "pass", secret).map_err(err)?;
@@ -210,6 +216,7 @@ fn write_askpass(askdir: &Path, secret: &str) -> Result<Vec<(String, String)>, S
 }
 
 /// Opsi login untuk ssh dan env askpass-nya.
+#[cfg(target_os = "linux")]
 fn ssh_auth(req: &SshRequest, askdir: &Path) -> Result<(String, Vec<(String, String)>), String> {
     let filled = |v: &Option<String>| v.clone().filter(|s| !s.is_empty());
     if let Some(pw) = filled(&req.password) {
@@ -225,6 +232,7 @@ fn ssh_auth(req: &SshRequest, askdir: &Path) -> Result<(String, Vec<(String, Str
     }
 }
 
+#[cfg(target_os = "linux")]
 fn sshuttle_session(req: &SshRequest, ssh_dir: &str, askdir: &Path) -> i32 {
     let (auth, envs) = match ssh_auth(req, askdir) {
         Ok(a) => a,

@@ -87,6 +87,7 @@ function drag(e: PointerEvent, { split, box }: Bar) {
         @close="closePane(tab, key) || emit('close')"
         @split="(row) => splitPane(tab, row)"
         @next="nextPane(tab)"
+        @app="(name) => (tab.apps[key] = name)"
       />
     </div>
     <!-- Garis pembatas: geser untuk mengubah ukuran, klik dua kali untuk membagi rata. -->

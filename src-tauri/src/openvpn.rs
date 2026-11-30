@@ -9,6 +9,7 @@ use crate::helper::{fail, wait_stop, STARTED_MARKER};
 use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -212,6 +213,7 @@ pub struct OvpnRequest {
     pub password: Option<String>,
 }
 
+#[cfg(target_os = "linux")]
 fn write_private(path: &Path, content: &str) -> std::io::Result<()> {
     std::fs::OpenOptions::new()
         .write(true)
@@ -223,6 +225,7 @@ fn write_private(path: &Path, content: &str) -> std::io::Result<()> {
 }
 
 /// Mode `--openvpn` (root).
+#[cfg(target_os = "linux")]
 pub fn run_helper() -> i32 {
     let mut line = String::new();
     if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
@@ -242,6 +245,7 @@ pub fn run_helper() -> i32 {
     code
 }
 
+#[cfg(target_os = "linux")]
 fn session(ovpn: &Ovpn, password: Option<&str>, dir: &Path) -> i32 {
     if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))) {
         return fail(&format!("gagal membuat {}: {e}", dir.display()));

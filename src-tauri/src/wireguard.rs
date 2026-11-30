@@ -8,6 +8,7 @@ use crate::helper::{fail, wait_stop, STARTED_MARKER};
 use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
+#[cfg(target_os = "linux")]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -140,6 +141,7 @@ fn wg_quick(action: &str, path: &Path) -> bool {
 }
 
 /// Mode `--wireguard` (root): tulis config sementara, `wg-quick up`, tunggu "stop", `wg-quick down`.
+#[cfg(target_os = "linux")]
 pub fn run_helper() -> i32 {
     let mut line = String::new();
     if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {

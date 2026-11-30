@@ -1,4 +1,5 @@
 import { t } from "@/lib/i18n";
+import { isLinux } from "@/lib/os";
 
 export type Kind = "fortigate" | "ssh_exit" | "ssh" | "tailscale" | "wireguard" | "openvpn" | "netbird";
 
@@ -179,7 +180,10 @@ export const KINDS: Record<Kind, { label: string; desc: string }> = {
 };
 
 /** Tipe di menu Koneksi; SSH terminal punya menunya sendiri. */
-export const VPN_KINDS = (Object.keys(KINDS) as Kind[]).filter((k) => k !== "ssh");
+export const VPN_KINDS = (Object.keys(KINDS) as Kind[]).filter(
+  // Tipe lainnya butuh helper root, yang baru ada di Linux.
+  (k) => k !== "ssh" && (isLinux || k === "tailscale" || k === "netbird"),
+);
 
 export const PHASE_TEXT: Record<Phase, string> = {
   get disconnected() {

@@ -66,6 +66,7 @@ const DEFAULTS = {
   rightClickPaste: false,
   scrollback: 5000,
   closeOnExit: true,
+  vimHelp: true,
 };
 
 function load(): typeof DEFAULTS {

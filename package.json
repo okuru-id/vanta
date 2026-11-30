@@ -6,6 +6,8 @@
     "dev:ui": "cd ui && npm run dev",
     "build": "npm run build:linux",
     "build:ui": "cd ui && npm run build",
-    "build:linux": "sh scripts/build-linux.sh"
+    "build:linux": "sh scripts/build-linux.sh",
+    "build:mac": "cargo tauri build --target universal-apple-darwin --bundles dmg",
+    "build:windows": "cargo tauri build --bundles nsis"
   }
 }

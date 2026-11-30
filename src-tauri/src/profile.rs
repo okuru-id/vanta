@@ -9,7 +9,7 @@ use crate::tailscale::TsConfig;
 use crate::wireguard::{self, Wg};
 use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
-use std::{fs, io::ErrorKind, os::unix::fs::PermissionsExt, path::Path, path::PathBuf, process::Command};
+use std::{fs, io::ErrorKind, path::Path, path::PathBuf, process::Command};
 
 const KEYRING_SERVICE: &str = "vanta";
 
@@ -543,12 +543,16 @@ pub fn import_config(path: String, kind: String) -> Result<Imported, String> {
             )
             .into(),
         );
-        let mode = fs::metadata(&path).map(|m| m.permissions().mode() & 0o777).unwrap_or(0);
-        if mode & 0o077 != 0 {
-            warnings.push(trf!(
-                "Izin file {mode:o} membuat password bisa dibaca user lain. Perbaiki dengan: sudo chmod 600 {path}",
-                "File mode {mode:o} lets other users read the password. Fix with: sudo chmod 600 {path}"
-            ));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).map(|m| m.permissions().mode() & 0o777).unwrap_or(0);
+            if mode & 0o077 != 0 {
+                warnings.push(trf!(
+                    "Izin file {mode:o} membuat password bisa dibaca user lain. Perbaiki dengan: sudo chmod 600 {path}",
+                    "File mode {mode:o} lets other users read the password. Fix with: sudo chmod 600 {path}"
+                ));
+            }
         }
     }
     let profile = Profile { id: String::new(), name, auto_reconnect: true, config: Config::Fortigate(forti) };

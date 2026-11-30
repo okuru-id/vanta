@@ -1,6 +1,7 @@
 //! Hal-hal yang berbeda per OS, dikumpulkan di satu tempat.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
@@ -14,6 +15,19 @@ pub fn find_program(name: &str, fallbacks: &[&str]) -> Option<String> {
         .chain(fallbacks.iter().map(|f| Path::new(f).to_path_buf()))
         .find(|p| p.is_file())
         .map(|p| p.display().to_string())
+}
+
+/// Jalankan program CLI. Windows: tanpa jendela konsol yang muncul sekilas.
+pub fn command(program: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
 }
 
 /// Path binary ini untuk dijalankan lagi.

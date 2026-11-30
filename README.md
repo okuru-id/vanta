@@ -12,6 +12,10 @@ sudo apt install ./src-tauri/target/release/bundle/deb/vanta_0.1.0_amd64.deb
 
 The `openfortivpn` and `pkexec` dependencies are installed automatically by apt.
 
+Get the **macOS** (`.dmg`, Apple Silicon and Intel) and **Windows** (`.exe`, 64-bit) builds from [GitHub Actions](#development). For now they only offer SSH, file transfer, the local terminal, Tailscale and NetBird. FortiGate, WireGuard, OpenVPN and exit via SSH need the root helper, which only exists on Linux. On Windows, SSH needs the **OpenSSH Client** feature, and the local terminal opens PowerShell.
+
+Neither package is signed with a developer certificate, so the OS shows a warning the first time you open it. On Windows, click **More info > Run anyway**. On macOS, open **System Settings > Privacy & Security** and click **Open Anyway**.
+
 ## Usage
 
 All connections are listed in the sidebar. Click **+ Add connection**, pick a type, fill in the form, then **Save** or **Connect** right away. Several connections may be active at the same time; active ones appear in the "Active" bar at the top.
@@ -27,9 +31,13 @@ All connections are listed in the sidebar. Click **+ Add connection**, pick a ty
 
 **Installing the required programs:** the type cards in **Add connection** show whether the program they need is installed. If not, click **Install** on the card. The admin password is always required (`pkexec`, not the daemon), and progress is shown in the Log. `openfortivpn`, `sshuttle`, `wireguard-tools` and `openvpn` are installed with `apt`; Tailscale and NetBird use their official scripts (`tailscale.com/install.sh`, `pkgs.netbird.io/install.sh`), which run as root. Only for distros with `apt`. Do not quit Vanta while an install is running.
 
-The **SSH menu** stores regular SSH servers (not sshuttle). **Open terminal** runs `ssh` in a terminal tab inside the app; several tabs can be open at once, and they keep running when you switch menus or close the window to the tray. A tab can be split to the right or down (Ctrl+Shift+→ / Ctrl+Shift+↓ by default, or the buttons next to the tabs), and each pane can be split again; every pane is a separate SSH session to the same server. Ctrl+←/→/↑/↓ goes to the pane in that direction, Ctrl+Shift+N goes to the next pane, and Ctrl+W closes the active pane and its session. When the terminal is not split, Ctrl+arrow and Ctrl+W still go to the terminal. Drag the divider to resize, double-click it to even it out. A pane closes by itself after `exit` (the last one closes the tab), but stays open if login fails or the connection drops. SSH servers are also listed on the Overview. **Terminal settings** covers the color theme, font, size, line spacing, cursor, copy/paste shortcuts (Ctrl+Shift+C / Ctrl+Shift+V by default), pane shortcuts, copy on select, right-click to paste, closing the pane or tab after exit, and scrollback. Log in with a password or a private key; the password/passphrase is read from the keyring through `SSH_ASKPASS`, or asked in the terminal when left empty. Settings in `~/.ssh/config` are not used. Host keys of new servers are accepted automatically; changed host keys are rejected.
+The **SSH menu** stores regular SSH servers (not sshuttle). **Open terminal** runs `ssh` in a terminal tab inside the app; several tabs can be open at once, and they keep running when you switch menus or close the window to the tray. If the tabs do not fit in one row, scroll them with the < and > buttons or the mouse wheel. A tab can be split to the right or down (Ctrl+Shift+→ / Ctrl+Shift+↓ by default, or the buttons next to the tabs), and each pane can be split again; every pane is a separate SSH session to the same server. Ctrl+←/→/↑/↓ goes to the pane in that direction, Ctrl+Shift+N goes to the next pane, and Ctrl+W closes the active pane and its session. When the terminal is not split, Ctrl+arrow and Ctrl+W still go to the terminal. Drag the divider to resize, double-click it to even it out. A pane closes by itself after `exit` (the last one closes the tab), but stays open if login fails or the connection drops. SSH servers are also listed on the Overview. **Terminal settings** covers the color theme, font, size, line spacing, cursor, copy/paste shortcuts (Ctrl+Shift+C / Ctrl+Shift+V by default), pane shortcuts, copy on select, right-click to paste, closing the pane or tab after exit, and scrollback. Log in with a password or a private key; the password/passphrase is read from the keyring through `SSH_ASKPASS`, or asked in the terminal when left empty. Settings in `~/.ssh/config` are not used. Host keys of new servers are accepted automatically; changed host keys are rejected.
 
 The **Local terminal menu** opens your default shell (`$SHELL`) in the home folder of this computer as soon as you click it. The **+** button adds a tab. Splitting, shortcuts and **Terminal settings** work the same as in the SSH terminal. Closing a pane or tab, or quitting Vanta, stops the shell and the program running in it.
+
+**Tab titles** follow the app running in the active pane: `top` in a local terminal, or `top · server name` over SSH. The title goes back to normal when the app closes, and commands that finish within half a second do not change it. The app name is read from the prompt line on the screen, without its arguments and with nothing to install on the server. The prompt must end with a space after a common symbol such as `$`, `#`, `%`, `>`, `❯` or `λ`; the Oh My Zsh `robbyrussell` theme also works. With other prompts the title stays the same, unless Vim is recognized from its screen. Apps inside `tmux` or `screen` are not recognized.
+
+**Vim help:** when vi, Vim or Neovim is open in an SSH or local terminal, a list of keys and commands for editing files appears below its pane. Click the arrow to see them all. The help disappears when Vim closes, and you can turn it off with the × button or in **Terminal settings**. The app recognizes Vim from what is on the screen, with nothing to install on the server. Vim inside `tmux` or `screen`, and Neovim opened through an alias, may not be recognized.
 
 **File transfer (SCP):** click the ↑↓ button on an SSH server or next to the terminal tabs, then choose **Upload** (one or more files or folders) or **Download** (a path on the server; wildcards such as `logs/*.gz` work). Folders are copied with their contents, and files with the same name are overwritten. The transfer runs `scp` in its own tab with the same login and host key rules as the terminal: the tab shows the progress, Ctrl+C or closing the tab cancels it, and a partly copied file may be left behind. When uploading a single file or folder, the destination folder must already exist on the server; with several items, `scp` creates it. The server needs SFTP, which OpenSSH enables by default.
 
@@ -74,12 +82,14 @@ npm run dev:ui                     # UI only, in a browser: http://localhost:142
 npm run build:ui                   # type check + UI build into ui/dist
 npm run build:linux                # .deb package (same as `npm run build`)
 npm run build:linux -- --install   # also installs it (sudo); restarts the daemon, so active VPNs drop
+npm run build:mac                  # universal .dmg; macOS only, with both Rust targets installed
+npm run build:windows              # .exe installer; Windows only
 cd src-tauri && cargo test
 ```
 
 `dev:ui` replaces the Tauri backend with sample data (`ui/src/preview-mock.js`): nothing is really connected or saved, and the terminals (SSH and local) use a fake shell. The mock is inactive inside the app and left out of builds.
 
-GitHub Actions (`.github/workflows/build.yml`) runs the tests and builds the `.deb` on every push to `main`, on pull requests, and manually from the Actions tab. Download the package from the run's **Artifacts**.
+GitHub Actions (`.github/workflows/build.yml`) runs the tests, then builds the `.deb`, the `.dmg` and the Windows installer on every push to `main`, on pull requests, and manually from the Actions tab. Download the packages from the run's **Artifacts**. If the build for one OS fails, the others keep going.
 
 Add a new shadcn-vue component from `ui/`: `npx shadcn-vue@latest add <name>`.
 
@@ -89,4 +99,4 @@ During `npm run dev`, if the daemon from the installed package is running, the h
 VANTA_SOCKET=/tmp/of.sock VANTA_SKIP_POLKIT=1 ./target/debug/vanta --daemon
 ```
 
-Requires `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libdbus-1-dev`, `libayatana-appindicator3-dev`, and `tauri-cli` 2.
+On Linux, requires `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libdbus-1-dev`, `libayatana-appindicator3-dev`, and `tauri-cli` 2.

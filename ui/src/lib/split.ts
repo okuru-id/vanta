@@ -30,6 +30,8 @@ export interface TermTab {
   root: Layout;
   /** Panel yang aktif. */
   pane: number;
+  /** App yang sedang berjalan di tiap panel. */
+  apps: Record<number, string>;
   /** Tab ini menjalankan scp, bukan shell; tidak bisa dibagi. */
   transfer?: Transfer;
 }
@@ -38,7 +40,13 @@ let last = 0;
 
 export function newTab(id: string, name: string, transfer?: Transfer): TermTab {
   const pane = ++last;
-  return { key: ++last, id, name, root: pane, pane, transfer };
+  return { key: ++last, id, name, root: pane, pane, apps: {}, transfer };
+}
+
+/** Mengikuti app di panel yang aktif. Nama server tetap tampil, supaya tab SSH tidak tertukar. */
+export function tabTitle(tab: TermTab) {
+  const app = tab.apps[tab.pane];
+  return !app ? tab.name : tab.id ? `${app} · ${tab.name}` : app;
 }
 
 /** Ganti satu panel. `null` = hapus, dan tetangganya mengisi tempatnya. */

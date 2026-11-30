@@ -10,10 +10,35 @@ permissions:
   contents: read
 
 jobs:
-  deb:
-    # Bukan ubuntu-latest: glibc yang lebih lama membuat paket bisa dipasang di lebih banyak distro.
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      # Satu OS yang gagal tidak membatalkan paket OS lain.
+      fail-fast: false
+      matrix:
+        include:
+          # Bukan ubuntu-latest: glibc yang lebih lama membuat paket bisa dipasang di lebih banyak distro.
+          - name: deb
+            os: ubuntu-24.04
+            cli: x86_64-unknown-linux-gnu.tgz
+            script: build:linux
+            bundle: release/bundle/deb/*.deb
+          # Universal: satu paket untuk Apple Silicon dan Intel.
+          - name: macos
+            os: macos-latest
+            cli: aarch64-apple-darwin.zip
+            script: build:mac
+            bundle: universal-apple-darwin/release/bundle/dmg/*.dmg
+          - name: windows
+            os: windows-latest
+            cli: x86_64-pc-windows-msvc.zip
+            script: build:windows
+            bundle: release/bundle/nsis/*.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
         with:
@@ -25,17 +50,30 @@ jobs:
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-
       - name: Pasang dependensi sistem
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libayatana-appindicator3-dev
 
+      - name: Tambah target macOS
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
       - name: Pasang tauri-cli
-        run: curl -fsSL https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.12.3/cargo-tauri-x86_64-unknown-linux-gnu.tgz | tar xz -C ~/.cargo/bin
+        env:
+          FILE: cargo-tauri-${{ matrix.cli }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.12.3/$FILE"
+          case "$FILE" in
+            *.zip) unzip -o "$FILE" -d ~/.cargo/bin ;;
+            *) tar xzf "$FILE" -C ~/.cargo/bin ;;
+          esac
 
       - run: npm ci
         working-directory: ui
@@ -43,10 +81,10 @@ jobs:
       - run: cargo test --locked
         working-directory: src-tauri
 
-      - run: npm run build:linux
+      - run: npm run ${{ matrix.script }}
 
       - uses: actions/upload-artifact@v7
         with:
-          path: src-tauri/target/release/bundle/deb/*.deb
+          path: src-tauri/target/${{ matrix.bundle }}
           archive: false
           if-no-files-found: error

@@ -1,5 +1,11 @@
+// Windows: tanpa jendela konsol.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// Helper root dan tipe koneksi yang memakainya hanya untuk Linux.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
+
 #[macro_use]
 mod i18n;
+#[cfg_attr(not(target_os = "linux"), path = "daemon_stub.rs")]
 mod daemon;
 mod helper;
 mod install;
@@ -8,6 +14,8 @@ mod openvpn;
 
 mod profile;
 mod platform;
+#[cfg_attr(not(target_os = "linux"), path = "pty_portable.rs")]
+mod pty;
 mod session;
 mod ssh;
 mod tailscale;
@@ -22,15 +30,18 @@ fn main() {
         std::process::exit(ssh::run_askpass(&id));
     }
     // Mode helper dijalankan sebagai root lewat daemon atau `pkexec vanta --helper`.
-    let args: Vec<String> = std::env::args().collect();
-    match args.get(1).map(String::as_str) {
-        Some("--helper") => std::process::exit(helper::run()),
-        Some("--sshuttle") => std::process::exit(helper::run_sshuttle()),
-        Some("--wireguard") => std::process::exit(wireguard::run_helper()),
-        Some("--openvpn") => std::process::exit(openvpn::run_helper()),
-        Some("--daemon") => std::process::exit(daemon::run_daemon()),
-        Some("--via-daemon") => std::process::exit(daemon::run_bridge(args.get(2).map_or("", String::as_str))),
-        _ => {}
+    #[cfg(target_os = "linux")]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        match args.get(1).map(String::as_str) {
+            Some("--helper") => std::process::exit(helper::run()),
+            Some("--sshuttle") => std::process::exit(helper::run_sshuttle()),
+            Some("--wireguard") => std::process::exit(wireguard::run_helper()),
+            Some("--openvpn") => std::process::exit(openvpn::run_helper()),
+            Some("--daemon") => std::process::exit(daemon::run_daemon()),
+            Some("--via-daemon") => std::process::exit(daemon::run_bridge(args.get(2).map_or("", String::as_str))),
+            _ => {}
+        }
     }
 
     i18n::init();

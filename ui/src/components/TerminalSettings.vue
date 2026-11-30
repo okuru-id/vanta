@@ -103,6 +103,13 @@ const section = "rounded-[15px] border bg-card p-6";
       <SettingRow id="t-blink" :label="t('Kursor berkedip', 'Blinking cursor')">
         <Switch id="t-blink" v-model="c.cursorBlink" />
       </SettingRow>
+      <SettingRow
+        id="t-vim"
+        :label="t('Bantuan Vim', 'Vim help')"
+        :description="t('Tampilkan daftar tombol dan perintah di bawah terminal saat vi, Vim, atau Neovim dibuka, termasuk lewat SSH.', 'Show a list of keys and commands below the terminal when vi, Vim or Neovim is open, including over SSH.')"
+      >
+        <Switch id="t-vim" v-model="c.vimHelp" />
+      </SettingRow>
     </FieldGroup>
   </section>
 
