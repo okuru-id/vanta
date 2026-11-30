@@ -25,7 +25,9 @@ Semua koneksi tampil di sidebar. Klik **+ Tambah koneksi**, pilih tipe, isi form
 | **NetBird** | Management URL (default cloud NetBird), profil NetBird (satu profil = satu akun, dibuat otomatis saat Connect). Login lewat browser, atau setup key di "Lanjutan". Butuh `netbird` terpasang. | Setup key (opsional) |
 | **Tailscale** | Akun (dari `tailscale switch --list`), exit node, akses subnet, DNS. Connect = pindah ke akun itu lalu `tailscale up --reset`. **+ Akun** login akun baru (login server di "Lanjutan", ganti untuk Headscale). | Auth key (opsional) |
 
-**Menu SSH** menyimpan server SSH biasa (bukan sshuttle). **Buka terminal** menjalankan `ssh` di terminal default (`xdg-terminal-exec`, atau `x-terminal-emulator`). Login dengan password atau private key; password/passphrase diambil dari keyring lewat `SSH_ASKPASS`, atau ditanya di terminal bila dikosongkan. Pengaturan di `~/.ssh/config` tidak dipakai. Host key server baru diterima otomatis; host key yang berubah ditolak.
+**Pasang program yang dibutuhkan:** kartu tipe di **Tambah koneksi** menandai apakah programnya sudah terpasang. Bila belum, klik **Install** di kartu itu. Password admin selalu diminta (`pkexec`, bukan lewat daemon) dan prosesnya tampil di Log. `openfortivpn`, `sshuttle`, `wireguard-tools`, dan `openvpn` dipasang dengan `apt`; Tailscale dan NetBird memakai script resminya (`tailscale.com/install.sh`, `pkgs.netbird.io/install.sh`), yang dijalankan sebagai root. Hanya untuk distro dengan `apt`. Jangan keluar dari Vanta selama pemasangan berjalan.
+
+**Menu SSH** menyimpan server SSH biasa (bukan sshuttle). **Buka terminal** menjalankan `ssh` di tab terminal dalam aplikasi; beberapa tab bisa dibuka sekaligus dan tetap berjalan saat pindah menu atau jendela ditutup ke tray. Tab tertutup sendiri setelah `exit`, tetapi tetap terbuka bila login gagal atau koneksi terputus. Server SSH juga tampil di Ringkasan. **Pengaturan terminal** mengatur tema warna, font, ukuran, jarak baris, kursor, tombol salin/tempel (bawaan Ctrl+Shift+C / Ctrl+Shift+V), salin otomatis saat teks dipilih, klik kanan untuk menempel, tutup tab setelah exit, dan riwayat scroll. Login dengan password atau private key; password/passphrase diambil dari keyring lewat `SSH_ASKPASS`, atau ditanya di terminal bila dikosongkan. Pengaturan di `~/.ssh/config` tidak dipakai. Host key server baru diterima otomatis; host key yang berubah ditolak.
 
 Untuk exit lewat SSH, file key dibaca aplikasi sebagai user biasa. Helper root hanya menerima isinya dan menyimpannya sementara di `/var/lib/vanta` (hanya bisa dibaca root) selama sesi berjalan.
 
@@ -37,7 +39,7 @@ Data disimpan di `~/.config/vanta/profiles.json` (versi 2, mode 600, tanpa rahas
 
 **Reconnect otomatis** (per koneksi FortiGate/SSH, aktif secara default): jika tunnel putus setelah pernah terhubung, dicoba lagi dengan jeda 2, 5, 10, 20, lalu 30 detik, maksimal 5 kali. Butuh rahasia tersimpan di keyring.
 
-**Ikon dock/taskbar** diambil GNOME dari `vanta.desktop`, jadi baru muncul setelah paket `.deb` terpasang (berlaku juga saat `cargo tauri dev`).
+**Ikon dock/taskbar** diambil GNOME dari `vanta.desktop`, jadi baru muncul setelah paket `.deb` terpasang (berlaku juga saat `npm run dev`).
 
 ## Cara kerja
 
@@ -60,17 +62,24 @@ Frontend: Vue 3 + Vite + Tailwind v4 + shadcn-vue (komponen di `ui/src/component
 cd ui && npm install && cd ..
 ```
 
-Lalu dari `src-tauri/`:
+Lalu dari root proyek (`package.json` di sana hanya berisi script, jadi tidak perlu `npm install`):
 
 ```bash
-cargo tauri dev              # menjalankan Vite dev server otomatis
-cargo test
-cargo tauri build --bundles deb   # menjalankan `npm run build` di ui/ lebih dulu
+npm run dev                        # aplikasinya; menjalankan Vite dev server otomatis
+npm run dev:ui                     # hanya UI, di browser: http://localhost:1420
+npm run build:ui                   # cek tipe + build UI ke ui/dist
+npm run build:linux                # paket .deb (sama dengan `npm run build`)
+npm run build:linux -- --install   # sekaligus memasangnya (sudo); daemon di-restart, jadi VPN aktif terputus
+cd src-tauri && cargo test
 ```
+
+`dev:ui` mengganti backend Tauri dengan data contoh (`ui/src/preview-mock.js`): tidak ada yang benar-benar tersambung atau disimpan, dan terminal SSH memakai shell tiruan. Simulasi ini tidak aktif di dalam aplikasi dan tidak ikut di build.
+
+GitHub Actions (`.github/workflows/build.yml`) menjalankan test dan membuat `.deb` setiap ada push ke `main`, pull request, atau dijalankan manual dari tab Actions. Unduh paketnya di bagian **Artifacts** pada run tersebut.
 
 Tambah komponen shadcn-vue baru dari `ui/`: `npx shadcn-vue@latest add <nama>`.
 
-Saat `cargo tauri dev`, jika daemon dari paket terpasang, helper yang dijalankan adalah `/usr/bin/vanta` milik paket, bukan build dev. Untuk menguji perubahan helper, jalankan dengan `VANTA_NO_DAEMON=1`. Daemon juga bisa diuji tanpa root di build debug:
+Saat `npm run dev`, jika daemon dari paket terpasang, helper yang dijalankan adalah `/usr/bin/vanta` milik paket, bukan build dev. Untuk menguji perubahan helper, jalankan dengan `VANTA_NO_DAEMON=1`. Daemon juga bisa diuji tanpa root di build debug, dari `src-tauri/`:
 
 ```bash
 VANTA_SOCKET=/tmp/of.sock VANTA_SKIP_POLKIT=1 ./target/debug/vanta --daemon

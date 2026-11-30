@@ -16,7 +16,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 pub const UP_MARKER: &str = "Initialization Sequence Completed";
-const OPENVPN: &str = "/usr/sbin/openvpn";
+pub const OPENVPN: &str = "/usr/sbin/openvpn";
 
 const ALLOWED: &[&str] = &[
     "client", "tls-client", "pull", "dev", "dev-type", "proto", "remote", "remote-random", "remote-random-hostname",

@@ -15,7 +15,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 pub const UP_MARKER: &str = "vanta-helper: wireguard up";
-const WG_QUICK: &str = "/usr/bin/wg-quick";
+pub const WG_QUICK: &str = "/usr/bin/wg-quick";
 // Config sementara wajib di /etc/wireguard: Ubuntu mengurung wg-quick dengan AppArmor
 // yang hanya mengizinkan file di /etc/wireguard, dan itu berlaku meski wg-quick root.
 const RUN_DIR: &str = "/etc/wireguard";

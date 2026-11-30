@@ -25,7 +25,9 @@ All connections are listed in the sidebar. Click **+ Add connection**, pick a ty
 | **NetBird** | Management URL (defaults to NetBird Cloud), NetBird profile (one profile = one account, created automatically on Connect). Log in through the browser, or use a setup key under "Advanced". Requires `netbird` to be installed. | Setup key (optional) |
 | **Tailscale** | Account (from `tailscale switch --list`), exit node, subnet access, DNS. Connect = switch to that account and run `tailscale up --reset`. **+ Account** logs in a new account (login server under "Advanced", change it for Headscale). | Auth key (optional) |
 
-The **SSH menu** stores regular SSH servers (not sshuttle). **Open terminal** runs `ssh` in the default terminal (`xdg-terminal-exec`, or `x-terminal-emulator`). Log in with a password or a private key; the password/passphrase is read from the keyring through `SSH_ASKPASS`, or asked in the terminal when left empty. Settings in `~/.ssh/config` are not used. Host keys of new servers are accepted automatically; changed host keys are rejected.
+**Installing the required programs:** the type cards in **Add connection** show whether the program they need is installed. If not, click **Install** on the card. The admin password is always required (`pkexec`, not the daemon), and progress is shown in the Log. `openfortivpn`, `sshuttle`, `wireguard-tools` and `openvpn` are installed with `apt`; Tailscale and NetBird use their official scripts (`tailscale.com/install.sh`, `pkgs.netbird.io/install.sh`), which run as root. Only for distros with `apt`. Do not quit Vanta while an install is running.
+
+The **SSH menu** stores regular SSH servers (not sshuttle). **Open terminal** runs `ssh` in a terminal tab inside the app; several tabs can be open at once, and they keep running when you switch menus or close the window to the tray. The tab closes by itself after `exit`, but stays open if login fails or the connection drops. SSH servers are also listed on the Overview. **Terminal settings** covers the color theme, font, size, line spacing, cursor, copy/paste shortcuts (Ctrl+Shift+C / Ctrl+Shift+V by default), copy on select, right-click to paste, closing the tab after exit, and scrollback. Log in with a password or a private key; the password/passphrase is read from the keyring through `SSH_ASKPASS`, or asked in the terminal when left empty. Settings in `~/.ssh/config` are not used. Host keys of new servers are accepted automatically; changed host keys are rejected.
 
 For exit via SSH, the app reads the key file as the regular user. The root helper only receives its contents and keeps them temporarily in `/var/lib/vanta` (readable by root only) while the session runs.
 
@@ -37,7 +39,7 @@ Data is stored in `~/.config/vanta/profiles.json` (version 2, mode 600, no secre
 
 **Automatic reconnect** (per FortiGate/SSH connection, on by default): if the tunnel drops after it has connected once, it is retried after 2, 5, 10, 20, then 30 seconds, up to 5 attempts. Requires a secret stored in the keyring.
 
-**Dock/taskbar icon** is taken by GNOME from `vanta.desktop`, so it only appears once the `.deb` package is installed (this also applies to `cargo tauri dev`).
+**Dock/taskbar icon** is taken by GNOME from `vanta.desktop`, so it only appears once the `.deb` package is installed (this also applies to `npm run dev`).
 
 ## How it works
 
@@ -60,17 +62,24 @@ Frontend: Vue 3 + Vite + Tailwind v4 + shadcn-vue (components in `ui/src/compone
 cd ui && npm install && cd ..
 ```
 
-Then from `src-tauri/`:
+Then from the project root (its `package.json` only holds scripts, so it needs no `npm install`):
 
 ```bash
-cargo tauri dev              # starts the Vite dev server automatically
-cargo test
-cargo tauri build --bundles deb   # runs `npm run build` in ui/ first
+npm run dev                        # the app; starts the Vite dev server automatically
+npm run dev:ui                     # UI only, in a browser: http://localhost:1420
+npm run build:ui                   # type check + UI build into ui/dist
+npm run build:linux                # .deb package (same as `npm run build`)
+npm run build:linux -- --install   # also installs it (sudo); restarts the daemon, so active VPNs drop
+cd src-tauri && cargo test
 ```
+
+`dev:ui` replaces the Tauri backend with sample data (`ui/src/preview-mock.js`): nothing is really connected or saved, and the SSH terminal is a fake shell. The mock is inactive inside the app and left out of builds.
+
+GitHub Actions (`.github/workflows/build.yml`) runs the tests and builds the `.deb` on every push to `main`, on pull requests, and manually from the Actions tab. Download the package from the run's **Artifacts**.
 
 Add a new shadcn-vue component from `ui/`: `npx shadcn-vue@latest add <name>`.
 
-During `cargo tauri dev`, if the daemon from the installed package is running, the helper that gets executed is the package's `/usr/bin/vanta`, not the dev build. To test helper changes, run with `VANTA_NO_DAEMON=1`. The daemon can also be tested without root in a debug build:
+During `npm run dev`, if the daemon from the installed package is running, the helper that gets executed is the package's `/usr/bin/vanta`, not the dev build. To test helper changes, run with `VANTA_NO_DAEMON=1`. The daemon can also be tested without root in a debug build, from `src-tauri/`:
 
 ```bash
 VANTA_SOCKET=/tmp/of.sock VANTA_SKIP_POLKIT=1 ./target/debug/vanta --daemon

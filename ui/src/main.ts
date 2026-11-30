@@ -1,3 +1,4 @@
+import "./preview-mock.js"; // harus paling atas; hanya aktif di browser
 import { createApp } from "vue";
 import "./style.css";
 import "vue-sonner/style.css";

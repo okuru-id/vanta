@@ -2,6 +2,7 @@
 mod i18n;
 mod daemon;
 mod helper;
+mod install;
 mod netbird;
 mod openvpn;
 
@@ -12,6 +13,8 @@ mod ssh;
 mod tailscale;
 mod tray;
 mod wireguard;
+
+use tauri::Manager;
 
 fn main() {
     // ssh memanggil vanta sebagai askpass dengan teks prompt sebagai argumen, jadi cek ini dulu.
@@ -27,7 +30,6 @@ fn main() {
         Some("--openvpn") => std::process::exit(openvpn::run_helper()),
         Some("--daemon") => std::process::exit(daemon::run_daemon()),
         Some("--via-daemon") => std::process::exit(daemon::run_bridge(args.get(2).map_or("", String::as_str))),
-        Some("--ssh") => std::process::exit(ssh::run_session(args.get(2).map_or("", String::as_str))),
         _ => {}
     }
 
@@ -48,6 +50,13 @@ fn main() {
             Some(vec!["--hidden"]),
         ))
         .manage(session::Sessions::default())
+        .manage(ssh::Terminals::default())
+        // Halaman dimuat ulang = tab terminalnya hilang, jadi sesi SSH-nya ikut ditutup.
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                webview.state::<ssh::Terminals>().close_all();
+            }
+        })
         .setup(|app| {
             tray::init(app.handle())?;
             // Jendela dibuat tersembunyi (lihat tauri.conf.json) supaya tidak berkedip saat autostart.
@@ -72,10 +81,19 @@ fn main() {
             profile::delete_profile,
             profile::saved_secret,
             profile::import_config,
+            install::required_apps,
+            install::install_app,
             session::connect,
             session::disconnect,
             session::statuses,
             ssh::ssh_open,
+            ssh::ssh_read,
+            ssh::ssh_write,
+            ssh::ssh_resize,
+            ssh::ssh_wait,
+            ssh::ssh_close,
+            ssh::paste,
+            ssh::mono_fonts,
             netbird::nb_status,
             netbird::nb_profiles,
             netbird::nb_up,

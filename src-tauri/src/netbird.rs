@@ -49,7 +49,7 @@ impl NbConfig {
     }
 }
 
-fn cli() -> Result<String, String> {
+pub fn cli() -> Result<String, String> {
     platform::find_program(
         "netbird",
         &["/usr/bin/netbird", "/Applications/NetBird.app/Contents/MacOS/netbird", r"C:\Program Files\Netbird\netbird.exe"],

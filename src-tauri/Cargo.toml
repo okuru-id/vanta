@@ -18,6 +18,8 @@ dirs = "6"
 tauri-plugin-opener = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
+# Versi yang sama dengan milik tauri (untuk with_webview).
+webkit2gtk = "2"
 
 [profile.release]
 strip = true

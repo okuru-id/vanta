@@ -21,7 +21,7 @@ const SWITCH: Duration = Duration::from_secs(5);
 pub const TIMEOUT_ERR: &str = "timeout";
 pub const DEFAULT_LOGIN_SERVER: &str = "https://controlplane.tailscale.com";
 
-fn cli() -> Option<String> {
+pub fn cli() -> Option<String> {
     platform::find_program(
         "tailscale",
         &["/usr/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale", r"C:\Program Files\Tailscale\tailscale.exe"],
@@ -131,7 +131,8 @@ impl TsStatus {
     }
 }
 
-#[tauri::command]
+// Di luar thread utama: CLI bisa butuh beberapa detik bila tailscaled mati.
+#[tauri::command(async)]
 pub fn ts_status() -> TsStatus {
     let ts = match tailscale() {
         Ok(t) => t,
@@ -181,7 +182,18 @@ pub fn valid_hostname(h: &str) -> bool {
 }
 
 /// Jalankan perintah CLI `kind`, alirkan output ke log, dan buka URL login di browser bila muncul.
-pub fn run(app: &AppHandle, kind: &'static str, mut cmd: Command, limit: Duration) -> Result<String, String> {
+pub fn run(app: &AppHandle, kind: &'static str, cmd: Command, limit: Duration) -> Result<String, String> {
+    exec(app, kind, cmd, limit, true)
+}
+
+/// Isi `run`; `open_urls` = buka URL yang muncul di output (untuk login).
+pub fn exec(
+    app: &AppHandle,
+    kind: &'static str,
+    mut cmd: Command,
+    limit: Duration,
+    open_urls: bool,
+) -> Result<String, String> {
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -202,7 +214,7 @@ pub fn run(app: &AppHandle, kind: &'static str, mut cmd: Command, limit: Duratio
                         continue;
                     }
                     session::log(&app, "", kind, line);
-                    if let Some(url) = line.split_whitespace().find(|w| w.starts_with("https://")) {
+                    if let Some(url) = line.split_whitespace().find(|w| open_urls && w.starts_with("https://")) {
                         let _ = app.emit("auth-url", url);
                         platform::open_url(&app, url);
                     }
@@ -239,6 +251,16 @@ pub fn run(app: &AppHandle, kind: &'static str, mut cmd: Command, limit: Duratio
     }
 }
 
+/// Perjelas pesan pkexec saat dialog admin dibatalkan atau passwordnya ditolak.
+pub fn explain_auth(e: String) -> String {
+    // Baris terakhir pkexec saat ditolak: "This incident has been reported."
+    if ["dismissed", "Not authorized", "incident has been reported"].iter().any(|s| e.contains(s)) {
+        tr("Autentikasi admin dibatalkan", "Admin authentication cancelled").to_string()
+    } else {
+        e
+    }
+}
+
 fn denied(e: &str) -> bool {
     let e = e.to_lowercase();
     e.contains("access denied") || e.contains("checkprefs") || e.contains("permission denied") || e.contains("--operator")
@@ -262,13 +284,7 @@ fn run_ts(app: &AppHandle, args: &[String], limit: Duration) -> Result<(), Strin
             ));
             let mut cmd = Command::new("pkexec");
             cmd.arg(&ts).args(["set", &format!("--operator={user}")]);
-            run(app, "tailscale", cmd, SHORT).map_err(|e| {
-                if e.contains("126") || e.contains("dismissed") || e.contains("Not authorized") {
-                    tr("Autentikasi admin dibatalkan", "Admin authentication cancelled").to_string()
-                } else {
-                    e
-                }
-            })?;
+            run(app, "tailscale", cmd, SHORT).map_err(explain_auth)?;
             attempt()
         }
         r => r,
@@ -361,7 +377,7 @@ pub struct Account {
     selected: bool,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ts_accounts() -> Vec<Account> {
     let Some(ts) = cli() else { return Vec::new() };
     Command::new(ts)

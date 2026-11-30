@@ -1,0 +1,102 @@
+//! Pemasangan program yang dibutuhkan tiap tipe koneksi.
+//!
+//! Lewat pkexec, bukan daemon Vanta: daemon mengizinkan user aktif tanpa password,
+//! sedangkan memasang paket harus selalu meminta password admin.
+
+use crate::i18n::tr;
+use crate::{helper, netbird, openvpn, platform, tailscale, wireguard};
+use serde::Serialize;
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+use tauri::AppHandle;
+
+/// (tipe koneksi, paket, script resmi). Tanpa script = dari repo distro.
+const APPS: [(&str, &str, Option<&str>); 6] = [
+    ("fortigate", "openfortivpn", None),
+    ("ssh_exit", "sshuttle", None),
+    ("wireguard", "wireguard-tools", None),
+    ("openvpn", "openvpn", None),
+    ("tailscale", "tailscale", Some("https://tailscale.com/install.sh")),
+    ("netbird", "netbird", Some("https://pkgs.netbird.io/install.sh")),
+];
+
+/// Cek lokasi yang benar-benar dipakai saat Connect.
+fn installed(kind: &str) -> bool {
+    let path = match kind {
+        "fortigate" => helper::OPENFORTIVPN,
+        "ssh_exit" => helper::SSHUTTLE,
+        "wireguard" => wireguard::WG_QUICK,
+        "openvpn" => openvpn::OPENVPN,
+        "tailscale" => return tailscale::cli().is_some(),
+        _ => return netbird::cli().is_ok(),
+    };
+    Path::new(path).is_file()
+}
+
+#[derive(Serialize)]
+pub struct RequiredApp {
+    kind: &'static str,
+    package: &'static str,
+    installed: bool,
+}
+
+#[tauri::command]
+pub fn required_apps() -> Vec<RequiredApp> {
+    APPS.iter().map(|&(kind, package, _)| RequiredApp { kind, package, installed: installed(kind) }).collect()
+}
+
+/// Perintah root. Isinya hanya dari APPS, tidak ada input user.
+fn script(package: &str, url: Option<&str>) -> String {
+    let apt = "apt-get -o DPkg::Lock::Timeout=120";
+    let run = match url {
+        // `update` boleh gagal: satu repo pihak ketiga yang rusak tidak perlu menggagalkan pemasangan.
+        None => format!("{apt} update; exec {apt} install -y {package}"),
+        // Diunduh sampai selesai dulu, jadi script yang terpotong tidak pernah dijalankan.
+        Some(url) => format!(
+            "command -v curl >/dev/null || {{ {apt} update; {apt} install -y curl; }}; \
+             s=$(curl -fsSL --proto '=https' {url}) && exec sh -c \"$s\""
+        ),
+    };
+    format!("export DEBIAN_FRONTEND=noninteractive; {run}")
+}
+
+fn install(app: &AppHandle, kind: &str) -> Result<(), String> {
+    let &(kind, package, url) =
+        APPS.iter().find(|a| a.0 == kind).ok_or_else(|| tr("Tipe koneksi tidak dikenal", "Unknown connection type"))?;
+    if platform::find_program("apt-get", &[]).is_none() {
+        return Err(trf!(
+            "Pemasangan otomatis hanya untuk distro berbasis Debian/Ubuntu. Pasang paket {package} lewat package manager Anda.",
+            "Automatic installation only works on Debian/Ubuntu-based distros. Install the {package} package with your package manager."
+        ));
+    }
+    let mut cmd = Command::new("pkexec");
+    cmd.args(["sh", "-c", &script(package, url)]);
+    // Tanpa batas waktu: apt yang dihentikan di tengah jalan bisa merusak status paket.
+    // Output apt penuh URL, jadi jangan dibuka di browser.
+    tailscale::exec(app, kind, cmd, Duration::MAX, false).map_err(tailscale::explain_auth)?;
+    if !installed(kind) {
+        return Err(trf!("{package} belum terpasang; lihat menu Log", "{package} is still not installed; see the Log menu"));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn install_app(app: AppHandle, kind: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || install(&app, &kind)).await.map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Semua script harus valid untuk sh, dan script resmi hanya lewat HTTPS.
+    #[test]
+    fn scripts_are_valid_shell() {
+        for (kind, package, url) in APPS {
+            let s = script(package, url);
+            assert!(Command::new("sh").args(["-n", "-c", &s]).status().unwrap().success(), "{kind}: {s}");
+            assert!(url.is_none_or(|u| u.starts_with("https://")), "{kind}");
+        }
+    }
+}

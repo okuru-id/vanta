@@ -1,7 +1,6 @@
 //! Hal-hal yang berbeda per OS, dikumpulkan di satu tempat.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
@@ -28,16 +27,6 @@ pub fn self_exe() -> Result<PathBuf, String> {
         Some(s) => PathBuf::from(s),
         None => exe,
     })
-}
-
-/// Pembuka terminal default; program yang dijalankan ditambahkan sebagai argumen.
-pub fn terminal() -> Option<Command> {
-    if let Some(t) = find_program("xdg-terminal-exec", &[]) {
-        return Some(Command::new(t));
-    }
-    let mut cmd = Command::new(find_program("x-terminal-emulator", &[])?);
-    cmd.arg("-e");
-    Some(cmd)
 }
 
 /// Buka URL di browser default.

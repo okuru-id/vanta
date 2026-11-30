@@ -1,6 +1,26 @@
+<script lang="ts">
+// Batas baris per halaman: berlaku untuk semua tabel dan diingat di perangkat ini.
+const PAGE_SIZES = [5, 10, 25, 50];
+const KEY = "vanta-page-size";
+const pageSize = ref(PAGE_SIZES[0]);
+try {
+  const saved = Number(localStorage.getItem(KEY));
+  if (PAGE_SIZES.includes(saved)) pageSize.value = saved;
+} catch {
+  // Penyimpanan tidak tersedia: pakai bawaan.
+}
+watch(pageSize, (n) => {
+  try {
+    localStorage.setItem(KEY, String(n));
+  } catch {
+    // Tetap berlaku untuk sesi ini.
+  }
+});
+</script>
+
 <script setup lang="ts">
-import { computed, ref } from "vue";
-import { Pencil, Search } from "@lucide/vue";
+import { computed, ref, watch } from "vue";
+import { ChevronLeft, ChevronRight, Pencil, Search } from "@lucide/vue";
 import KindIcon from "@/components/KindIcon.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,6 +50,14 @@ const rows = computed(() => {
       (!q || `${p.name} ${endpoint(p)} ${subtitle(p)}`.toLowerCase().includes(q)),
   );
 });
+
+const wanted = ref(1);
+const pages = computed(() => Math.max(1, Math.ceil(rows.value.length / pageSize.value)));
+// Dibatasi di sini supaya halaman tetap valid saat data berkurang (mis. koneksi dihapus).
+const page = computed(() => Math.min(wanted.value, pages.value));
+const start = computed(() => (page.value - 1) * pageSize.value);
+const pageRows = computed(() => rows.value.slice(start.value, start.value + pageSize.value));
+watch([query, kind, pageSize], () => (wanted.value = 1));
 
 const STATUS_TEXT: Record<Phase, string> = {
   connected: "text-success",
@@ -73,7 +101,7 @@ function running(p: Profile) {
         </TableRow>
       </TableHeader>
       <TableBody>
-        <TableRow v-for="p in rows" :key="p.id" class="cursor-pointer" @click="emit('open', p)">
+        <TableRow v-for="p in pageRows" :key="p.id" class="cursor-pointer" @click="emit('open', p)">
           <TableCell class="py-3.5 pl-5">
             <div class="flex items-center gap-3">
               <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground">
@@ -128,5 +156,27 @@ function running(p: Profile) {
         </TableEmpty>
       </TableBody>
     </Table>
+
+    <nav
+      v-if="rows.length"
+      :aria-label="t('Halaman tabel', 'Table pages')"
+      class="flex flex-wrap items-center gap-2 border-t px-5 py-3 text-xs text-muted-foreground tabular-nums"
+    >
+      <span>{{ t("Baris per halaman", "Rows per page") }}</span>
+      <Select v-model="pageSize">
+        <SelectTrigger size="sm" class="text-xs" :aria-label="t('Baris per halaman', 'Rows per page')"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem v-for="n in PAGE_SIZES" :key="n" :value="n">{{ n }}</SelectItem>
+        </SelectContent>
+      </Select>
+      <span class="mr-auto ml-2">{{ start + 1 }}–{{ start + pageRows.length }} {{ t("dari", "of") }} {{ rows.length }}</span>
+      <Button size="icon-sm" variant="outline" :disabled="page === 1" :aria-label="t('Halaman sebelumnya', 'Previous page')" @click="wanted = page - 1">
+        <ChevronLeft />
+      </Button>
+      <span aria-live="polite">{{ t("Halaman", "Page") }} {{ page }} / {{ pages }}</span>
+      <Button size="icon-sm" variant="outline" :disabled="page === pages" :aria-label="t('Halaman berikutnya', 'Next page')" @click="wanted = page + 1">
+        <ChevronRight />
+      </Button>
+    </nav>
   </div>
 </template>

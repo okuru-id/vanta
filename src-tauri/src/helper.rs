@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 pub const STARTED_MARKER: &str = "vanta-helper: started";
 /// Ditulis ke stderr setelah sshuttle berhasil di-spawn (sebelum koneksi ke server SSH).
 pub const SSHUTTLE_STARTED_MARKER: &str = "vanta-helper: sshuttle started";
-const OPENFORTIVPN: &str = "/usr/bin/openfortivpn";
+pub const OPENFORTIVPN: &str = "/usr/bin/openfortivpn";
 
 #[derive(Serialize, Deserialize)]
 pub struct Request {
@@ -137,7 +137,7 @@ pub struct SshRequest {
     pub passphrase: Option<String>,
 }
 
-const SSHUTTLE: &str = "/usr/bin/sshuttle";
+pub const SSHUTTLE: &str = "/usr/bin/sshuttle";
 
 /// Home dan nama user asli pemanggil pkexec (bukan root).
 fn invoking_user() -> Option<(String, String)> {
