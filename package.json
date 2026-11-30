@@ -1,0 +1,11 @@
+{
+  "name": "vanta",
+  "private": true,
+  "scripts": {
+    "dev": "cargo tauri dev",
+    "dev:ui": "cd ui && npm run dev",
+    "build": "npm run build:linux",
+    "build:ui": "cd ui && npm run build",
+    "build:linux": "sh scripts/build-linux.sh"
+  }
+}
