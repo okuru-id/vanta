@@ -717,13 +717,13 @@ const navItem = computed(
     <aside class="flex flex-col gap-1 overflow-x-hidden overflow-y-auto py-6" :class="collapsed ? 'px-2.5' : 'px-4'">
       <!-- Ruang untuk tombol jendela macOS, sekaligus area geser. -->
       <div v-if="isMac" data-tauri-drag-region class="-mt-6 h-12 shrink-0" />
-      <div data-tauri-drag-region title="Virtual Access & Network Tunnel Administrator" class="mb-8 flex items-center gap-3" :class="collapsed ? 'justify-center' : 'px-2'">
+      <div data-tauri-drag-region title="VPN, Agent and Terminal" class="mb-8 flex items-center gap-3" :class="collapsed ? 'justify-center' : 'px-2'">
         <span class="grid size-10 shrink-0 place-items-center rounded-[11px] bg-primary text-primary-foreground">
           <AppLogo class="size-5" />
         </span>
         <span v-if="!collapsed" class="grid">
           <span class="font-display text-[22px] leading-6 font-bold">Vanta</span>
-          <span class="text-[10px] font-semibold tracking-[2px] text-label">VPN MANAGER</span>
+          <span class="text-[10px] font-semibold whitespace-nowrap text-label">VPN, Agent and Terminal</span>
         </span>
       </div>
 
