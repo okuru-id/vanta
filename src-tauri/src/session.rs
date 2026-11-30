@@ -6,7 +6,7 @@
 
 use crate::helper::{Request, SshRequest, SSHUTTLE_STARTED_MARKER, STARTED_MARKER};
 use crate::i18n::tr;
-use crate::profile::{self, Config};
+use crate::profile::{self, Config, SshAuth};
 use crate::wireguard::{self, WgRequest};
 use crate::openvpn::{self, OvpnRequest};
 use serde::Serialize;
@@ -79,15 +79,25 @@ fn spec(p: &profile::Profile, secret: Option<String>) -> Result<Spec, String> {
                 ssh_hints: false,
             })
         }
-        Config::SshExit(s) => Ok(Spec {
-            mode: "--sshuttle",
-            request: json(&SshRequest { host: s.host.clone(), user: s.user.clone(), port: s.port, password: secret })?,
-            started: SSHUTTLE_STARTED_MARKER,
-            connected: "Connected to server",
-            connected_msg: trf!("Trafik dialihkan lewat {}", "Traffic routed through {}", s.host),
-            host: s.host.clone(),
-            ssh_hints: true,
-        }),
+        Config::SshExit(s) => {
+            let (password, key, passphrase) = match (s.auth, secret) {
+                (SshAuth::Password, Some(pw)) => (Some(pw), None, None),
+                // Password dikosongkan: pakai key bawaan di ~/.ssh.
+                (SshAuth::Password, None) => (None, Some(crate::ssh::read_key("")?), None),
+                (SshAuth::Key, passphrase) => (None, Some(crate::ssh::read_key(&s.key_path)?), passphrase),
+            };
+            let req = SshRequest { host: s.host.clone(), user: s.user.clone(), port: s.port, password, key, passphrase };
+            Ok(Spec {
+                mode: "--sshuttle",
+                request: json(&req)?,
+                started: SSHUTTLE_STARTED_MARKER,
+                connected: "Connected to server",
+                connected_msg: trf!("Trafik dialihkan lewat {}", "Traffic routed through {}", s.host),
+                host: s.host.clone(),
+                ssh_hints: true,
+            })
+        }
+        Config::Ssh(_) => Err(tr("Koneksi SSH dibuka di terminal", "SSH connections open in a terminal").into()),
         Config::Wireguard(w) => {
             let private_key = secret.ok_or_else(|| {
                 tr("Private key kosong. Isi private key lalu klik Simpan", "Private key is empty. Enter it and click Save")

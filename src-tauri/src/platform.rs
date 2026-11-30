@@ -1,6 +1,7 @@
 //! Hal-hal yang berbeda per OS, dikumpulkan di satu tempat.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
@@ -14,6 +15,29 @@ pub fn find_program(name: &str, fallbacks: &[&str]) -> Option<String> {
         .chain(fallbacks.iter().map(|f| Path::new(f).to_path_buf()))
         .find(|p| p.is_file())
         .map(|p| p.display().to_string())
+}
+
+/// Path binary ini untuk dijalankan lagi.
+///
+/// App yang diinstall ulang saat masih berjalan memegang file lama yang sudah dihapus:
+/// current_exe() berakhir " (deleted)" dan spawn-nya ENOENT. Pakai path tanpa akhiran
+/// itu — file di path yang sama adalah versi barunya.
+pub fn self_exe() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(match exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+        Some(s) => PathBuf::from(s),
+        None => exe,
+    })
+}
+
+/// Pembuka terminal default; program yang dijalankan ditambahkan sebagai argumen.
+pub fn terminal() -> Option<Command> {
+    if let Some(t) = find_program("xdg-terminal-exec", &[]) {
+        return Some(Command::new(t));
+    }
+    let mut cmd = Command::new(find_program("x-terminal-emulator", &[])?);
+    cmd.arg("-e");
+    Some(cmd)
 }
 
 /// Buka URL di browser default.

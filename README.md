@@ -19,11 +19,15 @@ All connections are listed in the sidebar. Click **+ Add connection**, pick a ty
 | Type | Fields | Secret in keyring |
 |---|---|---|
 | **FortiGate** | Host, port, username. "Route all traffic through the VPN" = `--half-internet-routes=1` (the server must allow it). Other openfortivpn options live under "Advanced". | VPN password |
-| **Exit via SSH** | Host, SSH user, SSH port. All internet traffic goes through the SSH server (sshuttle); localhost and the LAN do not. Requires `sshuttle`. | SSH password (empty = key in `~/.ssh`) |
+| **Exit via SSH** | Host, SSH user, SSH port. All internet traffic goes through the SSH server (sshuttle); localhost and the LAN do not. Log in with a password or a private key file (empty = default key in `~/.ssh`). Requires `sshuttle`. | SSH password, or key passphrase (empty = key without a passphrase) |
 | **WireGuard** | Contents of a `.conf` file (paste, or **Import config**). Runs `wg-quick` as root; PreUp/PostUp and SaveConfig are rejected. Requires `wireguard-tools` (and `resolvconf` if the config uses DNS). | Private key (kept out of the config, stored in the keyring) |
 | **OpenVPN** | Contents of a `.ovpn` file (paste, or **Import config**; referenced `ca`/`cert`/`key`/`tls-auth` files and an `auth-user-pass` file are inlined on import) and a username when the config uses `auth-user-pass`. Runs `openvpn` as root; directives that run programs or read files (`up`, `script-security`, `plugin`, file paths, …) are rejected. Requires `openvpn`. | Password (`auth-user-pass`) |
 | **NetBird** | Management URL (defaults to NetBird Cloud), NetBird profile (one profile = one account, created automatically on Connect). Log in through the browser, or use a setup key under "Advanced". Requires `netbird` to be installed. | Setup key (optional) |
 | **Tailscale** | Account (from `tailscale switch --list`), exit node, subnet access, DNS. Connect = switch to that account and run `tailscale up --reset`. **+ Account** logs in a new account (login server under "Advanced", change it for Headscale). | Auth key (optional) |
+
+The **SSH menu** stores regular SSH servers (not sshuttle). **Open terminal** runs `ssh` in the default terminal (`xdg-terminal-exec`, or `x-terminal-emulator`). Log in with a password or a private key; the password/passphrase is read from the keyring through `SSH_ASKPASS`, or asked in the terminal when left empty. Settings in `~/.ssh/config` are not used. Host keys of new servers are accepted automatically; changed host keys are rejected.
+
+For exit via SSH, the app reads the key file as the regular user. The root helper only receives its contents and keeps them temporarily in `/var/lib/vanta` (readable by root only) while the session runs.
 
 Existing FortiGate configuration can be imported with **Import openfortivpn config…** (e.g. `/etc/openfortivpn/config`).
 

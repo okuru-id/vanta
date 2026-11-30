@@ -170,7 +170,8 @@ fn build_menu(
 ) -> tauri::Result<(Menu<Wry>, Items, Vec<(String, CheckMenuItem<Wry>)>)> {
     let status = MenuItem::with_id(app, "status", tr("Terputus", "Disconnected"), false, None::<&str>)?;
     let mut conns: Vec<(String, CheckMenuItem<Wry>)> = Vec::new();
-    for p in profiles {
+    // SSH terminal tidak punya status terhubung, jadi tidak ikut menu centang.
+    for p in profiles.iter().filter(|p| !matches!(p.config, Config::Ssh(_))) {
         let checked = profile_connected(p, snaps, mesh);
         let item = CheckMenuItem::with_id(app, format!("conn:{}", p.id), p.name.clone(), checked, true, None::<&str>)?;
         conns.push((p.id.clone(), item));

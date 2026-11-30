@@ -8,11 +8,16 @@ mod openvpn;
 mod profile;
 mod platform;
 mod session;
+mod ssh;
 mod tailscale;
 mod tray;
 mod wireguard;
 
 fn main() {
+    // ssh memanggil vanta sebagai askpass dengan teks prompt sebagai argumen, jadi cek ini dulu.
+    if let Ok(id) = std::env::var(ssh::ASKPASS_ENV) {
+        std::process::exit(ssh::run_askpass(&id));
+    }
     // Mode helper dijalankan sebagai root lewat daemon atau `pkexec vanta --helper`.
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
@@ -22,6 +27,7 @@ fn main() {
         Some("--openvpn") => std::process::exit(openvpn::run_helper()),
         Some("--daemon") => std::process::exit(daemon::run_daemon()),
         Some("--via-daemon") => std::process::exit(daemon::run_bridge(args.get(2).map_or("", String::as_str))),
+        Some("--ssh") => std::process::exit(ssh::run_session(args.get(2).map_or("", String::as_str))),
         _ => {}
     }
 
@@ -69,6 +75,7 @@ fn main() {
             session::connect,
             session::disconnect,
             session::statuses,
+            ssh::ssh_open,
             netbird::nb_status,
             netbird::nb_profiles,
             netbird::nb_up,

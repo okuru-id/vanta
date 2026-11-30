@@ -126,9 +126,15 @@ pub struct SshRequest {
     pub host: String,
     pub user: String,
     pub port: u16,
-    /// Password login SSH. Kosong = pakai key di ~/.ssh.
+    /// Password login SSH. Kosong = pakai `key`.
     #[serde(default)]
     pub password: Option<String>,
+    /// Isi private key, bukan path: helper (root) tidak boleh membuka file pilihan user.
+    #[serde(default)]
+    pub key: Option<String>,
+    /// Passphrase `key`. Kosong = key tanpa passphrase.
+    #[serde(default)]
+    pub passphrase: Option<String>,
 }
 
 const SSHUTTLE: &str = "/usr/bin/sshuttle";
@@ -161,8 +167,8 @@ pub fn run_sshuttle() -> i32 {
     if !valid_host(&req.host) || !valid_user(&req.user) || req.port == 0 {
         return fail("host, user, atau port SSH tidak valid");
     }
-    if req.password.as_deref().is_some_and(|p| p.contains(['\n', '\r'])) {
-        return fail("password SSH tidak valid");
+    if [&req.password, &req.passphrase].into_iter().flatten().any(|p| p.contains(['\n', '\r'])) {
+        return fail("password atau passphrase SSH tidak valid");
     }
 
     let Some((_name, home)) = invoking_user() else {
@@ -173,7 +179,7 @@ pub fn run_sshuttle() -> i32 {
         return fail("path home mengandung spasi atau kutip, tidak didukung");
     }
     let ssh_dir = format!("{home}/.ssh");
-    // Direktori sementara milik root untuk askpass. Tidak di /run karena /run dipasang noexec.
+    // Direktori sementara milik root untuk askpass dan key. Tidak di /run karena /run dipasang noexec.
     // Dihapus setelah sesi selesai.
     let askdir = PathBuf::from(format!("/var/lib/vanta/askpass-{}", std::process::id()));
     let code = sshuttle_session(&req, &ssh_dir, &askdir);
@@ -181,42 +187,48 @@ pub fn run_sshuttle() -> i32 {
     code
 }
 
-fn find_key(ssh_dir: &str) -> Option<String> {
-    ["id_ed25519", "id_ecdsa", "id_rsa"]
-        .iter()
-        .map(|k| format!("{ssh_dir}/{k}"))
-        .find(|p| Path::new(p).exists())
+/// Tulis rahasia ke file di `askdir` (0700) yang hanya bisa dibaca root.
+fn write_secret(askdir: &Path, name: &str, content: &str) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(askdir)?;
+    std::fs::set_permissions(askdir, std::fs::Permissions::from_mode(0o700))?;
+    let file = askdir.join(name);
+    crate::platform::write_private(&file, content)?;
+    Ok(file)
 }
 
-/// Askpass: ssh memanggil skrip ini dan skrip membaca file password yang hanya bisa dibaca root.
-fn write_askpass(askdir: &Path, password: &str) -> Result<(), String> {
+/// Askpass: ssh memanggil skrip ini dan skrip membaca file rahasia yang hanya bisa dibaca root.
+fn write_askpass(askdir: &Path, secret: &str) -> Result<Vec<(String, String)>, String> {
     let err = |e: std::io::Error| format!("gagal menyiapkan askpass: {e}");
-    std::fs::create_dir_all(askdir).map_err(err)?;
-    std::fs::set_permissions(askdir, std::fs::Permissions::from_mode(0o700)).map_err(err)?;
-    let pass_file = askdir.join("pass");
-    std::fs::write(&pass_file, password).map_err(err)?;
-    std::fs::set_permissions(&pass_file, std::fs::Permissions::from_mode(0o600)).map_err(err)?;
+    let pass_file = write_secret(askdir, "pass", secret).map_err(err)?;
     let script = askdir.join("askpass.sh");
     std::fs::write(&script, format!("#!/bin/sh\nexec cat '{}'\n", pass_file.display())).map_err(err)?;
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).map_err(err)?;
-    Ok(())
+    Ok(vec![
+        ("SSH_ASKPASS".into(), script.display().to_string()),
+        ("SSH_ASKPASS_REQUIRE".into(), "force".into()),
+    ])
+}
+
+/// Opsi login untuk ssh dan env askpass-nya.
+fn ssh_auth(req: &SshRequest, askdir: &Path) -> Result<(String, Vec<(String, String)>), String> {
+    let filled = |v: &Option<String>| v.clone().filter(|s| !s.is_empty());
+    if let Some(pw) = filled(&req.password) {
+        let opts = "-o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1";
+        return Ok((opts.into(), write_askpass(askdir, &pw)?));
+    }
+    let key = filled(&req.key).ok_or("isi password SSH atau pilih key")?;
+    let file = write_secret(askdir, "key", &key).map_err(|e| format!("gagal menyiapkan key: {e}"))?;
+    let opts = format!("-i {} -o IdentitiesOnly=yes -o PreferredAuthentications=publickey", file.display());
+    match filled(&req.passphrase) {
+        Some(pp) => Ok((format!("{opts} -o NumberOfPasswordPrompts=1"), write_askpass(askdir, &pp)?)),
+        None => Ok((format!("{opts} -o BatchMode=yes"), Vec::new())),
+    }
 }
 
 fn sshuttle_session(req: &SshRequest, ssh_dir: &str, askdir: &Path) -> i32 {
-    let mut envs: Vec<(String, String)> = Vec::new();
-    let auth = match req.password.as_deref().filter(|p| !p.is_empty()) {
-        Some(pw) => {
-            if let Err(e) = write_askpass(askdir, pw) {
-                return fail(&e);
-            }
-            envs.push(("SSH_ASKPASS".into(), askdir.join("askpass.sh").display().to_string()));
-            envs.push(("SSH_ASKPASS_REQUIRE".into(), "force".into()));
-            "-o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1".to_string()
-        }
-        None => match find_key(ssh_dir) {
-            Some(key) => format!("-i {key} -o IdentitiesOnly=yes -o BatchMode=yes"),
-            None => return fail("isi password SSH atau siapkan key di ~/.ssh (id_ed25519, id_ecdsa, atau id_rsa)"),
-        },
+    let (auth, envs) = match ssh_auth(req, askdir) {
+        Ok(a) => a,
+        Err(e) => return fail(&e),
     };
     let ssh_cmd = format!(
         "ssh {auth} -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile={ssh_dir}/known_hosts -o ServerAliveInterval=30"

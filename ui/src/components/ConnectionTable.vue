@@ -8,12 +8,14 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/in
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { t } from "@/lib/i18n";
-import { KINDS, PHASE_TEXT, endpoint, subtitle, type Kind, type Phase, type Profile } from "@/types";
+import { KINDS, PHASE_TEXT, VPN_KINDS, endpoint, subtitle, type Kind, type Phase, type Profile } from "@/types";
 
 const props = defineProps<{
   profiles: Profile[];
   phaseOf: (p: Profile) => Phase;
   busy: boolean;
+  /** Daftar SSH terminal: tanpa filter tipe, kolom tipe, dan status. */
+  ssh?: boolean;
 }>();
 const emit = defineEmits<{ open: [p: Profile]; connect: [p: Profile]; disconnect: [p: Profile] }>();
 
@@ -50,11 +52,11 @@ function running(p: Profile) {
         <InputGroupAddon><Search /></InputGroupAddon>
         <InputGroupInput v-model="query" :aria-label="t('Cari koneksi', 'Search connections')" :placeholder="t('Cari koneksi atau server…', 'Search connections or servers…')" />
       </InputGroup>
-      <Select v-model="kind">
+      <Select v-if="!ssh" v-model="kind">
         <SelectTrigger :aria-label="t('Filter tipe', 'Filter type')"><SelectValue /></SelectTrigger>
         <SelectContent>
           <SelectItem value="all">{{ t("Semua tipe", "All types") }}</SelectItem>
-          <SelectItem v-for="(meta, k) in KINDS" :key="k" :value="k">{{ meta.label }}</SelectItem>
+          <SelectItem v-for="k in VPN_KINDS" :key="k" :value="k">{{ KINDS[k].label }}</SelectItem>
         </SelectContent>
       </Select>
       <span class="ml-auto text-xs text-muted-foreground">{{ rows.length }} {{ t("koneksi", rows.length === 1 ? "connection" : "connections") }}</span>
@@ -64,9 +66,9 @@ function running(p: Profile) {
       <TableHeader class="bg-muted">
         <TableRow class="text-[10px] tracking-[1.2px] uppercase hover:bg-transparent [&>th]:font-bold [&>th]:text-label">
           <TableHead class="pl-5">{{ t("Koneksi", "Connection") }}</TableHead>
-          <TableHead>{{ t("Tipe", "Type") }}</TableHead>
+          <TableHead v-if="!ssh">{{ t("Tipe", "Type") }}</TableHead>
           <TableHead class="hidden md:table-cell">Endpoint</TableHead>
-          <TableHead>Status</TableHead>
+          <TableHead v-if="!ssh">Status</TableHead>
           <TableHead class="pr-5 text-right">{{ t("Aksi", "Actions") }}</TableHead>
         </TableRow>
       </TableHeader>
@@ -83,11 +85,11 @@ function running(p: Profile) {
               </span>
             </div>
           </TableCell>
-          <TableCell>
+          <TableCell v-if="!ssh">
             <Badge variant="outline" class="text-muted-foreground">{{ KINDS[p.kind].label }}</Badge>
           </TableCell>
           <TableCell class="hidden max-w-48 truncate text-muted-foreground md:table-cell">{{ endpoint(p) }}</TableCell>
-          <TableCell class="text-xs" :class="STATUS_TEXT[phaseOf(p)]">● {{ PHASE_TEXT[phaseOf(p)] }}</TableCell>
+          <TableCell v-if="!ssh" class="text-xs" :class="STATUS_TEXT[phaseOf(p)]">● {{ PHASE_TEXT[phaseOf(p)] }}</TableCell>
           <TableCell class="pr-5">
             <div class="flex items-center justify-end gap-1.5" @click.stop>
               <Button v-if="running(p)" size="sm" variant="secondary" :disabled="busy" @click="emit('disconnect', p)">
@@ -100,7 +102,7 @@ function running(p: Profile) {
                 :disabled="busy || phaseOf(p) === 'disconnecting'"
                 @click="emit('connect', p)"
               >
-                Connect
+                {{ ssh ? t("Buka terminal", "Open terminal") : "Connect" }}
               </Button>
               <Button
                 size="icon"
@@ -115,11 +117,13 @@ function running(p: Profile) {
             </div>
           </TableCell>
         </TableRow>
-        <TableEmpty v-if="rows.length === 0" :colspan="5" class="text-muted-foreground">
+        <TableEmpty v-if="rows.length === 0" :colspan="ssh ? 3 : 5" class="text-muted-foreground">
           {{
             profiles.length
               ? t("Tidak ada koneksi yang cocok.", "No matching connections.")
-              : t("Belum ada koneksi. Klik Tambah koneksi untuk mulai.", "No connections yet. Click Add connection to start.")
+              : ssh
+                ? t("Belum ada server SSH. Klik Tambah SSH untuk mulai.", "No SSH servers yet. Click Add SSH to start.")
+                : t("Belum ada koneksi. Klik Tambah koneksi untuk mulai.", "No connections yet. Click Add connection to start.")
           }}
         </TableEmpty>
       </TableBody>

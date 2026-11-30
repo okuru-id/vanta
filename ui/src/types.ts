@@ -1,6 +1,6 @@
 import { t } from "@/lib/i18n";
 
-export type Kind = "fortigate" | "ssh_exit" | "tailscale" | "wireguard" | "openvpn" | "netbird";
+export type Kind = "fortigate" | "ssh_exit" | "ssh" | "tailscale" | "wireguard" | "openvpn" | "netbird";
 
 interface Base {
   id: string;
@@ -20,11 +20,17 @@ export interface FortiProfile extends Base {
   exit_node: boolean;
 }
 
+export type SshAuth = "password" | "key";
+
+/** "ssh_exit" = exit lewat sshuttle, "ssh" = sesi terminal. */
 export interface SshProfile extends Base {
-  kind: "ssh_exit";
+  kind: "ssh_exit" | "ssh";
   host: string;
   user: string;
   port: number;
+  auth: SshAuth;
+  /** Path private key untuk mode key; kosong = key bawaan. */
+  key_path: string;
 }
 
 export interface TailscaleProfile extends Base {
@@ -128,6 +134,12 @@ export const KINDS: Record<Kind, { label: string; desc: string }> = {
       );
     },
   },
+  ssh: {
+    label: "SSH",
+    get desc() {
+      return t("Sesi SSH di terminal.", "SSH session in a terminal.");
+    },
+  },
   wireguard: {
     label: "WireGuard",
     get desc() {
@@ -156,6 +168,9 @@ export const KINDS: Record<Kind, { label: string; desc: string }> = {
     },
   },
 };
+
+/** Tipe di menu Koneksi; SSH terminal punya menunya sendiri. */
+export const VPN_KINDS = (Object.keys(KINDS) as Kind[]).filter((k) => k !== "ssh");
 
 export const PHASE_TEXT: Record<Phase, string> = {
   get disconnected() {
@@ -204,7 +219,8 @@ export function emptyProfile(kind: Kind): Profile {
         exit_node: false,
       };
     case "ssh_exit":
-      return { ...base, kind, host: "", user: "", port: 22 };
+    case "ssh":
+      return { ...base, kind, host: "", user: "", port: 22, auth: "password", key_path: "" };
     case "wireguard":
       return { ...base, kind, config: "" };
     case "openvpn":
@@ -241,6 +257,8 @@ export function subtitle(p: Profile): string {
       return `Login ${p.username}${p.exit_node ? t(" · semua trafik", " · all traffic") : ""}`;
     case "ssh_exit":
       return `User ${p.user}${t(" · semua trafik", " · all traffic")}`;
+    case "ssh":
+      return `${p.user} · ${p.auth === "key" ? "key" : "password"}`;
     case "tailscale":
       return p.exit_node ? `Exit node ${p.exit_node}` : t("Akses tailnet", "Tailnet access");
     case "netbird":
@@ -256,6 +274,7 @@ export function endpoint(p: Profile): string {
   switch (p.kind) {
     case "fortigate":
     case "ssh_exit":
+    case "ssh":
       return `${p.host}:${p.port}`;
     case "tailscale":
       return p.login_server.replace(/^https?:\/\//, "") || "controlplane.tailscale.com";

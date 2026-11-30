@@ -1,14 +1,35 @@
 <script setup lang="ts">
+import { computed } from "vue";
+import { open } from "@tauri-apps/plugin-dialog";
+import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import PasswordInput from "@/components/PasswordInput.vue";
 import PortField from "@/components/PortField.vue";
 import SwitchField from "@/components/SwitchField.vue";
 import { t } from "@/lib/i18n";
-import type { SshProfile } from "@/types";
+import type { SshAuth, SshProfile } from "@/types";
 
+// Dipakai untuk exit lewat SSH (sshuttle) dan SSH terminal.
 const p = defineModel<SshProfile>({ required: true });
 const secret = defineModel<string>("secret", { default: "" });
+
+// Satu kolom rahasia dipakai bergantian; simpan per mode supaya password tidak jadi passphrase.
+const other: Record<SshAuth, string> = { password: "", key: "" };
+const auth = computed({
+  get: () => p.value.auth,
+  set: (v: SshAuth) => {
+    other[p.value.auth] = secret.value;
+    p.value.auth = v;
+    secret.value = other[v];
+  },
+});
+
+async function pickKey() {
+  const path = await open({ title: t("Pilih private key", "Choose a private key"), multiple: false, directory: false });
+  if (path) p.value.key_path = path;
+}
 </script>
 
 <template>
@@ -27,19 +48,60 @@ const secret = defineModel<string>("secret", { default: "" });
         <Input id="s-user" v-model="p.user" required spellcheck="false" />
       </Field>
       <Field>
-        <FieldLabel for="s-pass">{{ t("Password SSH (opsional)", "SSH password (optional)") }}</FieldLabel>
-        <PasswordInput id="s-pass" v-model="secret" autocomplete="new-password" />
+        <FieldLabel for="s-auth">{{ t("Login dengan", "Log in with") }}</FieldLabel>
+        <Select v-model="auth">
+          <SelectTrigger id="s-auth" class="w-full"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="password">Password</SelectItem>
+            <SelectItem value="key">{{ t("Key SSH", "SSH key") }}</SelectItem>
+          </SelectContent>
+        </Select>
+      </Field>
+      <Field v-if="p.auth === 'key'">
+        <FieldLabel for="s-key">{{ t("File private key", "Private key file") }}</FieldLabel>
+        <div class="flex gap-2">
+          <Input id="s-key" v-model="p.key_path" class="min-w-0 flex-1" placeholder="~/.ssh/id_ed25519" spellcheck="false" />
+          <Button type="button" variant="outline" @click="pickKey">{{ t("Pilih…", "Browse…") }}</Button>
+        </div>
+      </Field>
+      <Field>
+        <FieldLabel for="s-pass">
+          {{ p.auth === "key" ? t("Passphrase key (opsional)", "Key passphrase (optional)") : t("Password SSH (opsional)", "SSH password (optional)") }}
+        </FieldLabel>
+        <PasswordInput id="s-pass" :key="p.auth" v-model="secret" autocomplete="new-password" />
       </Field>
     </div>
-    <SwitchField id="s-auto" v-model="p.auto_reconnect" :label="t('Sambung ulang otomatis', 'Reconnect automatically')" />
-    <FieldDescription class="text-xs">
+    <template v-if="p.kind === 'ssh_exit'">
+      <SwitchField id="s-auto" v-model="p.auto_reconnect" :label="t('Sambung ulang otomatis', 'Reconnect automatically')" />
+      <FieldDescription class="text-xs">
+        {{
+          p.auth === "key"
+            ? t(
+                "Kosongkan file key untuk memakai id_ed25519, id_ecdsa, atau id_rsa di ~/.ssh. Isi passphrase bila key memakainya.",
+                "Leave the key file empty to use id_ed25519, id_ecdsa or id_rsa in ~/.ssh. Enter the passphrase if the key has one.",
+              )
+            : t(
+                "Password kosong = pakai key bawaan di ~/.ssh tanpa passphrase.",
+                "Empty password = use a default key in ~/.ssh without a passphrase.",
+              )
+        }}
+        {{ t("Trafik lokal (localhost dan LAN) tetap tidak lewat SSH.", "Local traffic (localhost and LAN) stays off SSH.") }}
+        {{ t("Butuh", "Requires") }} <code>sshuttle</code>.
+      </FieldDescription>
+    </template>
+    <FieldDescription v-else class="text-xs">
       {{
-        t(
-          "Kosongkan password untuk memakai key di ~/.ssh (id_ed25519, id_ecdsa, atau id_rsa tanpa passphrase). Trafik lokal (localhost dan LAN) tetap tidak lewat SSH.",
-          "Leave the password empty to use a key in ~/.ssh (id_ed25519, id_ecdsa or id_rsa without passphrase). Local traffic (localhost and LAN) stays off SSH.",
-        )
+        p.auth === "key"
+          ? t(
+              "Kosongkan file key untuk memakai key bawaan di ~/.ssh atau ssh-agent. Passphrase kosong = ditanya di terminal bila perlu.",
+              "Leave the key file empty to use the default keys in ~/.ssh or ssh-agent. Empty passphrase = asked in the terminal if needed.",
+            )
+          : t(
+              "Password kosong = ditanya di terminal. Kosongkan juga bila server meminta kode OTP.",
+              "Empty password = asked in the terminal. Also leave it empty if the server asks for an OTP code.",
+            )
       }}
-      {{ t("Butuh", "Requires") }} <code>sshuttle</code>.
+      {{ t("Pengaturan di ~/.ssh/config tidak dipakai.", "Settings in ~/.ssh/config are not used.") }}
     </FieldDescription>
   </FieldGroup>
 </template>

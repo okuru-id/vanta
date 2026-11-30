@@ -63,6 +63,7 @@
           "openfortie"
         ],
         "recommends": [
+          "openssh-client",
           "sshuttle",
           "wireguard-tools",
           "openvpn"

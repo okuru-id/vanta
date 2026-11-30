@@ -18,6 +18,7 @@ import {
   ScrollText,
   ShieldCheck,
   ShieldOff,
+  SquareTerminal,
   Languages,
   PanelLeftClose,
   PanelLeftOpen,
@@ -46,6 +47,7 @@ import {
   KINDS,
   PHASE_DOT,
   PHASE_TEXT,
+  VPN_KINDS,
   emptyProfile,
   endpoint,
   isFullTunnel,
@@ -78,17 +80,19 @@ interface Activity {
   tone: "ok" | "err" | "muted";
 }
 
-type View = "overview" | "connections" | "logs" | "detail";
+type View = "overview" | "connections" | "ssh" | "logs" | "detail";
 
 const LOG_LIMIT = 500;
 const ACTIVE: Phase[] = ["connecting", "connected", "reconnecting", "disconnecting"];
 const NAV: { view: View; icon: typeof LayoutGrid }[] = [
   { view: "overview", icon: LayoutGrid },
   { view: "connections", icon: Network },
+  { view: "ssh", icon: SquareTerminal },
   { view: "logs", icon: ScrollText },
 ];
 function title(v: View) {
-  return { overview: t("Ringkasan", "Overview"), connections: t("Koneksi", "Connections"), logs: "Log", detail: t("Koneksi", "Connections") }[v];
+  if (v === "detail") v = listView.value;
+  return { overview: t("Ringkasan", "Overview"), connections: t("Koneksi", "Connections"), ssh: "SSH", logs: "Log" }[v];
 }
 
 const view = ref<View>("overview");
@@ -96,6 +100,8 @@ const profiles = ref<Profile[]>([]);
 const selectedId = ref("");
 /** Salinan profil yang sedang diedit; null saat memilih tipe koneksi baru. */
 const form = ref<Profile | null>(null);
+/** Menu asal halaman detail. */
+const listView = computed(() => (form.value?.kind === "ssh" ? "ssh" : "connections"));
 const savedJson = ref("");
 const secret = ref("");
 const formKey = ref(0);
@@ -158,6 +164,8 @@ function messageOf(p: Profile): string {
   return [st.dns_name, st.current_exit && "exit: " + st.current_exit].filter(Boolean).join(" · ");
 }
 
+const vpns = computed(() => profiles.value.filter((p) => p.kind !== "ssh"));
+const sshHosts = computed(() => profiles.value.filter((p) => p.kind === "ssh"));
 const active = computed(() => profiles.value.filter((p) => ACTIVE.includes(phaseOf(p))));
 const connectedCount = computed(() => active.value.filter((p) => phaseOf(p) === "connected").length);
 /** Koneksi utama di kartu atas: yang terhubung dulu, lalu yang sedang proses. */
@@ -234,6 +242,11 @@ function startAdd() {
   view.value = "detail";
 }
 
+function addSsh() {
+  startAdd();
+  pickKind("ssh");
+}
+
 function pickKind(kind: Kind) {
   fill(emptyProfile(kind));
 }
@@ -272,7 +285,7 @@ async function onDelete() {
   await invoke("delete_profile", { id: p.id });
   await reload();
   selectedId.value = "";
-  view.value = "connections";
+  view.value = listView.value;
 }
 
 const IMPORT_KINDS = [
@@ -349,6 +362,7 @@ async function quickConnect(p: Profile) {
 async function connectSaved(p: Profile, sec: string) {
   if (p.kind === "tailscale") await meshRun("ts_up", { id: p.id }, p.id, t("Tailscale terhubung", "Tailscale connected"));
   else if (p.kind === "netbird") await meshRun("nb_up", { id: p.id }, p.id, t("NetBird terhubung", "NetBird connected"));
+  else if (p.kind === "ssh") await invoke("ssh_open", { id: p.id });
   else await invoke("connect", { id: p.id, secret: sec || null, remember: !!sec });
 }
 
@@ -487,7 +501,7 @@ const navItem = computed(
         type="button"
         :class="[
           navItem,
-          view === n.view || (n.view === 'connections' && view === 'detail')
+          n.view === (view === 'detail' ? listView : view)
             ? 'bg-accent text-accent-foreground shadow-[inset_3px_0_0_var(--primary)]'
             : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
         ]"
@@ -498,9 +512,9 @@ const navItem = computed(
         <template v-if="!collapsed">
           {{ title(n.view) }}
           <span
-            v-if="n.view === 'connections'"
+            v-if="n.view === 'connections' || n.view === 'ssh'"
             class="ml-auto rounded-md bg-secondary px-1.5 text-xs text-secondary-foreground"
-          >{{ profiles.length }}</span>
+          >{{ n.view === "ssh" ? sshHosts.length : vpns.length }}</span>
         </template>
       </button>
 
@@ -591,11 +605,16 @@ const navItem = computed(
               {{
                 view === "logs"
                   ? t("Output openfortivpn, sshuttle, WireGuard, OpenVPN, dan Tailscale dari sesi ini.", "Output from openfortivpn, sshuttle, WireGuard, OpenVPN and Tailscale in this session.")
-                  : t("Kelola, pantau, dan amankan semua koneksi VPN di satu tempat.", "Manage, monitor and secure all your VPN connections in one place.")
+                  : view === "ssh"
+                    ? t("Buka sesi SSH ke server Anda di terminal, dengan password atau key.", "Open SSH sessions to your servers in a terminal, with a password or key.")
+                    : t("Kelola, pantau, dan amankan semua koneksi VPN di satu tempat.", "Manage, monitor and secure all your VPN connections in one place.")
               }}
             </p>
           </div>
-          <div v-if="view !== 'logs'" class="flex gap-2">
+          <Button v-if="view === 'ssh'" class="h-11 rounded-[9px] px-5 font-extrabold" @click="addSsh">
+            <Plus class="size-4" /> {{ t("Tambah SSH", "Add SSH") }}
+          </Button>
+          <div v-else-if="view !== 'logs'" class="flex gap-2">
             <DropdownMenuRoot>
               <DropdownMenuTrigger as-child>
                 <Button variant="outline" class="h-11 rounded-[9px] px-5 font-bold">
@@ -719,12 +738,12 @@ const navItem = computed(
         <template v-if="view === 'overview' || view === 'connections'">
           <div v-if="view === 'overview'" class="-mb-2 flex items-baseline justify-between">
             <h2 class="text-xl font-bold">
-              {{ t("Koneksi tersimpan", "Saved connections") }} <span class="text-sm font-normal text-muted-foreground">({{ profiles.length }})</span>
+              {{ t("Koneksi tersimpan", "Saved connections") }} <span class="text-sm font-normal text-muted-foreground">({{ vpns.length }})</span>
             </h2>
             <span class="text-xs text-muted-foreground">{{ t("Klik baris untuk mengedit", "Click a row to edit") }}</span>
           </div>
           <ConnectionTable
-            :profiles="profiles"
+            :profiles="vpns"
             :phase-of="phaseOf"
             :busy="!!meshBusy"
             @open="openDetail"
@@ -732,11 +751,20 @@ const navItem = computed(
             @disconnect="disconnect"
           />
         </template>
+        <ConnectionTable
+          v-if="view === 'ssh'"
+          ssh
+          :profiles="sshHosts"
+          :phase-of="phaseOf"
+          :busy="false"
+          @open="openDetail"
+          @connect="quickConnect"
+        />
 
         <!-- Detail / tambah koneksi -->
         <template v-if="view === 'detail'">
-          <Button variant="link" class="self-start px-0 text-muted-foreground hover:text-foreground" @click="view = 'connections'">
-            <ArrowLeft /> {{ t("Semua koneksi", "All connections") }}
+          <Button variant="link" class="self-start px-0 text-muted-foreground hover:text-foreground" @click="view = listView">
+            <ArrowLeft /> {{ listView === "ssh" ? t("Semua SSH", "All SSH") : t("Semua koneksi", "All connections") }}
           </Button>
 
           <section v-if="!form" :class="panel" class="p-6">
@@ -744,21 +772,27 @@ const navItem = computed(
             <p class="mt-1 text-sm text-muted-foreground">{{ t("Pilih tipe koneksi yang ingin dibuat.", "Choose the type of connection to create.") }}</p>
             <div class="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               <button
-                v-for="(meta, kind) in KINDS"
+                v-for="kind in VPN_KINDS"
                 :key="kind"
                 type="button"
                 class="grid content-start gap-2 rounded-xl border p-4 text-left transition-colors hover:border-primary hover:bg-accent"
                 @click="pickKind(kind)"
               >
                 <span class="grid size-9 place-items-center rounded-[10px] bg-secondary"><KindIcon :kind="kind" class="size-4" /></span>
-                <span class="font-semibold">{{ meta.label }}</span>
-                <span class="text-sm text-muted-foreground">{{ meta.desc }}</span>
+                <span class="font-semibold">{{ KINDS[kind].label }}</span>
+                <span class="text-sm text-muted-foreground">{{ KINDS[kind].desc }}</span>
               </button>
             </div>
           </section>
 
           <template v-else>
-            <section :class="panel" class="flex flex-wrap items-center gap-3 p-5">
+            <section v-if="form.kind === 'ssh'" :class="panel" class="flex flex-wrap items-center gap-3 p-5">
+              <span class="min-w-0 flex-1 text-sm text-muted-foreground">
+                {{ t("Sesi dibuka di terminal. Perubahan disimpan dulu.", "The session opens in a terminal. Changes are saved first.") }}
+              </span>
+              <Button class="rounded-[9px] font-bold" @click="onConnect">{{ t("Buka terminal", "Open terminal") }}</Button>
+            </section>
+            <section v-else :class="panel" class="flex flex-wrap items-center gap-3 p-5">
               <span class="size-2.5 shrink-0 rounded-full" :class="PHASE_DOT[phase]" />
               <span class="font-semibold">{{ PHASE_TEXT[phase] }}</span>
               <span class="min-w-0 flex-1 truncate text-sm text-muted-foreground">
@@ -802,12 +836,12 @@ const navItem = computed(
                   <Input id="name" v-model="form.name" :placeholder="t('Kantor', 'Office')" />
                 </Field>
                 <FortiForm v-if="form.kind === 'fortigate'" v-model="form" v-model:secret="secret" />
-                <SshForm v-else-if="form.kind === 'ssh_exit'" v-model="form" v-model:secret="secret" />
+                <SshForm v-else-if="form.kind === 'ssh_exit' || form.kind === 'ssh'" v-model="form" v-model:secret="secret" />
                 <WireguardForm v-else-if="form.kind === 'wireguard'" v-model="form" v-model:secret="secret" />
                 <OpenvpnForm v-else-if="form.kind === 'openvpn'" v-model="form" v-model:secret="secret" />
                 <NetbirdForm v-else-if="form.kind === 'netbird'" v-model="form" v-model:secret="secret" :profiles="nbProfiles" />
                 <TailscaleForm
-                  v-else
+                  v-else-if="form.kind === 'tailscale'"
                   v-model="form"
                   v-model:secret="secret"
                   :accounts="tsAccounts"
@@ -828,7 +862,7 @@ const navItem = computed(
         </template>
 
         <!-- Log -->
-        <section v-if="view === 'logs' || (view === 'detail' && form?.id)" :class="panel" class="overflow-hidden">
+        <section v-if="view === 'logs' || (view === 'detail' && form?.id && form.kind !== 'ssh')" :class="panel" class="overflow-hidden">
           <div class="flex items-center gap-3 border-b px-6 py-4">
             <h3 class="text-base font-bold">{{ view === "logs" ? t("Semua log", "All logs") : t("Log koneksi", "Connection log") }}</h3>
             <label v-if="view === 'logs' && selectedId" class="ml-auto flex items-center gap-2 text-sm text-muted-foreground">

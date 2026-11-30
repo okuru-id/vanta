@@ -34,6 +34,7 @@ fn yes() -> bool {
 pub enum Config {
     Fortigate(Forti),
     SshExit(Ssh),
+    Ssh(Ssh),
     Tailscale(TsConfig),
     Wireguard(Wg),
     Netbird(NbConfig),
@@ -45,6 +46,7 @@ impl Config {
         match self {
             Config::Fortigate(_) => "fortigate",
             Config::SshExit(_) => "ssh_exit",
+            Config::Ssh(_) => "ssh",
             Config::Tailscale(_) => "tailscale",
             Config::Wireguard(_) => "wireguard",
             Config::Netbird(_) => "netbird",
@@ -83,18 +85,30 @@ impl Default for Forti {
     }
 }
 
-/// Exit lewat SSH (sshuttle).
+/// Cara login SSH. Rahasia di keyring = password, atau passphrase bila memakai key.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Default, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum SshAuth {
+    #[default]
+    Password,
+    Key,
+}
+
+/// Server SSH: dipakai exit lewat SSH (sshuttle) dan sesi terminal.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Ssh {
     pub host: String,
     pub user: String,
     pub port: u16,
+    pub auth: SshAuth,
+    /// Path private key (mode key). Kosong = key bawaan di ~/.ssh.
+    pub key_path: String,
 }
 
 impl Default for Ssh {
     fn default() -> Self {
-        Self { host: String::new(), user: String::new(), port: 22 }
+        Self { host: String::new(), user: String::new(), port: 22, auth: SshAuth::Password, key_path: String::new() }
     }
 }
 
@@ -138,6 +152,10 @@ impl Ssh {
         if self.port == 0 {
             return Err(tr("Port SSH harus di antara 1 dan 65535", "SSH port must be between 1 and 65535").into());
         }
+        let key = &self.key_path;
+        if !key.is_empty() && (!(key.starts_with('/') || key.starts_with("~/")) || key.chars().any(char::is_control)) {
+            return Err(tr("Path key harus diawali / atau ~/", "Key path must start with / or ~/").into());
+        }
         Ok(())
     }
 }
@@ -146,7 +164,7 @@ impl Profile {
     pub fn validate(&self) -> Result<(), String> {
         match &self.config {
             Config::Fortigate(f) => f.validate(),
-            Config::SshExit(s) => s.validate(),
+            Config::SshExit(s) | Config::Ssh(s) => s.validate(),
             Config::Tailscale(t) => t.validate(),
             Config::Wireguard(w) => w.validate(),
             Config::Netbird(n) => n.validate(),
@@ -161,7 +179,7 @@ impl Profile {
         }
         match &self.config {
             Config::Fortigate(f) => f.host.clone(),
-            Config::SshExit(s) => s.host.clone(),
+            Config::SshExit(s) | Config::Ssh(s) => s.host.clone(),
             Config::Tailscale(_) => "Tailscale".into(),
             Config::Netbird(_) => "NetBird".into(),
             Config::Openvpn(o) => Some(openvpn::remote_host(&o.config)).filter(|h| !h.is_empty()).unwrap_or_else(|| "OpenVPN".into()),
@@ -275,7 +293,7 @@ fn migrate(v1: Vec<V1Profile>, ts: Option<TsConfig>) -> Vec<Profile> {
                 id,
                 name: format!("{} (SSH)", p.name),
                 auto_reconnect: true,
-                config: Config::SshExit(Ssh { host: p.ssh_host, user: p.ssh_user, port: p.ssh_port }),
+                config: Config::SshExit(Ssh { host: p.ssh_host, user: p.ssh_user, port: p.ssh_port, ..Default::default() }),
             });
         }
     }
@@ -354,9 +372,10 @@ pub fn save_profile(mut profile: Profile, mut secret: Option<String>) -> Result<
             f.username = f.username.trim().into();
             f.trusted_certs = f.trusted_certs.iter().map(|c| c.trim().to_lowercase()).filter(|c| !c.is_empty()).collect();
         }
-        Config::SshExit(s) => {
-            s.host = s.host.trim().into();
-            s.user = s.user.trim().into();
+        Config::SshExit(s) | Config::Ssh(s) => {
+            for f in [&mut s.host, &mut s.user, &mut s.key_path] {
+                *f = f.trim().into();
+            }
         }
         Config::Tailscale(t) => {
             for f in [&mut t.login_server, &mut t.hostname, &mut t.exit_node] {
@@ -398,8 +417,11 @@ pub fn save_profile(mut profile: Profile, mut secret: Option<String>) -> Result<
 
     match secret.as_deref().map(str::trim) {
         Some(s) if !s.is_empty() => set_secret(&profile.id, s).map_err(|e| format!("Koneksi tersimpan, tetapi {e}"))?,
-        // Auth key Tailscale boleh dihapus dengan mengosongkan field.
-        _ if matches!(profile.config, Config::Tailscale(_) | Config::Netbird(_)) => delete_secret(&profile.id),
+        // Rahasia yang opsional boleh dihapus dengan mengosongkan field. Untuk SSH ini juga
+        // mencegah password lama terpakai sebagai passphrase (dan sebaliknya).
+        _ if matches!(profile.config, Config::Tailscale(_) | Config::Netbird(_) | Config::SshExit(_) | Config::Ssh(_)) => {
+            delete_secret(&profile.id)
+        }
         _ => {}
     }
     Ok(profile)
@@ -559,7 +581,10 @@ mod tests {
         assert!(p.validate().is_err());
         let p = Forti { host: "h".into(), username: "u".into(), trusted_certs: vec!["zz".into()], ..Default::default() };
         assert!(p.validate().is_err());
-        assert!(Ssh { host: "h".into(), user: "-oProxyCommand".into(), port: 22 }.validate().is_err());
+        let ssh = |user: &str, key: &str| Ssh { host: "h".into(), user: user.into(), key_path: key.into(), ..Default::default() };
+        assert!(ssh("-oProxyCommand", "").validate().is_err());
+        assert!(ssh("u", "id_rsa").validate().is_err());
+        assert!(ssh("u", "~/.ssh/id rsa").validate().is_ok());
     }
 
     #[test]
@@ -575,6 +600,16 @@ mod tests {
         let back: Profile = serde_json::from_str(&json).unwrap();
         assert!(!back.auto_reconnect);
         assert!(matches!(back.config, Config::Fortigate(f) if f.host == "vpn.x" && f.port == 443));
+    }
+
+    #[test]
+    fn ssh_profile_without_auth_defaults_to_password() {
+        let old = r#"{"id":"a","name":"VPS","kind":"ssh_exit","host":"h","user":"u","port":22}"#;
+        let p: Profile = serde_json::from_str(old).unwrap();
+        assert!(matches!(p.config, Config::SshExit(s) if s.auth == SshAuth::Password && s.key_path.is_empty()));
+        let new = r#"{"id":"b","name":"VPS","kind":"ssh","host":"h","user":"u","port":22,"auth":"key","key_path":"~/.ssh/k"}"#;
+        let p: Profile = serde_json::from_str(new).unwrap();
+        assert!(matches!(p.config, Config::Ssh(s) if s.auth == SshAuth::Key && s.key_path == "~/.ssh/k"));
     }
 
     #[test]
