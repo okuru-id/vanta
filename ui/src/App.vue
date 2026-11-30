@@ -177,23 +177,69 @@ const meshBusy = ref("");
 const authUrl = ref("");
 
 const logs = ref<LogEntry[]>([]);
-const typing = useTimeoutFn(() => {}, 650, { immediate: false });
+const petPosition = ref<{ x: number; y: number } | null>(null);
+let petDrag: { id: number; startX: number; startY: number; offsetX: number; offsetY: number } | null = null;
+let petMoved = false;
+
+function startPetDrag(event: PointerEvent) {
+  if (!event.isPrimary || event.button !== 0) return;
+  const button = event.currentTarget as HTMLButtonElement;
+  const bounds = button.getBoundingClientRect();
+  petMoved = false;
+  petDrag = {
+    id: event.pointerId, startX: event.clientX, startY: event.clientY,
+    offsetX: event.clientX - bounds.left, offsetY: event.clientY - bounds.top,
+  };
+  button.setPointerCapture(event.pointerId);
+}
+
+function movePet(event: PointerEvent) {
+  if (petDrag?.id !== event.pointerId) return;
+  if (!petMoved && Math.hypot(event.clientX - petDrag.startX, event.clientY - petDrag.startY) < 5) return;
+  petMoved = true;
+  const button = event.currentTarget as HTMLButtonElement;
+  petPosition.value = {
+    x: Math.max(0, Math.min(window.innerWidth - button.offsetWidth, event.clientX - petDrag.offsetX)),
+    y: Math.max(0, Math.min(window.innerHeight - button.offsetHeight, event.clientY - petDrag.offsetY)),
+  };
+}
+
+function clickPet(event: MouseEvent) {
+  if (event.detail && petMoved) return;
+  onlyThis.value = false;
+  openMenu("logs");
+}
+
+const editAction = ref<"typing" | "deleting">("typing");
+const editPulse = useTimeoutFn(() => {}, 650, { immediate: false });
 const logPulse = useTimeoutFn(() => {}, 1500, { immediate: false });
 const petState = computed(() => {
-  if (typing.isPending.value) return "typing";
+  if (editPulse.isPending.value) return editAction.value;
   const transitioning = Object.values(snaps.value).some(({ phase }) =>
     ["connecting", "reconnecting", "disconnecting"].includes(phase),
   );
   return meshBusy.value || transitioning || logPulse.isPending.value ? "processing" : "idle";
 });
-const petLabel = computed(() => ({
-  typing: t("Mengetik", "Typing"),
-  processing: t("Memproses", "Processing"),
-  idle: t("Siaga", "Ready"),
-})[petState.value]);
 
 function onPetInput(event: Event) {
-  if (event instanceof InputEvent) typing.start();
+  if (!(event instanceof InputEvent)) return;
+  editAction.value = event.inputType?.startsWith("delete") ? "deleting" : "typing";
+  editPulse.start();
+}
+
+function onPetKeydown(event: KeyboardEvent) {
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) return;
+  const terminal = target.closest(".xterm");
+  if (event.key === "Backspace" || event.key === "Delete") {
+    if (!terminal && !target.matches("input, textarea") && !target.isContentEditable) return;
+    editAction.value = "deleting";
+  } else if (terminal && event.key.length === 1) {
+    editAction.value = "typing";
+  } else {
+    return;
+  }
+  editPulse.start();
 }
 
 const logEl = ref<HTMLElement | null>(null);
@@ -644,7 +690,7 @@ const navItem = computed(
   <Toaster />
   <div
     @input.capture="onPetInput"
-    @keydown.capture="($event.target as HTMLElement)?.closest('.xterm') && $event.key.length === 1 && typing.start()"
+    @keydown.capture="onPetKeydown"
     class="grid h-screen overflow-hidden bg-sidebar transition-[grid-template-columns] duration-200"
     :class="collapsed ? 'grid-cols-[68px_1fr]' : 'grid-cols-[244px_1fr]'"
   >
@@ -689,17 +735,26 @@ const navItem = computed(
 
       <button
         type="button"
-        class="mt-auto flex shrink-0 items-center justify-center gap-2 rounded-lg py-1 hover:bg-accent"
+        class="pet-button flex shrink-0 touch-none select-none items-center justify-center self-center rounded-lg hover:bg-accent"
+        :class="collapsed ? 'size-12' : 'size-24'"
+        :style="petPosition ? {
+          position: 'fixed', zIndex: 40,
+          left: `clamp(0px, ${petPosition.x}px, calc(100vw - var(--pet-size)))`,
+          top: `clamp(0px, ${petPosition.y}px, calc(100vh - var(--pet-size)))`,
+        } : { marginTop: 'auto' }"
+        @pointerdown="startPetDrag"
+        @pointermove="movePet"
+        @lostpointercapture="petDrag = null"
         :data-pet="petState"
-        :title="petLabel + ' · ' + t('Lihat log', 'View logs')"
-        :aria-label="petLabel + ' · ' + t('Lihat log', 'View logs')"
-        @click="onlyThis = false; openMenu('logs')"
+        :title="t('Lihat log', 'View logs')"
+        :aria-label="t('Lihat log', 'View logs')"
+        @click="clickPet"
       >
-        <span aria-hidden="true" class="pet-sprite shrink-0" :class="collapsed ? 'size-10' : 'size-14'" />
-        <span v-if="!collapsed" class="text-xs text-muted-foreground">{{ petLabel }}</span>
+        <span aria-hidden="true" class="pet-sprite size-full" />
       </button>
       <div
         class="rounded-xl border text-center"
+        :style="petPosition ? { marginTop: 'auto' } : undefined"
         :class="[connectedCount ? 'bg-accent' : 'bg-card', collapsed ? 'py-3' : 'p-4']"
         :title="collapsed ? (connectedCount ? t('Terlindungi', 'Protected') : t('Tidak terhubung', 'Not connected')) : undefined"
       >
@@ -1227,16 +1282,66 @@ const navItem = computed(
 
 <style scoped>
 /* Poses: resting, blinking, two keystrokes, two thinking poses. */
+.pet-button { --pet-size: 6rem; cursor: grab; }
+.pet-button.size-12 { --pet-size: 3rem; }
+.pet-button:active { cursor: grabbing; }
 .pet-sprite {
   background: url("./assets/terminal-cat-frames.png") 0 0 / 600% 100% no-repeat;
 }
 [data-pet="typing"] .pet-sprite { background-position-x: 40%; }
 [data-pet="processing"] .pet-sprite { background-position-x: 80%; }
 
+[data-pet="deleting"] .pet-sprite {
+  position: relative;
+  background-position-x: 60%;
+}
+[data-pet="deleting"] .pet-sprite::after {
+  content: "⌫";
+  position: absolute;
+  top: 0;
+  right: 0;
+  font: bold 14px/1 monospace;
+  color: var(--foreground);
+  background: var(--sidebar);
+  border-radius: 3px;
+}
+
 @media (prefers-reduced-motion: no-preference) {
   [data-pet="idle"] .pet-sprite { animation: pet-blink 4s step-end infinite; }
+  [data-pet="idle"] .pet-sprite {
+    position: relative;
+    background-image: none;
+  }
+  [data-pet="idle"] .pet-sprite::before,
+  [data-pet="idle"] .pet-sprite::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: url("./assets/terminal-cat-frames.png") 0 0 / 600% 100% no-repeat;
+    background-position-x: inherit;
+  }
+  [data-pet="idle"] .pet-sprite::before { clip-path: inset(53% 0 0); }
+  [data-pet="idle"] .pet-sprite::after {
+    clip-path: inset(0 0 47%);
+    transform-origin: center 53%;
+    animation: pet-nod 3.4s ease-in-out infinite;
+  }
+  [data-pet="deleting"] .pet-sprite { animation: pet-erase 320ms step-end infinite; }
+  [data-pet="deleting"] .pet-sprite::after { animation: pet-backspace 320ms ease-out infinite; }
   [data-pet="typing"] .pet-sprite { animation: pet-type 240ms step-end infinite; }
   [data-pet="processing"] .pet-sprite { animation: pet-think 1.8s step-end infinite; }
+}
+@keyframes pet-nod {
+  0%, 32%, 64%, 100% { transform: scaleY(1); }
+  48%, 78% { transform: scaleY(.84); }
+}
+@keyframes pet-erase {
+  0% { background-position-x: 60%; }
+  55% { background-position-x: 0%; }
+}
+@keyframes pet-backspace {
+  from { transform: translateX(2px); }
+  to { transform: translateX(-4px); opacity: .45; }
 }
 @keyframes pet-blink {
   0%, 98% { background-position-x: 0%; }
