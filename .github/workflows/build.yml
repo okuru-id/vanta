@@ -68,6 +68,7 @@ jobs:
         env:
           FILE: cargo-tauri-${{ matrix.cli }}
         run: |
+          mkdir -p ~/.cargo/bin # belum ada di runner macOS: rustup-nya dari Homebrew
           cd "$RUNNER_TEMP"
           curl -fsSLO "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.12.3/$FILE"
           case "$FILE" in
