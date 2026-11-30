@@ -51,6 +51,7 @@ import TransferForm from "@/components/TransferForm.vue";
 import WireguardForm from "@/components/WireguardForm.vue";
 import OpenvpnForm from "@/components/OpenvpnForm.vue";
 import NetbirdForm from "@/components/NetbirdForm.vue";
+import { useTimeoutFn } from "@vueuse/core";
 import AppLogo from "@/components/AppLogo.vue";
 import WindowControls from "@/components/WindowControls.vue";
 import TailscaleForm from "@/components/TailscaleForm.vue";
@@ -176,6 +177,25 @@ const meshBusy = ref("");
 const authUrl = ref("");
 
 const logs = ref<LogEntry[]>([]);
+const typing = useTimeoutFn(() => {}, 650, { immediate: false });
+const logPulse = useTimeoutFn(() => {}, 1500, { immediate: false });
+const petState = computed(() => {
+  if (typing.isPending.value) return "typing";
+  const transitioning = Object.values(snaps.value).some(({ phase }) =>
+    ["connecting", "reconnecting", "disconnecting"].includes(phase),
+  );
+  return meshBusy.value || transitioning || logPulse.isPending.value ? "processing" : "idle";
+});
+const petLabel = computed(() => ({
+  typing: t("Mengetik", "Typing"),
+  processing: t("Memproses", "Processing"),
+  idle: t("Siaga", "Ready"),
+})[petState.value]);
+
+function onPetInput(event: Event) {
+  if (event instanceof InputEvent) typing.start();
+}
+
 const logEl = ref<HTMLElement | null>(null);
 const onlyThis = ref(false);
 const activity = ref<Activity[]>([]);
@@ -564,6 +584,7 @@ onMounted(async () => {
     if (e.payload.phase === "error" && e.payload.id === selectedId.value) cardError.value = e.payload.message;
   });
   await listen<{ id: string; kind: string; line: string }>("conn-log", (e) => {
+    logPulse.start();
     logs.value = [...logs.value.slice(-(LOG_LIMIT - 1)), { time: new Date().toLocaleTimeString(), ...e.payload }];
   });
   await listen<string>("auth-url", (e) => (authUrl.value = e.payload));
@@ -622,6 +643,8 @@ const navItem = computed(
 <template>
   <Toaster />
   <div
+    @input.capture="onPetInput"
+    @keydown.capture="($event.target as HTMLElement)?.closest('.xterm') && $event.key.length === 1 && typing.start()"
     class="grid h-screen overflow-hidden bg-sidebar transition-[grid-template-columns] duration-200"
     :class="collapsed ? 'grid-cols-[68px_1fr]' : 'grid-cols-[244px_1fr]'"
   >
@@ -664,8 +687,19 @@ const navItem = computed(
       </button>
 
 
+      <button
+        type="button"
+        class="mt-auto flex shrink-0 items-center justify-center gap-2 rounded-lg py-1 hover:bg-accent"
+        :data-pet="petState"
+        :title="petLabel + ' · ' + t('Lihat log', 'View logs')"
+        :aria-label="petLabel + ' · ' + t('Lihat log', 'View logs')"
+        @click="onlyThis = false; openMenu('logs')"
+      >
+        <span aria-hidden="true" class="pet-sprite shrink-0" :class="collapsed ? 'size-10' : 'size-14'" />
+        <span v-if="!collapsed" class="text-xs text-muted-foreground">{{ petLabel }}</span>
+      </button>
       <div
-        class="mt-auto rounded-xl border text-center"
+        class="rounded-xl border text-center"
         :class="[connectedCount ? 'bg-accent' : 'bg-card', collapsed ? 'py-3' : 'p-4']"
         :title="collapsed ? (connectedCount ? t('Terlindungi', 'Protected') : t('Tidak terhubung', 'Not connected')) : undefined"
       >
@@ -1189,3 +1223,33 @@ const navItem = computed(
     </main>
   </div>
 </template>
+
+
+<style scoped>
+/* Poses: resting, blinking, two keystrokes, two thinking poses. */
+.pet-sprite {
+  background: url("./assets/terminal-cat-frames.png") 0 0 / 600% 100% no-repeat;
+}
+[data-pet="typing"] .pet-sprite { background-position-x: 40%; }
+[data-pet="processing"] .pet-sprite { background-position-x: 80%; }
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-pet="idle"] .pet-sprite { animation: pet-blink 4s step-end infinite; }
+  [data-pet="typing"] .pet-sprite { animation: pet-type 240ms step-end infinite; }
+  [data-pet="processing"] .pet-sprite { animation: pet-think 1.8s step-end infinite; }
+}
+@keyframes pet-blink {
+  0%, 98% { background-position-x: 0%; }
+  94% { background-position-x: 20%; }
+}
+@keyframes pet-type {
+  0% { background-position-x: 40%; }
+  25%, 75% { background-position-x: 0%; }
+  50% { background-position-x: 60%; }
+}
+@keyframes pet-think {
+  0% { background-position-x: 80%; }
+  44%, 94% { background-position-x: 0%; }
+  50% { background-position-x: 100%; }
+}
+</style>
