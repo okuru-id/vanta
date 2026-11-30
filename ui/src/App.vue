@@ -213,13 +213,25 @@ function clickPet(event: MouseEvent) {
 const editAction = ref<"typing" | "deleting">("typing");
 const editPulse = useTimeoutFn(() => {}, 650, { immediate: false });
 const logPulse = useTimeoutFn(() => {}, 1500, { immediate: false });
-const petState = computed(() => {
+const petActivity = computed(() => {
   if (editPulse.isPending.value) return editAction.value;
   const transitioning = Object.values(snaps.value).some(({ phase }) =>
     ["connecting", "reconnecting", "disconnecting"].includes(phase),
   );
   return meshBusy.value || transitioning || logPulse.isPending.value ? "processing" : "idle";
 });
+
+const napDelay = useTimeoutFn(() => {}, 60_000, { immediate: false });
+
+function resetPetStandby() {
+  if (petActivity.value === "idle") napDelay.start();
+  else napDelay.stop();
+}
+
+watch(petActivity, resetPetStandby, { immediate: true });
+const petState = computed(() =>
+  petActivity.value === "idle" && !napDelay.isPending.value ? "napping" : petActivity.value,
+);
 
 function onPetInput(event: Event) {
   if (!(event instanceof InputEvent)) return;
@@ -228,6 +240,7 @@ function onPetInput(event: Event) {
 }
 
 function onPetKeydown(event: KeyboardEvent) {
+  resetPetStandby();
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
   const terminal = target.closest(".xterm");
@@ -689,6 +702,7 @@ const navItem = computed(
 <template>
   <Toaster />
   <div
+    @pointerdown.capture="resetPetStandby"
     @input.capture="onPetInput"
     @keydown.capture="onPetKeydown"
     class="grid h-screen overflow-hidden bg-sidebar transition-[grid-template-columns] duration-200"
@@ -1306,7 +1320,41 @@ const navItem = computed(
   border-radius: 3px;
 }
 
+[data-pet="napping"] .pet-sprite {
+  background: url("./assets/terminal-cat-nap.png") center bottom / contain no-repeat;
+  transform-origin: center bottom;
+}
+@keyframes pet-tail-sway {
+  0%, 100% { transform: rotate(0); }
+  50% { transform: rotate(13deg) translateX(-1%); }
+}
+@keyframes pet-breathe {
+  50% { transform: scaleY(.96); }
+}
 @media (prefers-reduced-motion: no-preference) {
+  [data-pet="napping"] .pet-sprite {
+    position: relative;
+    background: none;
+    animation: pet-breathe 3s ease-in-out infinite;
+  }
+  [data-pet="napping"] .pet-sprite::before,
+  [data-pet="napping"] .pet-sprite::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0;
+    aspect-ratio: 144 / 78;
+    background: url("./assets/terminal-cat-nap.png") center / contain no-repeat;
+  }
+  /* Follow the dark outline between the haunch and the curled tail. */
+  [data-pet="napping"] .pet-sprite::before {
+    clip-path: polygon(0 0, 80% 0, 80% 28%, 84% 40%, 87% 59%, 83% 57%, 79% 59%, 76% 65%, 76% 74%, 80% 84%, 80% 100%, 0 100%);
+    z-index: 1;
+  }
+  [data-pet="napping"] .pet-sprite::after {
+    clip-path: polygon(79% 0, 100% 0, 100% 100%, 79% 100%, 79% 84%, 75% 74%, 75% 65%, 78% 59%, 82% 56%, 86% 58%, 83% 40%, 79% 28%);
+    transform-origin: 81% 32%;
+    animation: pet-tail-sway 2.4s ease-in-out infinite;
+  }
   [data-pet="idle"] .pet-sprite {
     background-image: url("./assets/terminal-cat-nod.png");
     background-size: 300% 100%;
