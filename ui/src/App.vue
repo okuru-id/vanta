@@ -735,7 +735,7 @@ const navItem = computed(
 
       <button
         type="button"
-        class="pet-button flex shrink-0 touch-none select-none items-center justify-center self-center rounded-lg hover:bg-accent"
+        class="pet-button flex shrink-0 touch-none select-none items-center justify-center self-center rounded-lg bg-transparent"
         :class="collapsed ? 'size-12' : 'size-24'"
         :style="petPosition ? {
           position: 'fixed', zIndex: 40,
@@ -1307,24 +1307,10 @@ const navItem = computed(
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  [data-pet="idle"] .pet-sprite { animation: pet-blink 4s step-end infinite; }
   [data-pet="idle"] .pet-sprite {
-    position: relative;
-    background-image: none;
-  }
-  [data-pet="idle"] .pet-sprite::before,
-  [data-pet="idle"] .pet-sprite::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: url("./assets/terminal-cat-frames.png") 0 0 / 600% 100% no-repeat;
-    background-position-x: inherit;
-  }
-  [data-pet="idle"] .pet-sprite::before { clip-path: inset(53% 0 0); }
-  [data-pet="idle"] .pet-sprite::after {
-    clip-path: inset(0 0 47%);
-    transform-origin: center 53%;
-    animation: pet-nod 3.4s ease-in-out infinite;
+    background-image: url("./assets/terminal-cat-nod.png");
+    background-size: 300% 100%;
+    animation: pet-nod 3.4s step-end infinite;
   }
   [data-pet="deleting"] .pet-sprite { animation: pet-erase 320ms step-end infinite; }
   [data-pet="deleting"] .pet-sprite::after { animation: pet-backspace 320ms ease-out infinite; }
@@ -1332,8 +1318,9 @@ const navItem = computed(
   [data-pet="processing"] .pet-sprite { animation: pet-think 1.8s step-end infinite; }
 }
 @keyframes pet-nod {
-  0%, 32%, 64%, 100% { transform: scaleY(1); }
-  48%, 78% { transform: scaleY(.84); }
+  0%, 58%, 86%, 100% { background-position-x: 0%; }
+  38%, 52%, 66%, 80% { background-position-x: 50%; }
+  44%, 72% { background-position-x: 100%; }
 }
 @keyframes pet-erase {
   0% { background-position-x: 60%; }
@@ -1342,10 +1329,6 @@ const navItem = computed(
 @keyframes pet-backspace {
   from { transform: translateX(2px); }
   to { transform: translateX(-4px); opacity: .45; }
-}
-@keyframes pet-blink {
-  0%, 98% { background-position-x: 0%; }
-  94% { background-position-x: 20%; }
 }
 @keyframes pet-type {
   0% { background-position-x: 40%; }
