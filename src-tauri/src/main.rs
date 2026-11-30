@@ -27,6 +27,13 @@ fn main() {
 
     i18n::init();
     tauri::Builder::default()
+        // Wajib didaftarkan paling awal: instance kedua langsung keluar dan
+        // menampilkan jendela instance yang sudah berjalan (VPN tetap hidup di tray).
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if !argv.iter().any(|a| a == "--hidden") {
+                tray::show_window(app);
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         // Dijalankan saat login dengan `--hidden`: langsung ke tray tanpa jendela.
