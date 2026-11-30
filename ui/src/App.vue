@@ -165,6 +165,11 @@ const termKey = computed({
   },
 });
 const shownTerm = computed(() => terms.value.find((x) => x.key === termKey.value));
+const harnessApps = new Set(["codex", "claude", "gemini", "opencode", "aider", "agy", "copilot", "cursor-agent", "pi"]);
+const robotPet = computed(() => {
+  const tab = shownTerm.value;
+  return !!tab && harnessApps.has(tab.apps[tab.pane]?.toLowerCase());
+});
 /** Server untuk halaman transfer file. */
 const transferHost = ref<Profile | null>(null);
 const showTerm = computed(() => termKey.value !== 0);
@@ -764,7 +769,7 @@ const navItem = computed(
         :aria-label="t('Lihat log', 'View logs')"
         @click="clickPet"
       >
-        <span aria-hidden="true" class="pet-sprite size-full" />
+        <span aria-hidden="true" class="pet-sprite size-full" :class="{ 'robot-sprite': robotPet }" />
       </button>
       <div
         class="rounded-xl border text-center"
@@ -1306,7 +1311,13 @@ const navItem = computed(
 .pet-button.size-12 { --pet-size: 3rem; }
 .pet-button:active { cursor: grabbing; }
 .pet-sprite {
-  background: url("./assets/terminal-cat-frames.png") 0 0 / 600% 100% no-repeat;
+  --pet-frames: url("./assets/terminal-cat-frames.png");
+  --pet-nod: url("./assets/terminal-cat-nod.png");
+  background: var(--pet-frames) 0 0 / 600% 100% no-repeat;
+}
+.robot-sprite {
+  --pet-frames: url("./assets/terminal-cat-robot.png");
+  --pet-nod: url("./assets/terminal-cat-robot-nod.png");
 }
 [data-pet="typing"] .pet-sprite { background-position-x: 40%; }
 [data-pet="processing"] .pet-sprite { background-position-x: 80%; }
@@ -1330,6 +1341,12 @@ const navItem = computed(
   background: url("./assets/terminal-cat-nap.png") center bottom / contain no-repeat;
   transform-origin: center bottom;
 }
+[data-pet="napping"] .robot-sprite {
+  background: url("./assets/terminal-cat-robot-nap.png") 0 bottom / 200% 100% no-repeat;
+}
+@keyframes robot-tail-sway {
+  50% { background-position-x: 100%; }
+}
 @keyframes pet-tail-sway {
   0%, 100% { transform: rotate(0); }
   50% { transform: rotate(13deg) translateX(-1%); }
@@ -1338,13 +1355,13 @@ const navItem = computed(
   50% { transform: scaleY(.96); }
 }
 @media (prefers-reduced-motion: no-preference) {
-  [data-pet="napping"] .pet-sprite {
+  [data-pet="napping"] .pet-sprite:not(.robot-sprite) {
     position: relative;
     background: none;
     animation: pet-breathe 3s ease-in-out infinite;
   }
-  [data-pet="napping"] .pet-sprite::before,
-  [data-pet="napping"] .pet-sprite::after {
+  [data-pet="napping"] .pet-sprite:not(.robot-sprite)::before,
+  [data-pet="napping"] .pet-sprite:not(.robot-sprite)::after {
     content: "";
     position: absolute;
     inset: auto 0 0;
@@ -1352,17 +1369,20 @@ const navItem = computed(
     background: url("./assets/terminal-cat-nap.png") center / contain no-repeat;
   }
   /* Follow the dark outline between the haunch and the curled tail. */
-  [data-pet="napping"] .pet-sprite::before {
+  [data-pet="napping"] .pet-sprite:not(.robot-sprite)::before {
     clip-path: polygon(0 0, 80% 0, 80% 28%, 84% 40%, 87% 59%, 83% 57%, 79% 59%, 76% 65%, 76% 74%, 80% 84%, 80% 100%, 0 100%);
     z-index: 1;
   }
-  [data-pet="napping"] .pet-sprite::after {
+  [data-pet="napping"] .pet-sprite:not(.robot-sprite)::after {
     clip-path: polygon(79% 0, 100% 0, 100% 100%, 79% 100%, 79% 84%, 75% 74%, 75% 65%, 78% 59%, 82% 56%, 86% 58%, 83% 40%, 79% 28%);
     transform-origin: 81% 32%;
     animation: pet-tail-sway 2.4s ease-in-out infinite;
   }
+  [data-pet="napping"] .robot-sprite {
+    animation: pet-breathe 3s ease-in-out infinite, robot-tail-sway 2.4s step-end infinite;
+  }
   [data-pet="idle"] .pet-sprite {
-    background-image: url("./assets/terminal-cat-nod.png");
+    background-image: var(--pet-nod);
     background-size: 300% 100%;
     animation: pet-nod 3.4s step-end infinite;
   }
