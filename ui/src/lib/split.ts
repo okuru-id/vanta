@@ -1,0 +1,111 @@
+import type { Transfer } from "@/types";
+
+// Satu tab terminal bisa dibagi jadi beberapa panel. Susunannya pohon biner, tetapi digambar
+// sebagai daftar datar (`place`): panel tidak pernah pindah induk, jadi sesi SSH-nya tetap hidup.
+
+export interface Split {
+  /** true = berdampingan, false = atas-bawah. */
+  row: boolean;
+  /** Bagian untuk `a`, 0 sampai 1. */
+  ratio: number;
+  a: Layout;
+  b: Layout;
+}
+/** Nomor panel, atau area yang dibagi dua. */
+export type Layout = number | Split;
+
+/** Posisi dalam persen. */
+export interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface TermTab {
+  key: number;
+  /** ID profil SSH, atau kosong untuk shell lokal. Berlaku untuk semua panel. */
+  id: string;
+  name: string;
+  root: Layout;
+  /** Panel yang aktif. */
+  pane: number;
+  /** Tab ini menjalankan scp, bukan shell; tidak bisa dibagi. */
+  transfer?: Transfer;
+}
+
+let last = 0;
+
+export function newTab(id: string, name: string, transfer?: Transfer): TermTab {
+  const pane = ++last;
+  return { key: ++last, id, name, root: pane, pane, transfer };
+}
+
+/** Ganti satu panel. `null` = hapus, dan tetangganya mengisi tempatnya. */
+function replace(node: Layout, pane: number, to: Layout | null): Layout | null {
+  if (typeof node === "number") return node === pane ? to : node;
+  const a = replace(node.a, pane, to);
+  const b = replace(node.b, pane, to);
+  if (a === null || b === null) return a ?? b;
+  node.a = a;
+  node.b = b;
+  return node;
+}
+
+function panes(node: Layout): number[] {
+  return typeof node === "number" ? [node] : [...panes(node.a), ...panes(node.b)];
+}
+
+/** Bagi panel yang aktif; panel baru ada di kanan atau bawahnya. */
+export function splitPane(tab: TermTab, row: boolean) {
+  if (tab.transfer) return;
+  const pane = ++last;
+  tab.root = replace(tab.root, tab.pane, { row, ratio: 0.5, a: tab.pane, b: pane })!;
+  tab.pane = pane;
+}
+
+/** Hasilnya false bila ini panel terakhir: tab-nya yang perlu ditutup. */
+export function closePane(tab: TermTab, pane: number) {
+  const i = panes(tab.root).indexOf(pane);
+  const root = replace(tab.root, pane, null);
+  if (root === null) return false;
+  tab.root = root;
+  const left = panes(root);
+  if (tab.pane === pane) tab.pane = left[i] ?? left[i - 1];
+  return true;
+}
+
+export function nextPane(tab: TermTab) {
+  const all = panes(tab.root);
+  tab.pane = all[(all.indexOf(tab.pane) + 1) % all.length];
+}
+
+/** Pindah ke panel di sebelahnya, kalau ada. `dx` dan `dy`: -1, 0, atau 1. */
+export function focusPane(tab: TermTab, dx: number, dy: number) {
+  const all = place(tab.root).panes;
+  const { x, y, w, h } = all.find((p) => p.key === tab.pane)!.box;
+  // Titik sedikit di luar tengah sisi panel. Bila jatuh tepat di pembatas, pilih yang kiri atau atas.
+  const px = x + w / 2 + dx * (w / 2 + 0.01);
+  const py = y + h / 2 + dy * (h / 2 + 0.01);
+  const to = all.find(({ box: b }) => px > b.x && px <= b.x + b.w && py > b.y && py <= b.y + b.h);
+  if (to) tab.pane = to.key;
+}
+
+export interface Bar {
+  split: Split;
+  /** Area yang dibagi. */
+  box: Box;
+}
+
+/** Posisi setiap panel dan garis pembatas. */
+export function place(
+  node: Layout,
+  box: Box = { x: 0, y: 0, w: 100, h: 100 },
+): { panes: { key: number; box: Box }[]; bars: Bar[] } {
+  if (typeof node === "number") return { panes: [{ key: node, box }], bars: [] };
+  const { x, y, w, h } = box;
+  const r = node.ratio;
+  const a = place(node.a, node.row ? { x, y, w: w * r, h } : { x, y, w, h: h * r });
+  const b = place(node.b, node.row ? { x: x + w * r, y, w: w * (1 - r), h } : { x, y: y + h * r, w, h: h * (1 - r) });
+  return { panes: [...a.panes, ...b.panes], bars: [{ split: node, box }, ...a.bars, ...b.bars] };
+}

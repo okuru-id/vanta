@@ -59,10 +59,25 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     nb_status: () => ({ installed: false, state: "", profile: "", ip: "", fqdn: "", peers_connected: 0, peers_total: 0, error: "" }),
     nb_profiles: () => [],
     autostart_enabled: () => false,
-    ssh_open: ({ id, cols, rows }) => {
+    ssh_open: ({ id, cols, rows, transfer }) => {
       const p = profiles.find((x) => x.id === id), n = next++;
+      if (transfer) {
+        const s = (sessions[n] = { queue: [], line: "" });
+        const name = (transfer.upload ? transfer.local[0] : transfer.remote).split("/").pop();
+        for (let i = 0; i <= 10; i++) setTimeout(() => {
+          push(s, `\r${name.padEnd(40)}${String(i * 10).padStart(3)}%  ${i}MB   1.0MB/s${i === 10 ? "\r\n" : ""}`);
+          if (i === 10) { s.ended = true; s.wake?.(); }
+        }, i * 200);
+        return n;
+      }
       const s = (sessions[n] = { queue: [], line: "", cols, rows, prompt: `\x1b[32m${p.user}@${p.host}\x1b[0m:~$ ` });
       push(s, `\x1b[33mTerminal simulasi, tidak tersambung ke server. Ketik help.\x1b[0m\r\n${s.prompt}`);
+      return n;
+    },
+    shell_open: ({ cols, rows }) => {
+      const n = next++;
+      const s = (sessions[n] = { queue: [], line: "", cols, rows, prompt: "\x1b[32mbudi@laptop\x1b[0m:~$ " });
+      push(s, `\x1b[33mTerminal simulasi, bukan shell asli. Ketik help.\x1b[0m\r\n${s.prompt}`);
       return n;
     },
     ssh_read: async ({ session }) => {
@@ -90,6 +105,9 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     mono_fonts: () => ["DejaVu Sans Mono", "Fira Code", "JetBrainsMono Nerd Font", "Ubuntu Mono"],
     ssh_close: ({ session }) => { const s = sessions[session]; delete sessions[session]; s?.wake?.(); },
     "plugin:event|listen": ({ event, handler }) => { (listeners[event] ??= []).push(handler); return handler; },
+    "plugin:path|resolve_directory": () => "/home/contoh/Downloads",
+    "plugin:dialog|open": ({ options: o }) =>
+      o.directory ? (o.multiple ? ["/home/contoh/situs"] : "/home/contoh/Dokumen") : o.multiple ? ["/home/contoh/laporan.pdf", "/home/contoh/foto.jpg"] : null,
     import_config: () => { throw "Impor tidak tersedia di preview"; },
   };
   window.__TAURI_INTERNALS__ = {

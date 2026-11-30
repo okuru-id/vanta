@@ -1,4 +1,4 @@
-//! SSH: sesi interaktif di terminal dalam aplikasi (ssh di PTY) dan pembacaan private key.
+//! Terminal dalam aplikasi (ssh, scp, atau shell lokal di PTY), dan pembacaan private key.
 //!
 //! Password/passphrase tidak pernah masuk argumen, env, atau file: ssh memanggil vanta
 //! sebagai SSH_ASKPASS, lalu vanta membacanya dari keyring.
@@ -6,14 +6,15 @@
 use crate::i18n::tr;
 use crate::platform;
 use crate::profile::{self, Config, Ssh, SshAuth};
+use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
-use std::process::{Child, Command};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -62,17 +63,37 @@ pub fn read_key(path: &str) -> Result<String, String> {
 struct Terminal {
     /// Sisi master PTY.
     pty: Arc<File>,
+    /// pidfd `child`: siap dibaca setelah prosesnya keluar.
+    exit: Arc<OwnedFd>,
     child: Child,
+}
+
+impl Terminal {
+    /// Tunggu prosesnya keluar, paling lama sekitar `ms`.
+    fn wait(&mut self, ms: u64) -> Option<ExitStatus> {
+        for _ in 0..ms / 20 {
+            if let Ok(Some(status)) = self.child.try_wait() {
+                return Some(status);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
+    }
 }
 
 impl Drop for Terminal {
     fn drop(&mut self) {
+        // SIGHUP dulu, seperti terminal lain: shell sempat menyimpan riwayat perintahnya.
+        if let Ok(None) = self.child.try_wait() {
+            unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGHUP) };
+            self.wait(1000);
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
 
-/// Terminal yang terbuka, per nomor sesi. Menghapus entri mengakhiri ssh-nya.
+/// Terminal yang terbuka, per nomor sesi. Menghapus entri mengakhiri prosesnya.
 #[derive(Default)]
 pub struct Terminals(Mutex<HashMap<u32, Terminal>>);
 
@@ -81,17 +102,22 @@ impl Terminals {
         self.0.lock().unwrap().get(&session).map(|t| t.pty.clone())
     }
 
-    /// Tunggu ssh yang PTY-nya sudah tertutup; hasilnya kode keluar, None bila dihentikan paksa.
+    /// Jalankan `cmd` sebagai sesi baru; hasilnya nomor sesi untuk perintah `ssh_*` lain.
+    fn open(&self, mut cmd: Command, cols: u16, rows: u16) -> Result<u32, String> {
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        let program = cmd.get_program().to_string_lossy().into_owned();
+        cmd.env("TERM", "xterm-256color").env("COLORTERM", "truecolor");
+        let terminal = spawn_in_pty(cmd, cols, rows).map_err(|e| trf!("Gagal menjalankan {program}: {e}", "Failed to run {program}: {e}"))?;
+        let session = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.0.lock().unwrap().insert(session, terminal);
+        Ok(session)
+    }
+
+    /// Tunggu proses yang outputnya sudah habis; hasilnya kode keluar, None bila dihentikan paksa.
     fn wait(&self, session: u32) -> Option<i32> {
         let mut terminal = self.0.lock().unwrap().remove(&session)?;
-        // ssh tinggal keluar. Bila tetap tertahan, Drop yang menghentikannya.
-        for _ in 0..100 {
-            if let Ok(Some(status)) = terminal.child.try_wait() {
-                return status.code();
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        None
+        // Prosesnya tinggal keluar. Bila tetap tertahan, Drop yang menghentikannya.
+        terminal.wait(2000)?.code()
     }
 
     fn close(&self, session: u32) {
@@ -142,21 +168,86 @@ fn spawn_in_pty(mut cmd: Command, cols: u16, rows: u16) -> std::io::Result<Termi
     set_size(&pty, cols, rows)?;
     cmd.stdin(slave.try_clone()?).stdout(slave.try_clone()?).stderr(slave);
     // Sesi sendiri + terminal pengendali: ssh membaca password dari /dev/tty, dan ikut
-    // berhenti (SIGHUP) bila aplikasi mati.
+    // berhenti (SIGHUP) bila aplikasi mati. Sinyal yang diabaikan aplikasi tidak diwariskan;
+    // kalau SIGINT ikut diabaikan, Ctrl+C tidak berfungsi.
     unsafe {
         cmd.pre_exec(|| {
+            for signal in 1..32 {
+                libc::signal(signal, libc::SIG_DFL);
+            }
+            // WebKit membuka beberapa fd tanpa CLOEXEC; jangan ikut terbawa. Kernel lama yang
+            // belum mendukungnya cukup melewati langkah ini.
+            libc::syscall(libc::SYS_close_range, 3, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC);
             cvt(libc::setsid())?;
             cvt(libc::ioctl(0, libc::TIOCSCTTY, 0))
         });
     }
-    let child = cmd.spawn()?;
-    Ok(Terminal { pty: Arc::new(pty), child })
+    let mut child = cmd.spawn()?;
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0) } as libc::c_int;
+    if let Err(e) = cvt(fd) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(e);
+    }
+    let exit = Arc::new(unsafe { OwnedFd::from_raw_fd(fd) });
+    Ok(Terminal { pty: Arc::new(pty), exit, child })
 }
 
-/// Jalankan ssh untuk profil ini; hasilnya nomor sesi untuk perintah `ssh_*` lain.
+/// Tunggu salah satu fd siap. Hasilnya false bila waktunya habis.
+fn poll(fds: &mut [libc::pollfd], timeout_ms: libc::c_int) -> std::io::Result<bool> {
+    loop {
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
+        match cvt(n) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            r => return r.map(|()| n > 0),
+        }
+    }
+}
+
+/// Tunggu output berikutnya; kosong = sesi berakhir.
+///
+/// PTY saja tidak cukup untuk tahu sesinya berakhir: proses latar yang dijalankan dari shell
+/// masih memegangnya setelah shell keluar.
+fn read_output(mut pty: &File, exit: &OwnedFd) -> std::io::Result<Vec<u8>> {
+    let watch = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    let mut fds = [watch(pty.as_raw_fd()), watch(exit.as_raw_fd())];
+    poll(&mut fds, -1)?;
+    // Sudah keluar, tetapi output terakhirnya bisa baru sampai sesaat kemudian.
+    if fds[0].revents == 0 && !poll(&mut fds[..1], 100)? {
+        return Ok(Vec::new());
+    }
+    let mut buf = vec![0; 64 * 1024];
+    let n = loop {
+        match pty.read(&mut buf) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            // Linux memberi EIO setelah semua proses menutup PTY.
+            r => break r.unwrap_or(0),
+        }
+    };
+    buf.truncate(n);
+    Ok(buf)
+}
+
+/// Transfer file dengan scp.
+#[derive(Deserialize)]
+pub struct Transfer {
+    upload: bool,
+    /// Upload: yang dikirim. Download: satu folder tujuan.
+    local: Vec<String>,
+    /// Upload: folder tujuan (kosong = home). Download: yang diambil.
+    remote: String,
+}
+
+/// Jalankan ssh, atau scp bila ada `transfer`, untuk profil ini; hasilnya nomor sesi untuk
+/// perintah `ssh_*` lain.
 #[tauri::command(async)]
-pub fn ssh_open(terminals: State<'_, Terminals>, id: String, cols: u16, rows: u16) -> Result<u32, String> {
-    static NEXT: AtomicU32 = AtomicU32::new(1);
+pub fn ssh_open(
+    terminals: State<'_, Terminals>,
+    id: String,
+    cols: u16,
+    rows: u16,
+    transfer: Option<Transfer>,
+) -> Result<u32, String> {
     let p = profile::find(&id)?;
     p.validate()?;
     let s = ssh_config(&p.config)?;
@@ -166,15 +257,27 @@ pub fn ssh_open(terminals: State<'_, Terminals>, id: String, cols: u16, rows: u1
     }
     // Tanpa rahasia tersimpan, ssh bertanya langsung di terminal.
     let askpass = profile::get_secret(&id).is_some();
-    let mut cmd = Command::new("ssh");
-    cmd.args(ssh_args(s, askpass)).env("TERM", "xterm-256color");
+    let (program, args) = match &transfer {
+        Some(t) => ("scp", scp_args(s, askpass, t)?),
+        None => ("ssh", ssh_args(s, askpass)),
+    };
+    let mut cmd = Command::new(program);
+    cmd.args(args);
     if askpass {
         cmd.env("SSH_ASKPASS", platform::self_exe()?).env("SSH_ASKPASS_REQUIRE", "force").env(ASKPASS_ENV, &id);
     }
-    let terminal = spawn_in_pty(cmd, cols, rows).map_err(|e| trf!("Gagal menjalankan ssh: {e}", "Failed to run ssh: {e}"))?;
-    let session = NEXT.fetch_add(1, Ordering::Relaxed);
-    terminals.0.lock().unwrap().insert(session, terminal);
-    Ok(session)
+    terminals.open(cmd, cols, rows)
+}
+
+/// Shell user di komputer ini, mulai dari folder home.
+#[tauri::command(async)]
+pub fn shell_open(terminals: State<'_, Terminals>, cols: u16, rows: u16) -> Result<u32, String> {
+    let shell = std::env::var_os("SHELL").filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
+    let mut cmd = Command::new(shell);
+    if let Some(home) = dirs::home_dir() {
+        cmd.current_dir(home);
+    }
+    terminals.open(cmd, cols, rows)
 }
 
 /// Tunggu output berikutnya; kosong = sesi berakhir, lanjutkan dengan `ssh_wait`.
@@ -183,21 +286,13 @@ pub fn ssh_open(terminals: State<'_, Terminals>, id: String, cols: u16, rows: u1
 /// ditahan PTY, bukan menumpuk di webview.
 #[tauri::command]
 pub async fn ssh_read(terminals: State<'_, Terminals>, session: u32) -> Result<Response, String> {
-    let Some(pty) = terminals.pty(session) else { return Ok(Response::new(Vec::new())) };
-    spawn_blocking(move || {
-        let mut buf = vec![0; 64 * 1024];
-        let n = loop {
-            match (&*pty).read(&mut buf) {
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                // Linux memberi EIO setelah ssh selesai.
-                r => break r.unwrap_or(0),
-            }
-        };
-        buf.truncate(n);
-        Response::new(buf)
-    })
-    .await
-    .map_err(|e| e.to_string())
+    let fds = terminals.0.lock().unwrap().get(&session).map(|t| (t.pty.clone(), t.exit.clone()));
+    let Some((pty, exit)) = fds else { return Ok(Response::new(Vec::new())) };
+    spawn_blocking(move || read_output(&pty, &exit))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(Response::new)
+        .map_err(|e| e.to_string())
 }
 
 /// Akhiri sesi yang outputnya sudah habis. Hasilnya kode keluar shell di server, atau 255
@@ -250,9 +345,9 @@ fn ssh_config(c: &Config) -> Result<&Ssh, String> {
     }
 }
 
-/// Argumen ssh. `-F none`: hanya isi profil yang dipakai, jadi rahasia profil tidak bisa
+/// Opsi yang sama untuk ssh dan scp. `-F none`: hanya isi profil yang dipakai, jadi rahasia profil tidak bisa
 /// terkirim ke jump host dari ~/.ssh/config.
-fn ssh_args(s: &Ssh, askpass: bool) -> Vec<String> {
+fn ssh_options(s: &Ssh, askpass: bool) -> Vec<String> {
     let mut args: Vec<String> = ["-F", "none", "-o", "StrictHostKeyChecking=accept-new", "-o", "ServerAliveInterval=30"]
         .map(String::from)
         .to_vec();
@@ -272,8 +367,44 @@ fn ssh_args(s: &Ssh, askpass: bool) -> Vec<String> {
         opt("IdentitiesOnly=yes");
         args.extend(["-i".to_string(), expand_home(&s.key_path).display().to_string()]);
     }
+    args
+}
+
+fn ssh_args(s: &Ssh, askpass: bool) -> Vec<String> {
+    let mut args = ssh_options(s, askpass);
     args.extend(["-p".to_string(), s.port.to_string(), "--".to_string(), format!("{}@{}", s.user, s.host)]);
     args
+}
+
+fn scp_args(s: &Ssh, askpass: bool, t: &Transfer) -> Result<Vec<String>, String> {
+    // Path absolut: tanpa itu, scp menganggap "a:b" sebagai server.
+    if t.local.is_empty() || !t.local.iter().all(|p| Path::new(p).is_absolute()) {
+        return Err(tr("Pilih file atau folder di komputer ini", "Choose a file or folder on this computer").into());
+    }
+    if t.remote.chars().any(char::is_control) {
+        return Err(tr("Path di server tidak boleh berisi karakter kontrol", "The server path must not contain control characters").into());
+    }
+    let mut remote = format!("{}@{}:{}", s.user, s.host, t.remote);
+    let mut args = ssh_options(s, askpass);
+    // -r juga bisa untuk file biasa, jadi UI tidak perlu tahu jenisnya.
+    args.extend(["-r".to_string(), "-P".to_string(), s.port.to_string(), "--".to_string()]);
+    if t.upload {
+        // Dengan "/", salah ketik nama folder jadi gagal, bukan membuat file bernama itu.
+        if !t.remote.is_empty() && !t.remote.ends_with('/') {
+            remote.push('/');
+        }
+        args.extend(t.local.iter().cloned());
+        args.push(remote);
+    } else {
+        if t.remote.is_empty() {
+            return Err(tr("Isi file atau folder di server", "Enter a file or folder on the server").into());
+        }
+        if t.local.len() != 1 || !Path::new(&t.local[0]).is_dir() {
+            return Err(tr("Folder tujuan tidak ditemukan", "Destination folder not found").into());
+        }
+        args.extend([remote, t.local[0].clone()]);
+    }
+    Ok(args)
 }
 
 /// Dipanggil ssh dengan teks prompt sebagai argumen; jawabannya ditulis ke stdout.
@@ -313,6 +444,25 @@ mod tests {
         assert!(!ssh_args(&ssh(SshAuth::Key, ""), false).contains(&"-i".into()));
     }
 
+    #[test]
+    fn scp_args_order_and_checks() {
+        let s = ssh(SshAuth::Key, "/k");
+        let args = |upload, local: &[&str], remote: &str| {
+            let local = local.iter().map(|p| p.to_string()).collect();
+            scp_args(&s, false, &Transfer { upload, local, remote: remote.into() })
+        };
+        let up = args(true, &["/a:b", "/-c"], "/var/my www").unwrap();
+        assert!(up.ends_with(&["-r", "-P", "2222", "--", "/a:b", "/-c", "budi@srv.x:/var/my www/"].map(String::from)));
+        assert!(up.windows(2).any(|w| w[0] == "-i" && w[1] == "/k"));
+        assert!(args(true, &["/a"], "").unwrap().ends_with(&["budi@srv.x:".into()]));
+        assert!(args(false, &["/"], "log/*.gz").unwrap().ends_with(&["--".into(), "budi@srv.x:log/*.gz".into(), "/".into()]));
+        assert!(args(true, &[], "x").is_err());
+        assert!(args(true, &["/a", "evil:x"], "x").is_err());
+        assert!(args(true, &["/a"], "x\ny").is_err());
+        assert!(args(false, &["/"], "").is_err());
+        assert!(args(false, &["/tidak/ada"], "x").is_err());
+    }
+
     /// Terminal pengendali, ukuran, input, dan akhir sesi.
     #[test]
     fn pty_runs_command() {
@@ -339,6 +489,43 @@ mod tests {
             assert_eq!(terminals.wait(1), code, "{script}");
             assert!(terminals.pty(1).is_none());
         }
+    }
+
+    /// Sesi berakhir saat shell keluar, walau proses latarnya masih memegang PTY. Output
+    /// terakhirnya tetap terbaca.
+    #[test]
+    fn session_ends_with_background_job() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "trap '' HUP; sleep 5 & echo selesai"]);
+        let t = spawn_in_pty(cmd, 80, 24).unwrap();
+        let start = std::time::Instant::now();
+        let mut out = Vec::new();
+        loop {
+            let data = read_output(&t.pty, &t.exit).unwrap();
+            if data.is_empty() {
+                break;
+            }
+            out.extend(data);
+        }
+        assert!(String::from_utf8_lossy(&out).contains("selesai"));
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    /// Menutup terminal mengirim SIGHUP, dan tetap menghentikan proses yang mengabaikannya.
+    #[test]
+    fn close_hangs_up_then_kills() {
+        let run = |script: &str| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            let t = spawn_in_pty(cmd, 80, 24).unwrap();
+            read_output(&t.pty, &t.exit).unwrap(); // "siap": trap sudah terpasang
+            t
+        };
+        let file = std::env::temp_dir().join(format!("vanta-hup-{}", std::process::id()));
+        drop(run(&format!("trap 'echo hup > {}; exit' HUP; echo siap; while :; do sleep 0.05; done", file.display())));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "hup\n");
+        std::fs::remove_file(&file).unwrap();
+        drop(run("trap '' HUP; echo siap; while :; do sleep 0.05; done")); // tidak boleh macet
     }
 
     #[test]

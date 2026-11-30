@@ -1,7 +1,7 @@
 import { reactive, watch } from "vue";
 import type { ITerminalOptions, ITheme } from "@xterm/xterm";
 
-// Pengaturan terminal SSH: berlaku untuk semua server, disimpan per perangkat.
+// Pengaturan terminal: berlaku untuk SSH dan terminal lokal, disimpan per perangkat.
 const KEY = "vanta-terminal";
 
 /** 16 warna ANSI: hitam sampai putih, lalu versi terangnya. */
@@ -54,6 +54,14 @@ const DEFAULTS = {
   /** Pintasan seperti "Ctrl+Shift+C"; kosong = nonaktif. */
   copyKey: "Ctrl+Shift+C",
   pasteKey: "Ctrl+Shift+V",
+  splitRightKey: "Ctrl+Shift+ArrowRight",
+  splitDownKey: "Ctrl+Shift+ArrowDown",
+  closePaneKey: "Ctrl+W",
+  focusLeftKey: "Ctrl+ArrowLeft",
+  focusRightKey: "Ctrl+ArrowRight",
+  focusUpKey: "Ctrl+ArrowUp",
+  focusDownKey: "Ctrl+ArrowDown",
+  nextPaneKey: "Ctrl+Shift+N",
   copyOnSelect: false,
   rightClickPaste: false,
   scrollback: 5000,

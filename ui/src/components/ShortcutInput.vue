@@ -8,7 +8,7 @@ const model = defineModel<string>({ required: true });
 const props = defineProps<{
   id: string;
   /** Pintasan lain yang tidak boleh sama. */
-  taken: string;
+  taken: string[];
 }>();
 
 const recording = ref(false);
@@ -32,7 +32,7 @@ function onKey(e: KeyboardEvent) {
   } else if (!/^(Ctrl|Alt|Super)\+|^(Shift\+)?(F\d+|Insert)$/.test(key)) {
     // Huruf biasa tidak akan bisa diketik lagi di terminal.
     error.value = t("Pakai Ctrl, Alt, Super, Insert, atau F1–F12.", "Use Ctrl, Alt, Super, Insert or F1–F12.");
-  } else if (key === props.taken) {
+  } else if (props.taken.includes(key)) {
     error.value = t(`${key} sudah dipakai.`, `${key} is already in use.`);
   } else {
     model.value = key;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -7,7 +7,9 @@ import { toast } from "vue-sonner";
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from "reka-ui";
 import {
   ArrowLeft,
+  ArrowUpDown,
   Check,
+  Columns2,
   Download,
   FileDown,
   LoaderCircle,
@@ -18,11 +20,15 @@ import {
   Sun,
   Network,
   Plus,
+  Rows2,
   ScrollText,
   Settings2,
   ShieldCheck,
   ShieldOff,
   SquareTerminal,
+  Terminal,
+  SquareX,
+  Upload,
   Languages,
   PanelLeftClose,
   PanelLeftOpen,
@@ -39,14 +45,16 @@ import ConnectionTable from "@/components/ConnectionTable.vue";
 import FortiForm from "@/components/FortiForm.vue";
 import KindIcon from "@/components/KindIcon.vue";
 import SshForm from "@/components/SshForm.vue";
-import SshTerminal from "@/components/SshTerminal.vue";
+import SplitTerminal from "@/components/SplitTerminal.vue";
 import TerminalSettings from "@/components/TerminalSettings.vue";
+import TransferForm from "@/components/TransferForm.vue";
 import WireguardForm from "@/components/WireguardForm.vue";
 import OpenvpnForm from "@/components/OpenvpnForm.vue";
 import NetbirdForm from "@/components/NetbirdForm.vue";
 import AppLogo from "@/components/AppLogo.vue";
 import WindowControls from "@/components/WindowControls.vue";
 import TailscaleForm from "@/components/TailscaleForm.vue";
+import { closePane, newTab, splitPane, type TermTab } from "@/lib/split";
 import { isDark, setDark } from "@/lib/theme";
 import { THEMES, termConfig } from "@/lib/terminal";
 import { lang, setLang, t, type Lang } from "@/lib/i18n";
@@ -66,6 +74,7 @@ import {
   type Snapshot,
   type TailAccount,
   type TsStatus,
+  type Transfer,
 } from "@/types";
 
 interface Imported {
@@ -95,7 +104,7 @@ interface RequiredApp {
   installed: boolean;
 }
 
-type View = "overview" | "connections" | "ssh" | "logs" | "detail" | "terminal";
+type View = "overview" | "connections" | "ssh" | "local" | "logs" | "detail" | "terminal" | "transfer";
 
 const LOG_LIMIT = 500;
 const ACTIVE: Phase[] = ["connecting", "connected", "reconnecting", "disconnecting"];
@@ -103,6 +112,7 @@ const NAV: { view: View; icon: typeof LayoutGrid }[] = [
   { view: "overview", icon: LayoutGrid },
   { view: "connections", icon: Network },
   { view: "ssh", icon: SquareTerminal },
+  { view: "local", icon: Terminal },
   { view: "logs", icon: ScrollText },
 ];
 function title(v: View) {
@@ -111,8 +121,10 @@ function title(v: View) {
     overview: t("Ringkasan", "Overview"),
     connections: t("Koneksi", "Connections"),
     ssh: "SSH",
+    local: t("Terminal lokal", "Local terminal"),
     logs: "Log",
     terminal: t("Pengaturan terminal", "Terminal settings"),
+    transfer: t("Transfer file (SCP)", "Transfer files (SCP)"),
   }[v];
 }
 
@@ -123,20 +135,36 @@ const selectedId = ref("");
 const form = ref<Profile | null>(null);
 /** Menu asal halaman detail. */
 const listView = computed(() => (form.value?.kind === "ssh" ? "ssh" : "connections"));
+/** Halaman asal pengaturan terminal dan transfer file. */
+const backTo = ref<View>("ssh");
 /** Menu yang disorot di sidebar. */
-const menu = computed(() => (view.value === "detail" ? listView.value : view.value === "terminal" ? "ssh" : view.value));
+const menu = computed(() => {
+  if (view.value === "detail") return listView.value;
+  if (view.value !== "terminal" && view.value !== "transfer") return view.value;
+  return backTo.value === "local" ? "local" : "ssh";
+});
 const savedJson = ref("");
 const secret = ref("");
 const formKey = ref(0);
 const cardError = ref("");
 const info = ref("");
 
-/** Tab terminal SSH. Sesinya tetap berjalan saat pindah menu. */
-const terms = ref<{ key: number; id: string; name: string }[]>([]);
-/** Tab yang dipilih di menu SSH; 0 = daftar server. */
-const termKey = ref(0);
-let lastTermKey = 0;
-const showTerm = computed(() => view.value === "ssh" && termKey.value !== 0);
+/** Tab terminal SSH dan lokal. Sesinya tetap berjalan saat pindah menu. */
+const terms = ref<TermTab[]>([]);
+/** Tab yang dipilih di tiap menu; 0 = tidak ada (di menu SSH: daftar server). */
+const picked = reactive({ ssh: 0, local: 0 });
+const termMenu = (tab: TermTab) => (tab.id ? "ssh" : "local");
+const tabs = computed(() => terms.value.filter((x) => termMenu(x) === view.value));
+const termKey = computed({
+  get: () => (view.value === "ssh" || view.value === "local" ? picked[view.value] : 0),
+  set: (key) => {
+    if (view.value === "ssh" || view.value === "local") picked[view.value] = key;
+  },
+});
+const shownTerm = computed(() => terms.value.find((x) => x.key === termKey.value));
+/** Server untuk halaman transfer file. */
+const transferHost = ref<Profile | null>(null);
+const showTerm = computed(() => termKey.value !== 0);
 
 const snaps = ref<Record<string, Snapshot>>({});
 const tsStatus = ref<TsStatus | null>(null);
@@ -196,6 +224,8 @@ function messageOf(p: Profile): string {
 
 const vpns = computed(() => profiles.value.filter((p) => p.kind !== "ssh"));
 const sshHosts = computed(() => profiles.value.filter((p) => p.kind === "ssh"));
+/** Server untuk tab terminal yang tampil; tidak ada bila sudah dihapus. */
+const shownHost = computed(() => sshHosts.value.find((p) => p.id === shownTerm.value?.id));
 const active = computed(() => profiles.value.filter((p) => ACTIVE.includes(phaseOf(p))));
 const connectedCount = computed(() => active.value.filter((p) => phaseOf(p) === "connected").length);
 /** Koneksi utama di kartu atas: yang terhubung dulu, lalu yang sedang proses. */
@@ -456,23 +486,44 @@ function onAddAccount(loginServer: string) {
 
 // ---------------------------------------------------------------- terminal
 
-function openTerm(p: Profile) {
-  termKey.value = ++lastTermKey;
-  terms.value.push({ key: termKey.value, id: p.id, name: p.name });
-  view.value = "ssh";
+function showTab(tab: TermTab) {
+  terms.value.push(tab);
+  view.value = termMenu(tab);
+  termKey.value = tab.key;
+}
+function openTerm(p: Profile, transfer?: Transfer) {
+  showTab(newTab(p.id, p.name, transfer));
+}
+let localCount = 0;
+function openLocal() {
+  // Nomor mulai lagi dari 1 setelah semua tab lokal ditutup.
+  if (!terms.value.some((x) => !x.id)) localCount = 0;
+  showTab(newTab("", `Terminal ${++localCount}`));
+}
+function openMenu(v: View) {
+  if (v === "local" && !picked.local) openLocal();
+  else view.value = v;
 }
 
-/** Halaman asal pengaturan terminal. */
-let settingsFrom: View = "ssh";
 function openTermSettings() {
-  settingsFrom = view.value;
+  backTo.value = view.value;
   view.value = "terminal";
+}
+function openTransfer(p: Profile) {
+  backTo.value = view.value;
+  transferHost.value = p;
+  view.value = "transfer";
 }
 
 function closeTerm(key: number) {
-  const i = terms.value.findIndex((x) => x.key === key);
-  terms.value.splice(i, 1);
-  if (termKey.value === key) termKey.value = (terms.value[i] ?? terms.value[i - 1])?.key ?? 0;
+  const tab = terms.value.find((x) => x.key === key);
+  if (!tab) return;
+  // Bisa dipanggil dari tab di menu yang sedang tidak tampil (mis. prosesnya selesai).
+  const at = termMenu(tab);
+  const same = terms.value.filter((x) => termMenu(x) === at);
+  const i = same.indexOf(tab);
+  if (picked[at] === key) picked[at] = (same[i + 1] ?? same[i - 1])?.key ?? 0;
+  terms.value.splice(terms.value.indexOf(tab), 1);
 }
 
 // ---------------------------------------------------------------- log
@@ -530,6 +581,10 @@ const termTab = "flex h-8 shrink-0 items-center rounded-lg border text-sm font-m
 const termTabTone = (on: boolean) =>
   on ? "border-primary/50 bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground";
 const panel = "rounded-[15px] border bg-card";
+
+function withKey(label: string, key: string) {
+  return key ? `${label} (${key})` : label;
+}
 
 // Sidebar diciutkan: diingat per perangkat.
 // Di macOS tombol jendela ada di kiri atas (user agent WKWebView selalu memuat "Macintosh").
@@ -596,7 +651,7 @@ const navItem = computed(
             : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
         ]"
         :title="collapsed ? title(n.view) : undefined"
-        @click="view = n.view"
+        @click="openMenu(n.view)"
       >
         <component :is="n.icon" class="size-[18px] shrink-0" />
         <template v-if="!collapsed">
@@ -683,14 +738,14 @@ const navItem = computed(
         <WindowControls :mac="isMac" :class="isMac && 'fixed top-0 left-1 h-12'" />
       </header>
 
-      <!-- Tab menu SSH: daftar server + terminal yang terbuka -->
-      <div v-if="view === 'ssh' && terms.length" class="mr-2 flex shrink-0 flex-wrap gap-1.5 pb-2">
-        <button type="button" :class="[termTab, termTabTone(!termKey)]" class="px-3" @click="termKey = 0">
+      <!-- Tab terminal yang terbuka; di menu SSH ditambah daftar server -->
+      <div v-if="tabs.length" class="mr-2 flex shrink-0 flex-wrap gap-1.5 pb-2">
+        <button v-if="view === 'ssh'" type="button" :class="[termTab, termTabTone(!termKey)]" class="px-3" @click="termKey = 0">
           {{ t("Daftar server", "Servers") }}
         </button>
-        <div v-for="x in terms" :key="x.key" :class="[termTab, termTabTone(termKey === x.key)]">
+        <div v-for="x in tabs" :key="x.key" :class="[termTab, termTabTone(termKey === x.key)]">
           <button type="button" class="flex h-full items-center gap-2 pl-3" @click="termKey = x.key">
-            <SquareTerminal class="size-3.5 shrink-0" /><span class="max-w-40 truncate">{{ x.name }}</span>
+            <component :is="!x.id ? Terminal : !x.transfer ? SquareTerminal : x.transfer.upload ? Upload : Download" class="size-3.5 shrink-0" /><span class="max-w-40 truncate">{{ x.name }}</span>
           </button>
           <button
             type="button"
@@ -704,15 +759,73 @@ const navItem = computed(
           </button>
         </div>
         <button
+          v-if="view === 'local'"
           type="button"
           :class="[termTab, termTabTone(false)]"
-          class="ml-auto w-8 justify-center"
-          :aria-label="t('Pengaturan terminal', 'Terminal settings')"
-          :title="t('Pengaturan terminal', 'Terminal settings')"
-          @click="openTermSettings"
+          class="w-8 justify-center"
+          :aria-label="t('Tab baru', 'New tab')"
+          :title="t('Tab baru', 'New tab')"
+          @click="openLocal"
         >
-          <Settings2 class="size-3.5" />
+          <Plus class="size-3.5" />
         </button>
+        <!-- mousedown.prevent: fokus tetap di terminal. -->
+        <div class="ml-auto flex gap-1.5" @mousedown.prevent>
+          <button
+            v-if="shownHost"
+            type="button"
+            :class="[termTab, termTabTone(false)]"
+            class="w-8 justify-center"
+            :aria-label="t('Transfer file (SCP)', 'Transfer files (SCP)')"
+            :title="t('Transfer file (SCP)', 'Transfer files (SCP)')"
+            @click="openTransfer(shownHost)"
+          >
+            <ArrowUpDown class="size-3.5" />
+          </button>
+          <template v-if="shownTerm && !shownTerm.transfer">
+            <button
+              v-if="typeof shownTerm.root !== 'number'"
+              type="button"
+              :class="[termTab, termTabTone(false)]"
+              class="w-8 justify-center"
+              :aria-label="t('Tutup panel yang aktif', 'Close the active pane')"
+              :title="withKey(t('Tutup panel yang aktif', 'Close the active pane'), termConfig.closePaneKey)"
+              @click="closePane(shownTerm, shownTerm.pane)"
+            >
+              <SquareX class="size-3.5" />
+            </button>
+            <button
+              type="button"
+              :class="[termTab, termTabTone(false)]"
+              class="w-8 justify-center"
+              :aria-label="t('Bagi ke kanan', 'Split right')"
+              :title="withKey(t('Bagi ke kanan', 'Split right'), termConfig.splitRightKey)"
+              @click="splitPane(shownTerm, true)"
+            >
+              <Columns2 class="size-3.5" />
+            </button>
+            <button
+              type="button"
+              :class="[termTab, termTabTone(false)]"
+              class="w-8 justify-center"
+              :aria-label="t('Bagi ke bawah', 'Split down')"
+              :title="withKey(t('Bagi ke bawah', 'Split down'), termConfig.splitDownKey)"
+              @click="splitPane(shownTerm, false)"
+            >
+              <Rows2 class="size-3.5" />
+            </button>
+          </template>
+          <button
+            type="button"
+            :class="[termTab, termTabTone(false)]"
+            class="w-8 justify-center"
+            :aria-label="t('Pengaturan terminal', 'Terminal settings')"
+            :title="t('Pengaturan terminal', 'Terminal settings')"
+            @click="openTermSettings"
+          >
+            <Settings2 class="size-3.5" />
+          </button>
+        </div>
       </div>
       <!-- v-show, bukan v-if: terminal tetap hidup saat tidak tampil. -->
       <div
@@ -720,11 +833,11 @@ const navItem = computed(
         class="mr-2 mb-2 min-h-0 flex-1 rounded-xl border p-3 shadow-sm"
         :style="{ background: THEMES[termConfig.theme].colors.background }"
       >
-        <SshTerminal
+        <SplitTerminal
           v-for="x in terms"
           v-show="termKey === x.key"
-          :id="x.id"
           :key="x.key"
+          :tab="x"
           :active="showTerm && termKey === x.key"
           @close="closeTerm(x.key)"
         />
@@ -733,7 +846,7 @@ const navItem = computed(
       <!-- Hanya isi halaman yang di-scroll; header tetap di luar. -->
       <div v-show="!showTerm" class="mr-2 mb-2 min-h-0 flex-1 overflow-auto rounded-xl border bg-background px-9 shadow-sm">
       <div class="flex flex-col gap-6 py-6">
-        <Button v-if="view === 'terminal'" variant="link" class="-mb-4 self-start px-0 text-muted-foreground hover:text-foreground" @click="view = settingsFrom">
+        <Button v-if="view === 'terminal' || view === 'transfer'" variant="link" class="-mb-4 self-start px-0 text-muted-foreground hover:text-foreground" @click="view = backTo">
           <ArrowLeft /> {{ t("Kembali", "Back") }}
         </Button>
 
@@ -749,17 +862,24 @@ const navItem = computed(
                   ? t("Output openfortivpn, sshuttle, WireGuard, OpenVPN, dan Tailscale dari sesi ini.", "Output from openfortivpn, sshuttle, WireGuard, OpenVPN and Tailscale in this session.")
                   : view === "ssh"
                     ? t("Buka sesi SSH ke server Anda langsung di aplikasi, dengan password atau key.", "Open SSH sessions to your servers right in the app, with a password or key.")
+                    : view === "local"
+                      ? t("Jalankan perintah di komputer ini.", "Run commands on this computer.")
                     : view === "terminal"
-                      ? t("Atur tampilan, tombol, dan perilaku terminal SSH.", "Adjust how the SSH terminal looks, its shortcuts and its behavior.")
+                      ? t("Atur tampilan, tombol, dan perilaku terminal.", "Adjust how terminals look, their shortcuts and their behavior.")
+                      : view === "transfer"
+                        ? t(`Kirim file ke ${transferHost?.name}, atau ambil file dari sana.`, `Send files to ${transferHost?.name}, or get files from it.`)
                       : t("Kelola, pantau, dan amankan semua koneksi VPN di satu tempat.", "Manage, monitor and secure all your VPN connections in one place.")
               }}
             </p>
           </div>
-          <div v-if="view === 'ssh'" class="flex gap-2">
+          <div v-if="view === 'ssh' || view === 'local'" class="flex gap-2">
             <Button variant="outline" class="h-11 rounded-[9px] px-5 font-bold" @click="openTermSettings">
               <Settings2 class="size-4" /> {{ t("Pengaturan terminal", "Terminal settings") }}
             </Button>
-            <Button class="h-11 rounded-[9px] px-5 font-extrabold" @click="addSsh">
+            <Button v-if="view === 'local'" class="h-11 rounded-[9px] px-5 font-extrabold" @click="openLocal">
+              <Terminal class="size-4" /> {{ t("Buka terminal", "Open terminal") }}
+            </Button>
+            <Button v-else class="h-11 rounded-[9px] px-5 font-extrabold" @click="addSsh">
               <Plus class="size-4" /> {{ t("Tambah SSH", "Add SSH") }}
             </Button>
           </div>
@@ -918,9 +1038,11 @@ const navItem = computed(
           :busy="false"
           @open="openDetail"
           @connect="quickConnect"
+          @transfer="openTransfer"
         />
 
         <TerminalSettings v-if="view === 'terminal'" />
+        <TransferForm v-if="view === 'transfer' && transferHost" @start="(x) => openTerm(transferHost!, x)" />
 
         <!-- Detail / tambah koneksi -->
         <template v-if="view === 'detail'">

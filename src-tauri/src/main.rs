@@ -51,7 +51,7 @@ fn main() {
         ))
         .manage(session::Sessions::default())
         .manage(ssh::Terminals::default())
-        // Halaman dimuat ulang = tab terminalnya hilang, jadi sesi SSH-nya ikut ditutup.
+        // Halaman dimuat ulang = tab terminalnya hilang, jadi sesinya ikut ditutup.
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
                 webview.state::<ssh::Terminals>().close_all();
@@ -87,6 +87,7 @@ fn main() {
             session::disconnect,
             session::statuses,
             ssh::ssh_open,
+            ssh::shell_open,
             ssh::ssh_read,
             ssh::ssh_write,
             ssh::ssh_resize,

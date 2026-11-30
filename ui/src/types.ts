@@ -33,6 +33,15 @@ export interface SshProfile extends Base {
   key_path: string;
 }
 
+/** Transfer file dengan scp. */
+export interface Transfer {
+  upload: boolean;
+  /** Upload: yang dikirim. Download: satu folder tujuan. */
+  local: string[];
+  /** Upload: folder tujuan (kosong = home). Download: yang diambil. */
+  remote: string;
+}
+
 export interface TailscaleProfile extends Base {
   kind: "tailscale";
   account_id: string;

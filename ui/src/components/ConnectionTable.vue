@@ -20,7 +20,7 @@ watch(pageSize, (n) => {
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { ChevronLeft, ChevronRight, Pencil, Search } from "@lucide/vue";
+import { ArrowUpDown, ChevronLeft, ChevronRight, Pencil, Search } from "@lucide/vue";
 import KindIcon from "@/components/KindIcon.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,7 +37,7 @@ const props = defineProps<{
   /** Daftar SSH terminal: tanpa filter tipe, kolom tipe, dan status. */
   ssh?: boolean;
 }>();
-const emit = defineEmits<{ open: [p: Profile]; connect: [p: Profile]; disconnect: [p: Profile] }>();
+const emit = defineEmits<{ open: [p: Profile]; connect: [p: Profile]; disconnect: [p: Profile]; transfer: [p: Profile] }>();
 
 const query = ref("");
 const kind = ref<"all" | Kind>("all");
@@ -131,6 +131,17 @@ function running(p: Profile) {
                 @click="emit('connect', p)"
               >
                 {{ ssh ? t("Buka terminal", "Open terminal") : "Connect" }}
+              </Button>
+              <Button
+                v-if="ssh"
+                size="icon"
+                variant="ghost"
+                class="size-8 text-muted-foreground"
+                :aria-label="`${t('Transfer file', 'Transfer files')} ${p.name}`"
+                :title="t('Transfer file (SCP)', 'Transfer files (SCP)')"
+                @click="emit('transfer', p)"
+              >
+                <ArrowUpDown class="size-3.5" />
               </Button>
               <Button
                 size="icon"
