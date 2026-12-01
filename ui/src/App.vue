@@ -466,7 +466,7 @@ async function onDelete() {
 }
 
 const IMPORT_KINDS = [
-  { kind: "wireguard", label: "WireGuard", hint: ".conf (wg-quick)" },
+  { kind: "wireguard", label: "WireGuard", hint: ".conf" },
   { kind: "openvpn", label: "OpenVPN", hint: ".ovpn" },
   { kind: "fortigate", label: "FortiGate", hint: "openfortivpn config" },
 ] as const;
@@ -979,7 +979,7 @@ const navItem = computed(
             <p class="mt-1 text-muted-foreground">
               {{
                 view === "logs"
-                  ? t("Output openfortivpn, sshuttle, WireGuard, OpenVPN, dan Tailscale dari sesi ini.", "Output from openfortivpn, sshuttle, WireGuard, OpenVPN and Tailscale in this session.")
+                  ? t("Output program VPN dari sesi ini.", "Output from the VPN programs in this session.")
                   : view === "ssh"
                     ? t("Buka sesi SSH ke server Anda langsung di aplikasi, dengan password atau key.", "Open SSH sessions to your servers right in the app, with a password or key.")
                     : view === "local"
@@ -1004,7 +1004,7 @@ const navItem = computed(
             </Button>
           </div>
           <div v-else-if="view === 'overview' || view === 'connections'" class="flex gap-2">
-            <DropdownMenuRoot v-if="isLinux">
+            <DropdownMenuRoot v-if="!isMac">
               <DropdownMenuTrigger as-child>
                 <Button variant="outline" class="h-11 rounded-[9px] px-5 font-bold">
                   <FileDown class="size-4" /> {{ t("Impor config", "Import config") }} <ChevronDown class="size-4 opacity-60" />
@@ -1175,7 +1175,8 @@ const navItem = computed(
             <p class="mt-1 text-sm text-muted-foreground">{{
               isLinux
                 ? t("Pilih tipe koneksi yang ingin dibuat. Bila programnya belum terpasang, klik Install; password admin akan diminta dan prosesnya tampil di Log.", "Choose the type of connection to create. If its program is missing, click Install; you will be asked for the admin password and progress is shown in the Log.")
-                : t("Pilih tipe koneksi yang ingin dibuat. Bila programnya belum terpasang, klik Install untuk membuka halaman unduhannya. Tipe koneksi lain baru tersedia di Linux.", "Choose the type of connection to create. If its program is missing, click Install to open its download page. Other connection types are only available on Linux for now.")
+                : t("Pilih tipe koneksi yang ingin dibuat. Bila programnya belum terpasang, klik Install untuk membuka halaman unduhannya.", "Choose the type of connection to create. If its program is missing, click Install to open its download page.")
+                  + (isMac ? t(" Tipe koneksi lain baru tersedia di Linux dan Windows.", " Other connection types are only available on Linux and Windows for now.") : "")
             }}</p>
             <div class="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               <div

@@ -8,6 +8,7 @@ import PasswordInput from "@/components/PasswordInput.vue";
 import PortField from "@/components/PortField.vue";
 import SwitchField from "@/components/SwitchField.vue";
 import { t } from "@/lib/i18n";
+import { isLinux } from "@/lib/os";
 import type { FortiProfile } from "@/types";
 
 const p = defineModel<FortiProfile>({ required: true });
@@ -62,7 +63,7 @@ const trustedText = computed({
         <div class="grid gap-4 sm:grid-cols-2">
           <SwitchField id="f-routes" v-model="p.set_routes" :label="t('Pasang route dari server', 'Install routes from server')" />
           <SwitchField id="f-dns" v-model="p.set_dns" :label="t('Pakai DNS kantor', 'Use office DNS')" />
-          <SwitchField id="f-peerdns" v-model="p.pppd_use_peerdns" :label="t('DNS lewat pppd (pppd-use-peerdns)', 'DNS through pppd (pppd-use-peerdns)')" />
+          <SwitchField v-if="isLinux" id="f-peerdns" v-model="p.pppd_use_peerdns" :label="t('DNS lewat pppd (pppd-use-peerdns)', 'DNS through pppd (pppd-use-peerdns)')" />
         </div>
       </FieldGroup>
     </Advanced>

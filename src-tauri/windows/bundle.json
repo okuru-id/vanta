@@ -1,0 +1,13 @@
+{
+  "bundle": {
+    "resources": {
+      "windows/sing-box/sing-box.exe": "sing-box.exe",
+      "windows/sing-box/LICENSE": "sing-box-LICENSE.txt"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine"
+      }
+    }
+  }
+}

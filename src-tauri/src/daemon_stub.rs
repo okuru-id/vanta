@@ -1,4 +1,4 @@
-//! Pengganti `daemon.rs` di macOS dan Windows, yang belum punya helper root.
+//! Pengganti `daemon.rs` di macOS, yang belum punya helper root.
 
 use crate::i18n::tr;
 use std::process::Command;

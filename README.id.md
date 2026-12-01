@@ -14,9 +14,26 @@ sudo apt install ./vanta_*_amd64.deb
 
 Dependensi `openfortivpn` dan `pkexec` dipasang otomatis oleh apt.
 
-**macOS** (`.dmg`, Apple Silicon dan Intel) dan **Windows** (`.exe`, 64-bit) diunduh dari [GitHub Releases](https://github.com/okuru-id/vpn-manager/releases). Di sana baru tersedia SSH, transfer file, terminal lokal, Tailscale, dan NetBird. FortiGate, WireGuard, OpenVPN, dan exit lewat SSH butuh helper root, yang baru ada di Linux. SSH di Windows butuh fitur **OpenSSH Client**, dan terminal lokalnya membuka PowerShell.
+**macOS** (`.dmg`, Apple Silicon dan Intel) dan **Windows** (`.exe`, 64-bit) diunduh dari [GitHub Releases](https://github.com/okuru-id/vpn-manager/releases). Windows mendukung semua tipe koneksi (lihat [Windows](#windows)). macOS baru mendukung SSH, transfer file, terminal lokal, Tailscale, dan NetBird, karena helper root-nya belum ada. SSH di Windows butuh fitur **OpenSSH Client**, dan terminal lokalnya membuka PowerShell.
 
 Kedua paket itu tidak ditandatangani dengan sertifikat developer, jadi OS memberi peringatan saat pertama dibuka. Di Windows, klik **More info > Run anyway**. Di macOS, buka **System Settings > Privacy & Security**, lalu klik **Open Anyway**.
+
+### Windows
+
+Connect dan sambung ulang FortiGate, Exit SSH, WireGuard, dan OpenVPN selalu meminta izin admin (UAC).
+
+| Tipe | Program | Catatan |
+|---|---|---|
+| FortiGate | [sing-box](https://github.com/SagerNet/sing-box), sudah ada di installer | Kode OTP dan login SAML belum didukung. Nyalakan "Pasang route dari server" atau "Semua trafik lewat VPN". |
+| Exit lewat SSH | sing-box dan OpenSSH Client | Hanya TCP dan DNS yang lewat SSH. QUIC dan IPv6 diblokir, UDP lain keluar langsung. DNS ditanyakan ke 1.1.1.1 lewat server SSH. Login keyboard-interactive belum didukung. Host key dicek dengan `~/.ssh/known_hosts`, dan server baru dicatat otomatis. |
+| WireGuard | [WireGuard](https://www.wireguard.com/install/) | `FwMark` diabaikan. |
+| OpenVPN | [OpenVPN Community](https://openvpn.net/community/) 2.6 atau lebih baru, bukan OpenVPN Connect | Adapter dibuat otomatis bila belum ada atau semuanya sedang dipakai. |
+
+Hanya satu koneksi FortiGate atau Exit SSH yang bisa aktif, karena keduanya mengambil alih route utama. WireGuard dan OpenVPN harus terpasang di `C:\Program Files`.
+
+Installer memasang Vanta ke `C:\Program Files` supaya program yang dijalankan sebagai admin tidak bisa diganti oleh user biasa. **Bila memakai Vanta 0.1.2 atau lebih lama, uninstall dulu versi itu**, karena dipasang di folder user dan tidak ditimpa installer baru.
+
+sing-box adalah program terpisah berlisensi GPLv3. Versi yang dipakai tercantum di `scripts/fetch-sing-box.mjs`, lisensinya ikut terpasang sebagai `sing-box-LICENSE.txt`, dan kode sumbernya ada di [repositorinya](https://github.com/SagerNet/sing-box).
 
 ## Pemakaian
 
@@ -70,6 +87,8 @@ Tanpa daemon (mis. AppImage, atau `VANTA_NO_DAEMON=1`), app memakai `pkexec vant
 
 Helper menerima profil dan password lewat stdin, memvalidasi input, lalu menjalankan openfortivpn dengan `-c /dev/null` agar hanya profil itu yang dipakai. Baris `stop` atau tertutupnya pipe (mis. aplikasi ditutup) menghentikan tunnel.
 
+Di Windows tidak ada daemon: `vanta --via-uac <mode>` (user) meminta izin UAC, lalu `vanta <mode> --pipe …` (admin) menjalankan program VPN. Keduanya terhubung lewat named pipe yang hanya bisa dibuka pemiliknya dan Administrators. Config dan password dikirim lewat stdin. Hanya config WireGuard yang sempat ditulis ke file, di folder khusus admin, lalu dihapus saat Disconnect. Bila helper mati, program yang dijalankannya langsung ikut mati. Tunnel WireGuard tidak ikut mati karena berjalan sebagai service. Sisa tunnel itu dibersihkan saat profil yang sama di-Connect lagi.
+
 ## Development
 
 Frontend: Vue 3 + Vite + Tailwind v4 + shadcn-vue (komponen di `ui/src/components/ui`). Pasang dependensi sekali:
@@ -87,7 +106,7 @@ npm run build:ui                   # cek tipe + build UI ke ui/dist
 npm run build:linux                # paket .deb (sama dengan `npm run build`)
 npm run build:linux -- --install   # sekaligus memasangnya (sudo); daemon di-restart, jadi VPN aktif terputus
 npm run build:mac                  # .dmg universal; hanya di macOS, dengan kedua target Rust terpasang
-npm run build:windows              # installer .exe; hanya di Windows
+npm run build:windows              # mengunduh sing-box, lalu membuat installer .exe; hanya di Windows
 cd src-tauri && cargo test
 ```
 
@@ -103,6 +122,8 @@ git tag "v$VERSION" && git push origin "v$VERSION"
 ```
 
 Setelah paket ketiga OS berhasil dibuat, workflow yang sama menerbitkannya di [Releases](https://github.com/okuru-id/vpn-manager/releases) beserta catatan perubahan otomatis. Build berhenti bila tag tidak cocok dengan versi di `tauri.conf.json`. Bila satu OS gagal, rilis tidak dibuat; jika penyebabnya sementara, pakai **Re-run failed jobs**.
+
+**Menaikkan versi sing-box:** format config-nya sering berubah. Ubah `VERSION` dan `SHA256` di `scripts/fetch-sing-box.mjs`, lalu cek config Vanta dengan versi yang sama: `SING_BOX=/path/sing-box cargo test -- --ignored sing_box` (di `src-tauri`). Saat `npm run dev` di Windows, letakkan `sing-box.exe` di folder yang sama dengan `vanta.exe` (`src-tauri\target\debug`).
 
 Tambah komponen shadcn-vue baru dari `ui/`: `npx shadcn-vue@latest add <nama>`.
 

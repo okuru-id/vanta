@@ -8,6 +8,6 @@
     "build:ui": "cd ui && npm run build",
     "build:linux": "sh scripts/build-linux.sh",
     "build:mac": "cargo tauri build --target universal-apple-darwin --bundles dmg",
-    "build:windows": "cargo tauri build --bundles nsis"
+    "build:windows": "node scripts/fetch-sing-box.mjs && cargo tauri build --bundles nsis --config src-tauri/windows/bundle.json"
   }
 }

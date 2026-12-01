@@ -14,9 +14,26 @@ sudo apt install ./vanta_*_amd64.deb
 
 The `openfortivpn` and `pkexec` dependencies are installed automatically by apt.
 
-Get the **macOS** (`.dmg`, Apple Silicon and Intel) and **Windows** (`.exe`, 64-bit) builds from [GitHub Releases](https://github.com/okuru-id/vpn-manager/releases). For now they only offer SSH, file transfer, the local terminal, Tailscale and NetBird. FortiGate, WireGuard, OpenVPN and exit via SSH need the root helper, which only exists on Linux. On Windows, SSH needs the **OpenSSH Client** feature, and the local terminal opens PowerShell.
+Get the **macOS** (`.dmg`, Apple Silicon and Intel) and **Windows** (`.exe`, 64-bit) builds from [GitHub Releases](https://github.com/okuru-id/vpn-manager/releases). Windows supports every connection type (see [Windows](#windows)). macOS only offers SSH, file transfer, the local terminal, Tailscale and NetBird, because it has no root helper yet. On Windows, SSH needs the **OpenSSH Client** feature, and the local terminal opens PowerShell.
 
 Neither package is signed with a developer certificate, so the OS shows a warning the first time you open it. On Windows, click **More info > Run anyway**. On macOS, open **System Settings > Privacy & Security** and click **Open Anyway**.
+
+### Windows
+
+Connecting or reconnecting FortiGate, SSH exit, WireGuard and OpenVPN always asks for admin permission (UAC).
+
+| Type | Program | Notes |
+|---|---|---|
+| FortiGate | [sing-box](https://github.com/SagerNet/sing-box), included in the installer | OTP codes and SAML login are not supported yet. Turn on "Install routes from server" or "Route all traffic through VPN". |
+| SSH exit | sing-box and the OpenSSH Client | Only TCP and DNS go through SSH. QUIC and IPv6 are blocked; other UDP goes out directly. DNS goes to 1.1.1.1 through the SSH server. Keyboard-interactive login is not supported yet. Host keys are checked against `~/.ssh/known_hosts`, and new servers are added automatically. |
+| WireGuard | [WireGuard](https://www.wireguard.com/install/) | `FwMark` is ignored. |
+| OpenVPN | [OpenVPN Community](https://openvpn.net/community/) 2.6 or newer, not OpenVPN Connect | An adapter is created automatically if there is none or all of them are in use. |
+
+Only one FortiGate or SSH exit connection can be active, because both take over the main route. WireGuard and OpenVPN must be installed in `C:\Program Files`.
+
+The installer puts Vanta in `C:\Program Files` so regular users cannot replace the programs that run as admin. **If you have Vanta 0.1.2 or older, uninstall it first**: it lives in your user folder and the new installer does not overwrite it.
+
+sing-box is a separate program under the GPLv3. The version in use is listed in `scripts/fetch-sing-box.mjs`, its license is installed as `sing-box-LICENSE.txt`, and the source code is in [its repository](https://github.com/SagerNet/sing-box).
 
 ## Usage
 
@@ -70,6 +87,8 @@ Without the daemon (e.g. AppImage, or `VANTA_NO_DAEMON=1`), the app uses `pkexec
 
 The helper receives the profile and password over stdin, validates the input, then runs openfortivpn with `-c /dev/null` so that only that profile is used. A `stop` line, or the pipe being closed (e.g. the app quits), stops the tunnel.
 
+Windows has no daemon: `vanta --via-uac <mode>` (user) asks for UAC permission, then `vanta <mode> --pipe …` (admin) runs the VPN program. They talk over named pipes that only their owner and Administrators can open. Configs and passwords are sent over stdin. Only the WireGuard config is written to a file, in an admin-only folder, and it is deleted on Disconnect. If the helper dies, the program it started dies with it. A WireGuard tunnel does not, because it runs as a service; a leftover tunnel is cleaned up the next time the same profile connects.
+
 ## Development
 
 Frontend: Vue 3 + Vite + Tailwind v4 + shadcn-vue (components in `ui/src/components/ui`). Install the dependencies once:
@@ -87,7 +106,7 @@ npm run build:ui                   # type check + UI build into ui/dist
 npm run build:linux                # .deb package (same as `npm run build`)
 npm run build:linux -- --install   # also installs it (sudo); restarts the daemon, so active VPNs drop
 npm run build:mac                  # universal .dmg; macOS only, with both Rust targets installed
-npm run build:windows              # .exe installer; Windows only
+npm run build:windows              # downloads sing-box, then builds the .exe installer; Windows only
 cd src-tauri && cargo test
 ```
 
@@ -103,6 +122,8 @@ git tag "v$VERSION" && git push origin "v$VERSION"
 ```
 
 Once the packages for all three OSes are built, the same workflow publishes them on [Releases](https://github.com/okuru-id/vpn-manager/releases) with generated release notes. The build stops if the tag does not match the version in `tauri.conf.json`. If one OS fails, no release is created; if the cause was temporary, use **Re-run failed jobs**.
+
+**Updating sing-box:** its config format changes often. Change `VERSION` and `SHA256` in `scripts/fetch-sing-box.mjs`, then check Vanta's configs with the same version: `SING_BOX=/path/sing-box cargo test -- --ignored sing_box` (in `src-tauri`). When using `npm run dev` on Windows, put `sing-box.exe` in the same folder as `vanta.exe` (`src-tauri\target\debug`).
 
 Add a new shadcn-vue component from `ui/`: `npx shadcn-vue@latest add <name>`.
 

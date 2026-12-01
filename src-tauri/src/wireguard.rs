@@ -4,7 +4,7 @@
 //! Hanya key yang dikenal yang diterima: `PreUp`/`PostUp`/`PreDown`/`PostDown` dijalankan
 //! wg-quick sebagai root, jadi ditolak.
 
-use crate::helper::{fail, wait_stop, STARTED_MARKER};
+use crate::helper::{fail, read_request, wait_stop, STARTED_MARKER};
 use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -129,6 +129,35 @@ pub struct WgRequest {
     pub private_key: String,
 }
 
+impl WgRequest {
+    pub fn validate(&self) -> Result<(), String> {
+        if !valid_iface(&self.iface) {
+            return Err("nama interface tidak valid".into());
+        }
+        if !valid_private_key(&self.private_key) {
+            return Err("private key WireGuard tidak valid".into());
+        }
+        Wg { config: self.config.clone() }.validate()
+    }
+
+    /// Isi file .conf lengkap dengan private key.
+    pub fn full_config(&self) -> String {
+        let mut full = String::new();
+        for l in self.config.lines() {
+            // FwMark hanya ada di Linux; WireGuard untuk Windows menolak config yang memuatnya.
+            if cfg!(windows) && key_value(l.trim()).is_some_and(|(k, _)| k.eq_ignore_ascii_case("FwMark")) {
+                continue;
+            }
+            full.push_str(l);
+            full.push('\n');
+            if l.trim().eq_ignore_ascii_case("[interface]") {
+                full.push_str(&format!("PrivateKey = {}\n", self.private_key));
+            }
+        }
+        full
+    }
+}
+
 fn wg_quick(action: &str, path: &Path) -> bool {
     Command::new(WG_QUICK)
         .arg(action)
@@ -143,42 +172,24 @@ fn wg_quick(action: &str, path: &Path) -> bool {
 /// Mode `--wireguard` (root): tulis config sementara, `wg-quick up`, tunggu "stop", `wg-quick down`.
 #[cfg(target_os = "linux")]
 pub fn run_helper() -> i32 {
-    let mut line = String::new();
-    if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
-        return fail("request kosong");
-    }
-    let req: WgRequest = match serde_json::from_str(&line) {
+    let req: WgRequest = match read_request() {
         Ok(r) => r,
-        Err(e) => return fail(&format!("request tidak valid: {e}")),
+        Err(e) => return fail(&e),
     };
-    if !valid_iface(&req.iface) {
-        return fail("nama interface tidak valid");
-    }
-    if let Err(e) = (Wg { config: req.config.clone() }).validate() {
+    if let Err(e) = req.validate() {
         return fail(&e);
-    }
-    if !valid_private_key(&req.private_key) {
-        return fail("private key WireGuard tidak valid");
     }
 
     let dir = Path::new(RUN_DIR);
     let _ = std::fs::create_dir_all(dir);
     let path = dir.join(format!("{}.conf", req.iface));
-    let mut full = String::new();
-    for l in req.config.lines() {
-        full.push_str(l);
-        full.push('\n');
-        if l.trim().eq_ignore_ascii_case("[interface]") {
-            full.push_str(&format!("PrivateKey = {}\n", req.private_key));
-        }
-    }
     let written = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
         .open(&path)
-        .and_then(|mut f| f.write_all(full.as_bytes()));
+        .and_then(|mut f| f.write_all(req.full_config().as_bytes()));
     if let Err(e) = written {
         return fail(&format!("gagal menulis {}: {e}", path.display()));
     }

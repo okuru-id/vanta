@@ -1,5 +1,5 @@
 import { t } from "@/lib/i18n";
-import { isLinux } from "@/lib/os";
+import { isLinux, isMac } from "@/lib/os";
 
 export type Kind = "fortigate" | "ssh_exit" | "ssh" | "tailscale" | "wireguard" | "openvpn" | "netbird";
 
@@ -23,7 +23,7 @@ export interface FortiProfile extends Base {
 
 export type SshAuth = "password" | "key";
 
-/** "ssh_exit" = exit lewat sshuttle, "ssh" = sesi terminal. */
+/** "ssh_exit" = exit lewat SSH (sshuttle, atau sing-box di Windows), "ssh" = sesi terminal. */
 export interface SshProfile extends Base {
   kind: "ssh_exit" | "ssh";
   host: string;
@@ -130,7 +130,8 @@ export const KINDS: Record<Kind, { label: string; desc: string }> = {
   fortigate: {
     label: "FortiGate",
     get desc() {
-      return t("VPN SSL FortiGate kantor (openfortivpn).", "FortiGate SSL VPN for the office (openfortivpn).");
+      const program = isLinux ? "openfortivpn" : "sing-box";
+      return t(`VPN SSL FortiGate kantor (${program}).`, `FortiGate SSL VPN for the office (${program}).`);
     },
   },
   ssh_exit: {
@@ -153,7 +154,7 @@ export const KINDS: Record<Kind, { label: string; desc: string }> = {
   wireguard: {
     label: "WireGuard",
     get desc() {
-      return t("Tunnel WireGuard dari file .conf (wg-quick).", "WireGuard tunnel from a .conf file (wg-quick).");
+      return t("Tunnel WireGuard dari file .conf.", "WireGuard tunnel from a .conf file.");
     },
   },
   openvpn: {
@@ -181,8 +182,8 @@ export const KINDS: Record<Kind, { label: string; desc: string }> = {
 
 /** Tipe di menu Koneksi; SSH terminal punya menunya sendiri. */
 export const VPN_KINDS = (Object.keys(KINDS) as Kind[]).filter(
-  // Tipe lainnya butuh helper root, yang baru ada di Linux.
-  (k) => k !== "ssh" && (isLinux || k === "tailscale" || k === "netbird"),
+  // Tipe lainnya butuh helper root, yang belum ada di macOS.
+  (k) => k !== "ssh" && (!isMac || k === "tailscale" || k === "netbird"),
 );
 
 export const PHASE_TEXT: Record<Phase, string> = {

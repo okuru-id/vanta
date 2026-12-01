@@ -153,8 +153,10 @@ impl Ssh {
             return Err(tr("Port SSH harus di antara 1 dan 65535", "SSH port must be between 1 and 65535").into());
         }
         let key = &self.key_path;
-        if !key.is_empty() && (!(key.starts_with('/') || key.starts_with("~/")) || key.chars().any(char::is_control)) {
-            return Err(tr("Path key harus diawali / atau ~/", "Key path must start with / or ~/").into());
+        // is_absolute: di Windows path-nya C:\...
+        let absolute = key.starts_with('/') || key.starts_with("~/") || std::path::Path::new(key).is_absolute();
+        if !key.is_empty() && (!absolute || key.chars().any(char::is_control)) {
+            return Err(tr("Path key harus path lengkap atau diawali ~/", "Key path must be a full path or start with ~/").into());
         }
         Ok(())
     }
@@ -589,6 +591,7 @@ mod tests {
         assert!(ssh("-oProxyCommand", "").validate().is_err());
         assert!(ssh("u", "id_rsa").validate().is_err());
         assert!(ssh("u", "~/.ssh/id rsa").validate().is_ok());
+        assert_eq!(ssh("u", r"C:\Users\budi\.ssh\id_rsa").validate().is_ok(), cfg!(windows));
     }
 
     #[test]

@@ -1,12 +1,13 @@
 // Windows: tanpa jendela konsol.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-// Helper root dan tipe koneksi yang memakainya hanya untuk Linux.
+// Sebagian helper hanya untuk Linux; macOS belum punya helper sama sekali.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 #[macro_use]
 mod i18n;
 mod acp;
-#[cfg_attr(not(target_os = "linux"), path = "daemon_stub.rs")]
+#[cfg_attr(windows, path = "daemon_windows.rs")]
+#[cfg_attr(not(any(target_os = "linux", windows)), path = "daemon_stub.rs")]
 mod daemon;
 mod helper;
 mod install;
@@ -18,9 +19,16 @@ mod platform;
 #[cfg_attr(not(target_os = "linux"), path = "pty_portable.rs")]
 mod pty;
 mod session;
+// Dipakai di Windows; di Linux hanya untuk test.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod singbox;
 mod ssh;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod supervise;
 mod tailscale;
 mod tray;
+#[cfg(windows)]
+mod win;
 mod wireguard;
 
 use tauri::Manager;
@@ -43,6 +51,11 @@ fn main() {
             Some("--via-daemon") => std::process::exit(daemon::run_bridge(args.get(2).map_or("", String::as_str))),
             _ => {}
         }
+    }
+    // Di Windows helper dijalankan sebagai admin lewat UAC.
+    #[cfg(windows)]
+    if let Some(code) = daemon::dispatch(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
     }
 
     i18n::init();

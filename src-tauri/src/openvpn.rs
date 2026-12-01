@@ -5,7 +5,7 @@
 //! aman yang diterima: semua yang menjalankan program (`up`, `script-security`, `plugin`, …)
 //! atau membaca file di luar config ditolak.
 
-use crate::helper::{fail, wait_stop, STARTED_MARKER};
+use crate::helper::{fail, read_request, wait_stop, STARTED_MARKER};
 use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -110,6 +110,11 @@ impl Ovpn {
                 }
                 continue;
             }
+            // openvpn menutup blok pada baris yang hanya *berawalan* tag penutup, dan memotong baris
+            // panjang. Tanpa cek ini, baris setelahnya lolos sebagai isi blok padahal direktif.
+            if block.is_some_and(|b| b != "connection") && line.contains('<') {
+                return Err(bad(tr("isi blok tidak boleh berisi <", "block contents must not contain <")));
+            }
             // Isi sertifikat/key tidak diperiksa; baris di <connection> diperiksa seperti biasa.
             if block.is_some_and(|b| b != "connection") || is_comment(line) {
                 continue;
@@ -151,6 +156,39 @@ fn directives(conf: &str) -> impl Iterator<Item = Vec<&str>> {
         }
         Some(tokens(line))
     })
+}
+
+/// Windows: config lengkap untuk dikirim lewat stdin. Password ikut di dalamnya (inline, butuh
+/// OpenVPN 2.6+), jadi tidak ada file rahasia.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn inline_config(ovpn: &Ovpn, password: Option<&str>) -> Result<String, String> {
+    let mut conf = String::new();
+    for raw in ovpn.config.lines() {
+        if tokens(raw.trim()) != ["auth-user-pass"] {
+            conf.push_str(raw);
+            conf.push('\n');
+            continue;
+        }
+        let pw = password.unwrap_or_default();
+        // Tag penutup di username atau password membuat baris berikutnya dibaca sebagai direktif.
+        let safe = |s: &str| !s.contains(['\n', '\r']) && !s.contains("</auth-user-pass");
+        if pw.is_empty() || !safe(pw) || !safe(&ovpn.username) {
+            return Err("username atau password OpenVPN kosong atau tidak valid".into());
+        }
+        conf.push_str(&format!("<auth-user-pass>\n{}\n{pw}\n</auth-user-pass>\n", ovpn.username));
+    }
+    Ok(conf)
+}
+
+/// Windows: jenis adapter (hwid untuk tapctl) yang harus dibuat, dari pesan gagal openvpn:
+/// belum ada adapter, atau semuanya sedang dipakai koneksi lain.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn missing_adapter(line: &str) -> Option<&'static str> {
+    if line.contains("All tap-windows6 adapters on this system") {
+        return Some("root\\tap0901");
+    }
+    let missing = ["All ovpn-dco adapters on this system", "There are no TAP-Windows"];
+    missing.iter().any(|m| line.contains(m)).then_some("ovpn-dco")
 }
 
 /// Host remote pertama, untuk ditampilkan.
@@ -227,13 +265,9 @@ fn write_private(path: &Path, content: &str) -> std::io::Result<()> {
 /// Mode `--openvpn` (root).
 #[cfg(target_os = "linux")]
 pub fn run_helper() -> i32 {
-    let mut line = String::new();
-    if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
-        return fail("request kosong");
-    }
-    let req: OvpnRequest = match serde_json::from_str(&line) {
+    let req: OvpnRequest = match read_request() {
         Ok(r) => r,
-        Err(e) => return fail(&format!("request tidak valid: {e}")),
+        Err(e) => return fail(&e),
     };
     let ovpn = Ovpn { config: req.config, username: req.username };
     if let Err(e) = ovpn.validate() {
@@ -344,6 +378,24 @@ mod tests {
     }
 
     #[test]
+    fn inline_config_keeps_credentials_in_their_block() {
+        let o = |u: &str| Ovpn { config: CONF.into(), username: u.into() };
+        let conf = inline_config(&o("budi"), Some("rahasia")).unwrap();
+        assert!(conf.contains("<auth-user-pass>\nbudi\nrahasia\n</auth-user-pass>\n"), "{conf}");
+        assert!(inline_config(&o("budi"), None).is_err());
+        assert!(inline_config(&o("budi"), Some("a\nplugin x")).is_err());
+        assert!(inline_config(&o("</auth-user-pass>"), Some("plugin C:/evil.dll")).is_err());
+    }
+
+    #[test]
+    fn detects_missing_adapter() {
+        let all = |d: &str| format!("All {d} adapters on this system are currently in use or disabled.");
+        assert_eq!(missing_adapter(&all("ovpn-dco")), Some("ovpn-dco"));
+        assert_eq!(missing_adapter(&all("tap-windows6")), Some("root\\tap0901"));
+        assert_eq!(missing_adapter("Initialization Sequence Completed"), None);
+    }
+
+    #[test]
     fn import_inlines_files() {
         let dir = std::env::temp_dir().join(format!("vanta-ovpn-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -357,5 +409,15 @@ mod tests {
         assert_eq!((user.as_str(), pass.as_deref()), ("alice", Some("secret")));
         assert!(conf.contains("<ca>\nCERT\n</ca>") && conf.contains("<tls-auth>\nTA\n</tls-auth>\nkey-direction 1"));
         assert!(Ovpn { config: conf, username: user }.validate().is_ok());
+    }
+
+    /// openvpn menutup blok pada baris yang hanya *berawalan* tag penutup, dan memotong baris
+    /// panjang. Baris setelahnya menjadi direktif, jadi tidak boleh lolos sebagai isi blok.
+    #[test]
+    fn rejects_directives_smuggled_out_of_blocks() {
+        let conf = |end: &str| format!("client\nremote vpn.example.com\n<ca>\nx\n{end}\nplugin /tmp/evil.so\n</ca>\n");
+        for end in ["</ca>x".to_string(), "  </ca> x".into(), format!("{}</ca>", "a".repeat(255))] {
+            assert!(Ovpn { config: conf(&end), username: String::new() }.validate().is_err(), "{end}");
+        }
     }
 }

@@ -9,6 +9,7 @@ import PasswordInput from "@/components/PasswordInput.vue";
 import PortField from "@/components/PortField.vue";
 import SwitchField from "@/components/SwitchField.vue";
 import { t } from "@/lib/i18n";
+import { isLinux } from "@/lib/os";
 import type { SshAuth, SshProfile } from "@/types";
 
 // Dipakai untuk exit lewat SSH (sshuttle) dan SSH terminal.
@@ -86,7 +87,15 @@ async function pickKey() {
               )
         }}
         {{ t("Trafik lokal (localhost dan LAN) tetap tidak lewat SSH.", "Local traffic (localhost and LAN) stays off SSH.") }}
-        {{ t("Butuh", "Requires") }} <code>sshuttle</code>.
+        <template v-if="isLinux">{{ t("Butuh", "Requires") }} <code>sshuttle</code>.</template>
+        <template v-else>
+          {{
+            t(
+              "DNS ditanyakan ke 1.1.1.1 lewat server SSH. Login interaktif (keyboard-interactive, OTP) belum didukung.",
+              "DNS goes to 1.1.1.1 through the SSH server. Interactive login (keyboard-interactive, OTP) is not supported yet.",
+            )
+          }}
+        </template>
       </FieldDescription>
     </template>
     <FieldDescription v-else class="text-xs">

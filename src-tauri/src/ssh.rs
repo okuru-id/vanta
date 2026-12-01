@@ -9,6 +9,7 @@ use crate::profile::{self, Config, Ssh, SshAuth};
 use crate::pty::{Reader, Terminal, Writer};
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -52,6 +53,59 @@ pub fn read_key(path: &str) -> Result<String, String> {
         ));
     }
     Ok(key)
+}
+
+/// Host key server yang tepercaya ("tipe base64") untuk exit lewat SSH di Windows. Sama dengan
+/// `StrictHostKeyChecking=accept-new`: server baru dicatat, server yang dikenal harus cocok.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn host_keys(host: &str, port: u16, known_hosts: &Path) -> Result<Vec<String>, String> {
+    let host = host.to_ascii_lowercase();
+    let run = |program: &str, args: &[&str]| {
+        let path = platform::find_program(program, &[&format!(r"C:\Windows\System32\OpenSSH\{program}.exe")])
+            .ok_or_else(|| trf!("{program} tidak ditemukan. Pasang fitur Windows OpenSSH Client", "{program} not found. Install the Windows OpenSSH Client feature"))?;
+        platform::command(&path).args(args).output().map_err(|e| format!("{program}: {e}"))
+    };
+    // Baris known_hosts: "host tipe base64 [komentar]".
+    let keys = |out: &[u8]| -> Vec<String> {
+        let text = String::from_utf8_lossy(out);
+        let key = |l: &str| l.split_whitespace().skip(1).take(2).collect::<Vec<_>>().join(" ");
+        text.lines().map(key).filter(|k| crate::singbox::valid_host_keys(std::slice::from_ref(k))).collect()
+    };
+
+    let file = known_hosts.display().to_string();
+    if known_hosts.exists() {
+        let name = if port == 22 { host.clone() } else { format!("[{host}]:{port}") };
+        let out = run("ssh-keygen", &["-F", &name, "-f", &file])?;
+        // Gagal membaca bukan berarti servernya baru, jadi jangan lanjut menerima key apa pun.
+        if !out.stderr.is_empty() || !matches!(out.status.code(), Some(0 | 1)) {
+            return Err(trf!("Gagal membaca {file}: {}", "Failed to read {file}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut entries = text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).peekable();
+        if entries.peek().is_some() {
+            let known = keys(&out.stdout);
+            if known.is_empty() || entries.any(|l| l.starts_with('@')) {
+                return Err(trf!("Entri {name} di {file} tidak didukung (@cert-authority, @revoked, atau tipe key lama)", "The entry for {name} in {file} is not supported (@cert-authority, @revoked or an old key type)"));
+            }
+            return Ok(known);
+        }
+    }
+
+    let out = run("ssh-keyscan", &["-T", "10", "-p", &port.to_string(), &host])?;
+    let found = keys(&out.stdout);
+    if found.is_empty() {
+        return Err(trf!("Server SSH {host}:{port} tidak bisa dihubungi", "Could not reach SSH server {host}:{port}"));
+    }
+    let save = || {
+        std::fs::create_dir_all(known_hosts.parent().unwrap_or(Path::new(".")))?;
+        let old = if known_hosts.exists() { std::fs::read(known_hosts)? } else { Vec::new() };
+        // Baris terakhir tanpa newline akan menyatu dengan entri baru.
+        let mut new = if old.last().is_some_and(|c| *c != b'\n') { vec![b'\n'] } else { Vec::new() };
+        new.extend(out.stdout.split_inclusive(|c| *c == b'\n').filter(|l| !l.starts_with(b"#")).flatten());
+        std::fs::OpenOptions::new().create(true).append(true).open(known_hosts)?.write_all(&new)
+    };
+    save().map_err(|e: std::io::Error| trf!("Gagal menulis {file}: {e}", "Failed to write {file}: {e}"))?;
+    Ok(found)
 }
 
 /// Terminal yang terbuka, per nomor sesi. Menghapus entri mengakhiri prosesnya.
@@ -444,5 +498,31 @@ mod tests {
         assert!(read_key(f.to_str().unwrap()).is_ok());
         std::fs::remove_file(&f).unwrap();
         assert!(read_key(f.to_str().unwrap()).is_err());
+    }
+
+    /// Server yang sudah dikenal tidak boleh dihubungi lagi untuk mengambil key barunya.
+    #[test]
+    #[cfg(unix)]
+    fn host_keys_come_from_known_hosts() {
+        let dir = std::env::temp_dir().join(format!("vanta-known-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("known_hosts");
+        let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+        let write = |text: String| std::fs::write(&file, text).unwrap();
+        // Port 1 tertutup: ssh-keyscan pasti gagal, jadi hasil Ok hanya bisa dari file.
+        write(format!("[127.0.0.1]:1 {key} komentar\n127.0.0.1 ssh-rsa AAAA\n"));
+        assert_eq!(host_keys("127.0.0.1", 1, &file).unwrap(), [key]);
+        // Nama host yang di-hash (HashKnownHosts).
+        assert!(Command::new("ssh-keygen").args(["-q", "-H", "-f"]).arg(&file).output().unwrap().status.success());
+        assert_eq!(host_keys("127.0.0.1", 1, &file).unwrap(), [key]);
+        write(format!("@revoked [127.0.0.1]:1 {key}\n"));
+        assert!(host_keys("127.0.0.1", 1, &file).unwrap_err().contains("@revoked"));
+        write("[127.0.0.1]:1 ssh-dss AAAA\n".into());
+        assert!(host_keys("127.0.0.1", 1, &file).is_err());
+        // Server baru yang tidak terjangkau: gagal dan tidak ada yang dicatat.
+        write("lain ssh-ed25519 AAAA".into());
+        assert!(host_keys("127.0.0.1", 1, &file).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "lain ssh-ed25519 AAAA");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
