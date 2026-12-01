@@ -140,6 +140,16 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       await sleep(600);
       if (acp?.run !== run) throw "Agent berhenti";
       if (command.includes("gagal")) throw `${command}: simulasi gagal`;
+      // Seperti agent asli: dikirim sebelum jawaban acp_start, lalu diperbarui sesudahnya.
+      const commands = [
+        ["review", "Periksa perubahan git", "cabang atau commit"], ["review-branch", "Bandingkan dengan cabang lain", "nama cabang"],
+        ["memory", "Kelola memori"], ["memory show", "Tampilkan isi memori"], ["memory list", "Daftar file memori"],
+        ["$skill-contoh", "Skill contoh. ".repeat(60)], ["logout", "Keluar dari akun"],
+        ...Array.from({ length: 100 }, (_, i) => [`tugas-${i + 1}`, `Jalankan tugas nomor ${i + 1}`]),
+      ].map(([name, description, hint]) => ({ name, description, input: hint ? { hint } : null }));
+      const sendCommands = (availableCommands) => acpEmit({ kind: "update", params: { update: { sessionUpdate: "available_commands_update", availableCommands } } });
+      sendCommands(commands.slice(0, -1));
+      setTimeout(() => acp?.run === run && sendCommands(commands), 300);
       const info = { agent: { name: "simulasi", title: "Agent simulasi", version: "1.0" }, cwd: cwd || "/home/contoh" };
       // Gemini CLI memakai cara lama; agent lain configOptions.
       if (command.startsWith("gemini")) {

@@ -336,7 +336,15 @@ export type AcpUpdate =
   | { sessionUpdate: "agent_message_chunk" | "agent_thought_chunk"; content: AcpContent; messageId?: string }
   | ({ sessionUpdate: "tool_call" | "tool_call_update" } & AcpToolCall)
   | { sessionUpdate: "plan"; entries: AcpPlanEntry[] }
-  | { sessionUpdate: "config_option_update"; configOptions: AcpOption[] };
+  | { sessionUpdate: "config_option_update"; configOptions: AcpOption[] }
+  | { sessionUpdate: "available_commands_update"; availableCommands: AcpCommand[] };
+
+/** Perintah `/` milik agent, dikirim sebagai pesan biasa (`/nama isian`). Namanya bisa berisi spasi. */
+export interface AcpCommand {
+  name: string;
+  description: string;
+  input?: { hint: string } | null;
+}
 
 export interface AcpOptionValue {
   value: string;

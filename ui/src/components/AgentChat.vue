@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/i18n";
-import type { AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, AcpPlanEntry, AcpToolCall } from "@/types";
+import type { AcpCommand, AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, AcpPlanEntry, AcpToolCall } from "@/types";
 
 const emit = defineEmits<{ state: [running: boolean, busy: boolean] }>();
 
@@ -78,6 +78,26 @@ const requests = ref<{ requestId: number | string; tool: AcpToolCall; options: A
 const request = computed(() => requests.value[0]);
 const copied = ref(-1);
 
+const commands = ref<AcpCommand[]>([]);
+/** Urutan perintah yang disorot di menu `/`. */
+const active = ref(0);
+/** Isi kotak tulis saat menu `/` ditutup dengan Esc; menu terbuka lagi begitu isinya berubah. */
+const dismissed = ref("");
+/** Perintah yang namanya memuat teks setelah `/`: yang sama persis, lalu yang berawalan sama, lalu sisanya. */
+const matches = computed(() => {
+  if (!running.value || !draft.value.startsWith("/") || draft.value === dismissed.value) return [];
+  const query = draft.value.slice(1).toLowerCase();
+  const rank = (c: AcpCommand) => {
+    const name = c.name.toLowerCase();
+    return name === query ? 0 : name.startsWith(query) ? 1 : name.includes(query) ? 2 : 3;
+  };
+  return commands.value.filter((c) => rank(c) < 3).sort((a, b) => rank(a) - rank(b));
+});
+/** Daftarnya bisa memendek selagi menu terbuka. */
+const activeIndex = computed(() => Math.min(active.value, matches.value.length - 1));
+/** Perintah berisian yang sudah dipilih, tetapi isiannya masih kosong. */
+const awaiting = computed(() => commands.value.find((c) => c.input?.hint && draft.value.trimEnd() === `/${c.name}`));
+
 const inputEl = ref<HTMLTextAreaElement | null>(null);
 const body = ref<HTMLElement | null>(null);
 const content = ref<HTMLElement | null>(null);
@@ -98,6 +118,14 @@ watch([command, cwd], () => {
   }
 });
 watch([running, busy], ([r, b]) => emit("state", r, b));
+watch(draft, (text) => {
+  active.value = 0;
+  if (text !== dismissed.value) dismissed.value = "";
+});
+watch(activeIndex, async (i) => {
+  await nextTick();
+  document.getElementById(`agent-command-${i}`)?.scrollIntoView({ block: "nearest" });
+});
 watch(error, (e) => e && (showLogs.value = true));
 // Kotak tulis meninggi mengikuti isinya, sampai batas max-h.
 watch(draft, async () => {
@@ -193,6 +221,9 @@ function handle(e: AcpEvent) {
       return void updateTool(update);
     case "plan":
       return updatePlan(update.entries ?? []);
+    case "available_commands_update":
+      commands.value = update.availableCommands ?? [];
+      return;
     case "config_option_update":
       options.value = update.configOptions ?? [];
       return;
@@ -229,6 +260,7 @@ async function start() {
   // Dikosongkan sekarang, bukan setelah tersambung: agent bisa langsung mengirim pesan dan pengaturan.
   entries.value = [];
   options.value = [];
+  commands.value = [];
   showLogs.value = changing.value = false;
   connecting.value = true;
   try {
@@ -364,9 +396,48 @@ async function pickFolder() {
   if (picked) cwd.value = picked;
 }
 
+/**
+ * Hanya mengisi kotak tulis, tidak mengirim: ada perintah yang langsung berlaku tanpa konfirmasi
+ * (mis. `/logout` di Codex). Baru terkirim dengan Enter berikutnya.
+ */
+function complete(command: AcpCommand) {
+  const text = `/${command.name}`;
+  setDraft(command.input ? `${text} ` : text);
+  dismissed.value = draft.value;
+}
+
+/** Tombol untuk menu `/`; true = sudah ditangani. */
+function onMenuKey(event: KeyboardEvent) {
+  const count = matches.value.length;
+  if (!count || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
+  const command = matches.value[activeIndex.value];
+  switch (event.key) {
+    case "ArrowDown":
+      active.value = (activeIndex.value + 1) % count;
+      return true;
+    case "ArrowUp":
+      active.value = (activeIndex.value - 1 + count) % count;
+      return true;
+    case "Escape":
+      dismissed.value = draft.value;
+      return true;
+    case "Enter":
+      // Namanya sudah diketik lengkap: kirim.
+      if (draft.value === `/${command.name}`) return false;
+      complete(command);
+      return true;
+    case "Tab":
+      complete(command);
+      return true;
+  }
+  return false;
+}
+
 function onKey(event: KeyboardEvent) {
-  // isComposing: Enter untuk memilih kata di keyboard IME, bukan mengirim.
-  if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+  // isComposing: tombol untuk memilih kata di keyboard IME, bukan untuk kotak tulis.
+  if (event.isComposing) return;
+  if (onMenuKey(event)) return event.preventDefault();
+  if (event.key !== "Enter" || event.shiftKey) return;
   event.preventDefault();
   send();
 }
@@ -623,11 +694,43 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div class="rounded-2xl border border-input bg-card p-2 shadow-sm transition-shadow focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/30" :class="!running && 'opacity-60'">
+      <div class="relative rounded-2xl border border-input bg-card p-2 shadow-sm transition-shadow focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/30" :class="!running && 'opacity-60'">
+        <!-- Menu perintah `/`. mousedown.prevent: fokus tetap di kotak tulis. -->
+        <ul
+          v-if="matches.length"
+          id="agent-commands"
+          role="listbox"
+          :aria-label="t('Perintah agent', 'Agent commands')"
+          class="absolute inset-x-0 bottom-full z-10 mb-2 max-h-72 overflow-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-md [scrollbar-width:thin]"
+          @mousedown.prevent
+        >
+          <!-- mousemove, bukan mouseenter: menggulir dengan tombol panah tidak memindahkan sorotan ke kursor. -->
+          <li
+            v-for="(c, i) in matches"
+            :id="`agent-command-${i}`"
+            :key="c.name"
+            role="option"
+            :aria-selected="i === activeIndex"
+            :title="c.description"
+            class="flex cursor-pointer items-baseline gap-2 rounded-md px-2.5 py-1.5 text-sm"
+            :class="i === activeIndex && 'bg-accent text-accent-foreground'"
+            @mousemove="active = i"
+            @click="complete(c)"
+          >
+            <span class="max-w-[50%] shrink-0 truncate font-mono text-xs font-semibold">/{{ c.name }}</span>
+            <span v-if="c.input?.hint" class="max-w-[25%] shrink-0 truncate font-mono text-xs text-label">{{ c.input.hint }}</span>
+            <span class="min-w-0 flex-1 truncate text-xs text-muted-foreground">{{ c.description }}</span>
+          </li>
+        </ul>
         <textarea
           ref="inputEl"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-controls="agent-commands"
+          :aria-expanded="matches.length > 0"
+          :aria-activedescendant="matches.length ? `agent-command-${activeIndex}` : undefined"
           :disabled="!running"
-          :placeholder="running ? t('Tulis pesan untuk agent…', 'Message the agent…') : t('Agent tidak berjalan. Mulai obrolan baru.', 'The agent is not running. Start a new chat.')"
+          :placeholder="running ? (commands.length ? t('Tulis pesan, atau / untuk perintah…', 'Write a message, or / for commands…') : t('Tulis pesan untuk agent…', 'Message the agent…')) : t('Agent tidak berjalan. Mulai obrolan baru.', 'The agent is not running. Start a new chat.')"
           :aria-label="t('Pesan untuk agent', 'Message for the agent')"
           rows="1"
           class="block max-h-48 w-full resize-none bg-transparent px-2 py-1.5 text-sm leading-relaxed outline-none placeholder:text-muted-foreground"
@@ -646,7 +749,15 @@ onUnmounted(() => {
           </Button>
         </div>
       </div>
-      <p class="-mt-1 text-center text-[11px] text-label">{{ t("Enter kirim · Shift+Enter baris baru", "Enter to send · Shift+Enter for a new line") }}</p>
+      <p class="-mt-1 truncate text-center text-[11px] text-label">
+        {{
+          matches.length
+            ? t("↑↓ pilih · Enter atau Tab isi · Esc tutup", "↑↓ to select · Enter or Tab to fill in · Esc to close")
+            : awaiting
+              ? `/${awaiting.name} ${awaiting.input?.hint}`
+              : t("Enter kirim · Shift+Enter baris baru", "Enter to send · Shift+Enter for a new line")
+        }}
+      </p>
     </div>
   </div>
 </template>
