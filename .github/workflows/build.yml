@@ -102,19 +102,59 @@ jobs:
           archive: false
           if-no-files-found: error
 
+      # Pembaruan di dalam aplikasi macOS memakai .app, bukan .dmg.
+      - name: Buat paket pembaruan macOS
+        if: runner.os == 'macOS'
+        run: |
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          COPYFILE_DISABLE=1 tar czf "vanta_${VERSION}_universal.app.tar.gz" \
+            -C src-tauri/target/universal-apple-darwin/release/bundle/macos vanta.app
+
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'macOS'
+        with:
+          path: vanta_*_universal.app.tar.gz
+          archive: false
+          if-no-files-found: error
+
   # Hanya jalan bila paket ketiga OS berhasil dibuat.
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # Private key hanya ada di environment ini, jadi tidak terlihat oleh job build.
+    environment: release
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Program ini menerima private key, jadi isinya dipastikan dulu.
+      - name: Pasang tauri-cli
+        env:
+          FILE: cargo-tauri-x86_64-unknown-linux-gnu.tgz
+          SHA256: 2f635874cbb0103878cd04794aab9f1fec9adf3950ca7c4b1be7f1d845244501
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.12.3/$FILE"
+          echo "$SHA256  $FILE" | sha256sum -c
+          tar xzf "$FILE" -C ~/.cargo/bin
+
       - uses: actions/download-artifact@v8
         with:
           path: paket
           merge-multiple: true
+
+      - name: Tanda tangani paket
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        run: |
+          node scripts/sign-release.mjs paket
+          rm paket/*.sig # isinya sudah ada di latest.json
 
       - name: Terbitkan release
         env:

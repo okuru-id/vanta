@@ -27,6 +27,7 @@ mod ssh;
 mod supervise;
 mod tailscale;
 mod tray;
+mod update;
 #[cfg(windows)]
 mod win;
 mod wireguard;
@@ -69,6 +70,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         // Dijalankan saat login dengan `--hidden`: langsung ke tray tanpa jendela.
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -87,7 +89,8 @@ fn main() {
         .setup(|app| {
             tray::init(app.handle())?;
             // Jendela dibuat tersembunyi (lihat tauri.conf.json) supaya tidak berkedip saat autostart.
-            if !std::env::args().any(|a| a == "--hidden") {
+            let updated = update::just_updated();
+            if updated || !std::env::args().any(|a| a == "--hidden") {
                 tray::show_window(app.handle());
             }
             Ok(())
@@ -138,6 +141,8 @@ fn main() {
             acp::acp_permission,
             acp::acp_set_option,
             acp::acp_stop,
+            update::check_update,
+            update::install_update,
             open_link,
         ])
         .build(tauri::generate_context!())

@@ -232,6 +232,12 @@ pub fn disconnect_all(app: &AppHandle) {
     }
 }
 
+/// Tidak ada sesi yang aktif atau masih diputus.
+pub fn all_stopped(app: &AppHandle) -> bool {
+    let g = app.state::<Sessions>().inner().0.lock().unwrap();
+    g.sessions.values().all(|s| matches!(s.snap.phase, Phase::Disconnected | Phase::Error))
+}
+
 /// Windows: batasan FortiGate dan exit lewat SSH, yang dijalankan sing-box. Diperiksa sebelum
 /// dialog UAC muncul.
 fn check_sing_box(p: &profile::Profile, g: &Inner) -> Result<(), String> {

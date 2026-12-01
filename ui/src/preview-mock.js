@@ -77,6 +77,15 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     nb_status: () => ({ installed: false, state: "", profile: "", ip: "", fqdn: "", peers_connected: 0, peers_total: 0, error: "" }),
     nb_profiles: () => [],
     autostart_enabled: () => false,
+    check_update: () => "9.9.9",
+    install_update: async ({ progress }) => {
+      for (let i = 0; i <= 100; i += 5) {
+        callbacks[progress.id]?.({ index: i / 5, message: i });
+        await sleep(100);
+      }
+      await sleep(1000);
+      throw "Simulasi: pembaruan tidak dipasang";
+    },
     ssh_open: ({ id, cols, rows, transfer }) => {
       const p = profiles.find((x) => x.id === id), n = next++;
       if (transfer) {
@@ -128,6 +137,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     },
     mono_fonts: () => ["DejaVu Sans Mono", "Fira Code", "JetBrainsMono Nerd Font", "Ubuntu Mono"],
     ssh_close: ({ session }) => { const s = sessions[session]; delete sessions[session]; s?.wake?.(); },
+    "plugin:app|version": () => "0.0.0",
     "plugin:event|listen": ({ event, handler }) => { (listeners[event] ??= []).push(handler); return handler; },
     "plugin:path|resolve_directory": () => "/home/contoh/Downloads",
     "plugin:dialog|open": ({ options: o }) =>

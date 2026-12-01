@@ -18,6 +18,8 @@ Get the **macOS** (`.dmg`, Apple Silicon and Intel) and **Windows** (`.exe`, 64-
 
 Neither package is signed with a developer certificate, so the OS shows a warning the first time you open it. On Windows, click **More info > Run anyway**. On macOS, open **System Settings > Privacy & Security** and click **Open Anyway**.
 
+**Updates:** Vanta checks GitHub for a new version when it starts and every hour. The installed version and a **Check for updates** button are at the bottom of the sidebar. When there is a new version, a notification appears in the corner of the window. Click **Update** there, or **Update to …** in the header, then confirm: the package is downloaded from GitHub Releases, its signature is verified, then it is installed and Vanta reopens. FortiGate, SSH Exit, WireGuard and OpenVPN connections are disconnected first. Linux and Windows ask for admin permission. On Linux, this only works if Vanta was installed from the `.deb`. Versions 0.1.3 and older do not have this feature, so update those manually once.
+
 ### Windows
 
 Connecting or reconnecting FortiGate, SSH exit, WireGuard and OpenVPN always asks for admin permission (UAC).
@@ -105,7 +107,7 @@ npm run dev:ui                     # UI only, in a browser: http://localhost:142
 npm run build:ui                   # type check + UI build into ui/dist
 npm run build:linux                # .deb package (same as `npm run build`)
 npm run build:linux -- --install   # also installs it (sudo); restarts the daemon, so active VPNs drop
-npm run build:mac                  # universal .dmg; macOS only, with both Rust targets installed
+npm run build:mac                  # universal .app and .dmg; macOS only, with both Rust targets installed
 npm run build:windows              # downloads sing-box, then builds the .exe installer; Windows only
 cd src-tauri && cargo test
 ```
@@ -122,6 +124,8 @@ git tag "v$VERSION" && git push origin "v$VERSION"
 ```
 
 Once the packages for all three OSes are built, the same workflow publishes them on [Releases](https://github.com/okuru-id/vpn-manager/releases) with generated release notes. The build stops if the tag does not match the version in `tauri.conf.json`. If one OS fails, no release is created; if the cause was temporary, use **Re-run failed jobs**.
+
+**Update key:** before a release is published, `scripts/sign-release.mjs` signs the packages and creates the `latest.json` the app reads. The public key is in `tauri.conf.json`. The private key is stored as the `TAURI_SIGNING_PRIVATE_KEY` secret in the `release` GitHub environment, which should only be available to `v*` tags. **Keep a backup.** If it is lost or replaced, installed apps reject every update and must be reinstalled manually. Anyone who has it can create updates that the app accepts.
 
 **Updating sing-box:** its config format changes often. Change `VERSION` and `SHA256` in `scripts/fetch-sing-box.mjs`, then check Vanta's configs with the same version: `SING_BOX=/path/sing-box cargo test -- --ignored sing_box` (in `src-tauri`). When using `npm run dev` on Windows, put `sing-box.exe` in the same folder as `vanta.exe` (`src-tauri\target\debug`).
 

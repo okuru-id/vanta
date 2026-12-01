@@ -18,6 +18,8 @@ Dependensi `openfortivpn` dan `pkexec` dipasang otomatis oleh apt.
 
 Kedua paket itu tidak ditandatangani dengan sertifikat developer, jadi OS memberi peringatan saat pertama dibuka. Di Windows, klik **More info > Run anyway**. Di macOS, buka **System Settings > Privacy & Security**, lalu klik **Open Anyway**.
 
+**Pembaruan:** Vanta mengecek versi baru di GitHub saat dibuka dan setiap jam. Nomor versi yang terpasang dan tombol **Cek pembaruan** ada di bagian bawah sidebar. Bila ada versi baru, notifikasi muncul di pojok jendela. Klik **Perbarui** di situ, atau **Perbarui ke …** di header, lalu setujui: paketnya diunduh dari GitHub Releases, tanda tangannya diperiksa, lalu dipasang dan Vanta dibuka ulang. Koneksi FortiGate, Exit SSH, WireGuard, dan OpenVPN diputus lebih dulu. Linux dan Windows meminta izin admin. Di Linux, ini hanya untuk Vanta yang dipasang dari `.deb`. Versi 0.1.3 dan yang lebih lama belum punya fitur ini, jadi perbarui sekali secara manual.
+
 ### Windows
 
 Connect dan sambung ulang FortiGate, Exit SSH, WireGuard, dan OpenVPN selalu meminta izin admin (UAC).
@@ -105,7 +107,7 @@ npm run dev:ui                     # hanya UI, di browser: http://localhost:1420
 npm run build:ui                   # cek tipe + build UI ke ui/dist
 npm run build:linux                # paket .deb (sama dengan `npm run build`)
 npm run build:linux -- --install   # sekaligus memasangnya (sudo); daemon di-restart, jadi VPN aktif terputus
-npm run build:mac                  # .dmg universal; hanya di macOS, dengan kedua target Rust terpasang
+npm run build:mac                  # .app dan .dmg universal; hanya di macOS, dengan kedua target Rust terpasang
 npm run build:windows              # mengunduh sing-box, lalu membuat installer .exe; hanya di Windows
 cd src-tauri && cargo test
 ```
@@ -122,6 +124,8 @@ git tag "v$VERSION" && git push origin "v$VERSION"
 ```
 
 Setelah paket ketiga OS berhasil dibuat, workflow yang sama menerbitkannya di [Releases](https://github.com/okuru-id/vpn-manager/releases) beserta catatan perubahan otomatis. Build berhenti bila tag tidak cocok dengan versi di `tauri.conf.json`. Bila satu OS gagal, rilis tidak dibuat; jika penyebabnya sementara, pakai **Re-run failed jobs**.
+
+**Kunci pembaruan:** sebelum rilis terbit, `scripts/sign-release.mjs` menandatangani paketnya dan membuat `latest.json` yang dibaca aplikasi. Public key-nya ada di `tauri.conf.json`. Private key-nya disimpan sebagai secret `TAURI_SIGNING_PRIVATE_KEY` di environment GitHub `release`, yang sebaiknya hanya bisa dipakai tag `v*`. **Simpan cadangannya.** Bila hilang atau diganti, aplikasi yang sudah terpasang menolak semua pembaruan dan harus dipasang ulang secara manual. Siapa pun yang memegangnya bisa membuat pembaruan yang diterima aplikasi.
 
 **Menaikkan versi sing-box:** format config-nya sering berubah. Ubah `VERSION` dan `SHA256` di `scripts/fetch-sing-box.mjs`, lalu cek config Vanta dengan versi yang sama: `SING_BOX=/path/sing-box cargo test -- --ignored sing_box` (di `src-tauri`). Saat `npm run dev` di Windows, letakkan `sing-box.exe` di folder yang sama dengan `vanta.exe` (`src-tauri\target\debug`).
 
