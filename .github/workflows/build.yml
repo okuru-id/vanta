@@ -3,6 +3,8 @@ name: Build
 on:
   push:
     branches: [main]
+    # Tag versi (mis. v0.1.0) sekaligus menerbitkan GitHub Release.
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -50,6 +52,16 @@ jobs:
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
+      # Nama paket memakai versi dari tauri.conf.json, jadi harus sama dengan tag-nya.
+      - name: Cocokkan tag dengan versi aplikasi
+        if: github.ref_type == 'tag'
+        run: |
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME tidak cocok dengan versi $VERSION di src-tauri/tauri.conf.json"
+            exit 1
+          fi
+
       - name: Pasang dependensi sistem
         if: runner.os == 'Linux'
         run: |
@@ -89,3 +101,23 @@ jobs:
           path: src-tauri/target/${{ matrix.bundle }}
           archive: false
           if-no-files-found: error
+
+  # Hanya jalan bila paket ketiga OS berhasil dibuat.
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: paket
+          merge-multiple: true
+
+      - name: Terbitkan release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" paket/* --verify-tag --title "Vanta $GITHUB_REF_NAME" --generate-notes
