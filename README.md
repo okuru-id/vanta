@@ -47,6 +47,8 @@ Existing FortiGate configuration can be imported with **Import openfortivpn conf
 
 Data is stored in `~/.config/vanta/profiles.json` (version 2, mode 600, no secrets). Older data is migrated automatically when the app opens; the old files are kept as `profiles.v1.json` and `tailscale.v1.json`.
 
+**Agent (ACP):** the **Agent** menu runs a coding agent harness that speaks ACP (Agent Client Protocol) inside the app, for example `opencode acp` or `gemini --acp`. Fill in the command and an optional working folder, click **Start**, then chat. Messages, reasoning and tool calls stream into the pane; a tool call that needs approval shows its options as buttons, and nothing runs until you pick one. **Cancel** stops the current turn, **Stop** ends the agent. The agent runs as your regular user with its own tools and its own configuration; Vanta hands it neither the filesystem nor a terminal (the client advertises no `fs`/`terminal` capabilities). Reloading the page or quitting the app stops it.
+
 **System tray:** the icon shows the combined status (grey = disconnected, yellow = in progress, green = at least one active connection). Menu: Connect (last connection), Disconnect all, Show window, Quit. Closing the window only hides it to the tray.
 
 **Automatic reconnect** (per FortiGate/SSH connection, on by default): if the tunnel drops after it has connected once, it is retried after 2, 5, 10, 20, then 30 seconds, up to 5 attempts. Requires a secret stored in the keyring.

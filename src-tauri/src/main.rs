@@ -5,6 +5,7 @@
 
 #[macro_use]
 mod i18n;
+mod acp;
 #[cfg_attr(not(target_os = "linux"), path = "daemon_stub.rs")]
 mod daemon;
 mod helper;
@@ -62,10 +63,12 @@ fn main() {
         ))
         .manage(session::Sessions::default())
         .manage(ssh::Terminals::default())
+        .manage(acp::Acp::default())
         // Halaman dimuat ulang = tab terminalnya hilang, jadi sesinya ikut ditutup.
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
                 webview.state::<ssh::Terminals>().close_all();
+                acp::stop_all(webview.app_handle());
             }
         })
         .setup(|app| {
@@ -116,6 +119,11 @@ fn main() {
             tailscale::ts_accounts,
             tailscale::ts_switch,
             tailscale::ts_add_account,
+            acp::acp_start,
+            acp::acp_prompt,
+            acp::acp_cancel,
+            acp::acp_permission,
+            acp::acp_stop,
         ])
         .run(tauri::generate_context!())
         .expect("gagal menjalankan aplikasi");

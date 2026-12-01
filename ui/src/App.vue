@@ -25,6 +25,7 @@ import {
   Settings2,
   ShieldCheck,
   ShieldOff,
+  Sparkles,
   SquareTerminal,
   Terminal,
   SquareX,
@@ -42,6 +43,7 @@ import { Switch } from "@/components/ui/switch";
 import { Toaster } from "@/components/ui/sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import ConnectionTable from "@/components/ConnectionTable.vue";
+import AgentChat from "@/components/AgentChat.vue";
 import FortiForm from "@/components/FortiForm.vue";
 import KindIcon from "@/components/KindIcon.vue";
 import SshForm from "@/components/SshForm.vue";
@@ -107,7 +109,7 @@ interface RequiredApp {
   installed: boolean;
 }
 
-type View = "overview" | "connections" | "ssh" | "local" | "logs" | "detail" | "terminal" | "transfer";
+type View = "overview" | "connections" | "ssh" | "local" | "agent" | "logs" | "detail" | "terminal" | "transfer";
 
 const LOG_LIMIT = 500;
 const ACTIVE: Phase[] = ["connecting", "connected", "reconnecting", "disconnecting"];
@@ -116,6 +118,7 @@ const NAV: { view: View; icon: typeof LayoutGrid }[] = [
   { view: "connections", icon: Network },
   { view: "ssh", icon: SquareTerminal },
   { view: "local", icon: Terminal },
+  { view: "agent", icon: Sparkles },
   { view: "logs", icon: ScrollText },
 ];
 function title(v: View) {
@@ -125,6 +128,7 @@ function title(v: View) {
     connections: t("Koneksi", "Connections"),
     ssh: "SSH",
     local: t("Terminal lokal", "Local terminal"),
+    agent: t("Agent", "Agent"),
     logs: "Log",
     terminal: t("Pengaturan terminal", "Terminal settings"),
     transfer: t("Transfer file (SCP)", "Transfer files (SCP)"),
@@ -953,8 +957,11 @@ const navItem = computed(
         />
       </div>
 
+      <!-- v-show, bukan v-if: agent tetap hidup saat pindah menu. -->
+      <AgentChat v-show="view === 'agent'" />
+
       <!-- Hanya isi halaman yang di-scroll; header tetap di luar. -->
-      <div v-show="!showTerm" class="mr-2 mb-2 min-h-0 flex-1 overflow-auto rounded-xl border bg-background px-9 shadow-sm">
+      <div v-show="!showTerm && view !== 'agent'" class="mr-2 mb-2 min-h-0 flex-1 overflow-auto rounded-xl border bg-background px-9 shadow-sm">
       <div class="flex flex-col gap-6 py-6">
         <Button v-if="view === 'terminal' || view === 'transfer'" variant="link" class="-mb-4 self-start px-0 text-muted-foreground hover:text-foreground" @click="view = backTo">
           <ArrowLeft /> {{ t("Kembali", "Back") }}
@@ -974,6 +981,8 @@ const navItem = computed(
                     ? t("Buka sesi SSH ke server Anda langsung di aplikasi, dengan password atau key.", "Open SSH sessions to your servers right in the app, with a password or key.")
                     : view === "local"
                       ? t("Jalankan perintah di komputer ini.", "Run commands on this computer.")
+                    : view === "agent"
+                      ? t("Jalankan agent harness lewat ACP (Agent Client Protocol) langsung dari aplikasi.", "Run an agent harness over ACP (Agent Client Protocol) right in the app.")
                     : view === "terminal"
                       ? t("Atur tampilan, tombol, dan perilaku terminal.", "Adjust how terminals look, their shortcuts and their behavior.")
                       : view === "transfer"

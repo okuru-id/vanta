@@ -47,6 +47,8 @@ Konfigurasi FortiGate yang sudah ada bisa diimpor dengan **Impor config openfort
 
 Data disimpan di `~/.config/vanta/profiles.json` (versi 2, mode 600, tanpa rahasia). Data versi lama dimigrasi otomatis saat aplikasi dibuka; file lama disimpan sebagai `profiles.v1.json` dan `tailscale.v1.json`.
 
+**Agent (ACP):** menu **Agent** menjalankan agent coding harness yang berbicara ACP (Agent Client Protocol) di dalam aplikasi, mis. `opencode acp` atau `gemini --acp`. Isi perintah dan folder kerja (opsional), klik **Mulai**, lalu mengobrol. Pesan, pikiran, dan tool call tampil mengalir di panel; tool call yang butuh izin menampilkan pilihannya sebagai tombol, dan tidak ada yang dijalankan sebelum kamu memilih. **Batalkan** menghentikan giliran yang sedang berjalan, **Hentikan** mematikan agent. Agent berjalan sebagai user biasa dengan tool dan konfigurasinya sendiri; Vanta tidak memberinya filesystem maupun terminal (klien tidak mengiklankan kemampuan `fs`/`terminal`). Memuat ulang halaman atau keluar dari aplikasi mematikannya.
+
 **System tray:** ikon menunjukkan status gabungan (abu-abu = terputus, kuning = proses, hijau = ada koneksi aktif). Menu: Connect (koneksi terakhir), Disconnect semua, Tampilkan jendela, Keluar. Menutup jendela hanya menyembunyikannya ke tray.
 
 **Reconnect otomatis** (per koneksi FortiGate/SSH, aktif secara default): jika tunnel putus setelah pernah terhubung, dicoba lagi dengan jeda 2, 5, 10, 20, lalu 30 detik, maksimal 5 kali. Butuh rahasia tersimpan di keyring.

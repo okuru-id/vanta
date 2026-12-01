@@ -120,6 +120,22 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     "plugin:dialog|open": ({ options: o }) =>
       o.directory ? (o.multiple ? ["/home/contoh/situs"] : "/home/contoh/Dokumen") : o.multiple ? ["/home/contoh/laporan.pdf", "/home/contoh/foto.jpg"] : null,
     import_config: () => { throw "Impor tidak tersedia di preview"; },
+    // Agent ACP tiruan: jawaban dikirim bertahap seperti agent sungguhan.
+    acp_start: async ({ command }) => {
+      emit("acp-event", { kind: "log", line: `[simulasi] ${command}` });
+      return { sessionId: "simulasi", agent: {} };
+    },
+    acp_prompt: async ({ text }) => {
+      const reply = `Jawaban simulasi untuk: ${text}`;
+      for (const ch of reply) {
+        emit("acp-event", { kind: "update", params: { update: { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: ch } } } });
+        await new Promise((r) => setTimeout(r, 12));
+      }
+      return { stopReason: "end_turn" };
+    },
+    acp_cancel: () => {},
+    acp_permission: () => {},
+    acp_stop: () => emit("acp-event", { kind: "exit" }),
   };
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },

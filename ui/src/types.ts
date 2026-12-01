@@ -301,3 +301,36 @@ export function endpoint(p: Profile): string {
       return p.management_url.replace(/^https?:\/\//, "");
   }
 }
+
+/** ---- Agent harness lewat ACP (Agent Client Protocol) ---- */
+
+export interface AcpContent {
+  type: string;
+  text?: string;
+}
+
+/** Satu `session/update`; field yang dipakai UI saja. */
+export interface AcpUpdate {
+  sessionUpdate: string;
+  content?: AcpContent;
+  messageId?: string;
+  toolCallId?: string;
+  title?: string;
+  name?: string;
+  kind?: string;
+  status?: string;
+  entries?: { content: string; status?: string; priority?: string }[];
+}
+
+export interface AcpPermissionOption {
+  optionId: string;
+  name: string;
+  kind: string;
+}
+
+/** Isi event `acp-event` dari backend. */
+export type AcpEvent =
+  | { kind: "update"; params: { sessionId?: string; update?: AcpUpdate } }
+  | { kind: "permission"; requestId: number; params: { toolCall?: { title?: string }; options?: AcpPermissionOption[] } }
+  | { kind: "log"; line: string }
+  | { kind: "exit" };
