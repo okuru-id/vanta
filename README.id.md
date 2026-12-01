@@ -6,13 +6,15 @@ GUI client FortiGate SSL VPN untuk Ubuntu, dibangun dengan Tauri 2 + Rust. Aplik
 
 ## Instal
 
+**Linux:** unduh `.deb` dari [GitHub Releases](https://github.com/okuru-id/vpn-manager/releases) (atau [build sendiri](#development); hasilnya ada di `src-tauri/target/release/bundle/deb/`), lalu jalankan di foldernya:
+
 ```bash
-sudo apt install ./src-tauri/target/release/bundle/deb/vanta_0.1.0_amd64.deb
+sudo apt install ./vanta_*_amd64.deb
 ```
 
 Dependensi `openfortivpn` dan `pkexec` dipasang otomatis oleh apt.
 
-**macOS** (`.dmg`, Apple Silicon dan Intel) dan **Windows** (`.exe`, 64-bit) diunduh dari hasil [GitHub Actions](#development). Di sana baru tersedia SSH, transfer file, terminal lokal, Tailscale, dan NetBird. FortiGate, WireGuard, OpenVPN, dan exit lewat SSH butuh helper root, yang baru ada di Linux. SSH di Windows butuh fitur **OpenSSH Client**, dan terminal lokalnya membuka PowerShell.
+**macOS** (`.dmg`, Apple Silicon dan Intel) dan **Windows** (`.exe`, 64-bit) diunduh dari [GitHub Releases](https://github.com/okuru-id/vpn-manager/releases). Di sana baru tersedia SSH, transfer file, terminal lokal, Tailscale, dan NetBird. FortiGate, WireGuard, OpenVPN, dan exit lewat SSH butuh helper root, yang baru ada di Linux. SSH di Windows butuh fitur **OpenSSH Client**, dan terminal lokalnya membuka PowerShell.
 
 Kedua paket itu tidak ditandatangani dengan sertifikat developer, jadi OS memberi peringatan saat pertama dibuka. Di Windows, klik **More info > Run anyway**. Di macOS, buka **System Settings > Privacy & Security**, lalu klik **Open Anyway**.
 
@@ -47,7 +49,7 @@ Konfigurasi FortiGate yang sudah ada bisa diimpor dengan **Impor config openfort
 
 Data disimpan di `~/.config/vanta/profiles.json` (versi 2, mode 600, tanpa rahasia). Data versi lama dimigrasi otomatis saat aplikasi dibuka; file lama disimpan sebagai `profiles.v1.json` dan `tailscale.v1.json`.
 
-**Agent (ACP):** menu **Agent** menjalankan agent coding harness yang berbicara ACP (Agent Client Protocol) di dalam aplikasi, mis. `opencode acp` atau `gemini --acp`. Isi perintah dan folder kerja (opsional), klik **Mulai**, lalu mengobrol. Pesan, pikiran, dan tool call tampil mengalir di panel; tool call yang butuh izin menampilkan pilihannya sebagai tombol, dan tidak ada yang dijalankan sebelum kamu memilih. **Batalkan** menghentikan giliran yang sedang berjalan, **Hentikan** mematikan agent. Agent berjalan sebagai user biasa dengan tool dan konfigurasinya sendiri; Vanta tidak memberinya filesystem maupun terminal (klien tidak mengiklankan kemampuan `fs`/`terminal`). Memuat ulang halaman atau keluar dari aplikasi mematikannya.
+**Agent (ACP):** menu **Agent** menjalankan agent coding harness yang berbicara ACP (Agent Client Protocol) di dalam aplikasi, dengan pilihan siap pakai untuk Claude, Codex, Pi, OpenCode, dan Gemini CLI. Claude, Codex, dan Pi dijalankan lewat adapter dari [registry ACP](https://agentclientprotocol.com): `npx` mengunduh versi terbarunya saat pertama kali dipakai (bisa beberapa menit), jadi butuh Node.js 22+. Adapter Pi buatan komunitas dan butuh `pi` yang sudah terpasang. Login dulu ke agent-nya lewat terminal. Pilih agent atau isi perintahnya sendiri, pilih folder kerja (opsional, `~` bisa dipakai), klik **Mulai**, lalu mengobrol. Di Linux dan macOS perintahnya dijalankan lewat login shell kamu, jadi program dari nvm atau Homebrew dan API key yang di-export di file rc shell ikut terbaca; `KUNCI=nilai agent` juga bisa. Pesan, pikiran, dan tool call tampil mengalir di panel; saat agent meminta izin, perintah atau perubahan file yang dikirimnya tampil di atas kotak tulis bersama pilihannya (tool mana yang butuh izin ditentukan konfigurasi agent). Model dan pengaturan lain dari agent (mis. effort atau mode) bisa diganti di bawah kotak tulis; daftarnya bisa dicari, dan isinya tergantung agent. Vanta tidak menyimpan pilihan itu untuk obrolan berikutnya. Tombol kotak di kotak tulis membatalkan giliran yang sedang berjalan, **Hentikan** mematikan agent beserta proses turunannya. Agent berjalan sebagai user biasa dengan tool dan konfigurasinya sendiri; Vanta tidak memberinya filesystem maupun terminal (klien tidak mengiklankan kemampuan `fs`/`terminal`). Memuat ulang halaman atau keluar dari aplikasi mematikannya.
 
 **System tray:** ikon menunjukkan status gabungan (abu-abu = terputus, kuning = proses, hijau = ada koneksi aktif). Menu: Connect (koneksi terakhir), Disconnect semua, Tampilkan jendela, Keluar. Menutup jendela hanya menyembunyikannya ke tray.
 
@@ -91,7 +93,16 @@ cd src-tauri && cargo test
 
 `dev:ui` mengganti backend Tauri dengan data contoh (`ui/src/preview-mock.js`): tidak ada yang benar-benar tersambung atau disimpan, dan terminal (SSH maupun lokal) memakai shell tiruan. Simulasi ini tidak aktif di dalam aplikasi dan tidak ikut di build.
 
-GitHub Actions (`.github/workflows/build.yml`) menjalankan test lalu membuat `.deb`, `.dmg`, dan installer Windows setiap ada push ke `main`, pull request, atau dijalankan manual dari tab Actions. Unduh paketnya di bagian **Artifacts** pada run tersebut. Bila build satu OS gagal, build OS lain tetap berjalan.
+GitHub Actions (`.github/workflows/build.yml`) menjalankan test lalu membuat `.deb`, `.dmg`, dan installer Windows setiap ada push ke `main`, pull request, atau dijalankan manual dari tab Actions. Unduh paketnya di bagian **Artifacts** pada run tersebut (perlu login GitHub, dan ada masa berlakunya). Bila build satu OS gagal, build OS lain tetap berjalan.
+
+**Rilis:** samakan `version` di `src-tauri/tauri.conf.json` dan `src-tauri/Cargo.toml` (jalankan `cargo check` di `src-tauri` supaya `Cargo.lock` ikut diperbarui), commit dan push, lalu push tag dengan versi yang sama:
+
+```sh
+VERSION=x.y.z # sesuaikan dengan versi yang baru diisi
+git tag "v$VERSION" && git push origin "v$VERSION"
+```
+
+Setelah paket ketiga OS berhasil dibuat, workflow yang sama menerbitkannya di [Releases](https://github.com/okuru-id/vpn-manager/releases) beserta catatan perubahan otomatis. Build berhenti bila tag tidak cocok dengan versi di `tauri.conf.json`. Bila satu OS gagal, rilis tidak dibuat; jika penyebabnya sementara, pakai **Re-run failed jobs**.
 
 Tambah komponen shadcn-vue baru dari `ui/`: `npx shadcn-vue@latest add <nama>`.
 

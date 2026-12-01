@@ -6,13 +6,15 @@ GUI client for FortiGate SSL VPN on Ubuntu, built with Tauri 2 + Rust. The app r
 
 ## Install
 
+**Linux:** download the `.deb` from [GitHub Releases](https://github.com/okuru-id/vpn-manager/releases) (or [build it yourself](#development); the result is in `src-tauri/target/release/bundle/deb/`), then run this in its folder:
+
 ```bash
-sudo apt install ./src-tauri/target/release/bundle/deb/vanta_0.1.0_amd64.deb
+sudo apt install ./vanta_*_amd64.deb
 ```
 
 The `openfortivpn` and `pkexec` dependencies are installed automatically by apt.
 
-Get the **macOS** (`.dmg`, Apple Silicon and Intel) and **Windows** (`.exe`, 64-bit) builds from [GitHub Actions](#development). For now they only offer SSH, file transfer, the local terminal, Tailscale and NetBird. FortiGate, WireGuard, OpenVPN and exit via SSH need the root helper, which only exists on Linux. On Windows, SSH needs the **OpenSSH Client** feature, and the local terminal opens PowerShell.
+Get the **macOS** (`.dmg`, Apple Silicon and Intel) and **Windows** (`.exe`, 64-bit) builds from [GitHub Releases](https://github.com/okuru-id/vpn-manager/releases). For now they only offer SSH, file transfer, the local terminal, Tailscale and NetBird. FortiGate, WireGuard, OpenVPN and exit via SSH need the root helper, which only exists on Linux. On Windows, SSH needs the **OpenSSH Client** feature, and the local terminal opens PowerShell.
 
 Neither package is signed with a developer certificate, so the OS shows a warning the first time you open it. On Windows, click **More info > Run anyway**. On macOS, open **System Settings > Privacy & Security** and click **Open Anyway**.
 
@@ -47,7 +49,7 @@ Existing FortiGate configuration can be imported with **Import openfortivpn conf
 
 Data is stored in `~/.config/vanta/profiles.json` (version 2, mode 600, no secrets). Older data is migrated automatically when the app opens; the old files are kept as `profiles.v1.json` and `tailscale.v1.json`.
 
-**Agent (ACP):** the **Agent** menu runs a coding agent harness that speaks ACP (Agent Client Protocol) inside the app, for example `opencode acp` or `gemini --acp`. Fill in the command and an optional working folder, click **Start**, then chat. Messages, reasoning and tool calls stream into the pane; a tool call that needs approval shows its options as buttons, and nothing runs until you pick one. **Cancel** stops the current turn, **Stop** ends the agent. The agent runs as your regular user with its own tools and its own configuration; Vanta hands it neither the filesystem nor a terminal (the client advertises no `fs`/`terminal` capabilities). Reloading the page or quitting the app stops it.
+**Agent (ACP):** the **Agent** menu runs a coding agent harness that speaks ACP (Agent Client Protocol) inside the app, with presets for Claude, Codex, Pi, OpenCode and Gemini CLI. Claude, Codex and Pi run through adapters from the [ACP registry](https://agentclientprotocol.com): `npx` downloads the latest version on first use (this can take a few minutes), so Node.js 22+ is required. The Pi adapter is community-made and needs `pi` to be installed. Sign in to the agent from a terminal first. Pick an agent or type your own command, choose an optional working folder (`~` works), click **Start**, then chat. On Linux and macOS the command runs through your login shell, so programs from nvm or Homebrew and API keys exported in your shell's rc files are picked up; `KEY=value agent` works too. Messages, reasoning and tool calls stream into the pane; when the agent asks for permission, the command or file change it sent appears above the message box along with its options (the agent's own configuration decides which tools need approval). The model and the agent's other settings (such as effort or mode) can be changed below the message box; the lists are searchable, and what they contain depends on the agent. Vanta does not save these choices for the next chat. The square button in the message box cancels the current turn; **Stop** ends the agent and its child processes. The agent runs as your regular user with its own tools and its own configuration; Vanta hands it neither the filesystem nor a terminal (the client advertises no `fs`/`terminal` capabilities). Reloading the page or quitting the app stops it.
 
 **System tray:** the icon shows the combined status (grey = disconnected, yellow = in progress, green = at least one active connection). Menu: Connect (last connection), Disconnect all, Show window, Quit. Closing the window only hides it to the tray.
 
@@ -91,7 +93,16 @@ cd src-tauri && cargo test
 
 `dev:ui` replaces the Tauri backend with sample data (`ui/src/preview-mock.js`): nothing is really connected or saved, and the terminals (SSH and local) use a fake shell. The mock is inactive inside the app and left out of builds.
 
-GitHub Actions (`.github/workflows/build.yml`) runs the tests, then builds the `.deb`, the `.dmg` and the Windows installer on every push to `main`, on pull requests, and manually from the Actions tab. Download the packages from the run's **Artifacts**. If the build for one OS fails, the others keep going.
+GitHub Actions (`.github/workflows/build.yml`) runs the tests, then builds the `.deb`, the `.dmg` and the Windows installer on every push to `main`, on pull requests, and manually from the Actions tab. Download the packages from the run's **Artifacts** (this needs a GitHub login, and they expire). If the build for one OS fails, the others keep going.
+
+**Releasing:** set the same `version` in `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` (run `cargo check` in `src-tauri` so `Cargo.lock` is updated too), commit and push, then push a tag with that version:
+
+```sh
+VERSION=x.y.z # use the version you just set
+git tag "v$VERSION" && git push origin "v$VERSION"
+```
+
+Once the packages for all three OSes are built, the same workflow publishes them on [Releases](https://github.com/okuru-id/vpn-manager/releases) with generated release notes. The build stops if the tag does not match the version in `tauri.conf.json`. If one OS fails, no release is created; if the cause was temporary, use **Re-run failed jobs**.
 
 Add a new shadcn-vue component from `ui/`: `npx shadcn-vue@latest add <name>`.
 

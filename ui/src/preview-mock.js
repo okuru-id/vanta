@@ -40,6 +40,19 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       clear: "\x1b[2J\x1b[H", echo: rest.join(" ") + "\r\n" }[cmd];
     push(s, (out ?? `${cmd}: tidak ada di simulasi, coba help\r\n`) + s.prompt);
   };
+  let acp = null;
+  const acpEmit = (payload) => emit("acp-event", { run: acp.run, ...payload });
+  // Effort hanya ada untuk model genap, seperti agent yang pilihannya bergantung pada model.
+  const acpOptions = () => {
+    const option = (id, name, category, list) => ({ id, name, category, type: "select", currentValue: acp[id] ?? (list[0].options ?? list)[0].value, options: list });
+    const models = (from, n) => Array.from({ length: n }, (_, i) => ({ value: `model-${from + i}`, name: `Model ${from + i}` }));
+    return [
+      option("model", "Model", "model", [{ group: "a", name: "Disarankan", options: models(1, 3) }, { group: "b", name: "Lainnya", options: models(4, 20) }]),
+      ...(Number(acp.model.split("-")[1]) % 2 ? [] : [option("effort", "Effort", "thought_level", [{ value: "low", name: "Low" }, { value: "high", name: "High" }])]),
+      option("mode", "Mode", "mode", [{ value: "default", name: "Manual" }, { value: "plan", name: "Plan" }]),
+    ];
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const commands = {
     list_profiles: () => structuredClone(profiles),
     saved_secret: () => null,
@@ -120,22 +133,72 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     "plugin:dialog|open": ({ options: o }) =>
       o.directory ? (o.multiple ? ["/home/contoh/situs"] : "/home/contoh/Dokumen") : o.multiple ? ["/home/contoh/laporan.pdf", "/home/contoh/foto.jpg"] : null,
     import_config: () => { throw "Impor tidak tersedia di preview"; },
-    // Agent ACP tiruan: jawaban dikirim bertahap seperti agent sungguhan.
-    acp_start: async ({ command }) => {
-      emit("acp-event", { kind: "log", line: `[simulasi] ${command}` });
-      return { sessionId: "simulasi", agent: {} };
+    // Agent ACP tiruan: pikiran, rencana, tool call dengan izin, lalu jawaban bertahap.
+    acp_start: async ({ run, command, cwd }) => {
+      acp = { run, turn: 0 };
+      acpEmit({ kind: "log", line: `[simulasi] ${command}` });
+      await sleep(600);
+      if (acp?.run !== run) throw "Agent berhenti";
+      if (command.includes("gagal")) throw `${command}: simulasi gagal`;
+      const info = { agent: { name: "simulasi", title: "Agent simulasi", version: "1.0" }, cwd: cwd || "/home/contoh" };
+      // Gemini CLI memakai cara lama; agent lain configOptions.
+      if (command.startsWith("gemini")) {
+        return { ...info, models: { currentModelId: "auto", availableModels: ["auto", "pro", "flash"].map((modelId) => ({ modelId, name: `Gemini ${modelId}` })) } };
+      }
+      acp.model = "model-1";
+      return { ...info, configOptions: acpOptions() };
+    },
+    acp_set_option: async ({ id, value }) => {
+      await sleep(200);
+      if (value === "model-13") throw "Model tidak tersedia di akun ini (simulasi)";
+      if (!id) return null;
+      acp[id] = value;
+      return acpOptions();
     },
     acp_prompt: async ({ text }) => {
-      const reply = `Jawaban simulasi untuk: ${text}`;
-      for (const ch of reply) {
-        emit("acp-event", { kind: "update", params: { update: { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: ch } } } });
-        await new Promise((r) => setTimeout(r, 12));
-      }
+      const me = acp, n = ++me.turn;
+      const update = (u) => me === acp && acpEmit({ kind: "update", params: { update: u } });
+      const plan = (...status) => update({ sessionUpdate: "plan", entries: ["Periksa folder", "Ubah konfigurasi", "Tulis ringkasan"].map((content, i) => ({ content, status: status[i] })) });
+      const stream = async (kind, full) => {
+        for (const part of full.match(/[^]{1,6}/g)) {
+          if (me !== acp || me.cancelled) return;
+          update({ sessionUpdate: kind, messageId: `${kind}-${n}`, content: { type: "text", text: part } });
+          await sleep(12);
+        }
+      };
+      me.cancelled = false;
+      await stream("agent_thought_chunk", `Permintaannya: "${text}". Saya periksa foldernya dulu.`);
+      plan("in_progress", "pending", "pending");
+      const run = { toolCallId: `run-${n}`, title: "git status --short", kind: "execute", rawInput: { command: "git status --short", cwd: "/home/contoh" } };
+      const edit = { toolCallId: `edit-${n}`, title: "config.toml", kind: "edit", content: [{ type: "diff", path: "/home/contoh/config.toml", oldText: "[server]\nhost = \"0.0.0.0\"\nport = 80\nlog = true", newText: "[server]\nhost = \"0.0.0.0\"\nport = 8080\nlog = true" }] };
+      for (const tool of [run, edit]) update({ sessionUpdate: "tool_call", ...tool, status: "pending" });
+      // Dua izin sekaligus; id-nya teks dan angka, seperti agent sungguhan.
+      const options = [["once", "allow_once", "Allow once"], ["always", "allow_always", "Always allow"], ["reject", "reject_once", "Reject"]].map(([optionId, kind, name]) => ({ optionId, kind, name }));
+      const ask = (toolCall, requestId) => new Promise((done) => {
+        (me.asks ??= new Map()).set(requestId, done);
+        acpEmit({ kind: "permission", requestId, params: { toolCall, options } });
+      });
+      const [first, second] = await Promise.all([ask(run, `izin-${n}`), ask(edit, n)]);
+      if (me !== acp) throw "Agent berhenti";
+      if (me.cancelled) return { stopReason: "cancelled" };
+      const ok = (id) => (id && id !== "reject" ? "completed" : "failed");
+      update({ sessionUpdate: "tool_call_update", toolCallId: run.toolCallId, status: ok(first), content: [{ type: "content", content: { type: "text", text: " M config.toml\n" } }] });
+      update({ sessionUpdate: "tool_call_update", toolCallId: edit.toolCallId, status: ok(second) });
+      plan("completed", "completed", "in_progress");
+      await stream("agent_message_chunk", "## Ringkasan\n\nPort di `config.toml` **diubah** ke 8080:\n\n- Perubahan lain tidak ada\n- Lihat [dokumentasi](https://example.com/docs)\n\n```toml\n[server]\nport = 8080\n```\n\n| Kunci | Nilai |\n| --- | --- |\n| port | 8080 |\n\n<img src=x onerror=alert(1)> ![x](https://example.com/x.png)");
+      if (me.cancelled) return { stopReason: "cancelled" };
+      plan("completed", "completed", "completed");
       return { stopReason: "end_turn" };
     },
-    acp_cancel: () => {},
-    acp_permission: () => {},
-    acp_stop: () => emit("acp-event", { kind: "exit" }),
+    acp_cancel: () => { acp.cancelled = true; acp.asks?.forEach((done) => done(null)); },
+    acp_permission: ({ requestId, optionId }) => acp.asks.get(requestId)(optionId),
+    acp_stop: () => {
+      const old = acp;
+      if (!old) return;
+      acpEmit({ kind: "exit" });
+      acp = null;
+      old.asks?.forEach((done) => done(null));
+    },
   };
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },

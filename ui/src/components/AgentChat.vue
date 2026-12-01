@@ -2,18 +2,41 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
+import { useResizeObserver } from "@vueuse/core";
+import {
+  ArrowDown, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, FolderInput,
+  FolderOpen, Globe, ListTodo, LoaderCircle, Pencil, Play, Plus, ScrollText, Search, ShieldAlert, Sparkles, Square,
+  SquareTerminal, Trash2, Wrench,
+} from "@lucide/vue";
+import AgentOption from "@/components/AgentOption.vue";
+import AgentMarkdown from "@/components/AgentMarkdown.vue";
+import AgentToolDetail from "@/components/AgentToolDetail.vue";
 import { Button } from "@/components/ui/button";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/i18n";
-import type { AcpEvent, AcpPermissionOption } from "@/types";
+import type { AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, AcpPlanEntry, AcpToolCall } from "@/types";
 
-/** Satu baris percakapan; `id` dipakai untuk menyambung chunk dan memperbarui tool call. */
-interface Entry {
-  role: "user" | "agent" | "thought" | "tool" | "system";
-  text: string;
-  id?: string;
-  status?: string;
-}
+const emit = defineEmits<{ state: [running: boolean, busy: boolean] }>();
+
+/** Satu bagian percakapan; `id` pesan dipakai untuk menyambung potongannya. */
+type Entry =
+  | { role: "user" | "agent" | "thought" | "system"; text: string; id?: string }
+  | { role: "tool"; tool: AcpToolCall }
+  | { role: "plan"; plan: AcpPlanEntry[] };
+
+// Claude, Codex, dan Pi belum bisa ACP langsung; adapternya sesuai registry ACP (agentclientprotocol.com).
+const PRESETS = [
+  { name: "Claude", command: "npx -y @agentclientprotocol/claude-agent-acp" },
+  { name: "Codex", command: "npx -y @agentclientprotocol/codex-acp" },
+  { name: "Pi", command: "npx -y pi-acp" },
+  { name: "OpenCode", command: "opencode acp" },
+  { name: "Gemini CLI", command: "gemini --acp" },
+];
+const TOOL_ICONS: Record<string, typeof Wrench> = {
+  read: FileText, edit: Pencil, delete: Trash2, move: FolderInput, search: Search, execute: SquareTerminal, think: Brain, fetch: Globe,
+};
 
 const KEY = "vanta-agent";
 const saved = (() => {
@@ -26,18 +49,46 @@ const saved = (() => {
 
 const command = ref<string>(saved.command || "opencode acp");
 const cwd = ref<string>(saved.cwd || "");
+/** false = halaman pengaturan. */
+const chat = ref(false);
+const connecting = ref(false);
 const running = ref(false);
+/** Satu giliran sedang dikerjakan agent. */
 const busy = ref(false);
-const sessionId = ref("");
+const info = ref<AcpInfo | null>(null);
+/** Pengaturan sesi dari agent, menurut urutannya. */
+const options = ref<AcpOption[]>([]);
+const selects = computed(() => options.value.filter((o) => o.type === "select" && o.options?.length));
+/** Pengaturan sedang diganti. */
+const changing = ref(false);
+const preset = computed(() => PRESETS.find((p) => p.command === command.value.trim()));
+const usesNpx = computed(() => /^npx\s/.test(command.value.trim()));
 const error = ref("");
-const inputEl = ref<HTMLTextAreaElement | null>(null);
-/** Cermin isi textarea untuk status tombol kirim; textarea sendiri uncontrolled. */
+/**
+ * Cermin isi kotak tulis, yang sengaja tanpa `:value`/`v-model`. Listener `input` di App (animasi
+ * kucing) berjalan lebih dulu dan merender ulang komponen ini sebelum `draft` diperbarui, sehingga
+ * ketikan pertama akan ditimpa nilai lama. Untuk mengubah isinya dari kode, pakai `setDraft`.
+ */
 const draft = ref("");
 const entries = ref<Entry[]>([]);
 const logs = ref<string[]>([]);
-const request = ref<{ requestId: number; title: string; options: AcpPermissionOption[] } | null>(null);
+const showLogs = ref(false);
+/** Agent bisa meminta beberapa izin sekaligus; semuanya harus dijawab, satu per satu. */
+const requests = ref<{ requestId: number | string; tool: AcpToolCall; options: AcpPermissionOption[] }[]>([]);
+const request = computed(() => requests.value[0]);
+const copied = ref(-1);
+
+const inputEl = ref<HTMLTextAreaElement | null>(null);
 const body = ref<HTMLElement | null>(null);
+const content = ref<HTMLElement | null>(null);
+/** Ikuti isi terbaru, kecuali user sedang membaca bagian atas. */
+const stick = ref(true);
+/** Nomor agent yang sedang dipakai; kejadian dan jawaban milik nomor lain diabaikan. */
+let run = 0;
 let unlisten: (() => void) | null = null;
+let unmounted = false;
+
+const agentName = computed(() => info.value?.agent?.title || info.value?.agent?.name || command.value);
 
 watch([command, cwd], () => {
   try {
@@ -46,247 +97,556 @@ watch([command, cwd], () => {
     // Penyimpanan tidak tersedia: hanya berlaku untuk sesi ini.
   }
 });
-
-async function scroll() {
+watch([running, busy], ([r, b]) => emit("state", r, b));
+watch(error, (e) => e && (showLogs.value = true));
+// Kotak tulis meninggi mengikuti isinya, sampai batas max-h.
+watch(draft, async () => {
   await nextTick();
+  const el = inputEl.value;
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = `${el.scrollHeight}px`;
+});
+
+function toBottom() {
+  stick.value = true;
   body.value?.scrollTo({ top: body.value.scrollHeight });
 }
-
-function add(role: Entry["role"], text: string, id?: string, status?: string) {
-  entries.value.push({ role, text, id, status });
-  scroll();
+function onScroll() {
+  const el = body.value;
+  // Tinggi 0 = menu lain sedang tampil.
+  if (el?.clientHeight) stick.value = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
 }
+useResizeObserver([body, content], () => {
+  if (stick.value && chat.value) toBottom();
+});
 
-/** Sambung potongan teks agent yang datang berurutan, atau mulai baris baru. */
-function chunk(role: Entry["role"], text: string, messageId?: string) {
+const note = (text: string) => entries.value.push({ role: "system", text });
+
+/** Sambung potongan teks agent yang datang berurutan, atau mulai bagian baru. */
+function chunk(role: "agent" | "thought", text: string, id?: string) {
   if (!text) return;
   const last = entries.value[entries.value.length - 1];
-  if (last && last.role === role && last.id === messageId) {
-    last.text += text;
-    scroll();
-  } else {
-    add(role, text, messageId);
-  }
+  if (last?.role === role && last.id === id) last.text += text;
+  else entries.value.push({ role, text, id });
 }
 
-function tool(id: string, title: string, status?: string, first = false) {
-  const entry = entries.value.find((x) => x.id === id);
-  if (!entry || first) {
-    if (entry) Object.assign(entry, { text: title || entry.text, status: status ?? entry.status });
-    else add("tool", title, id, status);
-    scroll();
-    return;
+/** Perbarui tool call, atau tambahkan bila belum ada. Field kosong berarti tidak berubah. */
+function updateTool(change: AcpToolCall) {
+  const fields = Object.fromEntries(Object.entries(change).filter(([k, v]) => v != null && k !== "sessionUpdate"));
+  for (const entry of entries.value) {
+    if (entry.role === "tool" && entry.tool.toolCallId === change.toolCallId) return Object.assign(entry.tool, fields);
   }
-  entry.text = title || entry.text;
-  entry.status = status ?? entry.status;
-  scroll();
+  entries.value.push({ role: "tool", tool: { ...fields, toolCallId: change.toolCallId } });
+  return change;
 }
 
-function updatePlan(list: { content: string }[]) {
-  if (!list.length) return;
-  const text = list.map((x) => `• ${x.content}`).join("\n");
-  const entry = entries.value.find((x) => x.id === "__plan");
-  if (entry) entry.text = text;
-  else add("tool", text, "__plan");
-  scroll();
+/** Satu rencana per giliran; tiap pembaruan berisi daftar lengkapnya. */
+function updatePlan(plan: AcpPlanEntry[]) {
+  for (let i = entries.value.length - 1; i >= 0; i--) {
+    const entry = entries.value[i];
+    if (entry.role === "user") break;
+    if (entry.role === "plan") return void (entry.plan = plan);
+  }
+  if (plan.length) entries.value.push({ role: "plan", plan });
+}
+
+const unfinished = (status?: string | null) => status !== "completed" && status !== "failed" && status !== "cancelled";
+
+/** Giliran terhenti sebelum selesai: tidak ada lagi yang menunggu izin atau berjalan. */
+function interrupt() {
+  requests.value = [];
+  for (const entry of entries.value) {
+    if (entry.role === "tool" && unfinished(entry.tool.status)) entry.tool.status = "cancelled";
+  }
 }
 
 function handle(e: AcpEvent) {
+  if (e.run !== run) return;
   switch (e.kind) {
     case "log":
       logs.value.push(e.line);
       if (logs.value.length > 300) logs.value.shift();
       return;
     case "exit":
-      running.value = false;
-      busy.value = false;
-      request.value = null;
-      add("system", t("Agent berhenti.", "Agent stopped."));
+      // Selagi menyambung, kesalahannya sudah dilaporkan `start`.
+      if (!running.value) return;
+      running.value = busy.value = false;
+      interrupt();
+      note(t("Agent berhenti.", "Agent stopped."));
       return;
-    case "permission":
-      request.value = {
-        requestId: e.requestId,
-        title: e.params?.toolCall?.title || t("Agent meminta izin", "Agent asks for permission"),
-        options: e.params?.options ?? [],
-      };
+    case "permission": {
+      // Statusnya tidak ikut: tool call bisa sudah lebih maju.
+      const { status: _, ...tool } = e.params.toolCall;
+      requests.value.push({ requestId: e.requestId, tool: { ...updateTool(tool) }, options: e.params.options ?? [] });
       return;
+    }
   }
   const update = e.params?.update;
-  if (!update) return;
-  switch (update.sessionUpdate) {
+  switch (update?.sessionUpdate) {
     case "agent_message_chunk":
-      chunk("agent", update.content?.text ?? "", update.messageId);
-      break;
+      return chunk("agent", update.content?.text ?? "", update.messageId);
     case "agent_thought_chunk":
-      chunk("thought", update.content?.text ?? "", update.messageId);
-      break;
+      return chunk("thought", update.content?.text ?? "", update.messageId);
     case "tool_call":
-      tool(update.toolCallId ?? "", update.title || update.name || update.kind || t("alat", "tool"), update.status, true);
-      break;
     case "tool_call_update":
-      tool(update.toolCallId ?? "", update.title ?? "", update.status);
-      break;
+      return void updateTool(update);
     case "plan":
-      updatePlan(update.entries ?? []);
-      break;
+      return updatePlan(update.entries ?? []);
+    case "config_option_update":
+      options.value = update.configOptions ?? [];
+      return;
+  }
+}
+
+/** Cara lama memilih model, disamakan bentuknya. `id` kosong = `session/set_model`. */
+function modelOption(models: AcpInfo["models"]): AcpOption[] {
+  if (!models) return [];
+  const list = models.availableModels.map(({ modelId, ...x }) => ({ ...x, value: modelId }));
+  return [{ id: "", name: "Model", category: "model", type: "select", currentValue: models.currentModelId, options: list }];
+}
+
+async function changeOption(option: AcpOption, value: string) {
+  const mine = run;
+  changing.value = true;
+  error.value = "";
+  try {
+    const list = await invoke<AcpOption[] | null>("acp_set_option", { id: option.id, value });
+    if (mine !== run) return;
+    // Agent membalas dengan seluruh daftar, karena pilihan lain bisa ikut berubah.
+    options.value = list ?? options.value.map((o) => (o.id === option.id ? { ...o, currentValue: value } : o));
+  } catch (e) {
+    if (mine === run) error.value = String(e);
+  } finally {
+    if (mine === run) changing.value = false;
   }
 }
 
 async function start() {
+  const mine = ++run;
   error.value = "";
-  busy.value = true;
-  entries.value = [];
   logs.value = [];
+  // Dikosongkan sekarang, bukan setelah tersambung: agent bisa langsung mengirim pesan dan pengaturan.
+  entries.value = [];
+  options.value = [];
+  showLogs.value = changing.value = false;
+  connecting.value = true;
   try {
-    const info = await invoke<{ sessionId: string }>("acp_start", { command: command.value, cwd: cwd.value });
-    sessionId.value = info.sessionId;
-    running.value = true;
-    add("system", `${t("Terhubung ke", "Connected to")} ${command.value}`);
+    const result = await invoke<AcpInfo>("acp_start", { run: mine, command: command.value, cwd: cwd.value });
+    if (mine !== run) return;
+    info.value = result;
+    if (!options.value.length) options.value = result.configOptions?.length ? result.configOptions : modelOption(result.models);
+    stick.value = true;
+    running.value = chat.value = true;
+    await nextTick();
+    inputEl.value?.focus();
   } catch (e) {
-    error.value = String(e);
+    if (mine === run) error.value = String(e);
   } finally {
-    busy.value = false;
+    if (mine === run) connecting.value = false;
   }
 }
 
+/** Hentikan agent, juga selagi masih menyambung. */
 async function stop() {
+  run++;
+  if (running.value) note(t("Agent dihentikan.", "Agent stopped."));
+  connecting.value = running.value = busy.value = changing.value = false;
+  interrupt();
   await invoke("acp_stop").catch(() => {});
-  running.value = false;
-  busy.value = false;
-  request.value = null;
+}
+
+function newChat() {
+  chat.value = showLogs.value = false;
+  // Kotak tulisnya ikut hilang, jadi cerminnya dikosongkan juga.
+  draft.value = "";
+  entries.value = [];
+  error.value = "";
+}
+
+function stopNote(reason?: string) {
+  switch (reason) {
+    case undefined:
+    case "end_turn":
+      return "";
+    case "cancelled":
+      return t("Dibatalkan.", "Cancelled.");
+    case "max_tokens":
+      return t("Berhenti: batas token tercapai.", "Stopped: token limit reached.");
+    case "max_turn_requests":
+      return t("Berhenti: batas langkah per giliran tercapai.", "Stopped: step limit for this turn reached.");
+    case "refusal":
+      return t("Agent menolak melanjutkan.", "The agent refused to continue.");
+    default:
+      return reason;
+  }
 }
 
 async function send() {
-  const text = (inputEl.value?.value ?? "").trim();
+  const text = draft.value.trim();
   if (!text || busy.value || !running.value) return;
-  if (inputEl.value) inputEl.value.value = "";
-  draft.value = "";
-  add("user", text);
-  busy.value = true;
+  const mine = run;
+  setDraft("");
   error.value = "";
+  entries.value.push({ role: "user", text });
+  busy.value = true;
+  toBottom();
   try {
-    const result = await invoke<{ stopReason?: string }>("acp_prompt", { text });
-    if (result?.stopReason && result.stopReason !== "end_turn") {
-      add("system", `(${result.stopReason})`);
-    }
+    const result = await invoke<{ stopReason?: string } | null>("acp_prompt", { text });
+    if (mine !== run) return;
+    const reason = stopNote(result?.stopReason);
+    if (reason) note(reason);
+    if (result?.stopReason === "cancelled") interrupt();
   } catch (e) {
-    error.value = String(e);
+    if (mine === run) error.value = String(e);
   } finally {
-    busy.value = false;
+    if (mine === run) busy.value = false;
   }
 }
 
 async function cancel() {
+  interrupt();
   await invoke("acp_cancel").catch((e) => (error.value = String(e)));
 }
 
 async function answer(optionId: string | null) {
-  const pending = request.value;
+  const pending = requests.value.shift();
   if (!pending) return;
-  request.value = null;
   await invoke("acp_permission", { requestId: pending.requestId, optionId }).catch((e) => (error.value = String(e)));
 }
 
-function onKey(event: KeyboardEvent) {
-  if (event.key === "Enter" && !event.shiftKey) {
-    event.preventDefault();
-    send();
+const isReject = (o: AcpPermissionOption) => o.kind.startsWith("reject");
+/** Hanya "izinkan sekali" yang menonjol; izin permanen harus dipilih dengan sengaja. */
+const optionClass = (o: AcpPermissionOption) => (isReject(o) ? "text-destructive hover:text-destructive" : "");
+
+function askTitle(kind?: string | null) {
+  switch (kind) {
+    case "execute":
+      return t("Izinkan menjalankan perintah ini?", "Allow this command to run?");
+    case "edit":
+      return t("Izinkan mengubah file ini?", "Allow this file to be changed?");
+    case "delete":
+      return t("Izinkan menghapus ini?", "Allow this to be deleted?");
+    case "read":
+      return t("Izinkan membaca ini?", "Allow this to be read?");
+    case "fetch":
+      return t("Izinkan mengakses jaringan?", "Allow network access?");
+    default:
+      return t("Izinkan tindakan ini?", "Allow this action?");
   }
 }
 
-const connected = computed(() => running.value && !!sessionId.value);
+function statusText(status?: string | null) {
+  switch (status) {
+    case "completed":
+      return t("selesai", "done");
+    case "failed":
+      return t("gagal", "failed");
+    case "cancelled":
+      return t("dibatalkan", "cancelled");
+    default:
+      return t("berjalan", "running");
+  }
+}
 
-onMounted(() => {
-  listen<AcpEvent>("acp-event", (e) => handle(e.payload)).then((stop) => (unlisten = stop));
+async function copyText(text: string, i: number) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    return;
+  }
+  copied.value = i;
+  setTimeout(() => copied.value === i && (copied.value = -1), 1500);
+}
+
+async function pickFolder() {
+  const picked = await open({ title: t("Pilih folder kerja", "Choose the working folder"), multiple: false, directory: true, defaultPath: cwd.value || undefined });
+  if (picked) cwd.value = picked;
+}
+
+function onKey(event: KeyboardEvent) {
+  // isComposing: Enter untuk memilih kata di keyboard IME, bukan mengirim.
+  if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+  event.preventDefault();
+  send();
+}
+
+function customCommand() {
+  if (preset.value) command.value = "";
+  document.getElementById("a-command")?.focus();
+}
+
+function setDraft(text: string) {
+  draft.value = text;
+  if (inputEl.value) inputEl.value.value = text;
+  inputEl.value?.focus();
+}
+
+onMounted(async () => {
+  const off = await listen<AcpEvent>("acp-event", (e) => handle(e.payload));
+  if (unmounted) off();
+  else unlisten = off;
 });
-onUnmounted(() => unlisten?.());
+onUnmounted(() => {
+  unmounted = true;
+  unlisten?.();
+});
 </script>
 
 <template>
-  <div class="mr-2 mb-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background shadow-sm">
-    <!-- Pengaturan agent: hanya bisa diubah saat belum berjalan. -->
-    <div class="flex flex-wrap items-center gap-2 border-b p-3">
-      <Input v-model="command" :disabled="running" class="h-9 w-56 font-mono text-xs" :title="t('Mis. opencode acp atau gemini --acp', 'e.g. opencode acp or gemini --acp')" :placeholder="t('opencode acp · gemini --acp', 'opencode acp · gemini --acp')" />
-      <Input v-model="cwd" :disabled="running" class="h-9 w-64 font-mono text-xs" :placeholder="t('folder kerja (kosong = home)', 'working folder (empty = home)')" />
-      <Button v-if="!running" class="h-9 rounded-[9px] px-4 font-bold" :disabled="busy || !command.trim()" @click="start">
-        {{ busy ? t("Menyambung…", "Connecting…") : t("Mulai", "Start") }}
-      </Button>
-      <template v-else>
-        <Button variant="outline" class="h-9 rounded-[9px] px-4 font-bold" :disabled="!busy" @click="cancel">
-          {{ t("Batalkan", "Cancel") }}
-        </Button>
-        <Button variant="outline" class="h-9 rounded-[9px] px-4 font-bold" @click="stop">
-          {{ t("Hentikan", "Stop") }}
-        </Button>
-      </template>
-      <span class="ml-auto text-xs" :class="connected ? 'text-success' : 'text-muted-foreground'">
-        {{ connected ? t("tersambung", "connected") : t("belum berjalan", "not running") }}
+  <div class="relative mr-2 mb-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background shadow-sm">
+    <!-- Status agent -->
+    <div v-if="chat" class="flex h-12 shrink-0 items-center gap-2.5 border-b px-4">
+      <span class="size-2 shrink-0 rounded-full" :class="[running ? 'bg-success' : 'bg-label', busy && 'animate-pulse']" />
+      <strong class="truncate text-sm">{{ agentName }}</strong>
+      <span v-if="info?.agent?.version" class="shrink-0 text-xs text-muted-foreground">{{ info.agent.version }}</span>
+      <span class="flex min-w-0 items-center gap-1.5 rounded-md bg-secondary px-2 py-0.5 text-xs text-secondary-foreground" :title="info?.cwd">
+        <FolderOpen class="size-3.5 shrink-0" /><span class="truncate font-mono">{{ info?.cwd }}</span>
       </span>
+      <div class="ml-auto flex shrink-0 gap-1.5">
+        <Button
+          v-if="logs.length"
+          variant="ghost"
+          size="icon-sm"
+          :aria-pressed="showLogs"
+          :class="showLogs ? 'bg-accent' : 'text-muted-foreground'"
+          :aria-label="t('Log agent', 'Agent log')"
+          :title="t('Log agent', 'Agent log')"
+          @click="showLogs = !showLogs"
+        >
+          <ScrollText />
+        </Button>
+        <Button v-if="running" variant="outline" size="sm" @click="stop"><Square /> {{ t("Hentikan", "Stop") }}</Button>
+        <Button v-else size="sm" class="font-bold" @click="newChat"><Plus /> {{ t("Obrolan baru", "New chat") }}</Button>
+      </div>
     </div>
 
-    <!-- Percakapan -->
-    <div ref="body" class="min-h-0 flex-1 space-y-3 overflow-auto p-4">
-      <p v-if="!entries.length" class="text-sm text-muted-foreground">
-        {{ t("Jalankan agent ACP (mis. gemini --acp), lalu kirim pertanyaan. Semua tool call yang butuh izin akan ditanya di sini.", "Start an ACP agent (e.g. gemini --acp), then send a prompt. Tool calls that need approval are asked here.") }}
-      </p>
-      <div v-for="(entry, i) in entries" :key="i" class="flex flex-col gap-1">
-        <div
-          v-if="entry.role !== 'system'"
-          class="text-[11px] font-semibold tracking-wide uppercase"
-          :class="entry.role === 'user' ? 'text-primary' : 'text-muted-foreground'"
-        >
-          {{ entry.role === "user" ? t("Anda", "You") : entry.role === "agent" ? "Agent" : entry.role === "thought" ? t("Pikiran", "Thought") : t("Alat", "Tool") }}
-          <span v-if="entry.status" class="ml-1 font-normal normal-case">· {{ entry.status }}</span>
-        </div>
-        <div
-          class="max-w-full rounded-lg whitespace-pre-wrap break-words px-3 py-2 text-sm"
-          :class="{
-            'bg-primary/10': entry.role === 'user',
-            'bg-secondary': entry.role === 'agent',
-            'border border-dashed text-muted-foreground italic': entry.role === 'thought',
-            'border font-mono text-xs': entry.role === 'tool',
-            'text-xs text-muted-foreground': entry.role === 'system',
-          }"
-        >
-          {{ entry.text }}
+    <!-- Ruang scrollbar di kedua sisi: percakapan tetap sejajar dengan kotak tulis. -->
+    <div ref="body" class="min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable_both-edges] [scrollbar-width:thin]" @scroll.passive="onScroll">
+      <div ref="content" class="mx-auto flex min-h-full w-full flex-col gap-4 px-6 py-6" :class="chat ? 'max-w-3xl' : 'max-w-xl justify-center'">
+        <!-- Pengaturan -->
+        <template v-if="!chat">
+          <div class="text-center">
+            <span class="mx-auto grid size-14 place-items-center rounded-[14px] bg-primary text-primary-foreground"><Sparkles class="size-7" /></span>
+            <h1 class="mt-4 text-[25px] leading-8 font-bold tracking-[-0.5px]">{{ t("Mulai agent coding", "Start a coding agent") }}</h1>
+            <p class="mt-1.5 text-sm text-muted-foreground">
+              {{ t("Mengobrol dengan agent di komputer ini lewat ACP (Agent Client Protocol). Permintaan izin dari agent muncul di sini.", "Chat with an agent on this computer over ACP (Agent Client Protocol). Permission requests from the agent appear here.") }}
+            </p>
+          </div>
+          <form class="grid gap-5 rounded-xl border bg-card p-6 shadow-sm" @submit.prevent="start">
+            <div class="grid grid-cols-3 gap-3">
+              <button
+                v-for="p in PRESETS"
+                :key="p.command"
+                type="button"
+                :disabled="connecting"
+                :aria-pressed="preset === p"
+                :title="p.command"
+                class="min-w-0 rounded-lg border p-3 text-left transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
+                :class="preset === p ? 'border-ring bg-accent text-accent-foreground' : 'hover:bg-accent/50'"
+                @click="command = p.command"
+              >
+                <span class="flex items-center justify-between text-sm font-bold">
+                  {{ p.name }} <Check v-if="preset === p" class="size-4" />
+                </span>
+                <span class="mt-0.5 block truncate font-mono text-xs text-muted-foreground">{{ p.command.replace(/^npx -y (@[^/]+\/)?/, "") }}</span>
+              </button>
+              <button
+                type="button"
+                :disabled="connecting"
+                :aria-pressed="!preset"
+                class="min-w-0 rounded-lg border border-dashed p-3 text-left transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
+                :class="!preset ? 'border-ring bg-accent text-accent-foreground' : 'hover:bg-accent/50'"
+                @click="customCommand"
+              >
+                <span class="flex items-center justify-between text-sm font-bold">
+                  {{ t("Lainnya", "Other") }} <Check v-if="!preset" class="size-4" />
+                </span>
+                <span class="mt-0.5 block truncate text-xs text-muted-foreground">{{ t("tulis perintahnya", "type a command") }}</span>
+              </button>
+            </div>
+            <Field>
+              <FieldLabel for="a-command">{{ t("Perintah", "Command") }}</FieldLabel>
+              <Input id="a-command" v-model="command" :disabled="connecting" class="font-mono text-sm" placeholder="opencode acp" spellcheck="false" />
+              <FieldDescription>
+                {{
+                  usesNpx
+                    ? t("Butuh Node.js 22+. Adapternya diunduh dari npm saat pertama kali dipakai, bisa beberapa menit.", "Needs Node.js 22+. The adapter is downloaded from npm on first use, which can take a few minutes.")
+                    : t("Agent lain yang mendukung ACP juga bisa dipakai.", "Any other agent that supports ACP works too.")
+                }}
+              </FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel for="a-cwd">{{ t("Folder kerja", "Working folder") }}</FieldLabel>
+              <div class="flex gap-2">
+                <Input id="a-cwd" v-model="cwd" :disabled="connecting" class="min-w-0 flex-1 font-mono text-sm" :placeholder="t('~ (folder home)', '~ (home folder)')" spellcheck="false" />
+                <Button type="button" variant="outline" :disabled="connecting" @click="pickFolder">{{ t("Pilih…", "Browse…") }}</Button>
+              </div>
+            </Field>
+            <div class="flex gap-2">
+              <Button type="submit" class="h-11 flex-1 rounded-[9px] font-extrabold" :disabled="connecting || !command.trim()">
+                <LoaderCircle v-if="connecting" class="animate-spin" /><Play v-else />
+                {{ connecting ? t("Menyambung…", "Connecting…") : t("Mulai", "Start") }}
+              </Button>
+              <Button v-if="connecting" type="button" variant="outline" class="h-11 rounded-[9px] px-5 font-bold" @click="stop">{{ t("Batal", "Cancel") }}</Button>
+            </div>
+          </form>
+        </template>
+
+        <!-- Percakapan -->
+        <template v-else>
+          <div v-if="!entries.length" class="my-auto text-center">
+            <h2 class="text-xl font-bold">{{ t("Apa yang mau dikerjakan?", "What would you like to do?") }}</h2>
+            <div class="mt-4 flex flex-wrap justify-center gap-2">
+              <button
+                v-for="s in [t('Jelaskan isi folder ini', 'Explain this folder'), t('Cari bug di proyek ini', 'Find bugs in this project'), t('Ringkas perubahan git terakhir', 'Summarize the latest git changes')]"
+                :key="s"
+                type="button"
+                class="rounded-full border bg-card px-3.5 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                @click="setDraft(s)"
+              >
+                {{ s }}
+              </button>
+            </div>
+          </div>
+
+          <template v-for="(entry, i) in entries" :key="i">
+            <div v-if="entry.role === 'user'" class="max-w-[85%] self-end rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-sm break-words whitespace-pre-wrap text-accent-foreground">{{ entry.text }}</div>
+
+            <div v-else-if="entry.role === 'agent'" class="group">
+              <AgentMarkdown :text="entry.text" />
+              <button
+                type="button"
+                class="mt-1.5 flex items-center gap-1.5 rounded-md text-xs text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100"
+                @click="copyText(entry.text, i)"
+              >
+                <component :is="copied === i ? Check : Copy" class="size-3.5" />
+                {{ copied === i ? t("Tersalin", "Copied") : t("Salin", "Copy") }}
+              </button>
+            </div>
+
+            <details v-else-if="entry.role === 'thought'" class="group text-sm text-muted-foreground">
+              <summary class="flex w-fit cursor-pointer list-none items-center gap-2 hover:text-foreground [&::-webkit-details-marker]:hidden">
+                <Brain class="size-4" :class="busy && i === entries.length - 1 && 'animate-pulse'" />
+                {{ busy && i === entries.length - 1 ? t("Sedang berpikir…", "Thinking…") : t("Pikiran agent", "Agent's thoughts") }}
+                <ChevronRight class="size-3.5 transition-transform group-open:rotate-90" />
+              </summary>
+              <div class="mt-2 ml-2 border-l-2 pl-4 break-words whitespace-pre-wrap">{{ entry.text }}</div>
+            </details>
+
+            <details v-else-if="entry.role === 'tool'" class="group rounded-lg border bg-card">
+              <summary class="flex cursor-pointer list-none items-center gap-2.5 px-3 py-2 [&::-webkit-details-marker]:hidden">
+                <component :is="TOOL_ICONS[entry.tool.kind ?? ''] ?? Wrench" class="size-4 shrink-0 text-muted-foreground" />
+                <span class="min-w-0 flex-1 truncate font-mono text-xs">{{ entry.tool.title || entry.tool.name || t("Alat", "Tool") }}</span>
+                <span class="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                  {{ statusText(entry.tool.status) }}
+                  <CircleCheck v-if="entry.tool.status === 'completed'" class="size-4 text-success" />
+                  <CircleX v-else-if="entry.tool.status === 'failed'" class="size-4 text-destructive" />
+                  <CircleSlash v-else-if="entry.tool.status === 'cancelled'" class="size-4" />
+                  <LoaderCircle v-else class="size-4 animate-spin text-warning" />
+                </span>
+                <ChevronRight class="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
+              </summary>
+              <AgentToolDetail :tool="entry.tool" class="border-t p-3" />
+            </details>
+
+            <div v-else-if="entry.role === 'plan'" v-show="entry.plan.length" class="rounded-lg border bg-card p-3.5">
+              <div class="flex items-center gap-2 text-xs font-semibold text-muted-foreground">
+                <ListTodo class="size-4" /> {{ t("Rencana", "Plan") }}
+                <span class="ml-auto font-normal">{{ entry.plan.filter((x) => x.status === "completed").length }}/{{ entry.plan.length }}</span>
+              </div>
+              <ul class="mt-2.5 grid gap-1.5 text-sm">
+                <li v-for="(step, j) in entry.plan" :key="j" class="flex gap-2" :class="step.status === 'completed' && 'text-muted-foreground line-through'">
+                  <CircleCheck v-if="step.status === 'completed'" class="mt-0.5 size-4 shrink-0 text-success" />
+                  <ChevronRight v-else-if="step.status === 'in_progress'" class="mt-0.5 size-4 shrink-0 text-warning" />
+                  <Circle v-else class="mt-0.5 size-4 shrink-0 text-label" />
+                  <span class="min-w-0 break-words">{{ step.content }}</span>
+                </li>
+              </ul>
+            </div>
+
+            <div v-else class="flex items-center gap-3 text-xs text-muted-foreground before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">{{ entry.text }}</div>
+          </template>
+
+          <div v-if="busy && !request" class="flex items-center gap-2 text-sm text-muted-foreground" role="status">
+            <LoaderCircle class="size-4 animate-spin" /> {{ t("Agent sedang bekerja…", "The agent is working…") }}
+          </div>
+        </template>
+
+        <p v-if="error" role="alert" class="rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-sm break-words whitespace-pre-wrap text-destructive">{{ error }}</p>
+        <div v-if="showLogs && logs.length" class="grid gap-1.5 text-xs text-muted-foreground">
+          <span class="font-semibold">{{ t("Log agent", "Agent log") }}</span>
+          <pre class="max-h-48 overflow-auto rounded-lg border bg-muted p-3 font-mono break-words whitespace-pre-wrap">{{ logs.join("\n") }}</pre>
         </div>
       </div>
+    </div>
 
-      <!-- Izin tool call: muncul sampai dijawab, karena agent menunggu. -->
-      <div v-if="request" class="rounded-lg border border-primary/40 bg-accent p-3">
-        <p class="text-sm font-semibold">{{ request.title }}</p>
-        <div class="mt-2 flex flex-wrap gap-2">
-          <Button v-for="o in request.options" :key="o.optionId" class="h-8 rounded-[9px] px-3 text-xs font-bold" @click="answer(o.optionId)">
+    <!-- Izin dan kotak tulis: selalu terlihat, di mana pun posisi scroll. -->
+    <div v-if="chat" class="relative mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-3 px-6 pb-4">
+      <Button
+        v-if="!stick"
+        variant="outline"
+        size="icon-sm"
+        class="absolute -top-11 left-1/2 -translate-x-1/2 rounded-full bg-card shadow-md dark:bg-card"
+        :aria-label="t('Ke pesan terbaru', 'Jump to latest')"
+        :title="t('Ke pesan terbaru', 'Jump to latest')"
+        @click="toBottom"
+      >
+        <ArrowDown />
+      </Button>
+
+      <div v-if="request" role="alert" class="max-h-[50vh] overflow-auto rounded-xl border border-warning/50 bg-card p-4 shadow-md">
+        <div class="flex items-center gap-2 text-sm font-bold">
+          <ShieldAlert class="size-4 shrink-0 text-warning" /> {{ askTitle(request.tool.kind) }}
+          <span v-if="requests.length > 1" class="ml-auto shrink-0 text-xs font-normal text-muted-foreground">
+            {{ t(`${requests.length - 1} lagi menunggu`, `${requests.length - 1} more waiting`) }}
+          </span>
+        </div>
+        <p v-if="request.tool.title" class="mt-1 font-mono text-xs break-all text-muted-foreground">{{ request.tool.title }}</p>
+        <AgentToolDetail :tool="request.tool" class="mt-3" />
+        <div class="mt-3 flex flex-wrap gap-2">
+          <Button
+            v-for="o in request.options"
+            :key="o.optionId"
+            size="sm"
+            :variant="o.kind === 'allow_once' ? 'default' : 'outline'"
+            class="font-bold"
+            :class="optionClass(o)"
+            @click="answer(o.optionId)"
+          >
             {{ o.name }}
           </Button>
-          <Button variant="outline" class="h-8 rounded-[9px] px-3 text-xs font-bold" @click="answer(null)">
+          <!-- Hanya bila agent tidak menyediakan pilihan menolak sendiri. -->
+          <Button v-if="!request.options.some(isReject)" size="sm" variant="outline" class="font-bold text-destructive hover:text-destructive" @click="answer(null)">
             {{ t("Tolak", "Reject") }}
           </Button>
         </div>
       </div>
 
-      <p v-if="error" class="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">{{ error }}</p>
-
-      <details v-if="logs.length" class="text-xs text-muted-foreground">
-        <summary class="cursor-pointer">{{ t("Log agent", "Agent log") }} ({{ logs.length }})</summary>
-        <pre class="mt-2 max-h-48 overflow-auto whitespace-pre-wrap">{{ logs.join("\n") }}</pre>
-      </details>
-    </div>
-
-    <!-- Kotak tulis -->
-    <div class="flex items-end gap-2 border-t p-3">
-      <textarea
-        ref="inputEl"
-        :disabled="!running"
-        :placeholder="running ? t('Tulis pesan… (Enter kirim, Shift+Enter baris baru)', 'Write a message… (Enter sends, Shift+Enter for a new line)') : t('Mulai agent dulu', 'Start the agent first')"
-        rows="2"
-        class="min-h-9 w-full resize-none rounded-md border bg-transparent px-3 py-2 text-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50"
-        @input="draft = ($event.target as HTMLTextAreaElement).value"
-        @keydown="onKey"
-      />
-      <Button class="h-9 rounded-[9px] px-4 font-extrabold" :disabled="!connected || busy || !draft.trim()" @click="send">
-        {{ busy ? "…" : t("Kirim", "Send") }}
-      </Button>
+      <div class="rounded-2xl border border-input bg-card p-2 shadow-sm transition-shadow focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/30" :class="!running && 'opacity-60'">
+        <textarea
+          ref="inputEl"
+          :disabled="!running"
+          :placeholder="running ? t('Tulis pesan untuk agent…', 'Message the agent…') : t('Agent tidak berjalan. Mulai obrolan baru.', 'The agent is not running. Start a new chat.')"
+          :aria-label="t('Pesan untuk agent', 'Message for the agent')"
+          rows="1"
+          class="block max-h-48 w-full resize-none bg-transparent px-2 py-1.5 text-sm leading-relaxed outline-none placeholder:text-muted-foreground"
+          @input="draft = ($event.target as HTMLTextAreaElement).value"
+          @keydown="onKey"
+        />
+        <div class="flex items-end justify-between gap-2">
+          <div class="flex min-w-0 flex-wrap items-center gap-0.5">
+            <AgentOption v-for="o in selects" :key="o.id" :option="o" :disabled="!running || changing" @change="changeOption(o, $event)" />
+          </div>
+          <Button v-if="busy" size="icon-sm" variant="secondary" class="rounded-full" :aria-label="t('Batalkan giliran ini', 'Cancel this turn')" :title="t('Batalkan giliran ini', 'Cancel this turn')" @click="cancel">
+            <Square class="size-3.5 fill-current" />
+          </Button>
+          <Button v-else size="icon-sm" class="rounded-full" :disabled="!running || !draft.trim()" :aria-label="t('Kirim', 'Send')" :title="t('Kirim', 'Send')" @click="send">
+            <ArrowUp />
+          </Button>
+        </div>
+      </div>
+      <p class="-mt-1 text-center text-[11px] text-label">{{ t("Enter kirim · Shift+Enter baris baru", "Enter to send · Shift+Enter for a new line") }}</p>
     </div>
   </div>
 </template>

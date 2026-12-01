@@ -309,17 +309,50 @@ export interface AcpContent {
   text?: string;
 }
 
-/** Satu `session/update`; field yang dipakai UI saja. */
-export interface AcpUpdate {
-  sessionUpdate: string;
-  content?: AcpContent;
-  messageId?: string;
-  toolCallId?: string;
-  title?: string;
-  name?: string;
-  kind?: string;
+export type AcpToolContent =
+  | { type: "content"; content: AcpContent }
+  | { type: "diff"; path: string; oldText?: string | null; newText: string }
+  | { type: "terminal"; terminalId: string };
+
+/** Di `tool_call_update` hanya field yang berubah yang dikirim. */
+export interface AcpToolCall {
+  toolCallId: string;
+  title?: string | null;
+  name?: string | null;
+  kind?: string | null;
+  status?: string | null;
+  content?: AcpToolContent[] | null;
+  locations?: { path: string }[] | null;
+  rawInput?: unknown;
+}
+
+export interface AcpPlanEntry {
+  content: string;
   status?: string;
-  entries?: { content: string; status?: string; priority?: string }[];
+}
+
+/** Satu `session/update`; hanya jenis dan field yang dipakai UI. */
+export type AcpUpdate =
+  | { sessionUpdate: "agent_message_chunk" | "agent_thought_chunk"; content: AcpContent; messageId?: string }
+  | ({ sessionUpdate: "tool_call" | "tool_call_update" } & AcpToolCall)
+  | { sessionUpdate: "plan"; entries: AcpPlanEntry[] }
+  | { sessionUpdate: "config_option_update"; configOptions: AcpOption[] };
+
+export interface AcpOptionValue {
+  value: string;
+  name: string;
+  description?: string | null;
+}
+
+/** Pengaturan sesi dari agent, mis. model. Hanya `type: "select"` yang didukung. */
+export interface AcpOption {
+  id: string;
+  name: string;
+  description?: string | null;
+  category?: string | null;
+  type: string;
+  currentValue: string;
+  options?: (AcpOptionValue | { group: string; name: string; options: AcpOptionValue[] })[];
 }
 
 export interface AcpPermissionOption {
@@ -328,9 +361,19 @@ export interface AcpPermissionOption {
   kind: string;
 }
 
-/** Isi event `acp-event` dari backend. */
-export type AcpEvent =
-  | { kind: "update"; params: { sessionId?: string; update?: AcpUpdate } }
-  | { kind: "permission"; requestId: number; params: { toolCall?: { title?: string }; options?: AcpPermissionOption[] } }
+/** Isi event `acp-event` dari backend; `run` = nomor yang dikirim ke `acp_start`. */
+export type AcpEvent = { run: number } & (
+  | { kind: "update"; params: { update?: AcpUpdate } }
+  | { kind: "permission"; requestId: number | string; params: { toolCall: AcpToolCall; options?: AcpPermissionOption[] } }
   | { kind: "log"; line: string }
-  | { kind: "exit" };
+  | { kind: "exit" }
+);
+
+/** Hasil `acp_start`. */
+export interface AcpInfo {
+  agent?: { name?: string; title?: string | null; version?: string } | null;
+  cwd: string;
+  configOptions?: AcpOption[] | null;
+  /** Cara lama memilih model, hanya dipakai bila `configOptions` kosong (mis. Gemini CLI). */
+  models?: { availableModels: { modelId: string; name: string; description?: string | null }[]; currentModelId: string } | null;
+}

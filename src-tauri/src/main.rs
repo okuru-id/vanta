@@ -123,10 +123,25 @@ fn main() {
             acp::acp_prompt,
             acp::acp_cancel,
             acp::acp_permission,
+            acp::acp_set_option,
             acp::acp_stop,
+            open_link,
         ])
-        .run(tauri::generate_context!())
-        .expect("gagal menjalankan aplikasi");
+        .build(tauri::generate_context!())
+        .expect("gagal menjalankan aplikasi")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                acp::stop_all(app);
+            }
+        });
+}
+
+/// Buka tautan dari jawaban agent di browser. Hanya web: teksnya bukan dari sumber tepercaya.
+#[tauri::command]
+fn open_link(app: tauri::AppHandle, url: String) {
+    if url.starts_with("https://") || url.starts_with("http://") {
+        platform::open_url(&app, &url);
+    }
 }
 
 #[tauri::command]

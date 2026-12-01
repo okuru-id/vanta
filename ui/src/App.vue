@@ -170,7 +170,10 @@ const termKey = computed({
 });
 const shownTerm = computed(() => terms.value.find((x) => x.key === termKey.value));
 const harnessApps = new Set(["codex", "claude", "gemini", "opencode", "aider", "agy", "copilot", "cursor-agent", "pi"]);
+/** Keadaan menu Agent. */
+const agent = reactive({ running: false, busy: false });
 const robotPet = computed(() => {
+  if (view.value === "agent") return agent.running;
   const tab = shownTerm.value;
   return !!tab && harnessApps.has(tab.apps[tab.pane]?.toLowerCase());
 });
@@ -229,7 +232,7 @@ const petActivity = computed(() => {
   const transitioning = Object.values(snaps.value).some(({ phase }) =>
     ["connecting", "reconnecting", "disconnecting"].includes(phase),
   );
-  return meshBusy.value || transitioning || logPulse.isPending.value ? "processing" : "idle";
+  return meshBusy.value || agent.busy || transitioning || logPulse.isPending.value ? "processing" : "idle";
 });
 
 const napDelay = useTimeoutFn(() => {}, 60_000, { immediate: false });
@@ -958,7 +961,7 @@ const navItem = computed(
       </div>
 
       <!-- v-show, bukan v-if: agent tetap hidup saat pindah menu. -->
-      <AgentChat v-show="view === 'agent'" />
+      <AgentChat v-show="view === 'agent'" @state="(running, busy) => Object.assign(agent, { running, busy })" />
 
       <!-- Hanya isi halaman yang di-scroll; header tetap di luar. -->
       <div v-show="!showTerm && view !== 'agent'" class="mr-2 mb-2 min-h-0 flex-1 overflow-auto rounded-xl border bg-background px-9 shadow-sm">
@@ -981,8 +984,6 @@ const navItem = computed(
                     ? t("Buka sesi SSH ke server Anda langsung di aplikasi, dengan password atau key.", "Open SSH sessions to your servers right in the app, with a password or key.")
                     : view === "local"
                       ? t("Jalankan perintah di komputer ini.", "Run commands on this computer.")
-                    : view === "agent"
-                      ? t("Jalankan agent harness lewat ACP (Agent Client Protocol) langsung dari aplikasi.", "Run an agent harness over ACP (Agent Client Protocol) right in the app.")
                     : view === "terminal"
                       ? t("Atur tampilan, tombol, dan perilaku terminal.", "Adjust how terminals look, their shortcuts and their behavior.")
                       : view === "transfer"
