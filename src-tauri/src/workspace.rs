@@ -213,3 +213,30 @@ fn linux_tunnels() -> Tunnels {
     }
     t
 }
+
+/// IP publik pertama dari nama host, atau `None` bila hanya ada alamat privat (LAN, VPN, Tailscale).
+/// Alamat privat tidak dikirim ke layanan GeoIP.
+#[tauri::command(async)]
+pub fn resolve_host(host: String) -> Result<Option<String>, String> {
+    use std::net::{IpAddr, ToSocketAddrs};
+    let public = |ip: &IpAddr| match ip {
+        IpAddr::V4(v) => {
+            let [a, b, ..] = v.octets();
+            !(v.is_private() || v.is_loopback() || v.is_link_local() || v.is_unspecified() || (a == 100 && (64..128).contains(&b)))
+        }
+        IpAddr::V6(v) => !(v.is_loopback() || v.is_unspecified() || (v.segments()[0] & 0xfe00) == 0xfc00 || (v.segments()[0] & 0xffc0) == 0xfe80),
+    };
+    let addrs: Vec<IpAddr> = (host.as_str(), 0).to_socket_addrs().map_err(err)?.map(|a| a.ip()).collect();
+    Ok(addrs.iter().find(|ip| public(ip)).map(|ip| ip.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn private_hosts_stay_local() {
+        assert_eq!(super::resolve_host("10.1.2.3".into()).unwrap(), None);
+        assert_eq!(super::resolve_host("100.101.1.2".into()).unwrap(), None);
+        assert_eq!(super::resolve_host("localhost".into()).unwrap(), None);
+        assert_eq!(super::resolve_host("8.8.8.8".into()).unwrap().as_deref(), Some("8.8.8.8"));
+    }
+}

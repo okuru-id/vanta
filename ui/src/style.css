@@ -163,7 +163,7 @@
 .tool-row code { display:block; overflow-wrap:anywhere; }
 
 .overview-map {
-  background: linear-gradient(#090f22b3, #090f22cc), #090f22 url("./assets/workspace-globe.webp") center / cover no-repeat;
+  background: radial-gradient(at 50% 40%, #0f1b3a, #080d1e 75%);
   border: 1px solid #293453;
 }
 

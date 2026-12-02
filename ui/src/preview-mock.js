@@ -55,8 +55,25 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const vault = new Map();
   const desktopKeys = () => { throw new Error("OpenSSH key management requires the desktop app."); };
+  // GeoIP palsu: preview tidak memanggil layanan luar.
+  const cities = { "": ["Jakarta", "Indonesia", -6.2, 106.85], "203.0.113.1": ["Singapore", "Singapore", 1.35, 103.82], "203.0.113.2": ["Surabaya", "Indonesia", -7.25, 112.75], "203.0.113.3": ["Tokyo", "Japan", 35.68, 139.69] };
+  const realFetch = window.fetch.bind(window);
+  window.fetch = async (url, init) => {
+    const u = new URL(String(url), location.href);
+    const reply = (body) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+    if (u.host === "ipwho.is") {
+      const c = cities[u.pathname.slice(1)];
+      return reply(c ? { success: true, city: c[0], country: c[1], latitude: c[2], longitude: c[3] } : { success: false });
+    }
+    if (u.host === "geocoding-api.open-meteo.com") {
+      const c = Object.values(cities).find((x) => x[0].toLowerCase() === u.searchParams.get("name").toLowerCase());
+      return reply(c ? { results: [{ name: c[0], country: c[1], latitude: c[2], longitude: c[3] }] } : {});
+    }
+    return realFetch(url, init);
+  };
   const commands = {
     tunnel_stats: () => ({ rx: 130_600_000, tx: 33_700_000, routes: [{ dst: "10.11.0.0/16", dev: "wg0" }, { dst: "192.168.0.0/24", dev: "wg0" }, { dst: "10.96.0.0/12", dev: "wg0" }] }),
+    resolve_host: ({ host }) => (host.includes("db") || host.includes("10.") ? null : ["203.0.113.1", "203.0.113.2", "203.0.113.3"][[...host].reduce((n, ch) => n + ch.charCodeAt(0), 0) % 3]),
     inspect_key: desktopKeys, generate_key: desktopKeys, deploy_key: desktopKeys,
     vault_value: ({id,action,value}) => {
       if (action === "write") vault.set(id,value);

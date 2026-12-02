@@ -6,7 +6,7 @@ import {
   Route, ShieldCheck, ShieldOff, SquareTerminal, Terminal, Upload, Zap,
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
-import KindIcon from "@/components/KindIcon.vue";
+import LocationMap from "@/components/LocationMap.vue";
 import { lang, t } from "@/lib/i18n";
 import { type TermTab } from "@/lib/split";
 import { KINDS, PHASE_TEXT, endpoint, wgValue, type Phase, type Profile } from "@/types";
@@ -80,17 +80,8 @@ const curve = (i: number, n: number) => {
   return `M0 50 C 55 50, 45 ${y}, 100 ${y}`;
 };
 
-const byKind = computed(() => {
-  const m = new Map<Profile["kind"], { total: number; on: number }>();
-  for (const p of props.profiles) {
-    const v = m.get(p.kind) ?? { total: 0, on: 0 };
-    v.total++;
-    if (p.kind === "ssh" ? props.terms.some((x) => x.id === p.id) : props.phaseOf(p) === "connected") v.on++;
-    m.set(p.kind, v);
-  }
-  return [...m].map(([kind, v]) => ({ kind, ...v }));
-});
-const pins = ["left-[6%] top-[16%]", "right-[6%] top-[14%]", "left-[10%] bottom-[14%]", "right-[8%] bottom-[12%]", "left-[38%] top-[6%]", "left-[40%] bottom-[5%]", "right-[34%] top-[40%]"];
+/** Aktif: VPN terhubung, atau server SSH yang punya sesi terbuka. */
+const isOn = (p: Profile) => (p.kind === "ssh" ? props.terms.some((x) => x.id === p.id) : props.phaseOf(p) === "connected");
 
 const card = "rounded-[15px] border bg-card";
 </script>
@@ -276,25 +267,10 @@ const card = "rounded-[15px] border bg-card";
   </div>
 
   <div class="grid gap-5 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
-    <!-- Sebaran koneksi -->
+    <!-- Koneksi per lokasi -->
     <section :class="card" class="overflow-hidden p-5">
-      <h2 class="flex items-center gap-2 text-base font-bold"><Zap class="size-5 text-accent-foreground" />{{ t("Sebaran koneksi", "Connections by type") }}</h2>
-      <div class="overview-map relative mt-4 h-60 rounded-xl">
-        <button type="button" class="absolute top-1/2 left-1/2 grid size-14 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 border-accent-foreground bg-card text-accent-foreground shadow-[0_0_24px_-4px_var(--accent-foreground)]" :title="t('Semua koneksi', 'All connections')" @click="emit('go', 'connections')"><Laptop class="size-6" /></button>
-        <button
-          v-for="(k, i) in byKind.slice(0, pins.length)"
-          :key="k.kind"
-          type="button"
-          class="absolute flex items-center gap-2 rounded-full border bg-card/90 px-3 py-1.5 text-xs font-semibold backdrop-blur hover:bg-accent"
-          :class="pins[i]"
-          @click="emit('go', k.kind === 'ssh' ? 'ssh' : 'vpn')"
-        >
-          <span class="size-2 rounded-full" :class="k.on ? 'bg-success' : 'bg-label'" />
-          <KindIcon :kind="k.kind" class="size-3.5 text-muted-foreground" />{{ KINDS[k.kind].label }}
-          <span class="text-muted-foreground">{{ k.on }}/{{ k.total }}</span>
-        </button>
-        <p v-if="!byKind.length" class="absolute inset-x-0 bottom-4 text-center text-sm text-muted-foreground">{{ t("Belum ada koneksi tersimpan.", "No saved connections yet.") }}</p>
-      </div>
+      <h2 class="flex items-center gap-2 text-base font-bold"><Globe class="size-5 text-accent-foreground" />{{ t("Koneksi per lokasi", "Connections by location") }}</h2>
+      <LocationMap :profiles="profiles" :is-on="isOn" @go="(v) => emit('go', v)" />
     </section>
 
     <!-- Aktivitas -->

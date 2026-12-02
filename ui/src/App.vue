@@ -42,13 +42,14 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { Field, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Switch } from "@/components/ui/switch";
 import { Toaster } from "@/components/ui/sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
 import ConnectionTable from "@/components/ConnectionTable.vue";
 import OverviewDashboard from "@/components/OverviewDashboard.vue";
+import { manualPlaces } from "@/lib/geo";
 import WorkspaceFiles from "@/components/WorkspaceFiles.vue";
 import WorkspaceVault from "@/components/WorkspaceVault.vue";
 import WorkspaceKeys from "@/components/WorkspaceKeys.vue";
@@ -390,7 +391,12 @@ const current = computed(() => profiles.value.find((p) => p.id === selectedId.va
 const phase = computed<Phase>(() => (current.value ? phaseOf(current.value) : "disconnected"));
 const canConnect = computed(() => phase.value === "disconnected" || phase.value === "error");
 const canDisconnect = computed(() => ["connecting", "connected", "reconnecting"].includes(phase.value));
-const dirty = computed(() => !!form.value && JSON.stringify(form.value) !== savedJson.value);
+/** Lokasi manual di form; disimpan bersama profil. */
+const placeDraft = ref("");
+const savedPlace = (id: string) => manualPlaces.value[id] ?? "";
+const dirty = computed(
+  () => !!form.value && (JSON.stringify(form.value) !== savedJson.value || placeDraft.value.trim() !== savedPlace(form.value.id)),
+);
 
 function duration(id: string) {
   const start = connectedAt.value[id];
@@ -440,6 +446,7 @@ async function reload() {
 async function fill(p: Profile, sec?: string) {
   formKey.value++;
   form.value = JSON.parse(JSON.stringify(p));
+  placeDraft.value = savedPlace(p.id);
   savedJson.value = p.id ? JSON.stringify(p) : "";
   secret.value = sec ?? (p.id ? ((await invoke<string | null>("saved_secret", { id: p.id })) ?? "") : "");
 }
@@ -502,6 +509,8 @@ function pickKind(kind: Kind) {
 async function save(): Promise<Profile> {
   const saved = await invoke<Profile>("save_profile", { profile: form.value, secret: secret.value || null });
   selectedId.value = saved.id;
+  const { [saved.id]: _, ...rest } = manualPlaces.value;
+  manualPlaces.value = placeDraft.value.trim() ? { ...rest, [saved.id]: placeDraft.value.trim() } : rest;
   await reload();
   return saved;
 }
@@ -1455,6 +1464,11 @@ const navItem = computed(
                 <Field>
                   <FieldLabel for="name">{{ t("Nama koneksi", "Connection name") }}</FieldLabel>
                   <Input id="name" v-model="form.name" :placeholder="t('Kantor', 'Office')" />
+                </Field>
+                <Field>
+                  <FieldLabel for="place">{{ t("Lokasi", "Location") }}</FieldLabel>
+                  <Input id="place" v-model="placeDraft" :placeholder="t('Otomatis dari IP server', 'Automatic from the server IP')" />
+                  <FieldDescription>{{ t("Kosongkan agar dicari otomatis. Isi nama kota (mis. Singapore) untuk menimpanya.", "Leave empty to detect it automatically. Enter a city (e.g. Singapore) to override it.") }}</FieldDescription>
                 </Field>
                 <FortiForm v-if="form.kind === 'fortigate'" v-model="form" v-model:secret="secret" />
                 <SshForm v-else-if="form.kind === 'ssh_exit' || form.kind === 'ssh'" v-model="form" v-model:secret="secret" />
