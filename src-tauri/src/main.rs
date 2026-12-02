@@ -89,6 +89,14 @@ fn main() {
             }
         })
         .setup(|app| {
+            // Pinch touchpad men-zoom halaman WebKitGTK dan tidak bisa dicegah dari halaman, jadi
+            // event-nya dibuang sebelum sampai ke GTK. Windows dan macOS sudah mematikannya.
+            #[cfg(target_os = "linux")]
+            gtk::gdk::Event::set_handler(Some(|e: &mut gtk::gdk::Event| {
+                if e.event_type() != gtk::gdk::EventType::TouchpadPinch {
+                    gtk::main_do_event(e);
+                }
+            }));
             tray::init(app.handle())?;
             // Jendela dibuat tersembunyi (lihat tauri.conf.json) supaya tidak berkedip saat autostart.
             let updated = update::just_updated();

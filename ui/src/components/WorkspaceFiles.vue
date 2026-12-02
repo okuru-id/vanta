@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowUp, File, Folder, RefreshCw } from "@lucide/vue";
+import { ArrowUp, File, Folder, LoaderCircle, Plug, RefreshCw, Unplug } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { confirm } from "@/lib/confirm";
 import { t } from "@/lib/i18n";
 import type { Profile, Transfer } from "@/types";
@@ -27,11 +28,16 @@ const selected = ref({ local: "", remote: "" });
 const errors = ref({ local: "", remote: "" });
 const loading = ref({ local: false, remote: false });
 const version = { local: 0, remote: 0 };
-async function browse(side: Side, path = "") {
-  const request = ++version[side];
+/** Kosongkan panel; permintaan yang masih berjalan diabaikan hasilnya. */
+function reset(side: Side) {
+  ++version[side];
   loading.value[side] = false;
   errors.value[side] = selected.value[side] = "";
   delete listings.value[side];
+}
+async function browse(side: Side, path = "") {
+  reset(side);
+  const request = version[side];
   if (side === "remote" && !server.value) return;
   loading.value[side] = true;
   try {
@@ -43,14 +49,14 @@ async function browse(side: Side, path = "") {
     if (request === version[side]) loading.value[side] = false;
   }
 }
+// SFTP baru dibuka saat Sambungkan diklik, bukan saat halaman dibuka atau server dipilih.
 watch(
   () => props.hosts.map((p) => p.id),
   (ids) => {
-    if (!ids.includes(server.value)) server.value = ids[0] || "";
+    if (!ids.includes(server.value)) server.value = "";
   },
-  { immediate: true },
 );
-watch(server, () => browse("remote"), { immediate: true });
+watch(server, () => reset("remote"));
 browse("local");
 async function transfer(upload: boolean) {
   if (!host.value || !listings.value.local || !listings.value.remote) return;
@@ -76,12 +82,20 @@ async function transfer(upload: boolean) {
 </script>
 <template>
   <div class="workspace-tool">
-    <label
-      >{{ t("Server tujuan", "Server") }}
-      <select v-model="server">
-        <option v-for="p in hosts" :key="p.id" :value="p.id">{{ p.name }}</option>
-      </select></label
-    >
+    <div class="flex flex-wrap items-center gap-2">
+      <Select v-model="server" :disabled="!hosts.length">
+        <SelectTrigger class="w-72" :aria-label="t('Server tujuan', 'Server')">
+          <SelectValue :placeholder="t('Pilih server SSH', 'Choose an SSH server')" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem v-for="p in hosts" :key="p.id" :value="p.id">{{ p.name }}</SelectItem>
+        </SelectContent>
+      </Select>
+      <Button v-if="listings.remote || loading.remote" variant="outline" @click="reset('remote')">
+        <Unplug /> {{ t("Putuskan", "Disconnect") }}
+      </Button>
+      <Button v-else :disabled="!server" @click="browse('remote')"><Plug /> {{ t("Sambungkan", "Connect") }}</Button>
+    </div>
     <p v-if="!hosts.length">
       {{ t("Tambahkan profil SSH untuk membuka file server.", "Add an SSH profile to browse server files.") }}
     </p>
@@ -98,12 +112,17 @@ async function transfer(upload: boolean) {
             ><ArrowUp
           /></Button>
           <span class="flex-1 truncate font-mono text-xs" :title="listings[side]?.path">{{ listings[side]?.path }}</span>
-          <Button size="icon-xs" variant="ghost" aria-label="Refresh" @click="browse(side, listings[side]?.path)"
+          <Button size="icon-xs" variant="ghost" aria-label="Refresh" :disabled="side === 'remote' && !listings.remote" @click="browse(side, listings[side]?.path)"
             ><RefreshCw
           /></Button>
         </div>
         <p v-if="errors[side]" role="alert">{{ errors[side] }}</p>
-        <p v-else-if="loading[side]">{{ t("Memuat…", "Loading…") }}</p>
+        <p v-else-if="loading[side]" class="flex items-center gap-2">
+          <LoaderCircle class="size-4 animate-spin" />{{ side === "remote" ? t("Menyambung ke SFTP…", "Connecting to SFTP…") : t("Memuat…", "Loading…") }}
+        </p>
+        <p v-else-if="side === 'remote' && !listings.remote" class="py-6 text-center">
+          {{ server ? t("Klik Sambungkan untuk membuka file server.", "Click Connect to browse server files.") : t("Pilih server SSH, lalu klik Sambungkan.", "Choose an SSH server, then click Connect.") }}
+        </p>
         <div class="max-h-72 overflow-auto">
           <button
             v-for="item in listings[side]?.items"

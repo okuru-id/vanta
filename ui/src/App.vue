@@ -5,7 +5,6 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
-import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from "reka-ui";
 import {
   Folder, Braces, LockKeyhole, KeyRound,
   ArrowLeft,
@@ -33,6 +32,8 @@ import {
   SquareTerminal,
   Terminal,
   SquareX,
+  CopyPlus,
+  Pencil,
   Upload,
   Languages,
   PanelLeftClose,
@@ -47,6 +48,7 @@ import { Switch } from "@/components/ui/switch";
 import { Toaster } from "@/components/ui/sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
+import ContextActions from "@/components/ContextActions.vue";
 import ConnectionTable from "@/components/ConnectionTable.vue";
 import OverviewDashboard from "@/components/OverviewDashboard.vue";
 import { manualPlaces } from "@/lib/geo";
@@ -69,12 +71,14 @@ import { useEventListener, useStorage, useTimeoutFn } from "@vueuse/core";
 import WindowControls from "@/components/WindowControls.vue";
 import TailscaleForm from "@/components/TailscaleForm.vue";
 import { confirm } from "@/lib/confirm";
+import { textMenu, type MenuEntry } from "@/lib/context-menu";
 import { isLinux, isMac } from "@/lib/os";
 import { closePane, newTab, tabTitle, splitPane, type TermTab } from "@/lib/split";
 import { isDark, setDark } from "@/lib/theme";
 import { THEMES, termConfig } from "@/lib/terminal";
 import { lang, setLang, t, type Lang } from "@/lib/i18n";
-import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   KINDS,
   PHASE_DOT,
@@ -175,6 +179,8 @@ function searchConnections() {
   view.value = "connections";
   group.value = "all";
 }
+// Menu bawaan WebKit (Back, Reload, dll) tidak dipakai, juga di luar area yang punya menu sendiri.
+useEventListener(window, "contextmenu", (e) => e.preventDefault());
 useEventListener(window, "keydown", (event: KeyboardEvent) => {
   if (event.target instanceof HTMLElement && event.target.closest(".xterm")) return;
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -534,6 +540,10 @@ async function onDelete() {
     cardError.value = t("Putuskan koneksi ini dulu sebelum menghapusnya.", "Disconnect this connection before deleting it.");
     return;
   }
+  if (await removeProfile(p)) view.value = listView.value;
+}
+/** Hasilnya false bila dibatalkan. */
+async function removeProfile(p: Profile) {
   const ok = await confirm({
     title: t(`Hapus ${p.name}?`, `Delete ${p.name}?`),
     description:
@@ -543,11 +553,11 @@ async function onDelete() {
     action: t("Hapus", "Delete"),
     destructive: true,
   });
-  if (!ok) return;
+  if (!ok) return false;
   await invoke("delete_profile", { id: p.id });
   await reload();
-  selectedId.value = "";
-  view.value = listView.value;
+  if (selectedId.value === p.id) selectedId.value = "";
+  return true;
 }
 
 const IMPORT_KINDS = [
@@ -709,6 +719,24 @@ function openTransfer(p: Profile) {
   backTo.value = view.value;
   transferHost.value = p;
   view.value = "transfer";
+}
+
+/** Tab yang namanya sedang diganti. */
+const renaming = ref(0);
+let oldName = "";
+function renameTab(x: TermTab, done = true) {
+  if (!done || !x.name.trim()) x.name = oldName;
+  renaming.value = 0;
+}
+function tabMenu(x: TermTab): MenuEntry[] {
+  const others = terms.value.filter((y) => y !== x && termMenu(y) === termMenu(x));
+  return [
+    { label: t("Duplikat", "Duplicate"), icon: CopyPlus, disabled: !!x.transfer, action: () => (x.id ? showTab(newTab(x.id, x.name)) : openLocal()) },
+    { label: t("Ganti nama", "Rename"), icon: Pencil, action: () => ((oldName = x.name), (renaming.value = x.key)) },
+    "-",
+    { label: t("Tutup tab lain", "Close other tabs"), icon: SquareX, disabled: !others.length, action: () => others.forEach((y) => closeTerm(y.key)) },
+    { label: t("Tutup", "Close"), icon: X, action: () => closeTerm(x.key) },
+  ];
 }
 
 function closeTerm(key: number) {
@@ -894,15 +922,16 @@ const navItem = computed(
       <Button size="sm" class="font-bold" @click="installUpdate">{{ t("Perbarui", "Update") }}</Button>
     </div>
   </div>
+  <ContextActions :items="textMenu">
   <div
     @pointerdown.capture="resetPetStandby"
-    @input.capture="onPetInput"
+    @input="onPetInput"
     @keydown.capture="onPetKeydown"
     class="grid h-screen overflow-hidden bg-sidebar transition-[grid-template-columns] duration-200"
     :class="collapsed ? 'grid-cols-[68px_1fr]' : 'grid-cols-[244px_1fr]'"
   >
     <!-- Sidebar (bisa diciutkan jadi ikon saja) -->
-    <aside class="border-r flex flex-col gap-1 overflow-x-hidden overflow-y-auto py-6" :class="collapsed ? 'px-2.5' : 'px-4'">
+    <aside class="flex flex-col gap-1 overflow-x-hidden overflow-y-auto py-6" :class="collapsed ? 'px-2.5' : 'px-4'">
       <!-- Ruang untuk tombol jendela macOS, sekaligus area geser. -->
       <div v-if="isMac" data-tauri-drag-region class="-mt-6 h-12 shrink-0" />
       <div data-tauri-drag-region title="VPN, Agent and Terminal" class="mb-8 flex items-center gap-3" :class="collapsed ? 'justify-center' : 'px-2'">
@@ -1041,13 +1070,24 @@ const navItem = computed(
       </header>
 
       <!-- Tab terminal yang terbuka; di menu SSH ditambah daftar server -->
-      <div v-if="tabs.length" class="mr-2 flex shrink-0 gap-1.5 pb-2">
+      <div v-if="tabs.length" class="mx-5 lg:mx-7 flex shrink-0 gap-1.5 pb-2">
         <button v-if="view === 'ssh'" type="button" :class="[termTab, termTabTone(!termKey)]" class="px-3" @click="termKey = 0">
           {{ t("Daftar server", "Servers") }}
         </button>
         <TabStrip :active="termKey">
-          <div v-for="x in tabs" :key="x.key" :data-active="termKey === x.key" :class="[termTab, termTabTone(termKey === x.key)]">
-            <button type="button" class="flex h-full items-center gap-2 pl-3" @click="view = termMenu(x); termKey = x.key">
+          <ContextActions v-for="x in tabs" :key="x.key" :items="() => tabMenu(x)" :disabled="renaming === x.key">
+          <div :data-active="termKey === x.key" :class="[termTab, termTabTone(termKey === x.key)]">
+            <input
+              v-if="renaming === x.key"
+              v-model="x.name"
+              class="ml-3 h-6 w-36 rounded-md border bg-background px-1.5 text-sm outline-none focus:border-primary"
+              :aria-label="t('Nama tab', 'Tab name')"
+              @vue:mounted="({ el }: { el: HTMLInputElement }) => nextTick(() => el.select())"
+              @keydown.enter="renameTab(x)"
+              @keydown.esc="renameTab(x, false)"
+              @blur="(e: FocusEvent) => renaming === x.key && !(e.relatedTarget as Element | null)?.closest('[role=menu]') && renameTab(x)"
+            />
+            <button v-else type="button" class="flex h-full items-center gap-2 pl-3" @click="view = termMenu(x); termKey = x.key">
               <component :is="!x.id ? Terminal : !x.transfer ? SquareTerminal : x.transfer.upload ? Upload : Download" class="size-3.5 shrink-0" /><span class="max-w-40 truncate" :title="tabTitle(x)">{{ tabTitle(x) }}</span>
             </button>
             <button
@@ -1061,6 +1101,7 @@ const navItem = computed(
               <X class="size-3.5" />
             </button>
           </div>
+          </ContextActions>
         </TabStrip>
         <button
           v-if="showTerm || view === 'local'"
@@ -1134,7 +1175,7 @@ const navItem = computed(
       <!-- v-show, bukan v-if: terminal tetap hidup saat tidak tampil. -->
       <div
         v-show="showTerm"
-        class="mr-2 mb-2 min-h-0 flex-1 rounded-xl border p-3 shadow-sm"
+        class="mx-5 mb-4 min-h-0 flex-1 rounded-xl border p-3 shadow-sm lg:mx-7"
         :style="{ background: THEMES[termConfig.theme].colors.background }"
       >
         <SplitTerminal
@@ -1213,31 +1254,20 @@ const navItem = computed(
             </Button>
           </div>
           <div v-else-if="view === 'connections' || view === 'vpn'" class="flex gap-2">
-            <DropdownMenuRoot v-if="!isMac">
+            <DropdownMenu v-if="!isMac">
               <DropdownMenuTrigger as-child>
                 <Button variant="outline" class="h-11 rounded-[9px] px-5 font-bold">
                   <FileDown class="size-4" /> {{ t("Impor config", "Import config") }} <ChevronDown class="size-4 opacity-60" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuPortal>
-                <DropdownMenuContent
-                  align="end"
-                  :side-offset="6"
-                  class="z-50 min-w-52 rounded-lg border bg-popover p-1 text-popover-foreground shadow-md"
-                >
-                  <DropdownMenuItem
-                    v-for="k in IMPORT_KINDS"
-                    :key="k.kind"
-                    class="flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 text-sm outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
-                    @select="onImport(k.kind)"
-                  >
-                    <KindIcon :kind="k.kind" class="size-4 text-muted-foreground" />
-                    <span class="font-medium">{{ k.label }}</span>
-                    <span class="ml-auto text-xs text-muted-foreground">{{ k.hint }}</span>
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenuPortal>
-            </DropdownMenuRoot>
+              <DropdownMenuContent align="end" :side-offset="6" class="min-w-52">
+                <DropdownMenuItem v-for="k in IMPORT_KINDS" :key="k.kind" class="py-2" @select="onImport(k.kind)">
+                  <KindIcon :kind="k.kind" />
+                  <span class="font-medium">{{ k.label }}</span>
+                  <span class="ml-auto text-xs text-muted-foreground">{{ k.hint }}</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
             <Button class="h-11 rounded-[9px] px-5 font-extrabold" @click="group === 'ssh' && view === 'connections' ? addSsh() : startAdd()">
               <Plus class="size-4" /> {{ t("Tambah koneksi", "Add connection") }}
             </Button>
@@ -1326,6 +1356,7 @@ const navItem = computed(
             :busy="!!meshBusy"
             @open="openDetail"
             @connect="quickConnect"
+            @delete="removeProfile"
             @disconnect="disconnect"
           />
         </template>
@@ -1343,6 +1374,7 @@ const navItem = computed(
           @open="openDetail"
           @connect="quickConnect"
           @transfer="openTransfer"
+          @delete="removeProfile"
         />
 
         <WorkspaceFiles v-if="view === 'files'" :hosts="sshHosts" @transfer="openTerm" />
@@ -1352,8 +1384,18 @@ const navItem = computed(
         <section v-if="view === 'preferences'" class="workspace-tool">
           <div class="connection-filters flex-wrap self-start"><button v-for="(label,key) in preferencePages" :key="key" :aria-pressed="preferenceTab===key" @click="preferenceTab=key">{{ label }}</button></div>
           <template v-if="preferenceTab==='general'">
-            <label class="tool-row">{{ t('Bahasa','Language') }} <select :value="lang" @change="setLang(($event.target as HTMLSelectElement).value as Lang)"><option value="id">Indonesia</option><option value="en">English</option></select></label>
-            <label class="tool-row">{{ t("Halaman awal","Startup page") }}<select v-model="startPage"><option v-for="v in (['connections','overview','vpn'] as const)" :key="v" :value="v">{{ title(v) }}</option></select></label>
+            <div class="tool-row">{{ t('Bahasa','Language') }}
+              <Select :model-value="lang" @update:model-value="(v) => setLang(v as Lang)">
+                <SelectTrigger class="w-48" :aria-label="t('Bahasa','Language')"><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem value="id">Indonesia</SelectItem><SelectItem value="en">English</SelectItem></SelectContent>
+              </Select>
+            </div>
+            <div class="tool-row">{{ t("Halaman awal","Startup page") }}
+              <Select v-model="startPage">
+                <SelectTrigger class="w-48" :aria-label="t('Halaman awal','Startup page')"><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem v-for="v in (['connections','overview','vpn'] as const)" :key="v" :value="v">{{ title(v) }}</SelectItem></SelectContent>
+              </Select>
+            </div>
             <label class="tool-row"><input type="checkbox" :checked="autostart" @change="setAutostart(!autostart)" />{{ t('Jalankan saat login','Launch at login') }}</label>
           </template>
           <template v-else-if="preferenceTab==='appearance'">
@@ -1361,7 +1403,12 @@ const navItem = computed(
           </template>
           <label v-else-if="preferenceTab==='vpn'" class="tool-row"><input v-model="vpnReconnect" type="checkbox" />{{ t("Hubungkan kembali profil VPN baru secara otomatis","Enable auto-reconnect for new VPN profiles") }}</label>
           <button v-else-if="preferenceTab==='agent'" class="tool-row" @click="view='agent'"><Sparkles />{{ t("Kelola profil, perintah, dan folder kerja agent","Manage agent profiles, commands and working folders") }}</button>
-          <label v-else-if="preferenceTab==='security'" class="tool-row">{{ t("Sembunyikan isi Vault setelah","Hide revealed secrets after") }}<select v-model.number="vaultTimeout"><option v-for="n in [15,30,60]" :key="n" :value="n">{{n}} s</option></select></label>
+          <div v-else-if="preferenceTab==='security'" class="tool-row">{{ t("Sembunyikan isi Vault setelah","Hide revealed secrets after") }}
+            <Select v-model="vaultTimeout">
+              <SelectTrigger class="w-32" :aria-label="t('Sembunyikan isi Vault setelah','Hide revealed secrets after')"><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem v-for="n in [15,30,60]" :key="n" :value="n">{{ n }} {{ t("detik","s") }}</SelectItem></SelectContent>
+            </Select>
+          </div>
           <TerminalSettings v-else-if="preferenceTab==='terminal' || preferenceTab==='shortcuts'" :shortcuts-only="preferenceTab==='shortcuts'" />
           <div v-else class="tool-row"><strong>Vanta {{ appVersion }}</strong><Button variant="outline" :disabled="checking || updating !== null" @click="manualCheck">{{ t('Cek pembaruan','Check for updates') }}</Button></div>
         </section>
@@ -1540,6 +1587,7 @@ const navItem = computed(
       <span aria-hidden="true" class="pet-sprite size-full" :class="{ 'robot-sprite': robotPet }" />
     </button>
   </div>
+  </ContextActions>
 </template>
 
 

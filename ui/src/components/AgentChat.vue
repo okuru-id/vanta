@@ -489,7 +489,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="relative mr-2 mb-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background shadow-sm">
+  <div class="relative mx-5 mb-4 lg:mx-7 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background shadow-sm">
     <!-- Status agent -->
     <div v-if="chat" class="flex h-12 shrink-0 items-center gap-2.5 border-b px-4">
       <span class="size-2 shrink-0 rounded-full" :class="[running ? 'bg-success' : 'bg-label', busy && 'animate-pulse']" />

@@ -2,9 +2,9 @@
 import { computed } from "vue";
 import { Check, ChevronDown } from "@lucide/vue";
 import {
-  ComboboxAnchor, ComboboxContent, ComboboxEmpty, ComboboxGroup, ComboboxInput, ComboboxItem, ComboboxItemIndicator,
-  ComboboxLabel, ComboboxPortal, ComboboxRoot, ComboboxTrigger, ComboboxViewport,
-} from "reka-ui";
+  Combobox, ComboboxAnchor, ComboboxEmpty, ComboboxGroup, ComboboxInput, ComboboxItem, ComboboxItemIndicator,
+  ComboboxList, ComboboxTrigger, ComboboxViewport,
+} from "@/components/ui/combobox";
 import { t } from "@/lib/i18n";
 import type { AcpOption } from "@/types";
 
@@ -27,8 +27,8 @@ function pick(value: unknown) {
 </script>
 
 <template>
-  <ComboboxRoot :model-value="option.currentValue" :disabled="disabled" @update:model-value="pick">
-    <ComboboxAnchor as-child>
+  <Combobox :model-value="option.currentValue" :disabled="disabled" @update:model-value="pick">
+    <ComboboxAnchor as-child class="w-auto">
       <ComboboxTrigger
         class="flex h-7 max-w-52 min-w-0 items-center gap-1 rounded-md px-2 text-xs text-muted-foreground transition-colors outline-none hover:bg-accent hover:text-accent-foreground focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-accent"
         :aria-label="`${option.name}: ${current}`"
@@ -40,41 +40,33 @@ function pick(value: unknown) {
         <ChevronDown class="size-3 shrink-0 opacity-60" />
       </ComboboxTrigger>
     </ComboboxAnchor>
-    <ComboboxPortal>
-      <ComboboxContent
-        position="popper"
-        side="top"
-        align="start"
-        :side-offset="6"
-        class="z-50 w-72 overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-md"
-      >
-        <!-- Daftar pendek: kotak cari disembunyikan, tetapi tetap memegang fokus untuk tombol panah. -->
+    <ComboboxList side="top" align="start" :side-offset="6" class="w-72 rounded-lg">
+      <!-- Daftar pendek: kotak cari disembunyikan, tetapi tetap memegang fokus untuk tombol panah. -->
+      <div :class="values.length > 8 ? '' : 'sr-only'">
         <ComboboxInput
           auto-focus
           :display-value="() => ''"
           :placeholder="t('Cari…', 'Search…')"
           :aria-label="`${t('Cari', 'Search')}: ${option.name}`"
           spellcheck="false"
-          :class="values.length > 8 ? 'h-9 w-full border-b bg-transparent px-3 text-sm outline-none placeholder:text-muted-foreground' : 'sr-only'"
         />
-        <ComboboxViewport class="max-h-72 overflow-y-auto p-1">
-          <ComboboxEmpty class="px-2.5 py-4 text-center text-sm text-muted-foreground">{{ t("Tidak ditemukan.", "No results.") }}</ComboboxEmpty>
-          <ComboboxGroup v-for="g in groups" :key="g.name">
-            <ComboboxLabel v-if="g.name" class="px-2.5 py-1.5 text-xs font-semibold text-muted-foreground">{{ g.name }}</ComboboxLabel>
-            <ComboboxItem
-              v-for="x in g.options"
-              :key="x.value"
-              :value="x.value"
-              :text-value="`${x.name} ${x.value}`"
-              :title="x.description || x.value"
-              class="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-sm outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
-            >
-              <span class="min-w-0 flex-1 truncate">{{ x.name }}</span>
-              <ComboboxItemIndicator><Check class="size-4 text-success" /></ComboboxItemIndicator>
-            </ComboboxItem>
-          </ComboboxGroup>
-        </ComboboxViewport>
-      </ComboboxContent>
-    </ComboboxPortal>
-  </ComboboxRoot>
+      </div>
+      <ComboboxViewport class="max-h-72">
+        <ComboboxEmpty class="text-muted-foreground">{{ t("Tidak ditemukan.", "No results.") }}</ComboboxEmpty>
+        <ComboboxGroup v-for="g in groups" :key="g.name" :heading="g.name || undefined">
+          <ComboboxItem
+            v-for="x in g.options"
+            :key="x.value"
+            :value="x.value"
+            :text-value="`${x.name} ${x.value}`"
+            :title="x.description || x.value"
+            class="cursor-pointer"
+          >
+            <span class="min-w-0 flex-1 truncate">{{ x.name }}</span>
+            <ComboboxItemIndicator><Check class="text-success" /></ComboboxItemIndicator>
+          </ComboboxItem>
+        </ComboboxGroup>
+      </ComboboxViewport>
+    </ComboboxList>
+  </Combobox>
 </template>

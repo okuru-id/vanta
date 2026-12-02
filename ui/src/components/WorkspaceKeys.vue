@@ -6,6 +6,7 @@ import { useStorage } from "@vueuse/core";
 import { t } from "@/lib/i18n";
 import { confirm } from "@/lib/confirm";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { Profile } from "@/types";
 defineProps<{ hosts: Profile[] }>();
 interface PublicKey {
@@ -73,13 +74,17 @@ async function manage(mode: "generate" | "import" | "deploy" | "copy", key?: Pub
         }}
       </p>
     </form>
-    <label
-      >{{ t("Server untuk pemasangan", "Deployment server")
-      }}<select v-model="server">
-        <option value="">—</option>
-        <option v-for="p in hosts" :key="p.id" :value="p.id">{{ p.name }}</option>
-      </select></label
-    >
+    <div class="flex items-center gap-2.5 text-sm">
+      {{ t("Server untuk pemasangan", "Deployment server") }}
+      <Select v-model="server" :disabled="!hosts.length">
+        <SelectTrigger class="w-72" :aria-label="t('Server untuk pemasangan', 'Deployment server')">
+          <SelectValue :placeholder="t('Pilih server SSH', 'Choose an SSH server')" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem v-for="p in hosts" :key="p.id" :value="p.id">{{ p.name }}</SelectItem>
+        </SelectContent>
+      </Select>
+    </div>
     <p v-if="message" role="status">{{ message }}</p>
     <article v-for="k in keys" :key="k.path" class="tool-row">
       <div class="min-w-0 flex-1">

@@ -20,8 +20,10 @@ watch(pageSize, (n) => {
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { ArrowUpDown, ChevronLeft, ChevronRight, Pencil, Search, Star } from "@lucide/vue";
+import { ArrowUpDown, ChevronLeft, ChevronRight, Pencil, Plug, Search, SquareTerminal, Star, Trash2, Unplug } from "@lucide/vue";
+import ContextActions from "@/components/ContextActions.vue";
 import KindIcon from "@/components/KindIcon.vue";
+import type { MenuEntry } from "@/lib/context-menu";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
@@ -41,7 +43,7 @@ const props = defineProps<{
   favorites?: string[];
   lastUsed?: Record<string, number>;
 }>();
-const emit = defineEmits<{ open: [p: Profile]; connect: [p: Profile]; disconnect: [p: Profile]; transfer: [p: Profile]; favorite: [id: string] }>();
+const emit = defineEmits<{ open: [p: Profile]; connect: [p: Profile]; disconnect: [p: Profile]; transfer: [p: Profile]; favorite: [id: string]; delete: [p: Profile] }>();
 
 const query = ref("");
 const kind = ref<"all" | Kind>("all");
@@ -76,6 +78,30 @@ const STATUS_TEXT: Record<Phase, string> = {
 function running(p: Profile) {
   return ["connecting", "connected", "reconnecting"].includes(props.phaseOf(p));
 }
+
+/** Sama dengan tombol di kolom aksi, ditambah Hapus. */
+function rowMenu(p: Profile): MenuEntry[] {
+  const vpn = p.kind !== "ssh";
+  const favorite = props.favorites?.includes(p.id);
+  return [
+    vpn && running(p)
+      ? { label: "Disconnect", icon: Unplug, disabled: props.busy, action: () => emit("disconnect", p) }
+      : {
+          label: vpn ? "Connect" : t("Buka terminal", "Open terminal"),
+          icon: vpn ? Plug : SquareTerminal,
+          disabled: (props.busy && vpn) || props.phaseOf(p) === "disconnecting",
+          action: () => emit("connect", p),
+        },
+    ...(vpn ? [] : [{ label: t("Transfer file", "Transfer files"), icon: ArrowUpDown, action: () => emit("transfer", p) }]),
+    { label: "Edit", icon: Pencil, action: () => emit("open", p) },
+    ...(props.workspace
+      ? [{ label: favorite ? t("Hapus dari favorit", "Remove from favorites") : t("Tambah ke favorit", "Add to favorites"), icon: Star, action: () => emit("favorite", p.id) }]
+      : []),
+    "-",
+    // Sama dengan halaman detail: koneksi yang masih aktif harus diputus dulu.
+    { label: t("Hapus", "Delete"), icon: Trash2, destructive: true, disabled: props.phaseOf(p) !== "disconnected" && props.phaseOf(p) !== "error", action: () => emit("delete", p) },
+  ];
+}
 </script>
 
 <template>
@@ -107,7 +133,8 @@ function running(p: Profile) {
         </TableRow>
       </TableHeader>
       <TableBody>
-        <TableRow v-for="p in pageRows" :key="p.id" class="cursor-pointer" @click="emit('open', p)">
+        <ContextActions v-for="p in pageRows" :key="p.id" :items="() => rowMenu(p)">
+        <TableRow class="cursor-pointer" @click="emit('open', p)">
           <TableCell class="py-3.5 pl-5">
             <div class="flex items-center gap-3">
               <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground">
@@ -166,6 +193,7 @@ function running(p: Profile) {
             </div>
           </TableCell>
         </TableRow>
+        </ContextActions>
         <TableEmpty v-if="rows.length === 0" :colspan="ssh ? 3 : workspace ? 6 : 5" class="text-muted-foreground">
           {{
             profiles.length || (workspace && filtered)

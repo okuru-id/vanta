@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { useStorage } from "@vueuse/core";
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { t } from "@/lib/i18n";
 import { confirm } from "@/lib/confirm";
 const props = defineProps<{ hideSeconds: number }>();
@@ -73,14 +74,15 @@ async function action(mode: "write" | "read" | "delete", row?: RecordInfo) {
     <Button v-if="!editing" class="self-end" @click="editing = true">{{ t("Tambah rahasia", "Add secret") }}</Button>
     <form v-if="editing" class="tool-form" @submit.prevent="action('write')">
       <label>{{ t("Nama", "Name") }}<input v-model="name" required /></label>
-      <label
-        >{{ t("Tipe", "Type")
-        }}<select v-model="kind">
-          <option>Password</option>
-          <option>API Token</option>
-          <option>Webhook</option>
-        </select></label
-      >
+      <div class="flex items-center gap-2.5 text-sm">
+        {{ t("Tipe", "Type") }}
+        <Select v-model="kind">
+          <SelectTrigger class="w-40" :aria-label="t('Tipe', 'Type')"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem v-for="k in ['Password', 'API Token', 'Webhook']" :key="k" :value="k">{{ k }}</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
       <label
         >{{ t("Nilai rahasia", "Secret value") }}<input v-model="value" type="password" required autocomplete="new-password"
       /></label>

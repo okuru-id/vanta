@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { useStorage } from "@vueuse/core";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { t } from "@/lib/i18n";
 import { confirm } from "@/lib/confirm";
 import { tabTitle, type TermTab } from "@/lib/split";
@@ -23,6 +24,9 @@ const draft = ref(empty()),
   selected = ref<Snippet>(),
   target = ref(0);
 const editing = ref(false);
+/** Pilihan dropdown tidak boleh kosong, jadi "semua tag" diberi nilai sendiri. */
+const ALL = "\u0000all";
+const tagFilter = computed({ get: () => tag.value || ALL, set: (v: string) => (tag.value = v === ALL ? "" : v) });
 const values = ref<Record<string, string>>({});
 const variables = computed(() => [
   ...new Set([...(selected.value?.command.matchAll(/\{\{(\w+)\}\}/g) || [])].map((m) => m[1])),
@@ -89,10 +93,13 @@ async function remove(s: Snippet) {
       >
     </form>
     <div class="flex flex-wrap gap-2">
-      <input v-model="query" :placeholder="t('Cari snippet…', 'Search snippets…')" /><select v-model="tag">
-        <option value="">{{ t("Semua tag", "All tags") }}</option>
-        <option v-for="v in new Set(snippets.map((s) => s.tag).filter(Boolean))" :key="v">{{ v }}</option></select
-      ><Button variant="outline" :aria-pressed="stars" @click="stars = !stars"
+      <input v-model="query" :placeholder="t('Cari snippet…', 'Search snippets…')" /><Select v-model="tagFilter">
+        <SelectTrigger class="w-44" :aria-label="t('Tag', 'Tag')"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem :value="ALL">{{ t("Semua tag", "All tags") }}</SelectItem>
+          <SelectItem v-for="v in new Set(snippets.map((s) => s.tag).filter(Boolean))" :key="v" :value="v">{{ v }}</SelectItem>
+        </SelectContent>
+      </Select><Button variant="outline" :aria-pressed="stars" @click="stars = !stars"
         >{{ stars ? "★" : "☆" }} {{ t("Favorit", "Favorites") }}</Button
       >
     </div>
@@ -118,12 +125,16 @@ async function remove(s: Snippet) {
     <p v-if="!rows.length">{{ t("Tidak ada snippet yang ditampilkan.", "No snippets to display.") }}</p>
     <form v-if="selected" class="tool-form" @submit.prevent="emit('run', target, command)">
       <label v-for="v in variables" :key="v">{{ v }}<input v-model="values[v]" required /></label>
-      <label
-        >Terminal<select v-model="target">
-          <option :value="0">{{ t("Terminal lokal baru", "New local terminal") }}</option>
-          <option v-for="tab in tabs.filter((x) => !x.transfer)" :key="tab.key" :value="tab.key">{{ tabTitle(tab) }}</option>
-        </select></label
-      >
+      <div class="flex items-center gap-2.5 text-sm">
+        Terminal
+        <Select v-model="target">
+          <SelectTrigger class="w-64" aria-label="Terminal"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem :value="0">{{ t("Terminal lokal baru", "New local terminal") }}</SelectItem>
+            <SelectItem v-for="tab in tabs.filter((x) => !x.transfer)" :key="tab.key" :value="tab.key">{{ tabTitle(tab) }}</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
       <pre class="basis-full whitespace-pre-wrap">{{ command }}</pre>
       <Button>{{ t("Jalankan", "Run") }}</Button>
     </form>

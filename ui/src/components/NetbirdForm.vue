@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Check, ChevronDown } from "@lucide/vue";
 import Advanced from "@/components/Advanced.vue";
 import PasswordInput from "@/components/PasswordInput.vue";
 import { t } from "@/lib/i18n";
@@ -21,10 +24,21 @@ defineProps<{ profiles: string[] }>();
       </Field>
       <Field>
         <FieldLabel for="n-profile">{{ t("Profil NetBird", "NetBird profile") }}</FieldLabel>
-        <Input id="n-profile" v-model="p.nb_profile" list="n-profiles" spellcheck="false" />
-        <datalist id="n-profiles">
-          <option v-for="name in profiles" :key="name" :value="name" />
-        </datalist>
+        <!-- Bebas diketik (nama baru = profil baru), atau pilih profil yang sudah ada. -->
+        <div class="flex gap-1.5">
+          <Input id="n-profile" v-model="p.nb_profile" spellcheck="false" />
+          <DropdownMenu v-if="profiles.length">
+            <DropdownMenuTrigger as-child>
+              <Button variant="outline" size="icon" :aria-label="t('Pilih profil', 'Choose profile')"><ChevronDown /></Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" class="min-w-48">
+              <DropdownMenuItem v-for="name in profiles" :key="name" @select="p.nb_profile = name">
+                {{ name }}
+                <Check v-if="p.nb_profile === name" class="ml-auto text-success" />
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
         <FieldDescription class="text-xs">
           {{
             t(

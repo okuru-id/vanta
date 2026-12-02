@@ -5,7 +5,10 @@ import { toast } from "vue-sonner";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import { ClipboardPaste, Columns2, Copy, Eraser, Rows2, TextSelect } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
+import ContextActions from "@/components/ContextActions.vue";
+import type { MenuEntry } from "@/lib/context-menu";
 import VimHelp from "@/components/VimHelp.vue";
 import { atPrompt, startedApp } from "@/lib/app-name";
 import { t } from "@/lib/i18n";
@@ -188,6 +191,15 @@ function onContextMenu(e: MouseEvent) {
   e.preventDefault();
   paste();
 }
+const menu = (): MenuEntry[] => [
+  { label: t("Salin", "Copy"), icon: Copy, shortcut: termConfig.copyKey, disabled: !term.hasSelection(), action: copy },
+  { label: t("Tempel", "Paste"), icon: ClipboardPaste, shortcut: termConfig.pasteKey, disabled: ended.value, action: paste },
+  { label: t("Pilih semua", "Select all"), icon: TextSelect, action: () => term.selectAll() },
+  { label: t("Bersihkan layar", "Clear screen"), icon: Eraser, action: () => term.clear() },
+  "-",
+  { label: t("Bagi ke kanan", "Split right"), icon: Columns2, shortcut: termConfig.splitRightKey, disabled: !!props.transfer, action: () => emit("split", true) },
+  { label: t("Bagi ke bawah", "Split down"), icon: Rows2, shortcut: termConfig.splitDownKey, disabled: !!props.transfer, action: () => emit("split", false) },
+];
 
 // Ditunda sebentar supaya animasi sidebar tidak mengirim puluhan perubahan ukuran.
 let resizeTimer = 0;
@@ -238,7 +250,9 @@ watch(
 <template>
   <div class="flex h-full flex-col">
     <!-- Tanpa padding di elemen xterm: FitAddon memakai ukurannya apa adanya. -->
-    <div ref="el" class="min-h-0 flex-1 overflow-hidden" @contextmenu="onContextMenu" />
+    <ContextActions :items="menu" :disabled="termConfig.rightClickPaste">
+      <div ref="el" class="min-h-0 flex-1 overflow-hidden" @contextmenu="onContextMenu" />
+    </ContextActions>
     <VimHelp v-if="vim && !ended && termConfig.vimHelp" />
     <div v-if="ended" class="flex flex-wrap items-center gap-2 pt-3">
       <span class="mr-auto text-sm" :style="{ color: THEMES[termConfig.theme].colors.foreground }">{{
