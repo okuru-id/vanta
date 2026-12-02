@@ -664,6 +664,12 @@ function showTab(tab: TermTab) {
   view.value = termMenu(tab);
   termKey.value = tab.key;
 }
+function openTab(key: number) {
+  const tab = terms.value.find((x) => x.key === key);
+  if (!tab) return;
+  view.value = termMenu(tab);
+  termKey.value = key;
+}
 function openTerm(p: Profile, transfer?: Transfer) {
   showTab(newTab(p.id, p.name, transfer));
 }
@@ -1158,7 +1164,7 @@ const navItem = computed(
           v-if="view === 'overview'"
           :profiles="profiles" :hero="hero" :phase-of="phaseOf" :address="heroAddress" :duration="duration"
           :terms="terms" :agent="agent" :activity="activity" :now="now"
-          @go="(v) => openMenu(v as View)" @detail="openDetail" @ssh="openTerm"
+          @go="(v) => openMenu(v as View)" @detail="openDetail" @tab="openTab"
         />
         <div v-if="view !== 'detail' && view !== 'overview'" class="flex flex-wrap items-end justify-between gap-4">
           <div v-if="view === 'connections'" class="connection-filters">

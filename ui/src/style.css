@@ -166,3 +166,8 @@
   background: linear-gradient(#090f22b3, #090f22cc), #090f22 url("./assets/workspace-globe.webp") center / cover no-repeat;
   border: 1px solid #293453;
 }
+
+/* Garis topologi yang sedang dipakai: putus-putus yang bergerak. */
+.topology-flow { stroke-dasharray: 6 6; animation: topology-flow 1.2s linear infinite; }
+@keyframes topology-flow { to { stroke-dashoffset: -12; } }
+@media (prefers-reduced-motion: reduce) { .topology-flow { animation: none; } }
