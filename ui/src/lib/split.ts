@@ -30,6 +30,8 @@ export interface TermTab {
   root: Layout;
   /** Panel yang aktif. */
   pane: number;
+  /** Snippet yang menunggu dikirim ke panel `pane` saat prompt siap. */
+  snippet?: { pane: number; command: string };
   /** App yang sedang berjalan di tiap panel. */
   apps: Record<number, string>;
   /** Tab ini menjalankan scp, bukan shell; tidak bisa dibagi. */

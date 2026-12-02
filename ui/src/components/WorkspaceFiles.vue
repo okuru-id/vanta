@@ -1,0 +1,133 @@
+<script setup lang="ts">
+import { computed, ref, watch } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { ArrowUp, File, Folder, RefreshCw } from "@lucide/vue";
+import { Button } from "@/components/ui/button";
+import { confirm } from "@/lib/confirm";
+import { t } from "@/lib/i18n";
+import type { Profile, Transfer } from "@/types";
+const props = defineProps<{ hosts: Profile[] }>();
+const emit = defineEmits<{ transfer: [host: Profile, transfer: Transfer] }>();
+type Side = "local" | "remote";
+interface Item {
+  path: string;
+  name: string;
+  directory: boolean;
+}
+interface Listing {
+  path: string;
+  parent: string | null;
+  items: Item[];
+}
+const sides: Side[] = ["local", "remote"];
+const server = ref("");
+const host = computed(() => props.hosts.find((p) => p.id === server.value));
+const listings = ref<Partial<Record<Side, Listing>>>({});
+const selected = ref({ local: "", remote: "" });
+const errors = ref({ local: "", remote: "" });
+const loading = ref({ local: false, remote: false });
+const version = { local: 0, remote: 0 };
+async function browse(side: Side, path = "") {
+  const request = ++version[side];
+  loading.value[side] = false;
+  errors.value[side] = selected.value[side] = "";
+  delete listings.value[side];
+  if (side === "remote" && !server.value) return;
+  loading.value[side] = true;
+  try {
+    const listing = await invoke<Listing>("browse_folder", { path, server: side === "remote" ? server.value : null });
+    if (request === version[side]) listings.value[side] = listing;
+  } catch (e) {
+    if (request === version[side]) errors.value[side] = String(e);
+  } finally {
+    if (request === version[side]) loading.value[side] = false;
+  }
+}
+watch(
+  () => props.hosts.map((p) => p.id),
+  (ids) => {
+    if (!ids.includes(server.value)) server.value = ids[0] || "";
+  },
+  { immediate: true },
+);
+watch(server, () => browse("remote"), { immediate: true });
+browse("local");
+async function transfer(upload: boolean) {
+  if (!host.value || !listings.value.local || !listings.value.remote) return;
+  const sourceSide = upload ? "local" : "remote";
+  const destSide = upload ? "remote" : "local";
+  const item = listings.value[sourceSide]?.items.find((item) => item.path === selected.value[sourceSide]);
+  if (!item) return;
+  const serverProfile = host.value;
+  const local = upload ? item.path : listings.value.local.path;
+  const remote = upload ? listings.value.remote.path : item.path;
+  if (
+    listings.value[destSide]?.items.some((dest) => dest.name === item.name) &&
+    !(await confirm({
+      title: t("Timpa file tujuan?", "Overwrite destination?"),
+      description: item.name,
+      action: t("Transfer", "Transfer"),
+      destructive: true,
+    }))
+  )
+    return;
+  emit("transfer", serverProfile, { upload, literal: true, local: [local], remote });
+}
+</script>
+<template>
+  <div class="workspace-tool">
+    <label
+      >{{ t("Server tujuan", "Server") }}
+      <select v-model="server">
+        <option v-for="p in hosts" :key="p.id" :value="p.id">{{ p.name }}</option>
+      </select></label
+    >
+    <p v-if="!hosts.length">
+      {{ t("Tambahkan profil SSH untuk membuka file server.", "Add an SSH profile to browse server files.") }}
+    </p>
+    <div class="grid grid-cols-2 gap-3">
+      <section v-for="side in sides" :key="side" class="min-w-0 rounded-xl border bg-card p-3">
+        <h2>{{ side === "local" ? t("Komputer ini", "This computer") : "SFTP" }}</h2>
+        <div class="flex items-center gap-2 border-b py-2">
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Parent directory"
+            :disabled="!listings[side]?.parent"
+            @click="browse(side, listings[side]?.parent || '')"
+            ><ArrowUp
+          /></Button>
+          <span class="flex-1 truncate font-mono text-xs" :title="listings[side]?.path">{{ listings[side]?.path }}</span>
+          <Button size="icon-xs" variant="ghost" aria-label="Refresh" @click="browse(side, listings[side]?.path)"
+            ><RefreshCw
+          /></Button>
+        </div>
+        <p v-if="errors[side]" role="alert">{{ errors[side] }}</p>
+        <p v-else-if="loading[side]">{{ t("Memuat…", "Loading…") }}</p>
+        <div class="max-h-72 overflow-auto">
+          <button
+            v-for="item in listings[side]?.items"
+            :key="item.path"
+            class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent"
+            :class="selected[side] === item.path && 'bg-accent'"
+            @click="selected[side] = item.path"
+            @dblclick="item.directory && browse(side, item.path)"
+            @keydown.enter.prevent="item.directory ? browse(side, item.path) : (selected[side] = item.path)"
+          >
+            <component :is="item.directory ? Folder : File" class="size-4 shrink-0 text-label" /><span class="truncate">{{
+              item.name
+            }}</span>
+          </button>
+        </div>
+      </section>
+    </div>
+    <div class="flex gap-2">
+      <Button :disabled="!selected.local || !listings.remote" @click="transfer(true)">{{
+        t("Unggah ke server", "Upload to server")
+      }}</Button
+      ><Button variant="outline" :disabled="!selected.remote || !listings.local" @click="transfer(false)">{{
+        t("Unduh ke komputer", "Download to computer")
+      }}</Button>
+    </div>
+  </div>
+</template>

@@ -10,6 +10,7 @@ import ShortcutInput from "@/components/ShortcutInput.vue";
 import { lang, t } from "@/lib/i18n";
 import { THEMES, fontFamily, resetTermConfig, termConfig as c } from "@/lib/terminal";
 
+defineProps<{shortcutsOnly?:boolean}>();
 const fonts = ref<string[]>([]);
 invoke<string[]>("mono_fonts").then((v) => (fonts.value = v)).catch(() => {});
 /** Select tidak menerima nilai kosong, jadi font sistem ditandai "system". */
@@ -40,7 +41,7 @@ const section = "rounded-[15px] border bg-card p-6";
 </script>
 
 <template>
-  <section :class="section">
+  <section v-if="!shortcutsOnly" :class="section">
     <h2 class="mb-5 text-xl font-bold">{{ t("Tampilan", "Appearance") }}</h2>
     <FieldGroup class="gap-5">
       <div
@@ -113,7 +114,7 @@ const section = "rounded-[15px] border bg-card p-6";
     </FieldGroup>
   </section>
 
-  <section :class="section">
+  <section v-if="!shortcutsOnly" :class="section">
     <h2 class="mb-5 text-xl font-bold">{{ t("Salin & tempel", "Copy & paste") }}</h2>
     <FieldGroup class="gap-5">
       <SettingRow
@@ -181,7 +182,7 @@ const section = "rounded-[15px] border bg-card p-6";
     </FieldGroup>
   </section>
 
-  <section :class="section">
+  <section v-if="!shortcutsOnly" :class="section">
     <h2 class="mb-5 text-xl font-bold">{{ t("Sesi", "Session") }}</h2>
     <FieldGroup class="gap-5">
       <SettingRow

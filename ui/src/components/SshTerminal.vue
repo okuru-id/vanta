@@ -22,8 +22,9 @@ const props = defineProps<{
   focused: boolean;
   /** Jalankan scp, bukan shell. */
   transfer?: Transfer;
+  snippet?: {command: string};
 }>();
-const emit = defineEmits<{ close: []; split: [row: boolean]; next: []; app: [name: string] }>();
+const emit = defineEmits<{ close: []; split: [row: boolean]; next: []; app: [name: string]; consumed: [] }>();
 
 const el = ref<HTMLElement | null>(null);
 const ended = ref(false);
@@ -154,7 +155,27 @@ term.buffer.onBufferChange((buffer) => {
   fullScreenAt = full ? Date.now() : 0;
   vim.value = full && runsVim(term.buffer.normal);
 });
+let delivered: typeof props.snippet;
+function deliverSnippet() {
+  const request = props.snippet;
+  if (!session || !request || delivered === request || !props.active || !props.focused) return;
+  if (term.buffer.active.type !== "normal" || !atPrompt(term.buffer.active)) return;
+  delivered = request;
+  emit("consumed");
+  term.input(request.command.replace(/\r?\n/g, "\r") + "\r", true);
+}
+watch(() => props.snippet, (request, _, cleanup) => {
+  if (!request) return;
+  deliverSnippet();
+  const timer = window.setTimeout(() => {
+    if (props.snippet !== request || delivered === request) return;
+    emit("consumed");
+    toast.error(t("Terminal belum berada di prompt shell.", "Terminal is not at a shell prompt."));
+  }, 5000);
+  cleanup(() => clearTimeout(timer));
+}, {immediate:true, flush:"post"});
 term.onWriteParsed(() => {
+  deliverSnippet();
   if (app.value && term.buffer.active.type === "normal" && atPrompt(term.buffer.active)) app.value = "";
   // Hanya di awal, supaya teks di dalam app lain tidak dikira Vim. Lewat SSH bisa agak lama.
   if (!vim.value && fullScreenAt && Date.now() - fullScreenAt < 3000) vim.value = showsVim(term.buffer.active, term.rows);

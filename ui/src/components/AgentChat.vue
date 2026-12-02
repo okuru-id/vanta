@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { useResizeObserver } from "@vueuse/core";
+import { useStorage, useResizeObserver } from "@vueuse/core";
 import {
   ArrowDown, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, FolderInput,
   FolderOpen, Globe, ListTodo, LoaderCircle, Pencil, Play, Plus, ScrollText, Search, ShieldAlert, Sparkles, Square,
@@ -38,6 +38,30 @@ const TOOL_ICONS: Record<string, typeof Wrench> = {
   read: FileText, edit: Pencil, delete: Trash2, move: FolderInput, search: Search, execute: SquareTerminal, think: Brain, fetch: Globe,
 };
 
+interface AgentProfile { id: string; name: string; command: string; cwd: string }
+const profiles = useStorage<AgentProfile[]>("vanta-agent-profiles", PRESETS.map(p => ({...p, id:p.name, cwd:""})));
+const editing = ref(false);
+const profileName = ref("");
+const selectedId = ref("");
+const statusFilter = ref("all");
+function editProfile(profile?: AgentProfile) {
+  selectedId.value = profile?.id ?? "";
+  profileName.value = profile?.name ?? "";
+  if (profile) { command.value=profile.command; cwd.value=profile.cwd; }
+  editing.value = true;
+}
+function saveProfile() {
+  const id = selectedId.value || crypto.randomUUID();
+  profiles.value = [...profiles.value.filter(p=>p.id !== id), {id,name:profileName.value.trim(),command:command.value.trim(),cwd:cwd.value}];
+  selectedId.value=id;
+  editing.value=false;
+}
+async function launch(profile: AgentProfile) {
+  selectedId.value=profile.id;
+  command.value=profile.command;
+  cwd.value=profile.cwd;
+  await start();
+}
 const KEY = "vanta-agent";
 const saved = (() => {
   try {
@@ -469,6 +493,7 @@ onUnmounted(() => {
     <!-- Status agent -->
     <div v-if="chat" class="flex h-12 shrink-0 items-center gap-2.5 border-b px-4">
       <span class="size-2 shrink-0 rounded-full" :class="[running ? 'bg-success' : 'bg-label', busy && 'animate-pulse']" />
+      <Button variant="ghost" size="sm" @click="chat=false">{{ t("Profil","Profiles") }}</Button>
       <strong class="truncate text-sm">{{ agentName }}</strong>
       <span v-if="info?.agent?.version" class="shrink-0 text-xs text-muted-foreground">{{ info.agent.version }}</span>
       <span class="flex min-w-0 items-center gap-1.5 rounded-md bg-secondary px-2 py-0.5 text-xs text-secondary-foreground" :title="info?.cwd">
@@ -494,17 +519,28 @@ onUnmounted(() => {
 
     <!-- Ruang scrollbar di kedua sisi: percakapan tetap sejajar dengan kotak tulis. -->
     <div ref="body" class="min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable_both-edges] [scrollbar-width:thin]" @scroll.passive="onScroll">
-      <div ref="content" class="mx-auto flex min-h-full w-full flex-col gap-4 px-6 py-6" :class="chat ? 'max-w-3xl' : 'max-w-xl justify-center'">
+      <div ref="content" class="mx-auto flex min-h-full w-full flex-col gap-4 px-6 py-6" :class="chat ? 'max-w-3xl' : 'max-w-5xl'">
         <!-- Pengaturan -->
         <template v-if="!chat">
-          <div class="text-center">
-            <span class="mx-auto grid size-14 place-items-center rounded-[14px] bg-primary text-primary-foreground"><Sparkles class="size-7" /></span>
-            <h1 class="mt-4 text-[25px] leading-8 font-bold tracking-[-0.5px]">{{ t("Mulai agent coding", "Start a coding agent") }}</h1>
-            <p class="mt-1.5 text-sm text-muted-foreground">
-              {{ t("Mengobrol dengan agent di komputer ini lewat ACP (Agent Client Protocol). Permintaan izin dari agent muncul di sini.", "Chat with an agent on this computer over ACP (Agent Client Protocol). Permission requests from the agent appear here.") }}
-            </p>
+          <div class="flex items-center justify-between">
+            <h1 class="text-2xl font-bold">Agent</h1>
+            <Button v-if="!editing" :disabled="running || connecting" @click="editProfile()"><Plus />{{ t("Tambah profil","Add profile") }}</Button>
           </div>
-          <form class="grid gap-5 rounded-xl border bg-card p-6 shadow-sm" @submit.prevent="start">
+          <template v-if="!editing">
+            <div class="connection-filters self-start"><button v-for="f in ['all','running','stopped']" :key="f" :aria-pressed="statusFilter===f" @click="statusFilter=f">{{ f==='all'?t("Semua","All"):f==='running'?t("Berjalan","Running"):t("Berhenti","Stopped") }}</button></div>
+            <article v-for="p in profiles.filter(p => statusFilter==='all' || (statusFilter==='running') === (running && selectedId===p.id))" :key="p.id" class="tool-row">
+              <Sparkles class="text-violet-400" />
+              <div class="min-w-0 flex-1"><strong>{{ p.name }}</strong><p class="truncate font-mono text-xs text-muted-foreground">{{ p.command }}</p></div>
+              <span class="text-xs">{{ running && selectedId===p.id ? t("Berjalan","Running") : t("Berhenti","Stopped") }}</span>
+              <template v-if="running && selectedId===p.id">
+                <Button variant="outline" @click="stop">{{ t("Hentikan","Stop") }}</Button><Button @click="chat=true">{{ t("Buka","Open") }}</Button>
+              </template>
+              <template v-else><Button variant="outline" :disabled="running || connecting" @click="editProfile(p)">Edit</Button>
+              <Button :disabled="running || connecting" @click="launch(p)"><Play />{{ t("Mulai","Start") }}</Button></template>
+            </article>
+          </template>
+          <form v-else class="grid gap-5 rounded-xl border bg-card p-6 shadow-sm" @submit.prevent="saveProfile">
+            <Field><FieldLabel for="profile-name">{{ t("Nama profil","Profile name") }}</FieldLabel><Input id="profile-name" v-model="profileName" required /></Field>
             <div class="grid grid-cols-3 gap-3">
               <button
                 v-for="p in PRESETS"
@@ -555,11 +591,11 @@ onUnmounted(() => {
               </div>
             </Field>
             <div class="flex gap-2">
-              <Button type="submit" class="h-11 flex-1 rounded-[9px] font-extrabold" :disabled="connecting || !command.trim()">
+              <Button type="submit" class="h-11 flex-1 rounded-[9px] font-extrabold" :disabled="connecting || !command.trim() || !profileName.trim()">
                 <LoaderCircle v-if="connecting" class="animate-spin" /><Play v-else />
-                {{ connecting ? t("Menyambung…", "Connecting…") : t("Mulai", "Start") }}
+                {{ t("Simpan profil","Save profile") }}
               </Button>
-              <Button v-if="connecting" type="button" variant="outline" class="h-11 rounded-[9px] px-5 font-bold" @click="stop">{{ t("Batal", "Cancel") }}</Button>
+              <Button type="button" variant="outline" class="h-11 rounded-[9px] px-5 font-bold" @click="editing=false">{{ t("Batal", "Cancel") }}</Button>
             </div>
           </form>
         </template>

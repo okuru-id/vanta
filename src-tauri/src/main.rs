@@ -19,6 +19,7 @@ mod platform;
 #[cfg_attr(not(target_os = "linux"), path = "pty_portable.rs")]
 mod pty;
 mod session;
+mod sftp;
 // Dipakai di Windows; di Linux hanya untuk test.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod singbox;
@@ -31,6 +32,7 @@ mod update;
 #[cfg(windows)]
 mod win;
 mod wireguard;
+mod workspace;
 
 use tauri::Manager;
 
@@ -125,6 +127,7 @@ fn main() {
             ssh::ssh_close,
             ssh::paste,
             ssh::mono_fonts,
+            workspace::vault_value, workspace::browse_folder, workspace::inspect_key, workspace::generate_key, workspace::deploy_key, workspace::tunnel_stats,
             netbird::nb_status,
             netbird::nb_profiles,
             netbird::nb_up,

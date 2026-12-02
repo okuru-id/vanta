@@ -7,6 +7,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from "reka-ui";
 import {
+  Folder, Braces, LockKeyhole, KeyRound,
   ArrowLeft,
   Search, Server, Star, ArrowUpRight,
   ArrowUpDown,
@@ -47,6 +48,11 @@ import { Toaster } from "@/components/ui/sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
 import ConnectionTable from "@/components/ConnectionTable.vue";
+import OverviewDashboard from "@/components/OverviewDashboard.vue";
+import WorkspaceFiles from "@/components/WorkspaceFiles.vue";
+import WorkspaceVault from "@/components/WorkspaceVault.vue";
+import WorkspaceKeys from "@/components/WorkspaceKeys.vue";
+import WorkspaceSnippets from "@/components/WorkspaceSnippets.vue";
 import AgentChat from "@/components/AgentChat.vue";
 import FortiForm from "@/components/FortiForm.vue";
 import KindIcon from "@/components/KindIcon.vue";
@@ -104,6 +110,7 @@ interface Activity {
   desc: string;
   time: string;
   tone: "ok" | "err" | "muted";
+  icon?: "vpn" | "agent" | "terminal";
 }
 
 /** Program yang dibutuhkan satu tipe koneksi. */
@@ -113,25 +120,39 @@ interface RequiredApp {
   installed: boolean;
 }
 
-type View = "overview" | "connections" | "ssh" | "local" | "agent" | "logs" | "detail" | "terminal" | "transfer";
+type View = "vpn" | "files" | "snippets" | "vault" | "keys" | "preferences" | "overview" | "connections" | "ssh" | "local" | "agent" | "logs" | "detail" | "terminal" | "transfer";
 
 const LOG_LIMIT = 500;
 const ACTIVE: Phase[] = ["connecting", "connected", "reconnecting", "disconnecting"];
 const NAV: { view: View; icon: typeof LayoutGrid }[] = [
   { view: "overview", icon: LayoutGrid },
   { view: "connections", icon: Network },
+  { view: "vpn", icon: ShieldCheck },
   { view: "ssh", icon: SquareTerminal },
-  { view: "local", icon: Terminal },
   { view: "agent", icon: Sparkles },
+  { view: "local", icon: Terminal },
+  { view: "files", icon: Folder },
+  { view: "snippets", icon: Braces },
   { view: "logs", icon: ScrollText },
 ];
+const settingsNav = [{view:"vault",icon:LockKeyhole},{view:"keys",icon:KeyRound},{view:"preferences",icon:Settings2}] as const;
+const preferenceTab = ref("general");
+const startPage = useStorage<"connections" | "overview" | "vpn">("vanta-start-page", "connections");
+const vpnReconnect = useStorage("vanta-vpn-default-reconnect", true);
+const vaultTimeout = useStorage("vanta-vault-hide-seconds", 30);
+const preferencePages = computed(() => ({
+  general:t("Umum","General"), terminal:"Terminal", vpn:"VPN", agent:"Agent", appearance:t("Tampilan","Appearance"),
+  security:t("Keamanan","Security"), shortcuts:t("Pintasan","Shortcuts"), about:t("Tentang","About")
+}));
+const defaultKey = useStorage("vanta-default-key", "");
 function title(v: View) {
   if (v === "detail") v = listView.value;
   return {
+    vpn: "VPN", files: t("File", "Files"), snippets:"Snippets", vault:"Vault", keys:t("Kunci SSH","SSH keys"), preferences:t("Preferensi","Preferences"),
     overview: t("Ringkasan", "Overview"),
     connections: t("Koneksi", "Connections"),
     ssh: "SSH",
-    local: t("Terminal lokal", "Local terminal"),
+    local: "Terminal",
     agent: t("Agent", "Agent"),
     logs: "Log",
     terminal: t("Pengaturan terminal", "Terminal settings"),
@@ -140,7 +161,7 @@ function title(v: View) {
 }
 
 const connectionKinds: Kind[] = ["ssh", ...VPN_KINDS];
-const view = ref<View>("connections");
+const view = ref<View>(startPage.value);
 const search = ref("");
 const searchBox = ref<HTMLInputElement | null>(null);
 const group = ref<"all" | "ssh" | "vpn" | "favorites">("all");
@@ -186,7 +207,7 @@ const terms = ref<TermTab[]>([]);
 /** Tab yang dipilih di tiap menu; 0 = tidak ada (di menu SSH: daftar server). */
 const picked = reactive({ ssh: 0, local: 0 });
 const termMenu = (tab: TermTab) => (tab.id ? "ssh" : "local");
-const tabs = computed(() => terms.value.filter((x) => termMenu(x) === view.value));
+const tabs = computed(() => view.value === "local" || view.value === "ssh" ? terms.value : []);
 const termKey = computed({
   get: () => (view.value === "ssh" || view.value === "local" ? picked[view.value] : 0),
   set: (key) => {
@@ -387,6 +408,10 @@ function heroAddress(p: Profile) {
 
 // Catat perubahan fase: waktu mulai terhubung dan daftar aktivitas.
 const phaseMap = computed(() => Object.fromEntries(profiles.value.map((p) => [p.id, phaseOf(p)])));
+function recordActivity(title: string, desc: string, tone: Activity["tone"], icon: Activity["icon"] = "vpn") {
+  activity.value = [{title, desc, tone, icon, time:new Date().toLocaleTimeString()}, ...activity.value].slice(0,6);
+}
+watch(() => agent.running, running => recordActivity(running ? t("Agent dimulai","Agent started") : t("Agent dihentikan","Agent stopped"), "ACP", running ? "ok" : "muted", "agent"));
 watch(phaseMap, (next, prev) => {
   if (!prev || !ready.value) return;
   for (const p of profiles.value) {
@@ -402,7 +427,7 @@ watch(phaseMap, (next, prev) => {
     if (!entry[b]) continue;
     const [title, tone] = entry[b];
     const desc = b === "error" ? snaps.value[p.id]?.message || KINDS[p.kind].label : `${KINDS[p.kind].label} · ${endpoint(p)}`;
-    activity.value = [{ title, desc, tone, time: new Date().toLocaleTimeString() }, ...activity.value].slice(0, 6);
+    recordActivity(title, desc, tone);
   }
 });
 
@@ -465,7 +490,13 @@ function addSsh() {
 }
 
 function pickKind(kind: Kind) {
-  fill(emptyProfile(kind));
+  const profile = emptyProfile(kind);
+  if (kind !== "ssh") profile.auto_reconnect = vpnReconnect.value;
+  if ((profile.kind === "ssh" || profile.kind === "ssh_exit") && defaultKey.value) {
+    profile.auth = "key";
+    profile.key_path = defaultKey.value.replace(/\.pub$/, "");
+  }
+  fill(profile);
 }
 
 async function save(): Promise<Profile> {
@@ -629,6 +660,7 @@ function onAddAccount(loginServer: string) {
 
 function showTab(tab: TermTab) {
   terms.value.push(tab);
+  recordActivity(t("Terminal dibuka","Terminal opened"), tab.name, "ok", "terminal");
   view.value = termMenu(tab);
   termKey.value = tab.key;
 }
@@ -640,6 +672,14 @@ function openLocal() {
   // Nomor mulai lagi dari 1 setelah semua tab lokal ditutup.
   if (!terms.value.some((x) => !x.id)) localCount = 0;
   showTab(newTab("", `Terminal ${++localCount}`));
+}
+function runSnippet(key: number, command: string) {
+  if (!key) openLocal();
+  const tab = key ? terms.value.find(x => x.key === key) : shownTerm.value;
+  if (!tab || tab.transfer) return;
+  view.value = termMenu(tab);
+  termKey.value = tab.key;
+  tab.snippet = { pane: tab.pane, command };
 }
 function openMenu(v: View) {
   if (v === "local" && !picked.local) openLocal();
@@ -885,8 +925,8 @@ const navItem = computed(
 
       <div class="mt-4 border-t pt-4">
         <div v-if="!collapsed" :class="tinyLabel" class="px-3.5 pb-2">{{ t("Pengaturan", "Settings") }}</div>
-        <button type="button" :class="navItem" class="w-full text-muted-foreground hover:bg-accent" :title="title('terminal')" @click="openTermSettings">
-          <Settings2 class="size-[18px] shrink-0" /><span v-if="!collapsed">{{ title('terminal') }}</span>
+        <button v-for="n in settingsNav" :key="n.view" type="button" :class="[navItem,view === n.view && 'bg-accent text-accent-foreground']" class="w-full text-muted-foreground hover:bg-accent" :title="title(n.view)" @click="view=n.view">
+          <component :is="n.icon" class="size-[18px] shrink-0" /><span v-if="!collapsed">{{ title(n.view) }}</span>
         </button>
       </div>
       <div
@@ -992,7 +1032,7 @@ const navItem = computed(
         </button>
         <TabStrip :active="termKey">
           <div v-for="x in tabs" :key="x.key" :data-active="termKey === x.key" :class="[termTab, termTabTone(termKey === x.key)]">
-            <button type="button" class="flex h-full items-center gap-2 pl-3" @click="termKey = x.key">
+            <button type="button" class="flex h-full items-center gap-2 pl-3" @click="view = termMenu(x); termKey = x.key">
               <component :is="!x.id ? Terminal : !x.transfer ? SquareTerminal : x.transfer.upload ? Upload : Download" class="size-3.5 shrink-0" /><span class="max-w-40 truncate" :title="tabTitle(x)">{{ tabTitle(x) }}</span>
             </button>
             <button
@@ -1008,7 +1048,7 @@ const navItem = computed(
           </div>
         </TabStrip>
         <button
-          v-if="view === 'local'"
+          v-if="showTerm || view === 'local'"
           type="button"
           :class="[termTab, termTabTone(false)]"
           class="w-8 justify-center"
@@ -1114,7 +1154,13 @@ const navItem = computed(
           </dl>
         </section>
         <!-- Judul halaman -->
-        <div v-if="view !== 'detail'" class="flex flex-wrap items-end justify-between gap-4">
+        <OverviewDashboard
+          v-if="view === 'overview'"
+          :profiles="profiles" :hero="hero" :phase-of="phaseOf" :address="heroAddress" :duration="duration"
+          :terms="terms" :agent="agent" :activity="activity" :now="now"
+          @go="(v) => openMenu(v as View)" @detail="openDetail" @ssh="openTerm"
+        />
+        <div v-if="view !== 'detail' && view !== 'overview'" class="flex flex-wrap items-end justify-between gap-4">
           <div v-if="view === 'connections'" class="connection-filters">
             <button v-for="f in connectionFilters" :key="f.key" type="button" :aria-pressed="group === f.key" @click="group = f.key">
               <component :is="f.icon" />{{ f.label }}
@@ -1122,9 +1168,9 @@ const navItem = computed(
           </div>
           <div v-else>
             <h1 class="text-[29px] font-bold tracking-[-1px]">
-              {{ view === "overview" ? t("Ruang kerja VPN Anda", "Your VPN workspace") : title(view) }}
+              {{ title(view) }}
             </h1>
-            <p class="mt-1 text-muted-foreground">
+            <p v-if="!['files','snippets','vault','keys','preferences'].includes(view)" class="mt-1 text-muted-foreground">
               {{
                 view === "logs"
                   ? t("Output program VPN dari sesi ini.", "Output from the VPN programs in this session.")
@@ -1151,7 +1197,7 @@ const navItem = computed(
               <Plus class="size-4" /> {{ t("Tambah SSH", "Add SSH") }}
             </Button>
           </div>
-          <div v-else-if="view === 'overview' || view === 'connections'" class="flex gap-2">
+          <div v-else-if="view === 'connections' || view === 'vpn'" class="flex gap-2">
             <DropdownMenuRoot v-if="!isMac">
               <DropdownMenuTrigger as-child>
                 <Button variant="outline" class="h-11 rounded-[9px] px-5 font-bold">
@@ -1184,7 +1230,7 @@ const navItem = computed(
         </div>
 
         <!-- Ringkasan: koneksi saat ini + aktivitas -->
-        <div v-if="view === 'overview'" class="grid gap-5 lg:grid-cols-[1.4fr_1fr]">
+        <div v-if="view === 'vpn'" class="grid gap-5">
           <section
             :class="panel"
             class="relative overflow-hidden p-7"
@@ -1248,37 +1294,10 @@ const navItem = computed(
               </div>
             </div>
           </section>
-
-          <section :class="panel" class="p-6">
-            <div class="flex items-center justify-between">
-              <h3 class="text-base font-bold">{{ t("Aktivitas terbaru", "Recent activity") }}</h3>
-              <button type="button" class="text-xs text-muted-foreground hover:text-foreground" @click="view = 'logs'">{{ t("Lihat log", "View log") }}</button>
-            </div>
-            <ul class="mt-4 grid gap-1">
-              <li v-for="(a, i) in activity" :key="i" class="flex gap-3 border-b py-3 last:border-0">
-                <span
-                  class="mt-1.5 size-2 shrink-0 rounded-full"
-                  :class="{ 'bg-success': a.tone === 'ok', 'bg-destructive': a.tone === 'err', 'bg-muted-foreground/50': a.tone === 'muted' }"
-                />
-                <div class="min-w-0 flex-1">
-                  <p class="truncate text-sm font-semibold">{{ a.title }}</p>
-                  <p class="truncate text-xs text-muted-foreground" :title="a.desc">{{ a.desc }}</p>
-                </div>
-                <time class="shrink-0 text-[11px] text-muted-foreground">{{ a.time }}</time>
-              </li>
-              <li v-if="activity.length === 0" class="py-6 text-sm text-muted-foreground">{{ t("Belum ada aktivitas di sesi ini.", "No activity in this session yet.") }}</li>
-            </ul>
-          </section>
         </div>
 
         <!-- Tabel koneksi -->
-        <template v-if="view === 'overview' || view === 'connections'">
-          <div v-if="view === 'overview'" class="-mb-2 flex items-baseline justify-between">
-            <h2 class="text-xl font-bold">
-              {{ t("Koneksi tersimpan", "Saved connections") }} <span class="text-sm font-normal text-muted-foreground">({{ vpns.length }})</span>
-            </h2>
-            <span class="text-xs text-muted-foreground">{{ t("Klik baris untuk mengedit", "Click a row to edit") }}</span>
-          </div>
+        <template v-if="view === 'connections' || view === 'vpn'">
           <ConnectionTable
             :profiles="view === 'connections' ? listedConnections : vpns"
             :key="view"
@@ -1296,22 +1315,12 @@ const navItem = computed(
           />
         </template>
         <div v-if="view === 'connections'" class="workspace-status">
-          <button @click="openMenu('overview')"><ShieldCheck /><span>VPN<strong>{{ connectedCount ? t("Terhubung", "Connected") : t("Terputus", "Disconnected") }}</strong></span><ArrowUpRight /></button>
+          <button @click="openMenu('vpn')"><ShieldCheck /><span>VPN<strong>{{ connectedCount ? t("Terhubung", "Connected") : t("Terputus", "Disconnected") }}</strong></span><ArrowUpRight /></button>
           <button @click="openMenu('agent')"><Sparkles /><span>Agent<strong>{{ agent.running ? t("Agent aktif", "Agent running") : t("Buka agent", "Open agent") }}</strong></span><ArrowUpRight /></button>
           <button @click="openMenu('local')"><Terminal /><span>Terminal<strong>{{ terms.length }} {{ t("sesi terbuka", "open sessions") }}</strong></span><ArrowUpRight /></button>
         </div>
-        <!-- Server SSH: di menu SSH dan Ringkasan -->
-        <div v-if="view === 'overview'" class="-mb-2 flex flex-wrap items-center gap-2">
-          <h2 class="mr-auto text-xl font-bold">
-            {{ t("Server SSH", "SSH servers") }} <span class="text-sm font-normal text-muted-foreground">({{ sshHosts.length }})</span>
-          </h2>
-          <Button size="sm" variant="ghost" class="text-muted-foreground" @click="openTermSettings">
-            <Settings2 /> {{ t("Pengaturan terminal", "Terminal settings") }}
-          </Button>
-          <Button size="sm" variant="outline" @click="addSsh"><Plus /> {{ t("Tambah SSH", "Add SSH") }}</Button>
-        </div>
         <ConnectionTable
-          v-if="view === 'overview' || view === 'ssh'"
+          v-if="view === 'ssh'"
           ssh
           :profiles="sshHosts"
           :phase-of="phaseOf"
@@ -1321,6 +1330,26 @@ const navItem = computed(
           @transfer="openTransfer"
         />
 
+        <WorkspaceFiles v-if="view === 'files'" :hosts="sshHosts" @transfer="openTerm" />
+        <WorkspaceKeys v-if="view === 'keys'" :hosts="sshHosts" />
+        <WorkspaceVault :hide-seconds="vaultTimeout" v-if="view === 'vault'" />
+        <WorkspaceSnippets v-if="view === 'snippets'" :tabs="terms" @run="runSnippet" />
+        <section v-if="view === 'preferences'" class="workspace-tool">
+          <div class="connection-filters flex-wrap self-start"><button v-for="(label,key) in preferencePages" :key="key" :aria-pressed="preferenceTab===key" @click="preferenceTab=key">{{ label }}</button></div>
+          <template v-if="preferenceTab==='general'">
+            <label class="tool-row">{{ t('Bahasa','Language') }} <select :value="lang" @change="setLang(($event.target as HTMLSelectElement).value as Lang)"><option value="id">Indonesia</option><option value="en">English</option></select></label>
+            <label class="tool-row">{{ t("Halaman awal","Startup page") }}<select v-model="startPage"><option v-for="v in (['connections','overview','vpn'] as const)" :key="v" :value="v">{{ title(v) }}</option></select></label>
+            <label class="tool-row"><input type="checkbox" :checked="autostart" @change="setAutostart(!autostart)" />{{ t('Jalankan saat login','Launch at login') }}</label>
+          </template>
+          <template v-else-if="preferenceTab==='appearance'">
+            <label class="tool-row"><input type="checkbox" :checked="isDark" @change="setDark(!isDark)" />{{ t('Tema gelap','Dark theme') }}</label>
+          </template>
+          <label v-else-if="preferenceTab==='vpn'" class="tool-row"><input v-model="vpnReconnect" type="checkbox" />{{ t("Hubungkan kembali profil VPN baru secara otomatis","Enable auto-reconnect for new VPN profiles") }}</label>
+          <button v-else-if="preferenceTab==='agent'" class="tool-row" @click="view='agent'"><Sparkles />{{ t("Kelola profil, perintah, dan folder kerja agent","Manage agent profiles, commands and working folders") }}</button>
+          <label v-else-if="preferenceTab==='security'" class="tool-row">{{ t("Sembunyikan isi Vault setelah","Hide revealed secrets after") }}<select v-model.number="vaultTimeout"><option v-for="n in [15,30,60]" :key="n" :value="n">{{n}} s</option></select></label>
+          <TerminalSettings v-else-if="preferenceTab==='terminal' || preferenceTab==='shortcuts'" :shortcuts-only="preferenceTab==='shortcuts'" />
+          <div v-else class="tool-row"><strong>Vanta {{ appVersion }}</strong><Button variant="outline" :disabled="checking || updating !== null" @click="manualCheck">{{ t('Cek pembaruan','Check for updates') }}</Button></div>
+        </section>
         <TerminalSettings v-if="view === 'terminal'" />
         <TransferForm v-if="view === 'transfer' && transferHost" @start="(x) => openTerm(transferHost!, x)" />
 

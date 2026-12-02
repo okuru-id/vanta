@@ -53,7 +53,22 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     ];
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const vault = new Map();
+  const desktopKeys = () => { throw new Error("OpenSSH key management requires the desktop app."); };
   const commands = {
+    tunnel_stats: () => ({ rx: 130_600_000, tx: 33_700_000, routes: [{ dst: "10.11.0.0/16", dev: "wg0" }, { dst: "192.168.0.0/24", dev: "wg0" }, { dst: "10.96.0.0/12", dev: "wg0" }] }),
+    inspect_key: desktopKeys, generate_key: desktopKeys, deploy_key: desktopKeys,
+    vault_value: ({id,action,value}) => {
+      if (action === "write") vault.set(id,value);
+      if (action === "delete") vault.delete(id);
+      if (action === "read" && !vault.has(id)) throw new Error("No secret in this preview session.");
+      return action === "read" ? vault.get(id) : "";
+    },
+    browse_folder: ({path,server}) => {
+      const base = path || (server ? "/srv" : "/home/demo");
+      const parent = base === "/" ? null : base.slice(0,base.lastIndexOf("/")) || "/";
+      return {path:base,parent,items:[{name:"docs",directory:true,path:base.replace(/\/$/,"")+"/docs"},{name:"sample.txt",directory:false,path:base.replace(/\/$/,"")+"/sample.txt"}]};
+    },
     list_profiles: () => structuredClone(profiles),
     saved_secret: () => null,
     save_profile: ({ profile }) => {

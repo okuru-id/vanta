@@ -79,6 +79,8 @@ function drag(e: PointerEvent, { split, box }: Bar) {
     >
       <SshTerminal
         :id="tab.id"
+        :snippet="tab.snippet?.pane === key ? tab.snippet : undefined"
+        @consumed="delete tab.snippet"
         :transfer="tab.transfer"
         :active="active"
         :focused="tab.pane === key"

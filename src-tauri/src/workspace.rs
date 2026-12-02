@@ -1,0 +1,215 @@
+//! Native workspace operations. Vault values are stored by the system credential manager.
+use serde::Serialize;
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+#[tauri::command(async)]
+pub fn vault_value(id: String, action: String, value: Option<String>) -> Result<String, String> {
+    if id.is_empty() || id.len() > 80 {
+        return Err("Invalid vault entry".into());
+    }
+    let entry = keyring::Entry::new("vanta-vault", &id).map_err(err)?;
+    match action.as_str() {
+        "read" => entry.get_password().map_err(err),
+        "write" => entry
+            .set_password(&value.ok_or("Missing value")?)
+            .map(|_| String::new())
+            .map_err(err),
+        "delete" => match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(String::new()),
+            Err(e) => Err(err(e)),
+        },
+        _ => Err("Unknown vault action".into()),
+    }
+}
+
+fn pipe(mut cmd: Command, input: &[u8]) -> Result<String, String> {
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(err)?;
+    let written = child.stdin.take().unwrap().write_all(input);
+    let output = child.wait_with_output().map_err(err)?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    written.map_err(err)?;
+    String::from_utf8(output.stdout).map_err(err)
+}
+
+#[derive(Serialize)]
+pub struct FileItem {
+    pub(crate) name: String,
+    pub(crate) path: String,
+    pub(crate) directory: bool,
+}
+#[derive(Serialize)]
+pub struct Listing {
+    pub(crate) path: String,
+    pub(crate) parent: Option<String>,
+    pub(crate) items: Vec<FileItem>,
+}
+
+#[tauri::command(async)]
+pub fn browse_folder(server: Option<String>, path: String) -> Result<Listing, String> {
+    let mut listing = if let Some(id) = server {
+        crate::sftp::browse(crate::ssh::profile_client(&id, true)?, &path)?
+    } else {
+        let folder = if path.is_empty() {
+            dirs::home_dir().ok_or("Home unavailable")?
+        } else {
+            PathBuf::from(path)
+        }
+        .canonicalize()
+        .map_err(err)?;
+        let mut items = Vec::new();
+        for entry in fs::read_dir(&folder).map_err(err)? {
+            let entry = entry.map_err(err)?;
+            items.push(FileItem {
+                name: entry.file_name().to_string_lossy().into(),
+                path: entry.path().display().to_string(),
+                directory: entry.path().is_dir(),
+            });
+        }
+        Listing {
+            path: folder.display().to_string(),
+            parent: folder.parent().map(|p| p.display().to_string()),
+            items,
+        }
+    };
+    listing.items.sort_by(|a, b| {
+        b.directory
+            .cmp(&a.directory)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(listing)
+}
+
+#[derive(Serialize)]
+pub struct PublicKey {
+    path: String,
+    fingerprint: String,
+    public: String,
+}
+#[tauri::command(async)]
+pub fn inspect_key(path: String) -> Result<PublicKey, String> {
+    if !path.ends_with(".pub") {
+        return Err("Select an OpenSSH .pub file".into());
+    }
+    let public = fs::read_to_string(&path).map_err(err)?;
+    let mut fields = public.split_whitespace();
+    let kind = fields.next().ok_or("Missing key type")?;
+    let blob = fields.next().ok_or("Missing public key")?;
+    if public.trim().lines().count() != 1
+        || !blob
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
+    {
+        return Err("Invalid public key".into());
+    }
+    let fingerprint = pipe(
+        {
+            let mut c = Command::new("ssh-keygen");
+            c.args(["-lf", &path]);
+            c
+        },
+        &[],
+    )?;
+    Ok(PublicKey {
+        path,
+        fingerprint: fingerprint.trim().to_string(),
+        public: format!("{kind} {blob}"),
+    })
+}
+#[tauri::command(async)]
+pub fn generate_key(name: String) -> Result<PublicKey, String> {
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+    {
+        return Err("Use letters, digits, - or _".into());
+    }
+    let dir = dirs::home_dir().ok_or("Home unavailable")?.join(".ssh");
+    fs::create_dir_all(&dir).map_err(err)?;
+    let path = dir.join(name);
+    let public = format!("{}.pub", path.display());
+    if path.exists() || Path::new(&public).exists() {
+        return Err("Key already exists".into());
+    }
+    let mut cmd = Command::new("ssh-keygen");
+    cmd.args(["-q", "-t", "ed25519", "-N", "", "-f"]).arg(&path);
+    pipe(cmd, &[])?;
+    inspect_key(public)
+}
+#[tauri::command(async)]
+pub fn deploy_key(server: String, path: String) -> Result<(), String> {
+    let key = inspect_key(path)?.public;
+    let mut cmd = crate::ssh::profile_client(&server, false)?;
+    cmd.arg("umask 077 && mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && IFS= read -r key && { grep -qxF -- \"$key\" ~/.ssh/authorized_keys || printf '\\n%s\\n' \"$key\" >> ~/.ssh/authorized_keys; }");
+    pipe(cmd, format!("{key}\n").as_bytes()).map(|_| ())
+}
+
+#[derive(Serialize, Default)]
+pub struct Route {
+    dst: String,
+    dev: String,
+}
+/// Trafik dan rute semua antarmuka tunnel (VPN) di komputer ini.
+#[derive(Serialize, Default)]
+pub struct Tunnels {
+    rx: u64,
+    tx: u64,
+    routes: Vec<Route>,
+}
+
+#[tauri::command(async)]
+pub fn tunnel_stats() -> Tunnels {
+    #[cfg(target_os = "linux")]
+    return linux_tunnels();
+    #[cfg(not(target_os = "linux"))]
+    Tunnels::default()
+}
+
+#[cfg(target_os = "linux")]
+fn linux_tunnels() -> Tunnels {
+    let mut t = Tunnels::default();
+    let mut devs = Vec::new();
+    for e in fs::read_dir("/sys/class/net").into_iter().flatten().flatten() {
+        let p = e.path();
+        // 65534 = tun (OpenVPN, WireGuard, Tailscale, NetBird), 512 = PPP (openfortivpn).
+        if !matches!(fs::read_to_string(p.join("type")).unwrap_or_default().trim(), "65534" | "512") {
+            continue;
+        }
+        let n = |f: &str| {
+            fs::read_to_string(p.join("statistics").join(f)).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0)
+        };
+        t.rx += n("rx_bytes");
+        t.tx += n("tx_bytes");
+        devs.push(e.file_name().to_string_lossy().into_owned());
+    }
+    let Ok(out) = Command::new("ip").args(["-j", "route", "show", "table", "all"]).output() else { return t };
+    let Ok(serde_json::Value::Array(rows)) = serde_json::from_slice(&out.stdout) else { return t };
+    for r in rows {
+        let (Some(dst), Some(dev)) = (r["dst"].as_str(), r["dev"].as_str()) else { continue };
+        let dst = if dst == "default" { "0.0.0.0/0" } else { dst };
+        if r["type"].as_str().is_some_and(|k| k != "unicast")
+            || !devs.iter().any(|d| d == dev)
+            || t.routes.iter().any(|x| x.dst == dst && x.dev == dev)
+        {
+            continue;
+        }
+        t.routes.push(Route { dst: dst.into(), dev: dev.into() });
+    }
+    t
+}

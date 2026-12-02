@@ -153,6 +153,8 @@ impl Terminals {
 /// Transfer file dengan scp.
 #[derive(Deserialize)]
 pub struct Transfer {
+    #[serde(default)]
+    literal: bool,
     upload: bool,
     /// Upload: yang dikirim. Download: satu folder tujuan.
     local: Vec<String>,
@@ -319,7 +321,14 @@ fn scp_args(s: &Ssh, askpass: bool, t: &Transfer) -> Result<Vec<String>, String>
     if t.remote.chars().any(char::is_control) {
         return Err(tr("Path di server tidak boleh berisi karakter kontrol", "The server path must not contain control characters").into());
     }
-    let mut remote = format!("{}@{}:{}", s.user, s.host, t.remote);
+    let mut path = String::new();
+    for c in t.remote.chars() {
+        if t.literal && !t.upload && matches!(c, '*' | '?' | '[' | ']' | '\\') {
+            path.push('\\');
+        }
+        path.push(c);
+    }
+    let mut remote = format!("{}@{}:{}", s.user, s.host, path);
     let mut args = ssh_options(s, askpass);
     // -r juga bisa untuk file biasa, jadi UI tidak perlu tahu jenisnya.
     args.extend(["-r".to_string(), "-P".to_string(), s.port.to_string(), "--".to_string()]);
@@ -385,7 +394,7 @@ mod tests {
         let s = ssh(SshAuth::Key, "/k");
         let args = |upload, local: &[&str], remote: &str| {
             let local = local.iter().map(|p| p.to_string()).collect();
-            scp_args(&s, false, &Transfer { upload, local, remote: remote.into() })
+            scp_args(&s, false, &Transfer { upload, local, remote: remote.into(), literal:false })
         };
         let up = args(true, &["/a:b", "/-c"], "/var/my www").unwrap();
         assert!(up.ends_with(&["-r", "-P", "2222", "--", "/a:b", "/-c", "budi@srv.x:/var/my www/"].map(String::from)));
@@ -525,4 +534,23 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "lain ssh-ed25519 AAAA");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// Noninteractive OpenSSH client for a saved server. Authentication uses the same keyring as the terminal.
+pub(crate) fn profile_client(id: &str, subsystem: bool) -> Result<Command, String> {
+    let profile = profile::find(id)?;
+    profile.validate()?;
+    let server = ssh_config(&profile.config)?;
+    let saved = profile::get_secret(id).is_some();
+    let mut cmd = Command::new("ssh");
+    cmd.args(ssh_options(server, saved)).args(["-o", "ConnectTimeout=10", "-o",
+        if saved { "BatchMode=no" } else { "BatchMode=yes" }]);
+    if saved {
+        cmd.env("SSH_ASKPASS", platform::self_exe()?).env("SSH_ASKPASS_REQUIRE", "force").env(ASKPASS_ENV, id);
+    }
+    let port = server.port.to_string();
+    cmd.args(["-T", "-p", &port]);
+    if subsystem { cmd.arg("-s"); }
+    cmd.arg("--").arg(format!("{}@{}",server.user,server.host));
+    Ok(cmd)
 }

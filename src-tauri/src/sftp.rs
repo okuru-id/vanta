@@ -1,0 +1,187 @@
+//! Browse remote directories through the SSH profile's SFTP v3 subsystem.
+use crate::workspace::{FileItem, Listing};
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
+
+fn number(data: &mut &[u8]) -> Result<u32, String> {
+    let mut bytes = [0; 4];
+    data.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(u32::from_be_bytes(bytes))
+}
+fn field<'a>(data: &mut &'a [u8]) -> Result<&'a [u8], String> {
+    let len = number(data)? as usize;
+    let (value, rest) = data.split_at_checked(len).ok_or("Truncated SFTP field")?;
+    *data = rest;
+    Ok(value)
+}
+fn attributes(data: &mut &[u8]) -> Result<u32, String> {
+    let flags = number(data)?;
+    if flags & !(0x8000000f) != 0 {
+        return Err("Unknown SFTP attributes".into());
+    }
+    for bit in [1, 2] {
+        if flags & bit != 0 {
+            number(data)?;
+            number(data)?;
+        }
+    }
+    let mode = if flags & 4 != 0 { number(data)? } else { 0 };
+    if flags & 8 != 0 {
+        number(data)?;
+        number(data)?;
+    }
+    if flags & 0x80000000 != 0 {
+        for _ in 0..number(data)? {
+            field(data)?;
+            field(data)?;
+        }
+    }
+    Ok(mode)
+}
+
+struct Client<W, R> {
+    input: W,
+    output: R,
+    sequence: u32,
+}
+impl<W: Write, R: Read> Client<W, R> {
+    fn packet(&mut self, payload: &[u8]) -> Result<Vec<u8>, String> {
+        self.input
+            .write_all(&(payload.len() as u32).to_be_bytes())
+            .and_then(|_| self.input.write_all(payload))
+            .and_then(|_| self.input.flush())
+            .map_err(|e| e.to_string())?;
+        let mut size = [0; 4];
+        self.output
+            .read_exact(&mut size)
+            .map_err(|e| e.to_string())?;
+        let len = u32::from_be_bytes(size) as usize;
+        if !(5..=4 * 1024 * 1024).contains(&len) {
+            return Err("Invalid SFTP packet length".into());
+        }
+        let mut response = vec![0; len];
+        self.output
+            .read_exact(&mut response)
+            .map_err(|e| e.to_string())?;
+        Ok(response)
+    }
+    fn request(&mut self, op: u8, arg: &[u8], expected: u8) -> Result<Option<Vec<u8>>, String> {
+        self.sequence += 1;
+        let mut payload = vec![op];
+        payload.extend(self.sequence.to_be_bytes());
+        payload.extend((arg.len() as u32).to_be_bytes());
+        payload.extend(arg);
+        let response = self.packet(&payload)?;
+        let mut data = &response[1..];
+        if number(&mut data)? != self.sequence {
+            return Err("Unexpected SFTP response ID".into());
+        }
+        if response[0] == 101 {
+            let code = number(&mut data)?;
+            if code == 1 && op == 12 {
+                return Ok(None);
+            }
+            return Err(format!(
+                "SFTP ({code}): {}",
+                String::from_utf8_lossy(field(&mut data)?)
+            ));
+        }
+        if response[0] != expected {
+            return Err("Unexpected SFTP response".into());
+        }
+        Ok(Some(data.to_vec()))
+    }
+    fn list(&mut self, path: &str) -> Result<Listing, String> {
+        let version = self.packet(&[1, 0, 0, 0, 3])?;
+        if version[..5] != [2, 0, 0, 0, 3] {
+            return Err("SFTP v3 required".into());
+        }
+        let resolved = self
+            .request(16, path.as_bytes(), 104)?
+            .ok_or("Missing SFTP path")?;
+        let mut data = resolved.as_slice();
+        if number(&mut data)? != 1 {
+            return Err("Invalid canonical path".into());
+        }
+        let folder = std::str::from_utf8(field(&mut data)?)
+            .map_err(|e| e.to_string())?
+            .to_owned();
+        let opened = self
+            .request(11, folder.as_bytes(), 102)?
+            .ok_or("Missing directory handle")?;
+        let handle = field(&mut opened.as_slice())?;
+        let mut items = Vec::new();
+        while let Some(chunk) = self.request(12, handle, 104)? {
+            let mut data = chunk.as_slice();
+            let count = number(&mut data)?;
+            if count == 0 {
+                break;
+            }
+            for _ in 0..count {
+                let name = field(&mut data)?;
+                field(&mut data)?; // display string is server-defined
+                let mode = attributes(&mut data)?;
+                let Ok(name) = std::str::from_utf8(name) else {
+                    continue;
+                };
+                if name.is_empty()
+                    || matches!(name, "." | "..")
+                    || name.contains('/')
+                    || name.chars().any(char::is_control)
+                {
+                    continue;
+                }
+                items.push(FileItem {
+                    name: name.into(),
+                    directory: mode & 0o170000 == 0o040000,
+                    path: format!("{}/{}", folder.trim_end_matches('/'), name),
+                });
+            }
+        }
+        let parent = folder.trim_end_matches('/').rsplit_once('/').map(|(p, _)| {
+            if p.is_empty() {
+                "/".into()
+            } else {
+                p.into()
+            }
+        });
+        Ok(Listing {
+            path: folder,
+            parent,
+            items,
+        })
+    }
+}
+pub fn browse(mut cmd: Command, path: &str) -> Result<Listing, String> {
+    let mut child = cmd
+        .arg("sftp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut stderr = child.stderr.take().unwrap();
+    let messages = std::thread::spawn(move || {
+        let mut s = Vec::new();
+        let _ = stderr.by_ref().take(16384).read_to_end(&mut s);
+        s
+    });
+    let result = Client {
+        input: child.stdin.take().unwrap(),
+        output: child.stdout.take().unwrap(),
+        sequence: 0,
+    }
+    .list(if path.is_empty() { "." } else { path });
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    let msg = messages.join().unwrap_or_default();
+    result.map_err(|e| {
+        if msg.is_empty() {
+            e
+        } else {
+            format!("{e}: {}", String::from_utf8_lossy(&msg).trim())
+        }
+    })
+}

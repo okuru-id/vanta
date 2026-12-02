@@ -36,6 +36,7 @@ export interface SshProfile extends Base {
 
 /** Transfer file dengan scp. */
 export interface Transfer {
+  literal?: boolean;
   upload: boolean;
   /** Upload: yang dikirim. Download: satu folder tujuan. */
   local: string[];
@@ -88,7 +89,7 @@ export interface NbStatus {
 }
 
 /** Nilai key pertama di config WireGuard, mis. "Endpoint". */
-function wgValue(conf: string, key: string) {
+export function wgValue(conf: string, key: string) {
   const re = new RegExp(`^\\s*${key}\\s*=\\s*(.+)$`, "im");
   return conf.match(re)?.[1].trim() ?? "";
 }
