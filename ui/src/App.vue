@@ -752,28 +752,8 @@ const navItem = computed(
       </button>
 
 
-      <button
-        type="button"
-        class="pet-button flex shrink-0 touch-none select-none items-center justify-center self-center rounded-lg bg-transparent"
-        :class="collapsed ? 'size-12' : 'size-24'"
-        :style="petPosition ? {
-          position: 'fixed', zIndex: 40,
-          left: `clamp(0px, ${petPosition.x}px, calc(100vw - var(--pet-size)))`,
-          top: `clamp(0px, ${petPosition.y}px, calc(100vh - var(--pet-size)))`,
-        } : { marginTop: 'auto' }"
-        @pointerdown="startPetDrag"
-        @pointermove="movePet"
-        @lostpointercapture="petDrag = null"
-        :data-pet="petState"
-        :title="t('Lihat log', 'View logs')"
-        :aria-label="t('Lihat log', 'View logs')"
-        @click="clickPet"
-      >
-        <span aria-hidden="true" class="pet-sprite size-full" :class="{ 'robot-sprite': robotPet }" />
-      </button>
       <div
-        class="rounded-xl border text-center"
-        :style="petPosition ? { marginTop: 'auto' } : undefined"
+        class="mt-auto rounded-xl border text-center"
         :class="[connectedCount ? 'bg-accent' : 'bg-card', collapsed ? 'py-3' : 'p-4']"
         :title="collapsed ? (connectedCount ? t('Terlindungi', 'Protected') : t('Tidak terhubung', 'Not connected')) : undefined"
       >
@@ -1301,14 +1281,36 @@ const navItem = computed(
       </div>
       </div>
     </main>
+
+    <button
+      type="button"
+      class="pet-button fixed z-40 flex touch-none select-none items-center justify-center rounded-lg bg-transparent"
+      :style="petPosition ? {
+        left: `clamp(0px, ${petPosition.x}px, calc(100vw - var(--pet-size)))`,
+        top: `clamp(0px, ${petPosition.y}px, calc(100vh - var(--pet-size)))`,
+      } : { right: '1rem', bottom: '1rem' }"
+      @pointerdown="startPetDrag"
+      @pointermove="movePet"
+      @lostpointercapture="petDrag = null"
+      :data-pet="petState"
+      :title="t('Lihat log', 'View logs')"
+      :aria-label="t('Lihat log', 'View logs')"
+      @click="clickPet"
+    >
+      <span aria-hidden="true" class="pet-sprite size-full" :class="{ 'robot-sprite': robotPet }" />
+    </button>
   </div>
 </template>
 
 
 <style scoped>
 /* Poses: resting, blinking, two keystrokes, two thinking poses. */
-.pet-button { --pet-size: 6rem; cursor: grab; }
-.pet-button.size-12 { --pet-size: 3rem; }
+.pet-button {
+  --pet-size: 6rem;
+  width: var(--pet-size);
+  height: var(--pet-size);
+  cursor: grab;
+}
 .pet-button:active { cursor: grabbing; }
 .pet-sprite {
   --pet-frames: url("./assets/terminal-cat-frames.png");
