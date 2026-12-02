@@ -20,14 +20,14 @@ watch(pageSize, (n) => {
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { ArrowUpDown, ChevronLeft, ChevronRight, Pencil, Search } from "@lucide/vue";
+import { ArrowUpDown, ChevronLeft, ChevronRight, Pencil, Search, Star } from "@lucide/vue";
 import KindIcon from "@/components/KindIcon.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { t } from "@/lib/i18n";
+import { lang, t } from "@/lib/i18n";
 import { KINDS, PHASE_TEXT, VPN_KINDS, endpoint, subtitle, type Kind, type Phase, type Profile } from "@/types";
 
 const props = defineProps<{
@@ -36,8 +36,12 @@ const props = defineProps<{
   busy: boolean;
   /** Daftar SSH terminal: tanpa filter tipe, kolom tipe, dan status. */
   ssh?: boolean;
+  workspace?: boolean;
+  filtered?: boolean;
+  favorites?: string[];
+  lastUsed?: Record<string, number>;
 }>();
-const emit = defineEmits<{ open: [p: Profile]; connect: [p: Profile]; disconnect: [p: Profile]; transfer: [p: Profile] }>();
+const emit = defineEmits<{ open: [p: Profile]; connect: [p: Profile]; disconnect: [p: Profile]; transfer: [p: Profile]; favorite: [id: string] }>();
 
 const query = ref("");
 const kind = ref<"all" | Kind>("all");
@@ -51,6 +55,7 @@ const rows = computed(() => {
   );
 });
 
+const dateFormat = computed(() => new Intl.DateTimeFormat(lang.value, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }));
 const wanted = ref(1);
 const pages = computed(() => Math.max(1, Math.ceil(rows.value.length / pageSize.value)));
 // Dibatasi di sini supaya halaman tetap valid saat data berkurang (mis. koneksi dihapus).
@@ -75,7 +80,7 @@ function running(p: Profile) {
 
 <template>
   <div class="overflow-hidden rounded-[15px] border bg-card">
-    <div class="flex flex-wrap items-center gap-3 border-b p-4">
+    <div v-if="!workspace" class="flex flex-wrap items-center gap-3 border-b p-4">
       <InputGroup class="min-w-56 flex-1 sm:max-w-80">
         <InputGroupAddon><Search /></InputGroupAddon>
         <InputGroupInput v-model="query" :aria-label="t('Cari koneksi', 'Search connections')" :placeholder="t('Cari koneksi atau server…', 'Search connections or servers…')" />
@@ -97,6 +102,7 @@ function running(p: Profile) {
           <TableHead v-if="!ssh">{{ t("Tipe", "Type") }}</TableHead>
           <TableHead class="hidden md:table-cell">Endpoint</TableHead>
           <TableHead v-if="!ssh">Status</TableHead>
+          <TableHead v-if="workspace" class="hidden xl:table-cell">{{ t("Terakhir dipakai", "Last used") }}</TableHead>
           <TableHead class="pr-5 text-right">{{ t("Aksi", "Actions") }}</TableHead>
         </TableRow>
       </TableHeader>
@@ -114,26 +120,27 @@ function running(p: Profile) {
             </div>
           </TableCell>
           <TableCell v-if="!ssh">
-            <Badge variant="outline" class="text-muted-foreground">{{ KINDS[p.kind].label }}</Badge>
+            <Badge variant="outline" :class="p.kind === 'ssh' ? 'text-violet-500 dark:text-violet-300 bg-violet-500/10' : 'text-success bg-success/10'">{{ KINDS[p.kind].label }}</Badge>
           </TableCell>
           <TableCell class="hidden max-w-48 truncate text-muted-foreground md:table-cell">{{ endpoint(p) }}</TableCell>
-          <TableCell v-if="!ssh" class="text-xs" :class="STATUS_TEXT[phaseOf(p)]">● {{ PHASE_TEXT[phaseOf(p)] }}</TableCell>
+          <TableCell v-if="!ssh" class="text-xs" :class="STATUS_TEXT[phaseOf(p)]">{{ p.kind === "ssh" ? "—" : "● " + PHASE_TEXT[phaseOf(p)] }}</TableCell>
+          <TableCell v-if="workspace" class="hidden text-xs text-muted-foreground xl:table-cell">{{ lastUsed?.[p.id] ? dateFormat.format(lastUsed[p.id]) : "—" }}</TableCell>
           <TableCell class="pr-5">
             <div class="flex items-center justify-end gap-1.5" @click.stop>
-              <Button v-if="running(p)" size="sm" variant="secondary" :disabled="busy" @click="emit('disconnect', p)">
+              <Button v-if="p.kind !== 'ssh' && running(p)" size="sm" variant="secondary" :disabled="busy" @click="emit('disconnect', p)">
                 Disconnect
               </Button>
               <Button
                 v-else
                 size="sm"
                 variant="secondary"
-                :disabled="busy || phaseOf(p) === 'disconnecting'"
+                :disabled="(busy && p.kind !== 'ssh') || phaseOf(p) === 'disconnecting'"
                 @click="emit('connect', p)"
               >
-                {{ ssh ? t("Buka terminal", "Open terminal") : "Connect" }}
+                {{ p.kind === 'ssh' ? t("Buka terminal", "Open terminal") : "Connect" }}
               </Button>
               <Button
-                v-if="ssh"
+                v-if="p.kind === 'ssh'"
                 size="icon"
                 variant="ghost"
                 class="size-8 text-muted-foreground"
@@ -153,12 +160,15 @@ function running(p: Profile) {
               >
                 <Pencil class="size-3.5" />
               </Button>
+              <Button v-if="workspace" size="icon-sm" variant="ghost" :aria-pressed="favorites?.includes(p.id)" :aria-label="t('Favorit', 'Favorite') + ' ' + p.name" @click="emit('favorite', p.id)">
+                <Star :class="favorites?.includes(p.id) && 'fill-amber-400 text-amber-400'" />
+              </Button>
             </div>
           </TableCell>
         </TableRow>
-        <TableEmpty v-if="rows.length === 0" :colspan="ssh ? 3 : 5" class="text-muted-foreground">
+        <TableEmpty v-if="rows.length === 0" :colspan="ssh ? 3 : workspace ? 6 : 5" class="text-muted-foreground">
           {{
-            profiles.length
+            profiles.length || (workspace && filtered)
               ? t("Tidak ada koneksi yang cocok.", "No matching connections.")
               : ssh
                 ? t("Belum ada server SSH. Klik Tambah SSH untuk mulai.", "No SSH servers yet. Click Add SSH to start.")

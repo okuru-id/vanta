@@ -8,6 +8,7 @@ import { toast } from "vue-sonner";
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from "reka-ui";
 import {
   ArrowLeft,
+  Search, Server, Star, ArrowUpRight,
   ArrowUpDown,
   Check,
   Columns2,
@@ -57,8 +58,7 @@ import TransferForm from "@/components/TransferForm.vue";
 import WireguardForm from "@/components/WireguardForm.vue";
 import OpenvpnForm from "@/components/OpenvpnForm.vue";
 import NetbirdForm from "@/components/NetbirdForm.vue";
-import { useTimeoutFn } from "@vueuse/core";
-import AppLogo from "@/components/AppLogo.vue";
+import { useEventListener, useStorage, useTimeoutFn } from "@vueuse/core";
 import WindowControls from "@/components/WindowControls.vue";
 import TailscaleForm from "@/components/TailscaleForm.vue";
 import { confirm } from "@/lib/confirm";
@@ -139,7 +139,28 @@ function title(v: View) {
   }[v];
 }
 
-const view = ref<View>("overview");
+const connectionKinds: Kind[] = ["ssh", ...VPN_KINDS];
+const view = ref<View>("connections");
+const search = ref("");
+const searchBox = ref<HTMLInputElement | null>(null);
+const group = ref<"all" | "ssh" | "vpn" | "favorites">("all");
+const lastUsed = useStorage<Record<string, number>>("vanta-last-used", {});
+const favorites = useStorage<string[]>("vanta-favorites", []);
+function toggleFavorite(id: string) {
+  favorites.value = favorites.value.includes(id) ? favorites.value.filter(x => x !== id) : [...favorites.value, id];
+}
+function searchConnections() {
+  view.value = "connections";
+  group.value = "all";
+}
+useEventListener(window, "keydown", (event: KeyboardEvent) => {
+  if (event.target instanceof HTMLElement && event.target.closest(".xterm")) return;
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    searchBox.value?.focus();
+    searchBox.value?.select();
+  }
+});
 const profiles = ref<Profile[]>([]);
 const selectedId = ref("");
 /** Salinan profil yang sedang diedit; null saat memilih tipe koneksi baru. */
@@ -319,6 +340,21 @@ function messageOf(p: Profile): string {
   return [st.dns_name, st.current_exit && "exit: " + st.current_exit].filter(Boolean).join(" · ");
 }
 
+const listedConnections = computed(() => {
+  const query = search.value.trim().toLowerCase();
+  return profiles.value.filter(p => {
+    if (group.value === "favorites" && !favorites.value.includes(p.id)) return false;
+    if (group.value === "ssh" && p.kind !== "ssh") return false;
+    if (group.value === "vpn" && p.kind === "ssh") return false;
+    return `${p.name} ${endpoint(p)} ${KINDS[p.kind].label}`.toLowerCase().includes(query);
+  });
+});
+const connectionFilters = computed(() => [
+  { key: "all", label: t("Semua", "All"), icon: LayoutGrid },
+  { key: "ssh", label: "SSH", icon: SquareTerminal },
+  { key: "vpn", label: "VPN", icon: ShieldCheck },
+  { key: "favorites", label: t("Favorit", "Favorites"), icon: Star },
+] as const);
 const vpns = computed(() => profiles.value.filter((p) => p.kind !== "ssh"));
 const sshHosts = computed(() => profiles.value.filter((p) => p.kind === "ssh"));
 /** Server untuk tab terminal yang tampil; tidak ada bila sudah dihapus. */
@@ -548,6 +584,7 @@ async function quickConnect(p: Profile) {
 }
 
 async function connectSaved(p: Profile, sec: string) {
+  lastUsed.value[p.id] = Date.now();
   if (p.kind === "tailscale") await meshRun("ts_up", { id: p.id }, p.id, t("Tailscale terhubung", "Tailscale connected"));
   else if (p.kind === "netbird") await meshRun("nb_up", { id: p.id }, p.id, t("NetBird terhubung", "NetBird connected"));
   else if (p.kind === "ssh") openTerm(p);
@@ -610,7 +647,7 @@ function openMenu(v: View) {
 }
 
 function openTermSettings() {
-  backTo.value = view.value;
+  if (view.value !== "terminal") backTo.value = view.value;
   view.value = "terminal";
 }
 function openTransfer(p: Profile) {
@@ -810,13 +847,11 @@ const navItem = computed(
     :class="collapsed ? 'grid-cols-[68px_1fr]' : 'grid-cols-[244px_1fr]'"
   >
     <!-- Sidebar (bisa diciutkan jadi ikon saja) -->
-    <aside class="flex flex-col gap-1 overflow-x-hidden overflow-y-auto py-6" :class="collapsed ? 'px-2.5' : 'px-4'">
+    <aside class="border-r flex flex-col gap-1 overflow-x-hidden overflow-y-auto py-6" :class="collapsed ? 'px-2.5' : 'px-4'">
       <!-- Ruang untuk tombol jendela macOS, sekaligus area geser. -->
       <div v-if="isMac" data-tauri-drag-region class="-mt-6 h-12 shrink-0" />
       <div data-tauri-drag-region title="VPN, Agent and Terminal" class="mb-8 flex items-center gap-3" :class="collapsed ? 'justify-center' : 'px-2'">
-        <span class="grid size-10 shrink-0 place-items-center rounded-[11px] bg-primary text-primary-foreground">
-          <AppLogo class="size-5" />
-        </span>
+        <span aria-hidden="true" class="vanta-mark" />
         <span v-if="!collapsed" class="grid">
           <span class="font-display text-[22px] leading-6 font-bold">Vanta</span>
           <span class="text-[10px] font-semibold whitespace-nowrap text-label">VPN, Agent and Terminal</span>
@@ -843,11 +878,17 @@ const navItem = computed(
           <span
             v-if="n.view === 'connections' || n.view === 'ssh'"
             class="ml-auto rounded-md bg-secondary px-1.5 text-xs text-secondary-foreground"
-          >{{ n.view === "ssh" ? sshHosts.length : vpns.length }}</span>
+          >{{ n.view === "ssh" ? sshHosts.length : profiles.length }}</span>
         </template>
       </button>
 
 
+      <div class="mt-4 border-t pt-4">
+        <div v-if="!collapsed" :class="tinyLabel" class="px-3.5 pb-2">{{ t("Pengaturan", "Settings") }}</div>
+        <button type="button" :class="navItem" class="w-full text-muted-foreground hover:bg-accent" :title="title('terminal')" @click="openTermSettings">
+          <Settings2 class="size-[18px] shrink-0" /><span v-if="!collapsed">{{ title('terminal') }}</span>
+        </button>
+      </div>
       <div
         class="mt-auto rounded-xl border text-center"
         :class="[connectedCount ? 'bg-accent' : 'bg-card', collapsed ? 'py-3' : 'p-4']"
@@ -881,9 +922,9 @@ const navItem = computed(
       </div>
     </aside>
 
-    <main class="flex min-h-0 min-w-0 flex-col">
+    <main class="bg-background flex min-h-0 min-w-0 flex-col">
       <!-- Jendela tanpa frame bawaan: header ini jadi area geser + tombol jendela. -->
-      <header data-tauri-drag-region class="flex h-12 shrink-0 items-center gap-3 pl-9" :class="isMac ? 'pr-4' : 'pr-2'">
+      <header data-tauri-drag-region class="flex h-16 shrink-0 items-center gap-3 pl-9" :class="isMac ? 'pr-4' : 'pr-2'">
         <button
           type="button"
           class="-ml-5 grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
@@ -893,10 +934,11 @@ const navItem = computed(
         >
           <component :is="collapsed ? PanelLeftOpen : PanelLeftClose" class="size-[18px]" />
         </button>
-        <nav data-tauri-drag-region class="min-w-0 truncate text-sm text-muted-foreground">
-          {{ t("Ruang kerja", "Workspace") }} <span class="mx-2">/</span>
-          <span class="font-semibold text-foreground">{{ view === "detail" && form?.id ? form.name : title(view) }}</span>
-        </nav>
+        <label class="workspace-search">
+          <Search class="size-4 shrink-0" />
+          <input ref="searchBox" v-model="search" type="search" :aria-label="t('Cari koneksi', 'Search connections')" :placeholder="t('Cari koneksi, server, atau tipe…', 'Search connections, servers, or types…')" @input="searchConnections" />
+          <kbd>{{ isMac ? '⌘' : 'Ctrl' }} K</kbd>
+        </label>
         <Button v-if="newVersion" size="xs" class="ml-auto h-7 px-2.5" :disabled="updating !== null" @click="installUpdate">
           <LoaderCircle v-if="updating !== null" class="animate-spin" />
           <Download v-else />
@@ -1054,15 +1096,31 @@ const navItem = computed(
       <AgentChat v-show="view === 'agent'" @state="(running, busy) => Object.assign(agent, { running, busy })" />
 
       <!-- Hanya isi halaman yang di-scroll; header tetap di luar. -->
-      <div v-show="!showTerm && view !== 'agent'" class="mr-2 mb-2 min-h-0 flex-1 overflow-auto rounded-xl border bg-background px-9 shadow-sm">
-      <div class="flex flex-col gap-6 py-6">
+      <div v-show="!showTerm && view !== 'agent'" class="min-h-0 flex-1 overflow-auto px-5 lg:px-7">
+      <div class="flex flex-col gap-5 pt-2 pb-8">
         <Button v-if="view === 'terminal' || view === 'transfer'" variant="link" class="-mb-4 self-start px-0 text-muted-foreground hover:text-foreground" @click="view = backTo">
           <ArrowLeft /> {{ t("Kembali", "Back") }}
         </Button>
 
+        <section v-if="view === 'connections'" class="workspace-banner">
+          <div class="banner-copy">
+            <h1>{{ t("Selamat datang kembali!", "Welcome back!") }}</h1>
+            <p>{{ t("Kelola koneksi, VPN, dan agent dalam satu ruang kerja.", "Manage your connections, VPN, and agents in one place.") }}</p>
+          </div>
+          <dl class="banner-stats">
+            <div><Server /><dt>{{ t("Koneksi", "Connections") }}</dt><dd>{{ profiles.length }}</dd></div>
+            <div><ShieldCheck /><dt>VPN</dt><dd>{{ connectedCount }}</dd></div>
+            <div><Sparkles /><dt>Agent</dt><dd>{{ agent.running ? 1 : 0 }}</dd></div>
+          </dl>
+        </section>
         <!-- Judul halaman -->
         <div v-if="view !== 'detail'" class="flex flex-wrap items-end justify-between gap-4">
-          <div>
+          <div v-if="view === 'connections'" class="connection-filters">
+            <button v-for="f in connectionFilters" :key="f.key" type="button" :aria-pressed="group === f.key" @click="group = f.key">
+              <component :is="f.icon" />{{ f.label }}
+            </button>
+          </div>
+          <div v-else>
             <h1 class="text-[29px] font-bold tracking-[-1px]">
               {{ view === "overview" ? t("Ruang kerja VPN Anda", "Your VPN workspace") : title(view) }}
             </h1>
@@ -1119,7 +1177,7 @@ const navItem = computed(
                 </DropdownMenuContent>
               </DropdownMenuPortal>
             </DropdownMenuRoot>
-            <Button class="h-11 rounded-[9px] px-5 font-extrabold" @click="startAdd">
+            <Button class="h-11 rounded-[9px] px-5 font-extrabold" @click="group === 'ssh' && view === 'connections' ? addSsh() : startAdd()">
               <Plus class="size-4" /> {{ t("Tambah koneksi", "Add connection") }}
             </Button>
           </div>
@@ -1222,7 +1280,14 @@ const navItem = computed(
             <span class="text-xs text-muted-foreground">{{ t("Klik baris untuk mengedit", "Click a row to edit") }}</span>
           </div>
           <ConnectionTable
-            :profiles="vpns"
+            :profiles="view === 'connections' ? listedConnections : vpns"
+            :key="view"
+            :workspace="view === 'connections'"
+            :filtered="!!search.trim() || group !== 'all'"
+            :favorites="favorites"
+            :last-used="lastUsed"
+            @favorite="toggleFavorite"
+            @transfer="openTransfer"
             :phase-of="phaseOf"
             :busy="!!meshBusy"
             @open="openDetail"
@@ -1230,6 +1295,11 @@ const navItem = computed(
             @disconnect="disconnect"
           />
         </template>
+        <div v-if="view === 'connections'" class="workspace-status">
+          <button @click="openMenu('overview')"><ShieldCheck /><span>VPN<strong>{{ connectedCount ? t("Terhubung", "Connected") : t("Terputus", "Disconnected") }}</strong></span><ArrowUpRight /></button>
+          <button @click="openMenu('agent')"><Sparkles /><span>Agent<strong>{{ agent.running ? t("Agent aktif", "Agent running") : t("Buka agent", "Open agent") }}</strong></span><ArrowUpRight /></button>
+          <button @click="openMenu('local')"><Terminal /><span>Terminal<strong>{{ terms.length }} {{ t("sesi terbuka", "open sessions") }}</strong></span><ArrowUpRight /></button>
+        </div>
         <!-- Server SSH: di menu SSH dan Ringkasan -->
         <div v-if="view === 'overview'" class="-mb-2 flex flex-wrap items-center gap-2">
           <h2 class="mr-auto text-xl font-bold">
@@ -1270,7 +1340,7 @@ const navItem = computed(
             }}</p>
             <div class="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               <div
-                v-for="kind in VPN_KINDS"
+                v-for="kind in connectionKinds"
                 :key="kind"
                 class="relative flex flex-col gap-3 rounded-xl border p-4 transition-colors hover:border-primary hover:bg-accent"
               >

@@ -6,7 +6,7 @@
 /* Varian dark: aktif hanya jika <html> memakai class "dark" (diatur oleh switch), bukan mengikuti OS. */
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* Palet mengikuti referensi desain: navy gelap + aksen lime. */
+/* Palet mengikuti referensi desain: navy gelap + aksen biru. */
 :root {
   color-scheme: light;
   --radius: 0.5625rem;
@@ -16,18 +16,18 @@
   --card-foreground: #0f1a2b;
   --popover: #ffffff;
   --popover-foreground: #0f1a2b;
-  --primary: #baf47f;
-  --primary-foreground: #142017;
+  --primary: #2866e8;
+  --primary-foreground: #ffffff;
   --secondary: #e9eef5;
   --secondary-foreground: #0f1a2b;
   --muted: #eef2f7;
   --muted-foreground: #5d6f86;
-  --accent: #e7f6d6;
-  --accent-foreground: #24411a;
+  --accent: #e3edff;
+  --accent-foreground: #174d9b;
   --destructive: #d64545;
   --border: #dce3ec;
   --input: #d3dbe6;
-  --ring: #8fcf55;
+  --ring: #468dff;
   --success: #3f9d2a;
   --warning: #c98a12;
   --sidebar: #ffffff;
@@ -38,30 +38,30 @@
 
 .dark {
   color-scheme: dark;
-  --background: #0b1120;
+  --background: #080b14;
   --foreground: #e7ecf6;
-  --card: #111c2d;
+  --card: #101422;
   --card-foreground: #e7ecf6;
-  --popover: #111c2d;
+  --popover: #101422;
   --popover-foreground: #e7ecf6;
-  --primary: #baf47f;
-  --primary-foreground: #142017;
-  --secondary: #253145;
+  --primary: #2866e8;
+  --primary-foreground: #ffffff;
+  --secondary: #1b2236;
   --secondary-foreground: #f0f5fb;
-  --muted: #132034;
-  --muted-foreground: #8497aa;
-  --accent: #1b2b35;
-  --accent-foreground: #c7f5a2;
+  --muted: #151a2a;
+  --muted-foreground: #a6b2cd;
+  --accent: #19284b;
+  --accent-foreground: #7bcdff;
   --destructive: #f07070;
-  --border: #203047;
-  --input: #31455e;
-  --ring: #baf47f;
-  --success: #b7ec8b;
+  --border: #252c41;
+  --input: #374159;
+  --ring: #2866e8;
+  --success: #44db9d;
   --warning: #f2c45a;
-  --sidebar: #0c1424;
-  --label: #65758b;
-  --hero-from: #234b3c;
-  --hero-to: #111c2d;
+  --sidebar: #0d101c;
+  --label: #91a2c2;
+  --hero-from: #193058;
+  --hero-to: #101422;
 }
 
 @theme inline {
@@ -103,3 +103,50 @@
 
 /* Bawaan vue-sonner #3f3f3f, hampir tak terbaca di tema gelap. */
 [data-sonner-toast] [data-description] { color: var(--muted-foreground) !important; }
+
+.workspace-search {
+  display: flex; align-items: center; gap: .7rem; width: min(37vw, 34rem);
+  min-width: 0; padding: .55rem .8rem; color: var(--muted-foreground);
+  background: var(--card); border: 1px solid var(--border); border-radius: .85rem;
+}
+.workspace-search:focus-within { outline: 2px solid var(--ring); }
+.workspace-search input { width: 100%; min-width: 0; outline: none; font-size: .85rem; color: var(--foreground); }
+.workspace-search kbd { white-space: nowrap; background: var(--secondary); border-radius: .3rem; padding: .15rem .4rem; font-size: .68rem; }
+.workspace-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  container-type: inline-size; min-height: 8.5rem; padding: 1.25rem;
+  background: #090f22 url("./assets/workspace-globe.webp") left center / cover no-repeat;
+  border: 1px solid #293453; border-radius: 1rem; color: white;
+}
+.banner-copy { padding-left: clamp(1rem, 14cqw, 12rem); text-shadow: 0 1px 8px #050917; }
+.banner-copy h1 { font-size: clamp(1.2rem, 2.2cqw, 1.85rem); font-weight: 700; letter-spacing: -.035em; }
+.banner-copy p { margin-top: .3rem; font-size: .86rem; color: #ced9f2; }
+.banner-stats { display: flex; gap: .5rem; }
+.banner-stats div { padding: .7rem; display: grid; grid-template-columns: auto auto; align-items: center; column-gap: .6rem; background: #10162bd9; border: 1px solid #28334e; border-radius: .85rem; }
+.banner-stats svg { width: 1.35rem; grid-row: span 2; color: #a599ff; }
+.banner-stats div:nth-child(2) svg { color: #50cbff; }
+.banner-stats div:nth-child(3) svg { color: #f1c760; }
+.banner-stats dt { grid-column: 2; grid-row: 2; font-size: .68rem; color: #bfcae2; }
+.banner-stats dd { grid-column: 2; grid-row: 1; font-weight: 700; font-size: 1.2rem; }
+.connection-filters { display: flex; padding: .2rem; border-radius: .8rem; background: var(--muted); }
+.connection-filters button { display: flex; align-items: center; gap: .45rem; padding: .6rem .85rem; font-size: .83rem; border-radius: .6rem; }
+.connection-filters svg { width: 1rem; height: 1rem; }
+.connection-filters button:hover { background: var(--accent); }
+.connection-filters button[aria-pressed=true] { background: linear-gradient(120deg,#1685ee,#315be5); color: white; }
+.workspace-status { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: .8rem; }
+.workspace-status button { --tint: #22aa80; display: flex; align-items: center; gap: .8rem; text-align: left; padding: 1.15rem; border: 1px solid var(--border); border-radius: .9rem; background: linear-gradient(115deg,color-mix(in srgb,var(--tint) 13%,var(--card)),var(--card)); }
+.workspace-status button:nth-child(2) { --tint: #a56ee9; }
+.workspace-status button:nth-child(3) { --tint: #488cec; }
+.workspace-status button:hover { border-color: var(--tint); }
+.workspace-status svg:first-child { color: var(--tint); }
+.workspace-status svg:last-child { width: 1rem; margin-left: auto; color: var(--muted-foreground); }
+.workspace-status span { font-size: .75rem; color: var(--muted-foreground); }
+.workspace-status strong { display: block; font-size: .92rem; color: var(--foreground); }
+@container (max-width: 760px) {
+  .banner-copy { padding-left: 1rem; }
+  .banner-stats div { padding: .55rem; }
+}
+.vanta-mark { width: 2.7rem; height: 2.6rem; flex: none; position: relative; }
+.vanta-mark::before, .vanta-mark::after { content: ""; position: absolute; top: 6%; width: 34%; height: 88%; border-radius: .35rem; }
+.vanta-mark::before { left: 17%; transform: skewX(24deg); background: linear-gradient(145deg,#538fff,#2244c6); }
+.vanta-mark::after { right: 17%; transform: skewX(-24deg); background: linear-gradient(155deg,#74e4fa,#3286ff 70%,#273cd3); }
