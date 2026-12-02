@@ -86,7 +86,7 @@ fn spec(p: &profile::Profile, secret: Option<String>) -> Result<Spec, String> {
                 (SshAuth::Password, None) => (None, Some(crate::ssh::read_key("")?), None),
                 (SshAuth::Key, passphrase) => (None, Some(crate::ssh::read_key(&s.key_path)?), passphrase),
             };
-            let req = SshRequest { host: s.host.clone(), user: s.user.clone(), port: s.port, password, key, passphrase };
+            let req = SshRequest { host: s.host.clone(), user: s.user.clone(), port: s.port, password, key, passphrase, host_keys: Vec::new() };
             Ok(Spec {
                 mode: "--sshuttle",
                 request: json(&req)?,
@@ -232,6 +232,41 @@ pub fn disconnect_all(app: &AppHandle) {
     }
 }
 
+/// Tidak ada sesi yang aktif atau masih diputus.
+pub fn all_stopped(app: &AppHandle) -> bool {
+    let g = app.state::<Sessions>().inner().0.lock().unwrap();
+    g.sessions.values().all(|s| matches!(s.snap.phase, Phase::Disconnected | Phase::Error))
+}
+
+/// Windows: batasan FortiGate dan exit lewat SSH, yang dijalankan sing-box. Diperiksa sebelum
+/// dialog UAC muncul.
+fn check_sing_box(p: &profile::Profile, g: &Inner) -> Result<(), String> {
+    let uses = |c: &Config| matches!(c, Config::Fortigate(_) | Config::SshExit(_));
+    if !uses(&p.config) {
+        return Ok(());
+    }
+    if matches!(&p.config, Config::Fortigate(f) if !f.set_routes && !f.exit_node) {
+        return Err(tr(
+            "Di Windows, nyalakan \"Pasang route dari server\" atau \"Semua trafik lewat VPN\"",
+            "On Windows, turn on \"Install routes from server\" or \"Route all traffic through VPN\"",
+        )
+        .into());
+    }
+    // Dua sing-box sama-sama mengambil default route, dan trafiknya bisa berputar di antara keduanya.
+    let other = g.sessions.iter().find_map(|(id, s)| {
+        let active = *id != p.id && !matches!(s.snap.phase, Phase::Disconnected | Phase::Error);
+        active.then(|| profile::find(id).ok()).flatten().filter(|o| uses(&o.config))
+    });
+    match other {
+        Some(o) => Err(trf!(
+            "Di Windows, hanya satu koneksi FortiGate atau Exit SSH yang bisa aktif. Putuskan {} dulu",
+            "On Windows, only one FortiGate or SSH Exit connection can be active. Disconnect {} first",
+            o.name
+        )),
+        None => Ok(()),
+    }
+}
+
 /// `attempt` = 0 untuk koneksi yang dimulai pengguna; >0 untuk percobaan reconnect.
 fn start(app: &AppHandle, sessions: &Sessions, id: &str, secret: Option<String>, remember: bool, attempt: u32) -> Result<(), String> {
     let p = profile::find(id)?;
@@ -250,6 +285,9 @@ fn start(app: &AppHandle, sessions: &Sessions, id: &str, secret: Option<String>,
     let spec = spec(&p, secret)?;
 
     let mut g = sessions.0.lock().unwrap();
+    if cfg!(windows) {
+        check_sing_box(&p, &g)?;
+    }
     let s = g.sessions.entry(id.to_string()).or_default();
     if attempt == 0 {
         if !matches!(s.snap.phase, Phase::Disconnected | Phase::Error) {

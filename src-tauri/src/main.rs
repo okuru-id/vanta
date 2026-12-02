@@ -1,11 +1,13 @@
 // Windows: tanpa jendela konsol.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-// Helper root dan tipe koneksi yang memakainya hanya untuk Linux.
+// Sebagian helper hanya untuk Linux; macOS belum punya helper sama sekali.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 #[macro_use]
 mod i18n;
-#[cfg_attr(not(target_os = "linux"), path = "daemon_stub.rs")]
+mod acp;
+#[cfg_attr(windows, path = "daemon_windows.rs")]
+#[cfg_attr(not(any(target_os = "linux", windows)), path = "daemon_stub.rs")]
 mod daemon;
 mod helper;
 mod install;
@@ -17,9 +19,17 @@ mod platform;
 #[cfg_attr(not(target_os = "linux"), path = "pty_portable.rs")]
 mod pty;
 mod session;
+// Dipakai di Windows; di Linux hanya untuk test.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod singbox;
 mod ssh;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod supervise;
 mod tailscale;
 mod tray;
+mod update;
+#[cfg(windows)]
+mod win;
 mod wireguard;
 
 use tauri::Manager;
@@ -43,6 +53,11 @@ fn main() {
             _ => {}
         }
     }
+    // Di Windows helper dijalankan sebagai admin lewat UAC.
+    #[cfg(windows)]
+    if let Some(code) = daemon::dispatch(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
 
     i18n::init();
     tauri::Builder::default()
@@ -55,6 +70,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         // Dijalankan saat login dengan `--hidden`: langsung ke tray tanpa jendela.
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -62,16 +78,19 @@ fn main() {
         ))
         .manage(session::Sessions::default())
         .manage(ssh::Terminals::default())
+        .manage(acp::Acp::default())
         // Halaman dimuat ulang = tab terminalnya hilang, jadi sesinya ikut ditutup.
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
                 webview.state::<ssh::Terminals>().close_all();
+                acp::stop_all(webview.app_handle());
             }
         })
         .setup(|app| {
             tray::init(app.handle())?;
             // Jendela dibuat tersembunyi (lihat tauri.conf.json) supaya tidak berkedip saat autostart.
-            if !std::env::args().any(|a| a == "--hidden") {
+            let updated = update::just_updated();
+            if updated || !std::env::args().any(|a| a == "--hidden") {
                 tray::show_window(app.handle());
             }
             Ok(())
@@ -116,9 +135,31 @@ fn main() {
             tailscale::ts_accounts,
             tailscale::ts_switch,
             tailscale::ts_add_account,
+            acp::acp_start,
+            acp::acp_prompt,
+            acp::acp_cancel,
+            acp::acp_permission,
+            acp::acp_set_option,
+            acp::acp_stop,
+            update::check_update,
+            update::install_update,
+            open_link,
         ])
-        .run(tauri::generate_context!())
-        .expect("gagal menjalankan aplikasi");
+        .build(tauri::generate_context!())
+        .expect("gagal menjalankan aplikasi")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                acp::stop_all(app);
+            }
+        });
+}
+
+/// Buka tautan dari jawaban agent di browser. Hanya web: teksnya bukan dari sumber tepercaya.
+#[tauri::command]
+fn open_link(app: tauri::AppHandle, url: String) {
+    if url.starts_with("https://") || url.starts_with("http://") {
+        platform::open_url(&app, &url);
+    }
 }
 
 #[tauri::command]

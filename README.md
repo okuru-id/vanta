@@ -6,15 +6,36 @@ GUI client for FortiGate SSL VPN on Ubuntu, built with Tauri 2 + Rust. The app r
 
 ## Install
 
+**Linux:** download the `.deb` from [GitHub Releases](https://github.com/okuru-id/vpn-manager/releases) (or [build it yourself](#development); the result is in `src-tauri/target/release/bundle/deb/`), then run this in its folder:
+
 ```bash
-sudo apt install ./src-tauri/target/release/bundle/deb/vanta_0.1.0_amd64.deb
+sudo apt install ./vanta_*_amd64.deb
 ```
 
 The `openfortivpn` and `pkexec` dependencies are installed automatically by apt.
 
-Get the **macOS** (`.dmg`, Apple Silicon and Intel) and **Windows** (`.exe`, 64-bit) builds from [GitHub Actions](#development). For now they only offer SSH, file transfer, the local terminal, Tailscale and NetBird. FortiGate, WireGuard, OpenVPN and exit via SSH need the root helper, which only exists on Linux. On Windows, SSH needs the **OpenSSH Client** feature, and the local terminal opens PowerShell.
+Get the **macOS** (`.dmg`, Apple Silicon and Intel) and **Windows** (`.exe`, 64-bit) builds from [GitHub Releases](https://github.com/okuru-id/vpn-manager/releases). Windows supports every connection type (see [Windows](#windows)). macOS only offers SSH, file transfer, the local terminal, Tailscale and NetBird, because it has no root helper yet. On Windows, SSH needs the **OpenSSH Client** feature, and the local terminal opens PowerShell.
 
 Neither package is signed with a developer certificate, so the OS shows a warning the first time you open it. On Windows, click **More info > Run anyway**. On macOS, open **System Settings > Privacy & Security** and click **Open Anyway**.
+
+**Updates:** Vanta checks GitHub for a new version when it starts and every hour. The installed version and a **Check for updates** button are at the bottom of the sidebar. When there is a new version, a notification appears in the corner of the window. Click **Update** there, or **Update to …** in the header, then confirm: the package is downloaded from GitHub Releases, its signature is verified, then it is installed and Vanta reopens. FortiGate, SSH Exit, WireGuard and OpenVPN connections are disconnected first. Linux and Windows ask for admin permission. On Linux, this only works if Vanta was installed from the `.deb`. Versions 0.1.3 and older do not have this feature, so update those manually once.
+
+### Windows
+
+Connecting or reconnecting FortiGate, SSH exit, WireGuard and OpenVPN always asks for admin permission (UAC).
+
+| Type | Program | Notes |
+|---|---|---|
+| FortiGate | [sing-box](https://github.com/SagerNet/sing-box), included in the installer | OTP codes and SAML login are not supported yet. Turn on "Install routes from server" or "Route all traffic through VPN". |
+| SSH exit | sing-box and the OpenSSH Client | Only TCP and DNS go through SSH. QUIC and IPv6 are blocked; other UDP goes out directly. DNS goes to 1.1.1.1 through the SSH server. Keyboard-interactive login is not supported yet. Host keys are checked against `~/.ssh/known_hosts`, and new servers are added automatically. |
+| WireGuard | [WireGuard](https://www.wireguard.com/install/) | `FwMark` is ignored. |
+| OpenVPN | [OpenVPN Community](https://openvpn.net/community/) 2.6 or newer, not OpenVPN Connect | An adapter is created automatically if there is none or all of them are in use. |
+
+Only one FortiGate or SSH exit connection can be active, because both take over the main route. WireGuard and OpenVPN must be installed in `C:\Program Files`.
+
+The installer puts Vanta in `C:\Program Files` so regular users cannot replace the programs that run as admin. **If you have Vanta 0.1.2 or older, uninstall it first**: it lives in your user folder and the new installer does not overwrite it.
+
+sing-box is a separate program under the GPLv3. The version in use is listed in `scripts/fetch-sing-box.mjs`, its license is installed as `sing-box-LICENSE.txt`, and the source code is in [its repository](https://github.com/SagerNet/sing-box).
 
 ## Usage
 
@@ -47,6 +68,8 @@ Existing FortiGate configuration can be imported with **Import openfortivpn conf
 
 Data is stored in `~/.config/vanta/profiles.json` (version 2, mode 600, no secrets). Older data is migrated automatically when the app opens; the old files are kept as `profiles.v1.json` and `tailscale.v1.json`.
 
+**Agent (ACP):** the **Agent** menu runs a coding agent harness that speaks ACP (Agent Client Protocol) inside the app, with presets for Claude, Codex, Pi, OpenCode and Gemini CLI. Claude, Codex and Pi run through adapters from the [ACP registry](https://agentclientprotocol.com): `npx` downloads the latest version on first use (this can take a few minutes), so Node.js 22+ is required. The Pi adapter is community-made and needs `pi` to be installed. Sign in to the agent from a terminal first. Pick an agent or type your own command, choose an optional working folder (`~` works), click **Start**, then chat. On Linux and macOS the command runs through your login shell, so programs from nvm or Homebrew and API keys exported in your shell's rc files are picked up; `KEY=value agent` works too. Messages, reasoning and tool calls stream into the pane; when the agent asks for permission, the command or file change it sent appears above the message box along with its options (the agent's own configuration decides which tools need approval). The model and the agent's other settings (such as effort or mode) can be changed below the message box; the lists are searchable, and what they contain depends on the agent. Vanta does not save these choices for the next chat. Type `/` at the start of a message to search the agent's own commands (the agent provides the list): pick one with ↑↓, then Enter or Tab fills it into the message box without sending it. Press Enter again to send it. The square button in the message box cancels the current turn; **Stop** ends the agent and its child processes. The agent runs as your regular user with its own tools and its own configuration; Vanta hands it neither the filesystem nor a terminal (the client advertises no `fs`/`terminal` capabilities). Reloading the page or quitting the app stops it.
+
 **System tray:** the icon shows the combined status (grey = disconnected, yellow = in progress, green = at least one active connection). Menu: Connect (last connection), Disconnect all, Show window, Quit. Closing the window only hides it to the tray.
 
 **Automatic reconnect** (per FortiGate/SSH connection, on by default): if the tunnel drops after it has connected once, it is retried after 2, 5, 10, 20, then 30 seconds, up to 5 attempts. Requires a secret stored in the keyring.
@@ -66,6 +89,8 @@ Without the daemon (e.g. AppImage, or `VANTA_NO_DAEMON=1`), the app uses `pkexec
 
 The helper receives the profile and password over stdin, validates the input, then runs openfortivpn with `-c /dev/null` so that only that profile is used. A `stop` line, or the pipe being closed (e.g. the app quits), stops the tunnel.
 
+Windows has no daemon: `vanta --via-uac <mode>` (user) asks for UAC permission, then `vanta <mode> --pipe …` (admin) runs the VPN program. They talk over named pipes that only their owner and Administrators can open. Configs and passwords are sent over stdin. Only the WireGuard config is written to a file, in an admin-only folder, and it is deleted on Disconnect. If the helper dies, the program it started dies with it. A WireGuard tunnel does not, because it runs as a service; a leftover tunnel is cleaned up the next time the same profile connects.
+
 ## Development
 
 Frontend: Vue 3 + Vite + Tailwind v4 + shadcn-vue (components in `ui/src/components/ui`). Install the dependencies once:
@@ -82,14 +107,27 @@ npm run dev:ui                     # UI only, in a browser: http://localhost:142
 npm run build:ui                   # type check + UI build into ui/dist
 npm run build:linux                # .deb package (same as `npm run build`)
 npm run build:linux -- --install   # also installs it (sudo); restarts the daemon, so active VPNs drop
-npm run build:mac                  # universal .dmg; macOS only, with both Rust targets installed
-npm run build:windows              # .exe installer; Windows only
+npm run build:mac                  # universal .app and .dmg; macOS only, with both Rust targets installed
+npm run build:windows              # downloads sing-box, then builds the .exe installer; Windows only
 cd src-tauri && cargo test
 ```
 
 `dev:ui` replaces the Tauri backend with sample data (`ui/src/preview-mock.js`): nothing is really connected or saved, and the terminals (SSH and local) use a fake shell. The mock is inactive inside the app and left out of builds.
 
-GitHub Actions (`.github/workflows/build.yml`) runs the tests, then builds the `.deb`, the `.dmg` and the Windows installer on every push to `main`, on pull requests, and manually from the Actions tab. Download the packages from the run's **Artifacts**. If the build for one OS fails, the others keep going.
+GitHub Actions (`.github/workflows/build.yml`) runs the tests, then builds the `.deb`, the `.dmg` and the Windows installer on every push to `main`, on pull requests, and manually from the Actions tab. Download the packages from the run's **Artifacts** (this needs a GitHub login, and they expire). If the build for one OS fails, the others keep going.
+
+**Releasing:** set the same `version` in `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` (run `cargo check` in `src-tauri` so `Cargo.lock` is updated too), commit and push, then push a tag with that version:
+
+```sh
+VERSION=x.y.z # use the version you just set
+git tag "v$VERSION" && git push origin "v$VERSION"
+```
+
+Once the packages for all three OSes are built, the same workflow publishes them on [Releases](https://github.com/okuru-id/vpn-manager/releases) with generated release notes. The build stops if the tag does not match the version in `tauri.conf.json`. If one OS fails, no release is created; if the cause was temporary, use **Re-run failed jobs**.
+
+**Update key:** before a release is published, `scripts/sign-release.mjs` signs the packages and creates the `latest.json` the app reads. The public key is in `tauri.conf.json`. The private key is stored as the `TAURI_SIGNING_PRIVATE_KEY` secret in the `release` GitHub environment, which should only be available to `v*` tags. **Keep a backup.** If it is lost or replaced, installed apps reject every update and must be reinstalled manually. Anyone who has it can create updates that the app accepts.
+
+**Updating sing-box:** its config format changes often. Change `VERSION` and `SHA256` in `scripts/fetch-sing-box.mjs`, then check Vanta's configs with the same version: `SING_BOX=/path/sing-box cargo test -- --ignored sing_box` (in `src-tauri`). When using `npm run dev` on Windows, put `sing-box.exe` in the same folder as `vanta.exe` (`src-tauri\target\debug`).
 
 Add a new shadcn-vue component from `ui/`: `npx shadcn-vue@latest add <name>`.
 

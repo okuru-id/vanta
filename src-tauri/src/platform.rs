@@ -1,7 +1,7 @@
 //! Hal-hal yang berbeda per OS, dikumpulkan di satu tempat.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
@@ -28,6 +28,33 @@ pub fn command(program: &str) -> Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+/// Program yang dijalankan helper admin. Environment milik user tidak dipakai: user tanpa hak
+/// admin bisa mengubahnya, mis. `SystemRoot` yang dipakai openvpn untuk mencari netsh.exe.
+pub fn trusted_command(exe: &Path) -> Command {
+    let mut cmd = command(&exe.display().to_string());
+    cmd.env_clear();
+    #[cfg(windows)]
+    {
+        let root = crate::win::windows_dir();
+        cmd.env("SystemRoot", &root)
+            .env("windir", &root)
+            .env("PATH", root.join("System32"))
+            .env("TEMP", root.join("Temp"))
+            .env("TMP", root.join("Temp"));
+    }
+    cmd
+}
+
+/// Minta proses berhenti baik-baik (SIGTERM, atau Ctrl+C di Windows).
+pub fn interrupt(child: &Child) {
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGTERM);
+    }
+    #[cfg(windows)]
+    crate::win::ctrl_c(child.id());
 }
 
 /// Path binary ini untuk dijalankan lagi.

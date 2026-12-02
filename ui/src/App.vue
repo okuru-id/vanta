@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
-import { invoke } from "@tauri-apps/api/core";
+import { getVersion } from "@tauri-apps/api/app";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
@@ -20,11 +21,13 @@ import {
   Sun,
   Network,
   Plus,
+  RefreshCw,
   Rows2,
   ScrollText,
   Settings2,
   ShieldCheck,
   ShieldOff,
+  Sparkles,
   SquareTerminal,
   Terminal,
   SquareX,
@@ -41,7 +44,9 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Switch } from "@/components/ui/switch";
 import { Toaster } from "@/components/ui/sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import ConfirmDialog from "@/components/ConfirmDialog.vue";
 import ConnectionTable from "@/components/ConnectionTable.vue";
+import AgentChat from "@/components/AgentChat.vue";
 import FortiForm from "@/components/FortiForm.vue";
 import KindIcon from "@/components/KindIcon.vue";
 import SshForm from "@/components/SshForm.vue";
@@ -56,6 +61,7 @@ import { useTimeoutFn } from "@vueuse/core";
 import AppLogo from "@/components/AppLogo.vue";
 import WindowControls from "@/components/WindowControls.vue";
 import TailscaleForm from "@/components/TailscaleForm.vue";
+import { confirm } from "@/lib/confirm";
 import { isLinux, isMac } from "@/lib/os";
 import { closePane, newTab, tabTitle, splitPane, type TermTab } from "@/lib/split";
 import { isDark, setDark } from "@/lib/theme";
@@ -107,7 +113,7 @@ interface RequiredApp {
   installed: boolean;
 }
 
-type View = "overview" | "connections" | "ssh" | "local" | "logs" | "detail" | "terminal" | "transfer";
+type View = "overview" | "connections" | "ssh" | "local" | "agent" | "logs" | "detail" | "terminal" | "transfer";
 
 const LOG_LIMIT = 500;
 const ACTIVE: Phase[] = ["connecting", "connected", "reconnecting", "disconnecting"];
@@ -116,6 +122,7 @@ const NAV: { view: View; icon: typeof LayoutGrid }[] = [
   { view: "connections", icon: Network },
   { view: "ssh", icon: SquareTerminal },
   { view: "local", icon: Terminal },
+  { view: "agent", icon: Sparkles },
   { view: "logs", icon: ScrollText },
 ];
 function title(v: View) {
@@ -125,6 +132,7 @@ function title(v: View) {
     connections: t("Koneksi", "Connections"),
     ssh: "SSH",
     local: t("Terminal lokal", "Local terminal"),
+    agent: t("Agent", "Agent"),
     logs: "Log",
     terminal: t("Pengaturan terminal", "Terminal settings"),
     transfer: t("Transfer file (SCP)", "Transfer files (SCP)"),
@@ -166,7 +174,10 @@ const termKey = computed({
 });
 const shownTerm = computed(() => terms.value.find((x) => x.key === termKey.value));
 const harnessApps = new Set(["codex", "claude", "gemini", "opencode", "aider", "agy", "copilot", "cursor-agent", "pi"]);
+/** Keadaan menu Agent. */
+const agent = reactive({ running: false, busy: false });
 const robotPet = computed(() => {
+  if (view.value === "agent") return agent.running;
   const tab = shownTerm.value;
   return !!tab && harnessApps.has(tab.apps[tab.pane]?.toLowerCase());
 });
@@ -225,7 +236,7 @@ const petActivity = computed(() => {
   const transitioning = Object.values(snaps.value).some(({ phase }) =>
     ["connecting", "reconnecting", "disconnecting"].includes(phase),
   );
-  return meshBusy.value || transitioning || logPulse.isPending.value ? "processing" : "idle";
+  return meshBusy.value || agent.busy || transitioning || logPulse.isPending.value ? "processing" : "idle";
 });
 
 const napDelay = useTimeoutFn(() => {}, 60_000, { immediate: false });
@@ -447,11 +458,16 @@ async function onDelete() {
     cardError.value = t("Putuskan koneksi ini dulu sebelum menghapusnya.", "Disconnect this connection before deleting it.");
     return;
   }
-  const what =
-    p.kind === "tailscale" || p.kind === "netbird"
-      ? t(`Hapus pengaturan ${p.name}? Akun ${KINDS[p.kind].label} tidak ikut terhapus.`, `Delete the ${p.name} settings? The ${KINDS[p.kind].label} account itself is kept.`)
-      : t(`Hapus koneksi "${p.name}" beserta rahasianya di keyring?`, `Delete connection "${p.name}" and its keyring secret?`);
-  if (!confirm(what)) return;
+  const ok = await confirm({
+    title: t(`Hapus ${p.name}?`, `Delete ${p.name}?`),
+    description:
+      p.kind === "tailscale" || p.kind === "netbird"
+        ? t(`Pengaturannya dihapus. Akun ${KINDS[p.kind].label} tidak ikut terhapus.`, `Its settings will be deleted. The ${KINDS[p.kind].label} account itself is kept.`)
+        : t("Koneksi ini dan rahasianya di keyring akan dihapus.", "This connection and its keyring secret will be deleted."),
+    action: t("Hapus", "Delete"),
+    destructive: true,
+  });
+  if (!ok) return;
   await invoke("delete_profile", { id: p.id });
   await reload();
   selectedId.value = "";
@@ -459,7 +475,7 @@ async function onDelete() {
 }
 
 const IMPORT_KINDS = [
-  { kind: "wireguard", label: "WireGuard", hint: ".conf (wg-quick)" },
+  { kind: "wireguard", label: "WireGuard", hint: ".conf" },
   { kind: "openvpn", label: "OpenVPN", hint: ".ovpn" },
   { kind: "fortigate", label: "FortiGate", hint: "openfortivpn config" },
 ] as const;
@@ -492,23 +508,25 @@ async function onImport(kind: (typeof IMPORT_KINDS)[number]["kind"]) {
 // ---------------------------------------------------------------- connect
 
 /** Hanya satu koneksi full-tunnel yang benar-benar berlaku; minta konfirmasi bila bentrok. */
-function confirmConflict(p: Profile) {
+async function confirmConflict(p: Profile) {
   const others = active.value.filter((o) => o.id !== p.id && isFullTunnel(o));
   if (!isFullTunnel(p) || !others.length) return true;
   const names = others.map((o) => o.name).join(", ");
-  return confirm(
-    t(
-      `${names} juga mengalihkan semua trafik internet. Hanya satu yang benar-benar berlaku. Tetap lanjut?`,
-      `${names} also routes all internet traffic. Only one can take effect. Continue anyway?`,
+  return confirm({
+    title: t("Tetap hubungkan?", "Connect anyway?"),
+    description: t(
+      `${names} juga mengalihkan semua trafik internet. Hanya satu yang benar-benar berlaku.`,
+      `${names} also routes all internet traffic. Only one can take effect.`,
     ),
-  );
+    action: t("Tetap hubungkan", "Connect anyway"),
+  });
 }
 
 /** Connect dari form: simpan dulu, lalu pakai rahasia di form. */
 async function onConnect() {
   cardError.value = "";
   const f = form.value;
-  if (!f || !confirmConflict(f)) return;
+  if (!f || !(await confirmConflict(f))) return;
   try {
     const sec = secret.value;
     const saved = await save();
@@ -521,7 +539,7 @@ async function onConnect() {
 
 /** Connect dari tabel/kartu: rahasia diambil dari keyring. */
 async function quickConnect(p: Profile) {
-  if (!confirmConflict(p)) return;
+  if (!(await confirmConflict(p))) return;
   try {
     await connectSaved(p, "");
   } catch (err) {
@@ -698,6 +716,63 @@ async function setAutostart(v: boolean) {
     toast.error(String(e));
   }
 }
+
+// Pembaruan aplikasi. Versi kosong = belum ada yang baru; gagal mengecek (mis. offline) dicoba lagi nanti.
+const newVersion = ref("");
+/** Persen unduhan (100 = sedang dipasang); null = tidak sedang memperbarui. */
+const updating = ref<number | null>(null);
+async function checkUpdate() {
+  const version = (await invoke<string | null>("check_update")) ?? "";
+  if (updating.value === null) newVersion.value = version;
+}
+/** Versi yang notifikasinya sudah dijawab. Tombol di header tetap ada. */
+const seenVersion = ref("");
+const autoCheck = () => checkUpdate().catch(() => {});
+autoCheck();
+const updateTimer = setInterval(autoCheck, 60 * 60 * 1000);
+onUnmounted(() => clearInterval(updateTimer));
+
+const appVersion = ref("");
+getVersion().then((v) => (appVersion.value = v));
+const checking = ref(false);
+/** Tombol di sidebar: hasilnya selalu diberitahukan, dan notifikasi yang sudah dijawab muncul lagi. */
+async function manualCheck() {
+  checking.value = true;
+  seenVersion.value = "";
+  try {
+    await checkUpdate();
+    if (!newVersion.value) toast.success(t("Vanta sudah versi terbaru", "Vanta is up to date"));
+  } catch (e) {
+    toast.error(t("Gagal mengecek pembaruan", "Could not check for updates"), { description: String(e) });
+  } finally {
+    checking.value = false;
+  }
+}
+
+async function installUpdate() {
+  seenVersion.value = newVersion.value;
+  const ok = await confirm({
+    title: t(`Perbarui Vanta ke ${newVersion.value}?`, `Update Vanta to ${newVersion.value}?`),
+    description: t(
+      "Koneksi FortiGate, Exit SSH, WireGuard, dan OpenVPN akan diputus. Terminal, transfer file, dan agent akan ditutup. Setelah itu Vanta dibuka ulang.",
+      "FortiGate, SSH Exit, WireGuard and OpenVPN connections will be disconnected. Terminals, file transfers and agents will be closed. Vanta then reopens.",
+    ),
+    action: t("Perbarui", "Update"),
+  });
+  if (!ok) return;
+  updating.value = 0;
+  const progress = new Channel<number>();
+  progress.onmessage = (percent) => (updating.value = percent);
+  try {
+    // Bila berhasil, aplikasi dibuka ulang. Kembali tanpa error = versi barunya sudah tidak ada.
+    await invoke("install_update", { progress });
+    newVersion.value = "";
+  } catch (e) {
+    toast.error(t("Gagal memperbarui Vanta", "Could not update Vanta"), { description: String(e) });
+  } finally {
+    updating.value = null;
+  }
+}
 const navItem = computed(
   () =>
     `flex h-[42px] items-center gap-3 rounded-[9px] text-sm font-semibold transition-colors ${collapsed.value ? "justify-center" : "px-3.5"}`,
@@ -706,6 +781,27 @@ const navItem = computed(
 
 <template>
   <Toaster />
+  <ConfirmDialog />
+  <!-- Bukan toast: toast yang dibuat saat jendela masih di tray salah mengukur tingginya. -->
+  <div
+    v-if="newVersion && newVersion !== seenVersion && updating === null"
+    role="status"
+    class="fixed right-6 bottom-6 z-40 grid w-80 animate-in gap-3 rounded-[15px] border bg-popover p-4 text-popover-foreground shadow-lg fade-in-0 slide-in-from-bottom-4"
+  >
+    <div class="flex gap-3">
+      <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-accent text-accent-foreground"><Download class="size-4" /></span>
+      <div class="min-w-0">
+        <p class="text-sm font-bold">{{ t(`Vanta ${newVersion} tersedia`, `Vanta ${newVersion} is available`) }}</p>
+        <p class="mt-0.5 text-xs text-muted-foreground">
+          {{ t("Unduh dan pasang langsung dari GitHub Releases.", "Download and install it straight from GitHub Releases.") }}
+        </p>
+      </div>
+    </div>
+    <div class="flex justify-end gap-2">
+      <Button variant="ghost" size="sm" @click="seenVersion = newVersion">{{ t("Nanti", "Later") }}</Button>
+      <Button size="sm" class="font-bold" @click="installUpdate">{{ t("Perbarui", "Update") }}</Button>
+    </div>
+  </div>
   <div
     @pointerdown.capture="resetPetStandby"
     @input.capture="onPetInput"
@@ -717,13 +813,13 @@ const navItem = computed(
     <aside class="flex flex-col gap-1 overflow-x-hidden overflow-y-auto py-6" :class="collapsed ? 'px-2.5' : 'px-4'">
       <!-- Ruang untuk tombol jendela macOS, sekaligus area geser. -->
       <div v-if="isMac" data-tauri-drag-region class="-mt-6 h-12 shrink-0" />
-      <div data-tauri-drag-region title="Virtual Access & Network Tunnel Administrator" class="mb-8 flex items-center gap-3" :class="collapsed ? 'justify-center' : 'px-2'">
+      <div data-tauri-drag-region title="VPN, Agent and Terminal" class="mb-8 flex items-center gap-3" :class="collapsed ? 'justify-center' : 'px-2'">
         <span class="grid size-10 shrink-0 place-items-center rounded-[11px] bg-primary text-primary-foreground">
           <AppLogo class="size-5" />
         </span>
         <span v-if="!collapsed" class="grid">
           <span class="font-display text-[22px] leading-6 font-bold">Vanta</span>
-          <span class="text-[10px] font-semibold tracking-[2px] text-label">VPN MANAGER</span>
+          <span class="text-[10px] font-semibold whitespace-nowrap text-label">VPN, Agent and Terminal</span>
         </span>
       </div>
 
@@ -769,6 +865,20 @@ const navItem = computed(
           </p>
         </template>
       </div>
+      <div class="mt-2 flex shrink-0 items-center text-xs text-muted-foreground" :class="collapsed ? 'flex-col gap-1' : 'justify-between pl-2'">
+        <span :class="collapsed && 'text-[10px]'">v{{ appVersion }}</span>
+        <Button
+          variant="ghost"
+          :size="collapsed ? 'icon-xs' : 'xs'"
+          :disabled="checking || updating !== null"
+          :aria-label="t('Cek pembaruan', 'Check for updates')"
+          :title="collapsed ? t('Cek pembaruan', 'Check for updates') : undefined"
+          @click="manualCheck"
+        >
+          <RefreshCw :class="checking && 'animate-spin'" />
+          <template v-if="!collapsed">{{ t("Cek pembaruan", "Check for updates") }}</template>
+        </Button>
+      </div>
     </aside>
 
     <main class="flex min-h-0 min-w-0 flex-col">
@@ -787,9 +897,16 @@ const navItem = computed(
           {{ t("Ruang kerja", "Workspace") }} <span class="mx-2">/</span>
           <span class="font-semibold text-foreground">{{ view === "detail" && form?.id ? form.name : title(view) }}</span>
         </nav>
+        <Button v-if="newVersion" size="xs" class="ml-auto h-7 px-2.5" :disabled="updating !== null" @click="installUpdate">
+          <LoaderCircle v-if="updating !== null" class="animate-spin" />
+          <Download v-else />
+          <template v-if="updating === null">{{ t("Perbarui ke", "Update to") }} {{ newVersion }}</template>
+          <template v-else-if="updating < 100">{{ t("Mengunduh", "Downloading") }} {{ updating }}%</template>
+          <template v-else>{{ t("Memasang…", "Installing…") }}</template>
+        </Button>
         <span
-          class="ml-auto shrink-0 rounded-full border px-3 py-0.5 text-xs font-medium"
-          :class="connectedCount ? 'border-success/40 bg-accent text-success' : 'text-muted-foreground'"
+          class="shrink-0 rounded-full border px-3 py-0.5 text-xs font-medium"
+          :class="[!newVersion && 'ml-auto', connectedCount ? 'border-success/40 bg-accent text-success' : 'text-muted-foreground']"
         >
           ◉ {{ connectedCount ? `${connectedCount} ${t("koneksi aktif", "active")}` : t("Tidak ada koneksi aktif", "No active connections") }}
         </span>
@@ -933,8 +1050,11 @@ const navItem = computed(
         />
       </div>
 
+      <!-- v-show, bukan v-if: agent tetap hidup saat pindah menu. -->
+      <AgentChat v-show="view === 'agent'" @state="(running, busy) => Object.assign(agent, { running, busy })" />
+
       <!-- Hanya isi halaman yang di-scroll; header tetap di luar. -->
-      <div v-show="!showTerm" class="mr-2 mb-2 min-h-0 flex-1 overflow-auto rounded-xl border bg-background px-9 shadow-sm">
+      <div v-show="!showTerm && view !== 'agent'" class="mr-2 mb-2 min-h-0 flex-1 overflow-auto rounded-xl border bg-background px-9 shadow-sm">
       <div class="flex flex-col gap-6 py-6">
         <Button v-if="view === 'terminal' || view === 'transfer'" variant="link" class="-mb-4 self-start px-0 text-muted-foreground hover:text-foreground" @click="view = backTo">
           <ArrowLeft /> {{ t("Kembali", "Back") }}
@@ -949,7 +1069,7 @@ const navItem = computed(
             <p class="mt-1 text-muted-foreground">
               {{
                 view === "logs"
-                  ? t("Output openfortivpn, sshuttle, WireGuard, OpenVPN, dan Tailscale dari sesi ini.", "Output from openfortivpn, sshuttle, WireGuard, OpenVPN and Tailscale in this session.")
+                  ? t("Output program VPN dari sesi ini.", "Output from the VPN programs in this session.")
                   : view === "ssh"
                     ? t("Buka sesi SSH ke server Anda langsung di aplikasi, dengan password atau key.", "Open SSH sessions to your servers right in the app, with a password or key.")
                     : view === "local"
@@ -974,7 +1094,7 @@ const navItem = computed(
             </Button>
           </div>
           <div v-else-if="view === 'overview' || view === 'connections'" class="flex gap-2">
-            <DropdownMenuRoot v-if="isLinux">
+            <DropdownMenuRoot v-if="!isMac">
               <DropdownMenuTrigger as-child>
                 <Button variant="outline" class="h-11 rounded-[9px] px-5 font-bold">
                   <FileDown class="size-4" /> {{ t("Impor config", "Import config") }} <ChevronDown class="size-4 opacity-60" />
@@ -1145,7 +1265,8 @@ const navItem = computed(
             <p class="mt-1 text-sm text-muted-foreground">{{
               isLinux
                 ? t("Pilih tipe koneksi yang ingin dibuat. Bila programnya belum terpasang, klik Install; password admin akan diminta dan prosesnya tampil di Log.", "Choose the type of connection to create. If its program is missing, click Install; you will be asked for the admin password and progress is shown in the Log.")
-                : t("Pilih tipe koneksi yang ingin dibuat. Bila programnya belum terpasang, klik Install untuk membuka halaman unduhannya. Tipe koneksi lain baru tersedia di Linux.", "Choose the type of connection to create. If its program is missing, click Install to open its download page. Other connection types are only available on Linux for now.")
+                : t("Pilih tipe koneksi yang ingin dibuat. Bila programnya belum terpasang, klik Install untuk membuka halaman unduhannya.", "Choose the type of connection to create. If its program is missing, click Install to open its download page.")
+                  + (isMac ? t(" Tipe koneksi lain baru tersedia di Linux dan Windows.", " Other connection types are only available on Linux and Windows for now.") : "")
             }}</p>
             <div class="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               <div

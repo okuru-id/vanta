@@ -6,15 +6,36 @@ GUI client FortiGate SSL VPN untuk Ubuntu, dibangun dengan Tauri 2 + Rust. Aplik
 
 ## Instal
 
+**Linux:** unduh `.deb` dari [GitHub Releases](https://github.com/okuru-id/vpn-manager/releases) (atau [build sendiri](#development); hasilnya ada di `src-tauri/target/release/bundle/deb/`), lalu jalankan di foldernya:
+
 ```bash
-sudo apt install ./src-tauri/target/release/bundle/deb/vanta_0.1.0_amd64.deb
+sudo apt install ./vanta_*_amd64.deb
 ```
 
 Dependensi `openfortivpn` dan `pkexec` dipasang otomatis oleh apt.
 
-**macOS** (`.dmg`, Apple Silicon dan Intel) dan **Windows** (`.exe`, 64-bit) diunduh dari hasil [GitHub Actions](#development). Di sana baru tersedia SSH, transfer file, terminal lokal, Tailscale, dan NetBird. FortiGate, WireGuard, OpenVPN, dan exit lewat SSH butuh helper root, yang baru ada di Linux. SSH di Windows butuh fitur **OpenSSH Client**, dan terminal lokalnya membuka PowerShell.
+**macOS** (`.dmg`, Apple Silicon dan Intel) dan **Windows** (`.exe`, 64-bit) diunduh dari [GitHub Releases](https://github.com/okuru-id/vpn-manager/releases). Windows mendukung semua tipe koneksi (lihat [Windows](#windows)). macOS baru mendukung SSH, transfer file, terminal lokal, Tailscale, dan NetBird, karena helper root-nya belum ada. SSH di Windows butuh fitur **OpenSSH Client**, dan terminal lokalnya membuka PowerShell.
 
 Kedua paket itu tidak ditandatangani dengan sertifikat developer, jadi OS memberi peringatan saat pertama dibuka. Di Windows, klik **More info > Run anyway**. Di macOS, buka **System Settings > Privacy & Security**, lalu klik **Open Anyway**.
+
+**Pembaruan:** Vanta mengecek versi baru di GitHub saat dibuka dan setiap jam. Nomor versi yang terpasang dan tombol **Cek pembaruan** ada di bagian bawah sidebar. Bila ada versi baru, notifikasi muncul di pojok jendela. Klik **Perbarui** di situ, atau **Perbarui ke …** di header, lalu setujui: paketnya diunduh dari GitHub Releases, tanda tangannya diperiksa, lalu dipasang dan Vanta dibuka ulang. Koneksi FortiGate, Exit SSH, WireGuard, dan OpenVPN diputus lebih dulu. Linux dan Windows meminta izin admin. Di Linux, ini hanya untuk Vanta yang dipasang dari `.deb`. Versi 0.1.3 dan yang lebih lama belum punya fitur ini, jadi perbarui sekali secara manual.
+
+### Windows
+
+Connect dan sambung ulang FortiGate, Exit SSH, WireGuard, dan OpenVPN selalu meminta izin admin (UAC).
+
+| Tipe | Program | Catatan |
+|---|---|---|
+| FortiGate | [sing-box](https://github.com/SagerNet/sing-box), sudah ada di installer | Kode OTP dan login SAML belum didukung. Nyalakan "Pasang route dari server" atau "Semua trafik lewat VPN". |
+| Exit lewat SSH | sing-box dan OpenSSH Client | Hanya TCP dan DNS yang lewat SSH. QUIC dan IPv6 diblokir, UDP lain keluar langsung. DNS ditanyakan ke 1.1.1.1 lewat server SSH. Login keyboard-interactive belum didukung. Host key dicek dengan `~/.ssh/known_hosts`, dan server baru dicatat otomatis. |
+| WireGuard | [WireGuard](https://www.wireguard.com/install/) | `FwMark` diabaikan. |
+| OpenVPN | [OpenVPN Community](https://openvpn.net/community/) 2.6 atau lebih baru, bukan OpenVPN Connect | Adapter dibuat otomatis bila belum ada atau semuanya sedang dipakai. |
+
+Hanya satu koneksi FortiGate atau Exit SSH yang bisa aktif, karena keduanya mengambil alih route utama. WireGuard dan OpenVPN harus terpasang di `C:\Program Files`.
+
+Installer memasang Vanta ke `C:\Program Files` supaya program yang dijalankan sebagai admin tidak bisa diganti oleh user biasa. **Bila memakai Vanta 0.1.2 atau lebih lama, uninstall dulu versi itu**, karena dipasang di folder user dan tidak ditimpa installer baru.
+
+sing-box adalah program terpisah berlisensi GPLv3. Versi yang dipakai tercantum di `scripts/fetch-sing-box.mjs`, lisensinya ikut terpasang sebagai `sing-box-LICENSE.txt`, dan kode sumbernya ada di [repositorinya](https://github.com/SagerNet/sing-box).
 
 ## Pemakaian
 
@@ -47,6 +68,8 @@ Konfigurasi FortiGate yang sudah ada bisa diimpor dengan **Impor config openfort
 
 Data disimpan di `~/.config/vanta/profiles.json` (versi 2, mode 600, tanpa rahasia). Data versi lama dimigrasi otomatis saat aplikasi dibuka; file lama disimpan sebagai `profiles.v1.json` dan `tailscale.v1.json`.
 
+**Agent (ACP):** menu **Agent** menjalankan agent coding harness yang berbicara ACP (Agent Client Protocol) di dalam aplikasi, dengan pilihan siap pakai untuk Claude, Codex, Pi, OpenCode, dan Gemini CLI. Claude, Codex, dan Pi dijalankan lewat adapter dari [registry ACP](https://agentclientprotocol.com): `npx` mengunduh versi terbarunya saat pertama kali dipakai (bisa beberapa menit), jadi butuh Node.js 22+. Adapter Pi buatan komunitas dan butuh `pi` yang sudah terpasang. Login dulu ke agent-nya lewat terminal. Pilih agent atau isi perintahnya sendiri, pilih folder kerja (opsional, `~` bisa dipakai), klik **Mulai**, lalu mengobrol. Di Linux dan macOS perintahnya dijalankan lewat login shell kamu, jadi program dari nvm atau Homebrew dan API key yang di-export di file rc shell ikut terbaca; `KUNCI=nilai agent` juga bisa. Pesan, pikiran, dan tool call tampil mengalir di panel; saat agent meminta izin, perintah atau perubahan file yang dikirimnya tampil di atas kotak tulis bersama pilihannya (tool mana yang butuh izin ditentukan konfigurasi agent). Model dan pengaturan lain dari agent (mis. effort atau mode) bisa diganti di bawah kotak tulis; daftarnya bisa dicari, dan isinya tergantung agent. Vanta tidak menyimpan pilihan itu untuk obrolan berikutnya. Ketik `/` di awal pesan untuk mencari perintah milik agent (daftarnya dari agent itu sendiri): pilih dengan ↑↓, lalu Enter atau Tab mengisinya ke kotak tulis tanpa mengirim. Tekan Enter sekali lagi untuk mengirimnya. Tombol kotak di kotak tulis membatalkan giliran yang sedang berjalan, **Hentikan** mematikan agent beserta proses turunannya. Agent berjalan sebagai user biasa dengan tool dan konfigurasinya sendiri; Vanta tidak memberinya filesystem maupun terminal (klien tidak mengiklankan kemampuan `fs`/`terminal`). Memuat ulang halaman atau keluar dari aplikasi mematikannya.
+
 **System tray:** ikon menunjukkan status gabungan (abu-abu = terputus, kuning = proses, hijau = ada koneksi aktif). Menu: Connect (koneksi terakhir), Disconnect semua, Tampilkan jendela, Keluar. Menutup jendela hanya menyembunyikannya ke tray.
 
 **Reconnect otomatis** (per koneksi FortiGate/SSH, aktif secara default): jika tunnel putus setelah pernah terhubung, dicoba lagi dengan jeda 2, 5, 10, 20, lalu 30 detik, maksimal 5 kali. Butuh rahasia tersimpan di keyring.
@@ -66,6 +89,8 @@ Tanpa daemon (mis. AppImage, atau `VANTA_NO_DAEMON=1`), app memakai `pkexec vant
 
 Helper menerima profil dan password lewat stdin, memvalidasi input, lalu menjalankan openfortivpn dengan `-c /dev/null` agar hanya profil itu yang dipakai. Baris `stop` atau tertutupnya pipe (mis. aplikasi ditutup) menghentikan tunnel.
 
+Di Windows tidak ada daemon: `vanta --via-uac <mode>` (user) meminta izin UAC, lalu `vanta <mode> --pipe …` (admin) menjalankan program VPN. Keduanya terhubung lewat named pipe yang hanya bisa dibuka pemiliknya dan Administrators. Config dan password dikirim lewat stdin. Hanya config WireGuard yang sempat ditulis ke file, di folder khusus admin, lalu dihapus saat Disconnect. Bila helper mati, program yang dijalankannya langsung ikut mati. Tunnel WireGuard tidak ikut mati karena berjalan sebagai service. Sisa tunnel itu dibersihkan saat profil yang sama di-Connect lagi.
+
 ## Development
 
 Frontend: Vue 3 + Vite + Tailwind v4 + shadcn-vue (komponen di `ui/src/components/ui`). Pasang dependensi sekali:
@@ -82,14 +107,27 @@ npm run dev:ui                     # hanya UI, di browser: http://localhost:1420
 npm run build:ui                   # cek tipe + build UI ke ui/dist
 npm run build:linux                # paket .deb (sama dengan `npm run build`)
 npm run build:linux -- --install   # sekaligus memasangnya (sudo); daemon di-restart, jadi VPN aktif terputus
-npm run build:mac                  # .dmg universal; hanya di macOS, dengan kedua target Rust terpasang
-npm run build:windows              # installer .exe; hanya di Windows
+npm run build:mac                  # .app dan .dmg universal; hanya di macOS, dengan kedua target Rust terpasang
+npm run build:windows              # mengunduh sing-box, lalu membuat installer .exe; hanya di Windows
 cd src-tauri && cargo test
 ```
 
 `dev:ui` mengganti backend Tauri dengan data contoh (`ui/src/preview-mock.js`): tidak ada yang benar-benar tersambung atau disimpan, dan terminal (SSH maupun lokal) memakai shell tiruan. Simulasi ini tidak aktif di dalam aplikasi dan tidak ikut di build.
 
-GitHub Actions (`.github/workflows/build.yml`) menjalankan test lalu membuat `.deb`, `.dmg`, dan installer Windows setiap ada push ke `main`, pull request, atau dijalankan manual dari tab Actions. Unduh paketnya di bagian **Artifacts** pada run tersebut. Bila build satu OS gagal, build OS lain tetap berjalan.
+GitHub Actions (`.github/workflows/build.yml`) menjalankan test lalu membuat `.deb`, `.dmg`, dan installer Windows setiap ada push ke `main`, pull request, atau dijalankan manual dari tab Actions. Unduh paketnya di bagian **Artifacts** pada run tersebut (perlu login GitHub, dan ada masa berlakunya). Bila build satu OS gagal, build OS lain tetap berjalan.
+
+**Rilis:** samakan `version` di `src-tauri/tauri.conf.json` dan `src-tauri/Cargo.toml` (jalankan `cargo check` di `src-tauri` supaya `Cargo.lock` ikut diperbarui), commit dan push, lalu push tag dengan versi yang sama:
+
+```sh
+VERSION=x.y.z # sesuaikan dengan versi yang baru diisi
+git tag "v$VERSION" && git push origin "v$VERSION"
+```
+
+Setelah paket ketiga OS berhasil dibuat, workflow yang sama menerbitkannya di [Releases](https://github.com/okuru-id/vpn-manager/releases) beserta catatan perubahan otomatis. Build berhenti bila tag tidak cocok dengan versi di `tauri.conf.json`. Bila satu OS gagal, rilis tidak dibuat; jika penyebabnya sementara, pakai **Re-run failed jobs**.
+
+**Kunci pembaruan:** sebelum rilis terbit, `scripts/sign-release.mjs` menandatangani paketnya dan membuat `latest.json` yang dibaca aplikasi. Public key-nya ada di `tauri.conf.json`. Private key-nya disimpan sebagai secret `TAURI_SIGNING_PRIVATE_KEY` di environment GitHub `release`, yang sebaiknya hanya bisa dipakai tag `v*`. **Simpan cadangannya.** Bila hilang atau diganti, aplikasi yang sudah terpasang menolak semua pembaruan dan harus dipasang ulang secara manual. Siapa pun yang memegangnya bisa membuat pembaruan yang diterima aplikasi.
+
+**Menaikkan versi sing-box:** format config-nya sering berubah. Ubah `VERSION` dan `SHA256` di `scripts/fetch-sing-box.mjs`, lalu cek config Vanta dengan versi yang sama: `SING_BOX=/path/sing-box cargo test -- --ignored sing_box` (di `src-tauri`). Saat `npm run dev` di Windows, letakkan `sing-box.exe` di folder yang sama dengan `vanta.exe` (`src-tauri\target\debug`).
 
 Tambah komponen shadcn-vue baru dari `ui/`: `npx shadcn-vue@latest add <nama>`.
 

@@ -26,15 +26,10 @@ pub struct Request {
 
 #[cfg(target_os = "linux")]
 pub fn run() -> i32 {
-    let mut line = String::new();
-    if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
-        return fail("request kosong");
-    }
-    let req: Request = match serde_json::from_str(&line) {
+    let req: Request = match read_request() {
         Ok(r) => r,
-        Err(e) => return fail(&format!("request tidak valid: {e}")),
+        Err(e) => return fail(&e),
     };
-    line.clear();
     if let Err(e) = req.profile.validate() {
         return fail(&e);
     }
@@ -117,6 +112,15 @@ pub fn wait_stop() -> Arc<AtomicBool> {
     stop
 }
 
+/// Baris pertama stdin: JSON request dari aplikasi.
+pub fn read_request<T: serde::de::DeserializeOwned>() -> Result<T, String> {
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
+        return Err("request kosong".into());
+    }
+    serde_json::from_str(&line).map_err(|e| format!("request tidak valid: {e}"))
+}
+
 pub fn fail(msg: &str) -> i32 {
     eprintln!("ERROR:  {msg}");
     let _ = std::io::stderr().flush();
@@ -137,6 +141,21 @@ pub struct SshRequest {
     /// Passphrase `key`. Kosong = key tanpa passphrase.
     #[serde(default)]
     pub passphrase: Option<String>,
+    /// Windows: host key server yang tepercaya ("tipe base64"), diisi jembatan dari known_hosts.
+    #[serde(default)]
+    pub host_keys: Vec<String>,
+}
+
+impl SshRequest {
+    pub fn validate(&self) -> Result<(), String> {
+        if !valid_host(&self.host) || !valid_user(&self.user) || self.port == 0 {
+            return Err("host, user, atau port SSH tidak valid".into());
+        }
+        if [&self.password, &self.passphrase].into_iter().flatten().any(|p| p.contains(['\n', '\r'])) {
+            return Err("password atau passphrase SSH tidak valid".into());
+        }
+        Ok(())
+    }
 }
 
 pub const SSHUTTLE: &str = "/usr/bin/sshuttle";
@@ -160,19 +179,12 @@ fn invoking_user() -> Option<(String, String)> {
 /// Mode `--sshuttle`: menjalankan sshuttle sebagai root.
 #[cfg(target_os = "linux")]
 pub fn run_sshuttle() -> i32 {
-    let mut line = String::new();
-    if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
-        return fail("request kosong");
-    }
-    let req: SshRequest = match serde_json::from_str(&line) {
+    let req: SshRequest = match read_request() {
         Ok(r) => r,
-        Err(e) => return fail(&format!("request tidak valid: {e}")),
+        Err(e) => return fail(&e),
     };
-    if !valid_host(&req.host) || !valid_user(&req.user) || req.port == 0 {
-        return fail("host, user, atau port SSH tidak valid");
-    }
-    if [&req.password, &req.passphrase].into_iter().flatten().any(|p| p.contains(['\n', '\r'])) {
-        return fail("password atau passphrase SSH tidak valid");
+    if let Err(e) = req.validate() {
+        return fail(&e);
     }
 
     let Some((_name, home)) = invoking_user() else {
