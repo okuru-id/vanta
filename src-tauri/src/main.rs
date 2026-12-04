@@ -128,6 +128,8 @@ fn main() {
             session::statuses,
             ssh::ssh_open,
             ssh::shell_open,
+            ssh::shell_cwd,
+            ssh::scp_run,
             ssh::ssh_read,
             ssh::ssh_write,
             ssh::ssh_resize,

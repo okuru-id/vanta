@@ -36,13 +36,12 @@ watch(folded, (v) => {
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { ArrowUpDown, ChevronLeft, ChevronRight, Folder, Pencil, Plug, Search, SquareTerminal, Star, Trash2, Unplug } from "@lucide/vue";
+import { ArrowUpDown, ChevronLeft, ChevronRight, Folder, Pencil, Plug, SquareTerminal, Star, Trash2, Unplug } from "@lucide/vue";
 import ContextActions from "@/components/ContextActions.vue";
 import KindIcon from "@/components/KindIcon.vue";
 import type { MenuEntry } from "@/lib/context-menu";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { lang, t } from "@/lib/i18n";
@@ -58,17 +57,18 @@ const props = defineProps<{
   filtered?: boolean;
   favorites?: string[];
   lastUsed?: Record<string, number>;
+  /** Teks dari kotak cari global. */
+  query?: string;
 }>();
 const emit = defineEmits<{ open: [p: Profile]; connect: [p: Profile]; disconnect: [p: Profile]; transfer: [p: Profile]; favorite: [id: string]; delete: [p: Profile] }>();
 
-const query = ref("");
 const kind = ref<"all" | Kind>("all");
 /** "all", "none" (tanpa grup), atau "g:<nama>". */
 const folder = ref("all");
 const groupNames = computed(() => [...new Set(props.profiles.map((p) => p.group).filter(Boolean))].sort((a, b) => a.localeCompare(b)));
 
 const rows = computed(() => {
-  const q = query.value.trim().toLowerCase();
+  const q = (props.query || "").trim().toLowerCase();
   const list = props.profiles.filter(
     (p) =>
       (kind.value === "all" || p.kind === kind.value) &&
@@ -103,7 +103,7 @@ const pages = computed(() => Math.max(1, Math.ceil(items.value.length / pageSize
 const page = computed(() => Math.min(wanted.value, pages.value));
 const start = computed(() => (page.value - 1) * pageSize.value);
 const pageRows = computed(() => items.value.slice(start.value, start.value + pageSize.value));
-watch([query, kind, folder, pageSize], () => (wanted.value = 1));
+watch([() => props.query, kind, folder, pageSize], () => (wanted.value = 1));
 
 const STATUS_TEXT: Record<Phase, string> = {
   connected: "text-success",
@@ -146,10 +146,6 @@ function rowMenu(p: Profile): MenuEntry[] {
 <template>
   <div class="overflow-hidden rounded-[15px] border bg-card">
     <div v-if="!workspace" class="flex flex-wrap items-center gap-3 border-b p-4">
-      <InputGroup class="min-w-56 flex-1 sm:max-w-80">
-        <InputGroupAddon><Search /></InputGroupAddon>
-        <InputGroupInput v-model="query" :aria-label="t('Cari koneksi', 'Search connections')" :placeholder="t('Cari koneksi atau server…', 'Search connections or servers…')" />
-      </InputGroup>
       <Select v-if="!ssh" v-model="kind">
         <SelectTrigger :aria-label="t('Filter tipe', 'Filter type')"><SelectValue /></SelectTrigger>
         <SelectContent>

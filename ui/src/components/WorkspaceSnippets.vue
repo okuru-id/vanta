@@ -1,12 +1,17 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useStorage } from "@vueuse/core";
+import { Braces, Pencil, Play, Plus, Star, Trash2, X } from "@lucide/vue";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { t } from "@/lib/i18n";
 import { confirm } from "@/lib/confirm";
 import { tabTitle, type TermTab } from "@/lib/split";
-defineProps<{ tabs: TermTab[] }>();
+const props = defineProps<{ tabs: TermTab[]; query: string }>();
 const emit = defineEmits<{ run: [tab: number, command: string] }>();
 interface Snippet {
   id: string;
@@ -18,12 +23,11 @@ interface Snippet {
 const snippets = useStorage<Snippet[]>("vanta-snippets", []);
 const empty = () => ({ id: "", name: "", tag: "", command: "", favorite: false });
 const draft = ref(empty()),
-  query = ref(""),
   tag = ref(""),
   stars = ref(false),
   selected = ref<Snippet>(),
   target = ref(0);
-const editing = ref(false);
+const card = "rounded-[15px] border bg-card";
 /** Pilihan dropdown tidak boleh kosong, jadi "semua tag" diberi nilai sendiri. */
 const ALL = "\u0000all";
 const tagFilter = computed({ get: () => tag.value || ALL, set: (v: string) => (tag.value = v === ALL ? "" : v) });
@@ -38,7 +42,7 @@ const rows = computed(() =>
     (s) =>
       (!stars.value || s.favorite) &&
       (!tag.value || tag.value === s.tag) &&
-      (s.name + " " + s.command).toLowerCase().includes(query.value.toLowerCase()),
+      (s.name + " " + s.command).toLowerCase().includes(props.query.trim().toLowerCase()),
   ),
 );
 function save() {
@@ -46,7 +50,6 @@ function save() {
   snippets.value = [item, ...snippets.value.filter((s) => s.id !== item.id)];
   draft.value = empty();
   selected.value = undefined;
-  editing.value = false;
 }
 async function remove(s: Snippet) {
   if (
@@ -64,79 +67,106 @@ async function remove(s: Snippet) {
 }
 </script>
 <template>
-  <section class="workspace-tool">
-    <Button
-      v-if="!editing"
-      class="self-end"
-      @click="
-        draft = empty();
-        editing = true;
-      "
-      >{{ t("Tambah snippet", "New snippet") }}</Button
-    >
-    <form v-if="editing" class="tool-form" @submit.prevent="save">
-      <label>{{ t("Nama", "Name") }}<input v-model="draft.name" required /></label
-      ><label>Tag<input v-model="draft.tag" /></label>
-      <label class="basis-full"
-        >{{ t("Perintah", "Command") }}<textarea v-model="draft.command" required placeholder="echo {{name}}" />
-      </label>
-      <Button :disabled="!draft.name.trim() || !draft.command.trim()">{{
-        t("Simpan snippet", "Save snippet")
-      }}</Button><Button
-        type="button"
-        variant="ghost"
-        @click="
-          draft = empty();
-          editing = false;
-        "
-        >{{ t("Batal", "Cancel") }}</Button
-      >
-    </form>
-    <div class="flex flex-wrap gap-2">
-      <input v-model="query" :placeholder="t('Cari snippet…', 'Search snippets…')" /><Select v-model="tagFilter">
-        <SelectTrigger class="w-44" :aria-label="t('Tag', 'Tag')"><SelectValue /></SelectTrigger>
-        <SelectContent>
-          <SelectItem :value="ALL">{{ t("Semua tag", "All tags") }}</SelectItem>
-          <SelectItem v-for="v in new Set(snippets.map((s) => s.tag).filter(Boolean))" :key="v" :value="v">{{ v }}</SelectItem>
-        </SelectContent>
-      </Select><Button variant="outline" :aria-pressed="stars" @click="stars = !stars"
-        >{{ stars ? "★" : "☆" }} {{ t("Favorit", "Favorites") }}</Button
-      >
-    </div>
-    <article v-for="s in rows" :key="s.id" class="tool-row">
-      <div class="flex-1">
-        <strong>{{ s.name }}</strong
-        ><small>{{ s.tag }}</small>
+  <div class="grid gap-4">
+    <!-- Tambah atau edit -->
+    <section :class="card" class="p-4">
+      <h2 class="text-sm font-semibold">{{ draft.id ? t("Edit snippet", "Edit snippet") : t("Tambah snippet", "New snippet") }}</h2>
+      <p class="text-xs text-muted-foreground">
+        {{ t("Tulis", "Write") }} <code v-pre class="rounded bg-muted px-1 font-mono">{{var}}</code>
+        {{ t("di perintah untuk variabel yang diisi saat dijalankan.", "in the command for a variable filled in at run time.") }}
+      </p>
+      <form class="mt-3 grid gap-3 sm:grid-cols-2" @submit.prevent="save">
+        <Field class="gap-1.5">
+          <FieldLabel for="snippet-name">{{ t("Nama", "Name") }}</FieldLabel>
+          <Input id="snippet-name" v-model="draft.name" required :placeholder="t('mis. Cek disk', 'e.g. Check disk')" />
+        </Field>
+        <Field class="gap-1.5">
+          <FieldLabel for="snippet-tag">Tag</FieldLabel>
+          <Input id="snippet-tag" v-model="draft.tag" placeholder="ops" />
+        </Field>
+        <Field class="gap-1.5 sm:col-span-2">
+          <FieldLabel for="snippet-command">{{ t("Perintah", "Command") }}</FieldLabel>
+          <Textarea id="snippet-command" v-model="draft.command" required class="font-mono" spellcheck="false" placeholder="df -h {{path}}" />
+        </Field>
+        <div class="flex gap-2 sm:col-span-2">
+          <Button type="submit" :disabled="!draft.name.trim() || !draft.command.trim()">
+            <Plus v-if="!draft.id" />{{ draft.id ? t("Simpan", "Save") : t("Tambah", "Add") }}
+          </Button>
+          <Button v-if="draft.id" type="button" variant="ghost" @click="draft = empty()">{{ t("Batal", "Cancel") }}</Button>
+        </div>
+      </form>
+    </section>
+
+    <!-- Jalankan snippet terpilih -->
+    <section v-if="selected" :class="card" class="p-4">
+      <div class="flex items-center gap-2">
+        <h2 class="mr-auto text-sm font-semibold">{{ t("Jalankan", "Run") }} · {{ selected.name }}</h2>
+        <Button variant="ghost" size="icon-sm" :aria-label="t('Tutup', 'Close')" @click="selected = undefined"><X /></Button>
       </div>
-      <Button size="sm" variant="ghost" aria-label="Favorite" :aria-pressed="s.favorite" @click="s.favorite = !s.favorite">{{
-        s.favorite ? "★" : "☆"
-      }}</Button>
-      <Button
-        size="sm"
-        variant="ghost"
-        @click="
-          draft = { ...s };
-          editing = true;
-        "
-        >Edit</Button
-      ><Button size="sm" variant="ghost" @click="remove(s)">{{ t("Hapus", "Delete") }}</Button>
-      <Button size="sm" variant="outline" @click="selected = s">{{ t("Siapkan", "Prepare") }}</Button>
-    </article>
-    <p v-if="!rows.length">{{ t("Tidak ada snippet yang ditampilkan.", "No snippets to display.") }}</p>
-    <form v-if="selected" class="tool-form" @submit.prevent="emit('run', target, command)">
-      <label v-for="v in variables" :key="v">{{ v }}<input v-model="values[v]" required /></label>
-      <div class="flex items-center gap-2.5 text-sm">
-        Terminal
-        <Select v-model="target">
-          <SelectTrigger class="w-64" aria-label="Terminal"><SelectValue /></SelectTrigger>
+      <form class="mt-3 grid gap-3 sm:grid-cols-2" @submit.prevent="emit('run', target, command)">
+        <Field v-for="v in variables" :key="v" class="gap-1.5">
+          <FieldLabel :for="'var-' + v">{{ v }}</FieldLabel>
+          <Input :id="'var-' + v" v-model="values[v]" required />
+        </Field>
+        <Field class="gap-1.5">
+          <FieldLabel for="snippet-target">Terminal</FieldLabel>
+          <Select v-model="target">
+            <SelectTrigger id="snippet-target" class="w-full"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem :value="0">{{ t("Terminal lokal baru", "New local terminal") }}</SelectItem>
+              <SelectItem v-for="tab in tabs.filter((x) => !x.transfer)" :key="tab.key" :value="tab.key">{{ tabTitle(tab) }}</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+        <pre class="rounded-md bg-muted px-3 py-2 font-mono text-sm whitespace-pre-wrap sm:col-span-2">{{ command }}</pre>
+        <div class="sm:col-span-2"><Button type="submit"><Play />{{ t("Jalankan", "Run") }}</Button></div>
+      </form>
+    </section>
+
+    <!-- Daftar snippet -->
+    <section :class="card" class="overflow-hidden">
+      <div class="flex flex-wrap items-center gap-3 border-b py-2 pr-2 pl-4">
+        <h2 class="mr-auto text-sm font-semibold">
+          Snippet <span class="font-normal text-muted-foreground">· {{ snippets.length }}</span>
+        </h2>
+        <Select v-model="tagFilter">
+          <SelectTrigger class="w-36" aria-label="Tag"><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem :value="0">{{ t("Terminal lokal baru", "New local terminal") }}</SelectItem>
-            <SelectItem v-for="tab in tabs.filter((x) => !x.transfer)" :key="tab.key" :value="tab.key">{{ tabTitle(tab) }}</SelectItem>
+            <SelectItem :value="ALL">{{ t("Semua tag", "All tags") }}</SelectItem>
+            <SelectItem v-for="v in new Set(snippets.map((s) => s.tag).filter(Boolean))" :key="v" :value="v">{{ v }}</SelectItem>
           </SelectContent>
         </Select>
+        <Button variant="outline" :aria-pressed="stars" @click="stars = !stars">
+          <Star :class="stars && 'fill-current text-warning'" />{{ t("Favorit", "Favorites") }}
+        </Button>
       </div>
-      <pre class="basis-full whitespace-pre-wrap">{{ command }}</pre>
-      <Button>{{ t("Jalankan", "Run") }}</Button>
-    </form>
-  </section>
+      <ul v-if="rows.length">
+        <li v-for="s in rows" :key="s.id" class="flex flex-wrap items-center gap-3 border-b px-4 py-2.5 last:border-0">
+          <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><Braces class="size-4" /></span>
+          <div class="grid min-w-0 flex-1 gap-0.5">
+            <span class="flex items-center gap-2">
+              <strong class="truncate">{{ s.name }}</strong>
+              <Badge v-if="s.tag" variant="outline">{{ s.tag }}</Badge>
+            </span>
+            <code class="truncate text-xs text-muted-foreground" :title="s.command">{{ s.command }}</code>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <Button variant="outline" size="sm" @click="selected = s"><Play />{{ t("Siapkan", "Prepare") }}</Button>
+            <Button variant="ghost" size="icon-sm" :aria-label="t('Favorit', 'Favorite')" :aria-pressed="s.favorite" @click="s.favorite = !s.favorite">
+              <Star :class="s.favorite && 'fill-current text-warning'" />
+            </Button>
+            <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${s.name}`" @click="draft = { ...s }"><Pencil /></Button>
+            <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${s.name}`, `Delete ${s.name}`)" @click="remove(s)"><Trash2 /></Button>
+          </div>
+        </li>
+      </ul>
+      <div v-else class="grid justify-items-center gap-1.5 px-4 py-8 text-center">
+        <span class="grid size-12 place-items-center rounded-xl bg-secondary text-muted-foreground"><Braces /></span>
+        <p class="font-semibold">{{ snippets.length ? t("Tidak ditemukan", "No matches") : t("Belum ada snippet", "No snippets yet") }}</p>
+        <p class="text-sm text-muted-foreground">
+          {{ snippets.length ? t("Ubah pencarian atau filter.", "Change the search or filters.") : t("Simpan perintah yang sering dipakai di atas.", "Save frequently used commands above.") }}
+        </p>
+      </div>
+    </section>
+  </div>
 </template>

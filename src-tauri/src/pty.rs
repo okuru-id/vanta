@@ -49,6 +49,11 @@ impl Terminal {
         Ok(Self { pty: Arc::new(pty), exit, child })
     }
 
+    /// PID proses di PTY ini.
+    pub fn pid(&self) -> Option<u32> {
+        Some(self.child.id())
+    }
+
     pub fn reader(&self) -> Reader {
         Reader { pty: self.pty.clone(), exit: self.exit.clone() }
     }

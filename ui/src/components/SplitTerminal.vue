@@ -2,7 +2,7 @@
 import { computed, ref } from "vue";
 import SshTerminal from "@/components/SshTerminal.vue";
 import { closePane, focusPane, nextPane, place, splitPane, type Bar, type TermTab } from "@/lib/split";
-import { THEMES, combo, termConfig } from "@/lib/terminal";
+import { combo, termConfig } from "@/lib/terminal";
 
 const props = defineProps<{
   tab: TermTab;
@@ -15,15 +15,21 @@ const el = ref<HTMLElement | null>(null);
 const layout = computed(() => place(props.tab.root));
 const multi = computed(() => layout.value.panes.length > 1);
 
-function border(pane: number) {
-  const { cursor, foreground } = THEMES[termConfig.theme].colors;
-  return { borderColor: pane === props.tab.pane ? cursor : `${foreground}33` };
+/** Padding bingkai terminal (p-2): garis pembatas yang menyentuh tepi diteruskan sampai bingkai. */
+const PAD = 8;
+function span(start: number, size: number) {
+  const before = start <= 0 ? PAD : 0;
+  const after = start + size >= 99.9 ? PAD : 0;
+  return { start: `calc(${start}% - ${before}px)`, size: `calc(${size}% + ${before + after}px)` };
 }
 
 function barStyle({ split, box }: Bar) {
-  return split.row
-    ? { left: `calc(${box.x + box.w * split.ratio}% - 4px)`, top: `${box.y}%`, width: "8px", height: `${box.h}%` }
-    : { left: `${box.x}%`, top: `calc(${box.y + box.h * split.ratio}% - 4px)`, width: `${box.w}%`, height: "8px" };
+  if (split.row) {
+    const y = span(box.y, box.h);
+    return { left: `calc(${box.x + box.w * split.ratio}% - 4px)`, top: y.start, width: "8px", height: y.size };
+  }
+  const x = span(box.x, box.w);
+  return { left: x.start, top: `calc(${box.y + box.h * split.ratio}% - 4px)`, width: x.size, height: "8px" };
 }
 
 /** Tombol tutup panel masih ditahan setelah menutup panel. */
@@ -72,20 +78,19 @@ function drag(e: PointerEvent, { split, box }: Bar) {
     <div
       v-for="{ key, box } in layout.panes"
       :key="key"
-      class="absolute"
-      :class="multi && 'p-0.5'"
+      class="absolute transition-opacity"
+      :class="multi && ['p-1', tab.pane !== key && 'opacity-60']"
       :style="{ left: `${box.x}%`, top: `${box.y}%`, width: `${box.w}%`, height: `${box.h}%` }"
       @focusin="tab.pane = key"
     >
       <SshTerminal
         :id="tab.id"
+        :pane="key"
         :snippet="tab.snippet?.pane === key ? tab.snippet : undefined"
         @consumed="delete tab.snippet"
         :transfer="tab.transfer"
         :active="active"
         :focused="tab.pane === key"
-        :class="multi && 'rounded-md border p-2'"
-        :style="multi && border(key)"
         @close="closePane(tab, key) || emit('close')"
         @split="(row) => splitPane(tab, row)"
         @next="nextPane(tab)"
@@ -96,8 +101,8 @@ function drag(e: PointerEvent, { split, box }: Bar) {
     <div
       v-for="(bar, i) in layout.bars"
       :key="i"
-      class="absolute touch-none rounded-full transition-colors hover:bg-primary/50 active:bg-primary/50"
-      :class="bar.split.row ? 'cursor-col-resize' : 'cursor-row-resize'"
+      class="absolute touch-none rounded-full transition-colors before:absolute before:bg-border hover:bg-primary/50 active:bg-primary/50"
+      :class="bar.split.row ? 'cursor-col-resize before:inset-y-0 before:left-1/2 before:w-px' : 'cursor-row-resize before:inset-x-0 before:top-1/2 before:h-px'"
       :style="barStyle(bar)"
       @mousedown.prevent
       @pointerdown="grab"

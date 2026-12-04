@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowUp, File, Folder, LoaderCircle, Plug, RefreshCw, Unplug } from "@lucide/vue";
+import { toast } from "vue-sonner";
+import { ArrowUp, Download, File, Folder, LoaderCircle, Plug, RefreshCw, Unplug, Upload } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { confirm } from "@/lib/confirm";
 import { t } from "@/lib/i18n";
-import type { Profile, Transfer } from "@/types";
+import type { Profile } from "@/types";
 const props = defineProps<{ hosts: Profile[] }>();
-const emit = defineEmits<{ transfer: [host: Profile, transfer: Transfer] }>();
 type Side = "local" | "remote";
 interface Item {
   path: string;
@@ -28,6 +28,8 @@ const selected = ref({ local: "", remote: "" });
 const errors = ref({ local: "", remote: "" });
 const loading = ref({ local: false, remote: false });
 const version = { local: 0, remote: 0 };
+/** Transfer yang sedang berjalan: "upload" atau "download"; kosong = tidak ada. */
+const busy = ref<"" | "upload" | "download">("");
 /** Kosongkan panel; permintaan yang masih berjalan diabaikan hasilnya. */
 function reset(side: Side) {
   ++version[side];
@@ -77,7 +79,17 @@ async function transfer(upload: boolean) {
     }))
   )
     return;
-  emit("transfer", serverProfile, { upload, literal: true, local: [local], remote });
+  // Berjalan di latar belakang, tanpa membuka terminal; login sama seperti SFTP-nya.
+  busy.value = upload ? "upload" : "download";
+  try {
+    await invoke("scp_run", { id: serverProfile.id, transfer: { upload, literal: true, local: [local], remote } });
+    toast.success(upload ? t(`${item.name} diunggah`, `${item.name} uploaded`) : t(`${item.name} diunduh`, `${item.name} downloaded`));
+    if (server.value === serverProfile.id || !upload) browse(destSide, listings.value[destSide]?.path);
+  } catch (e) {
+    toast.error(t("Transfer gagal", "Transfer failed"), { description: String(e) });
+  } finally {
+    busy.value = "";
+  }
 }
 </script>
 <template>
@@ -141,12 +153,12 @@ async function transfer(upload: boolean) {
       </section>
     </div>
     <div class="flex gap-2">
-      <Button :disabled="!selected.local || !listings.remote" @click="transfer(true)">{{
-        t("Unggah ke server", "Upload to server")
-      }}</Button
-      ><Button variant="outline" :disabled="!selected.remote || !listings.local" @click="transfer(false)">{{
-        t("Unduh ke komputer", "Download to computer")
-      }}</Button>
+      <Button :disabled="!!busy || !selected.local || !listings.remote" @click="transfer(true)">
+        <LoaderCircle v-if="busy === 'upload'" class="animate-spin" /><Upload v-else />{{ t("Unggah ke server", "Upload to server") }}
+      </Button>
+      <Button variant="outline" :disabled="!!busy || !selected.remote || !listings.local" @click="transfer(false)">
+        <LoaderCircle v-if="busy === 'download'" class="animate-spin" /><Download v-else />{{ t("Unduh ke komputer", "Download to computer") }}
+      </Button>
     </div>
   </div>
 </template>

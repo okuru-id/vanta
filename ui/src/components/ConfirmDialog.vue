@@ -28,10 +28,10 @@ import { t } from "@/lib/i18n";
         </AlertDialogDescription>
         <div class="mt-4 flex justify-end gap-2">
           <AlertDialogCancel as-child>
-            <Button variant="outline" class="rounded-[9px]">{{ t("Batal", "Cancel") }}</Button>
+            <Button variant="outline">{{ t("Batal", "Cancel") }}</Button>
           </AlertDialogCancel>
           <!-- Bukan AlertDialogAction: itu ikut menutup modal, yang dianggap batal. -->
-          <Button :variant="question.destructive ? 'destructive' : 'default'" class="rounded-[9px] font-bold" @click="answer(true)">
+          <Button :variant="question.destructive ? 'destructive' : 'default'" @click="answer(true)">
             {{ question.action }}
           </Button>
         </div>

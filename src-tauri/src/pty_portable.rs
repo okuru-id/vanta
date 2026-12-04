@@ -95,6 +95,14 @@ impl Terminal {
         })
     }
 
+    /// PID proses di PTY ini; tidak tersedia di Windows.
+    pub fn pid(&self) -> Option<u32> {
+        #[cfg(unix)]
+        return self.pid;
+        #[cfg(not(unix))]
+        None
+    }
+
     pub fn reader(&self) -> Reader {
         Reader(self.output.clone())
     }

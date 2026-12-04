@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import type { Transfer } from "@/types";
 
 // Satu tab terminal bisa dibagi jadi beberapa panel. Susunannya pohon biner, tetapi digambar
@@ -67,10 +68,20 @@ function panes(node: Layout): number[] {
 }
 
 /** Bagi panel yang aktif; panel baru ada di kanan atau bawahnya. */
-export function splitPane(tab: TermTab, row: boolean) {
+/** Sesi backend tiap panel shell lokal, untuk membaca folder kerjanya saat dibagi. */
+export const paneSessions = new Map<number, number>();
+/** Folder awal panel baru: sama dengan panel asal saat dibagi. */
+export const paneDirs = new Map<number, string>();
+
+export async function splitPane(tab: TermTab, row: boolean) {
   if (tab.transfer) return;
+  const from = tab.pane;
+  const session = tab.id ? 0 : paneSessions.get(from);
+  const dir = session ? await invoke<string | null>("shell_cwd", { session }).catch(() => null) : null;
+  if (!panes(tab.root).includes(from)) return; // panel asal ditutup selagi menunggu
   const pane = ++last;
-  tab.root = replace(tab.root, tab.pane, { row, ratio: 0.5, a: tab.pane, b: pane })!;
+  if (dir) paneDirs.set(pane, dir);
+  tab.root = replace(tab.root, from, { row, ratio: 0.5, a: from, b: pane })!;
   tab.pane = pane;
 }
 

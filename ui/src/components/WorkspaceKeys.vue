@@ -61,11 +61,11 @@ async function manage(mode: "generate" | "import" | "deploy" | "copy", key?: Pub
 }
 </script>
 <template>
-  <div class="grid gap-5">
+  <div class="grid gap-4">
     <!-- Buat atau impor -->
-    <section :class="card" class="p-6">
-      <h2 class="text-base font-bold">{{ t("Tambah key", "Add a key") }}</h2>
-      <p class="mt-1 text-sm text-muted-foreground">
+    <section :class="card" class="p-4">
+      <h2 class="text-sm font-semibold">{{ t("Tambah key", "Add a key") }}</h2>
+      <p class="text-xs text-muted-foreground">
         {{
           t(
             "Key baru disimpan di ~/.ssh tanpa passphrase. Untuk key berpassphrase, impor file .pub dari pasangan yang sudah ada.",
@@ -73,8 +73,8 @@ async function manage(mode: "generate" | "import" | "deploy" | "copy", key?: Pub
           )
         }}
       </p>
-      <form class="mt-5 flex flex-wrap items-end gap-3" @submit.prevent="manage('generate')">
-        <Field class="w-64 max-w-full">
+      <form class="mt-3 flex flex-wrap items-end gap-3" @submit.prevent="manage('generate')">
+        <Field class="w-64 max-w-full gap-1.5">
           <FieldLabel for="key-name">{{ t("Nama key Ed25519", "Ed25519 key name") }}</FieldLabel>
           <Input id="key-name" v-model="name" required pattern="[a-zA-Z0-9_\-]+" placeholder="id_work" spellcheck="false" />
         </Field>
@@ -85,8 +85,8 @@ async function manage(mode: "generate" | "import" | "deploy" | "copy", key?: Pub
 
     <!-- Daftar key -->
     <section :class="card" class="overflow-hidden">
-      <div class="flex flex-wrap items-center gap-3 border-b p-4 pl-6">
-        <h2 class="mr-auto text-base font-bold">
+      <div class="flex flex-wrap items-center gap-3 border-b py-2 pr-2 pl-4">
+        <h2 class="mr-auto text-sm font-semibold">
           {{ t("Public key", "Public keys") }} <span class="font-normal text-muted-foreground">· {{ keys.length }}</span>
         </h2>
         <Select v-model="server" :disabled="!hosts.length">
@@ -100,7 +100,7 @@ async function manage(mode: "generate" | "import" | "deploy" | "copy", key?: Pub
       </div>
       <Alert v-if="message" class="m-4 w-auto"><AlertDescription>{{ message }}</AlertDescription></Alert>
       <ul v-if="keys.length">
-        <li v-for="k in keys" :key="k.path" class="flex flex-wrap items-center gap-3 border-b px-6 py-3.5 last:border-0">
+        <li v-for="k in keys" :key="k.path" class="flex flex-wrap items-center gap-3 border-b px-4 py-2.5 last:border-0">
           <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><KeyRound class="size-4" /></span>
           <div class="grid min-w-0 flex-1 gap-0.5">
             <span class="flex items-center gap-2">
@@ -120,7 +120,7 @@ async function manage(mode: "generate" | "import" | "deploy" | "copy", key?: Pub
           </div>
         </li>
       </ul>
-      <div v-else class="grid justify-items-center gap-2 px-6 py-12 text-center">
+      <div v-else class="grid justify-items-center gap-1.5 px-4 py-8 text-center">
         <span class="grid size-12 place-items-center rounded-xl bg-secondary text-muted-foreground"><KeyRound /></span>
         <p class="font-semibold">{{ t("Belum ada public key", "No public keys yet") }}</p>
         <p class="text-sm text-muted-foreground">{{ t("Buat key baru atau impor file .pub di atas.", "Generate a new key or import a .pub file above.") }}</p>

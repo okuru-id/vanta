@@ -13,6 +13,7 @@ import VimHelp from "@/components/VimHelp.vue";
 import { atPrompt, startedApp } from "@/lib/app-name";
 import { t } from "@/lib/i18n";
 import { THEMES, combo, termConfig, termOptions } from "@/lib/terminal";
+import { paneDirs, paneSessions } from "@/lib/split";
 import { runsVim, showsVim } from "@/lib/vim";
 import type { Transfer } from "@/types";
 
@@ -26,6 +27,8 @@ const props = defineProps<{
   /** Jalankan scp, bukan shell. */
   transfer?: Transfer;
   snippet?: {command: string};
+  /** Nomor panel; shell lokal memakainya untuk mewarisi folder saat dibagi. */
+  pane?: number;
 }>();
 const emit = defineEmits<{ close: []; split: [row: boolean]; next: []; app: [name: string]; consumed: [] }>();
 
@@ -57,9 +60,10 @@ async function start() {
     const size = { cols: term.cols, rows: term.rows };
     const s = props.id
       ? await invoke<number>("ssh_open", { id: props.id, ...size, transfer: props.transfer })
-      : await invoke<number>("shell_open", size);
+      : await invoke<number>("shell_open", { ...size, cwd: props.pane ? paneDirs.get(props.pane) : undefined });
     if (disposed) return void invoke("ssh_close", { session: s });
     session = s;
+    if (props.pane) paneSessions.set(props.pane, s);
     resize(); // ukuran bisa berubah selama sesi dibuka
     writes = Promise.resolve();
     for (;;) {
@@ -220,6 +224,10 @@ onMounted(async () => {
 });
 onUnmounted(() => {
   disposed = true;
+  if (props.pane) {
+    paneSessions.delete(props.pane);
+    paneDirs.delete(props.pane);
+  }
   observer.disconnect();
   clearTimeout(resizeTimer);
   clearTimeout(titleTimer);

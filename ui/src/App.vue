@@ -38,6 +38,7 @@ import {
   Languages,
   PanelLeftClose,
   PanelLeftOpen,
+  Trash2,
   X,
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -181,7 +182,18 @@ const favorites = useStorage<string[]>("vanta-favorites", []);
 function toggleFavorite(id: string) {
   favorites.value = favorites.value.includes(id) ? favorites.value.filter(x => x !== id) : [...favorites.value, id];
 }
-function searchConnections() {
+/** Halaman yang memakai kotak cari global; di halaman lain, mengetik pindah ke Koneksi. */
+const SEARCHABLE: Partial<Record<View, [string, string]>> = {
+  connections: ["Cari koneksi, server, atau tipe…", "Search connections, servers, or types…"],
+  vpn: ["Cari koneksi VPN…", "Search VPN connections…"],
+  ssh: ["Cari server SSH…", "Search SSH servers…"],
+  agent: ["Cari profil agent…", "Search agent profiles…"],
+  vault: ["Cari rahasia…", "Search secrets…"],
+  snippets: ["Cari snippet…", "Search snippets…"],
+};
+const searchHint = computed(() => t(...(SEARCHABLE[view.value] || SEARCHABLE.connections!)));
+function searchPage() {
+  if (SEARCHABLE[view.value]) return;
   view.value = "connections";
   group.value = "all";
   folder.value = "all";
@@ -717,6 +729,7 @@ function runSnippet(key: number, command: string) {
   tab.snippet = { pane: tab.pane, command };
 }
 function openMenu(v: View) {
+  if (v !== view.value) search.value = "";
   if (v === "local" && !picked.local) openLocal();
   else view.value = v;
 }
@@ -929,7 +942,7 @@ const navItem = computed(
     </div>
     <div class="flex justify-end gap-2">
       <Button variant="ghost" size="sm" @click="seenVersion = newVersion">{{ t("Nanti", "Later") }}</Button>
-      <Button size="sm" class="font-bold" @click="installUpdate">{{ t("Perbarui", "Update") }}</Button>
+      <Button size="sm" @click="installUpdate">{{ t("Perbarui", "Update") }}</Button>
     </div>
   </div>
   <ContextActions :items="textMenu">
@@ -1030,7 +1043,7 @@ const navItem = computed(
         </button>
         <label class="workspace-search">
           <Search class="size-4 shrink-0" />
-          <input ref="searchBox" v-model="search" type="search" :aria-label="t('Cari koneksi', 'Search connections')" :placeholder="t('Cari koneksi, server, atau tipe…', 'Search connections, servers, or types…')" @input="searchConnections" />
+          <input ref="searchBox" v-model="search" type="search" :aria-label="t('Cari', 'Search')" :placeholder="searchHint" @input="searchPage" />
           <kbd>{{ isMac ? '⌘' : 'Ctrl' }} K</kbd>
         </label>
         <Button v-if="newVersion" size="xs" class="ml-auto h-7 px-2.5" :disabled="updating !== null" @click="installUpdate">
@@ -1040,14 +1053,8 @@ const navItem = computed(
           <template v-else-if="updating < 100">{{ t("Mengunduh", "Downloading") }} {{ updating }}%</template>
           <template v-else>{{ t("Memasang…", "Installing…") }}</template>
         </Button>
-        <span
-          class="shrink-0 rounded-full border px-3 py-0.5 text-xs font-medium"
-          :class="[!newVersion && 'ml-auto', connectedCount ? 'border-success/40 bg-accent text-success' : 'text-muted-foreground']"
-        >
-          ◉ {{ connectedCount ? `${connectedCount} ${t("koneksi aktif", "active")}` : t("Tidak ada koneksi aktif", "No active connections") }}
-        </span>
         <Select :model-value="lang" @update:model-value="(v) => setLang(v as Lang)">
-          <SelectTrigger size="sm" class="ml-1 h-7 gap-1 px-2 text-xs uppercase [&>svg:last-child]:hidden" :aria-label="t('Bahasa', 'Language')" :title="t('Bahasa', 'Language')">
+          <SelectTrigger size="sm" class="h-7 gap-1 px-2 text-xs uppercase [&>svg:last-child]:hidden" :class="newVersion ? 'ml-1' : 'ml-auto'" :aria-label="t('Bahasa', 'Language')" :title="t('Bahasa', 'Language')">
             <Languages class="size-3.5" />{{ lang }}
           </SelectTrigger>
           <SelectContent>
@@ -1080,7 +1087,7 @@ const navItem = computed(
       </header>
 
       <!-- Tab terminal yang terbuka; di menu SSH ditambah daftar server -->
-      <div v-if="tabs.length" class="mx-5 lg:mx-7 flex shrink-0 gap-1.5 pb-2">
+      <div v-if="tabs.length" class="mx-4 flex shrink-0 gap-1.5 pb-2">
         <button v-if="view === 'ssh'" type="button" :class="[termTab, termTabTone(!termKey)]" class="px-3" @click="termKey = 0">
           {{ t("Daftar server", "Servers") }}
         </button>
@@ -1185,7 +1192,7 @@ const navItem = computed(
       <!-- v-show, bukan v-if: terminal tetap hidup saat tidak tampil. -->
       <div
         v-show="showTerm"
-        class="mx-5 mb-4 min-h-0 flex-1 rounded-xl border p-3 shadow-sm lg:mx-7"
+        class="mx-4 mb-4 min-h-0 flex-1 rounded-xl border p-2 shadow-sm"
         :style="{ background: THEMES[termConfig.theme].colors.background }"
       >
         <SplitTerminal
@@ -1199,10 +1206,10 @@ const navItem = computed(
       </div>
 
       <!-- v-show, bukan v-if: agent tetap hidup saat pindah menu. -->
-      <AgentChat v-show="view === 'agent'" @state="(running, busy) => Object.assign(agent, { running, busy })" />
+      <AgentChat v-show="view === 'agent'" :query="search" @state="(running, busy) => Object.assign(agent, { running, busy })" />
 
       <!-- Hanya isi halaman yang di-scroll; header tetap di luar. -->
-      <div v-show="!showTerm && view !== 'agent'" class="min-h-0 flex-1 overflow-auto px-5 lg:px-7">
+      <div v-show="!showTerm && view !== 'agent'" class="min-h-0 flex-1 overflow-auto px-4">
       <div class="flex flex-col gap-5 pt-2 pb-8">
         <Button v-if="view === 'terminal' || view === 'transfer'" variant="link" class="-mb-4 self-start px-0 text-muted-foreground hover:text-foreground" @click="view = backTo">
           <ArrowLeft /> {{ t("Kembali", "Back") }}
@@ -1229,12 +1236,12 @@ const navItem = computed(
         <div v-if="view !== 'detail' && view !== 'overview'" class="flex flex-wrap items-end justify-between gap-4">
           <div v-if="view === 'connections'" class="flex flex-wrap items-center gap-3">
             <Tabs v-model="group">
-              <TabsList class="h-11 rounded-[9px]">
-                <TabsTrigger v-for="f in connectionFilters" :key="f.key" :value="f.key" class="px-3"><component :is="f.icon" />{{ f.label }}</TabsTrigger>
+              <TabsList>
+                <TabsTrigger v-for="f in connectionFilters" :key="f.key" :value="f.key"><component :is="f.icon" />{{ f.label }}</TabsTrigger>
               </TabsList>
             </Tabs>
             <Select v-if="groups.length" v-model="folder">
-              <SelectTrigger class="h-11! min-w-40 rounded-[9px]" :aria-label="t('Filter grup', 'Filter group')"><Folder class="size-4" /><SelectValue /></SelectTrigger>
+              <SelectTrigger class="min-w-40" :aria-label="t('Filter grup', 'Filter group')"><Folder class="size-4" /><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">{{ t("Semua grup", "All groups") }}</SelectItem>
                 <SelectItem v-for="g in groups" :key="g" :value="'g:' + g">{{ g }}</SelectItem>
@@ -1263,20 +1270,20 @@ const navItem = computed(
             </p>
           </div>
           <div v-if="view === 'ssh' || view === 'local'" class="flex gap-2">
-            <Button variant="outline" class="h-11 rounded-[9px] px-5 font-bold" @click="openTermSettings">
+            <Button variant="outline" @click="openTermSettings">
               <Settings2 class="size-4" /> {{ t("Pengaturan terminal", "Terminal settings") }}
             </Button>
-            <Button v-if="view === 'local'" class="h-11 rounded-[9px] px-5 font-extrabold" @click="openLocal">
+            <Button v-if="view === 'local'" @click="openLocal">
               <Terminal class="size-4" /> {{ t("Buka terminal", "Open terminal") }}
             </Button>
-            <Button v-else class="h-11 rounded-[9px] px-5 font-extrabold" @click="addSsh">
+            <Button v-else @click="addSsh">
               <Plus class="size-4" /> {{ t("Tambah SSH", "Add SSH") }}
             </Button>
           </div>
           <div v-else-if="view === 'connections' || view === 'vpn'" class="flex gap-2">
             <DropdownMenu v-if="!isMac">
               <DropdownMenuTrigger as-child>
-                <Button variant="outline" class="h-11 rounded-[9px] px-5 font-bold">
+                <Button variant="outline">
                   <FileDown class="size-4" /> {{ t("Impor config", "Import config") }} <ChevronDown class="size-4 opacity-60" />
                 </Button>
               </DropdownMenuTrigger>
@@ -1288,7 +1295,7 @@ const navItem = computed(
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-            <Button class="h-11 rounded-[9px] px-5 font-extrabold" @click="group === 'ssh' && view === 'connections' ? addSsh() : startAdd()">
+            <Button @click="group === 'ssh' && view === 'connections' ? addSsh() : startAdd()">
               <Plus class="size-4" /> {{ t("Tambah koneksi", "Add connection") }}
             </Button>
           </div>
@@ -1340,10 +1347,10 @@ const navItem = computed(
                 </div>
               </dl>
               <div class="mt-7 flex gap-2.5">
-                <Button variant="secondary" class="h-[42px] rounded-[9px] border border-input px-5 font-bold" @click="disconnect(hero)">
+                <Button variant="secondary" class="border border-input" @click="disconnect(hero)">
                   Disconnect
                 </Button>
-                <Button variant="outline" class="h-[42px] rounded-[9px] px-4" @click="openDetail(hero)">{{ t("Lihat detail", "View details") }}</Button>
+                <Button variant="outline" @click="openDetail(hero)">{{ t("Lihat detail", "View details") }}</Button>
               </div>
               <p v-if="active.length > 1" class="mt-4 text-xs text-muted-foreground">
                 +{{ active.length - 1 }} {{ t("koneksi aktif lain", "other active") }}: {{ active.filter((p) => p.id !== hero!.id).map((p) => p.name).join(", ") }}
@@ -1366,6 +1373,7 @@ const navItem = computed(
           <ConnectionTable
             :profiles="view === 'connections' ? listedConnections : vpns"
             :key="view"
+            :query="view === 'vpn' ? search : ''"
             :workspace="view === 'connections'"
             :filtered="!!search.trim() || group !== 'all' || folder !== 'all'"
             :favorites="favorites"
@@ -1389,6 +1397,7 @@ const navItem = computed(
           v-if="view === 'ssh'"
           ssh
           :profiles="sshHosts"
+          :query="search"
           :phase-of="phaseOf"
           :busy="false"
           @open="openDetail"
@@ -1397,10 +1406,10 @@ const navItem = computed(
           @delete="removeProfile"
         />
 
-        <WorkspaceFiles v-if="view === 'files'" :hosts="sshHosts" @transfer="openTerm" />
+        <WorkspaceFiles v-if="view === 'files'" :hosts="sshHosts" />
         <WorkspaceKeys v-if="view === 'keys'" :hosts="sshHosts" />
-        <WorkspaceVault :hide-seconds="vaultTimeout" v-if="view === 'vault'" />
-        <WorkspaceSnippets v-if="view === 'snippets'" :tabs="terms" @run="runSnippet" />
+        <WorkspaceVault v-if="view === 'vault'" :hide-seconds="vaultTimeout" :query="search" />
+        <WorkspaceSnippets v-if="view === 'snippets'" :tabs="terms" :query="search" @run="runSnippet" />
         <section v-if="view === 'preferences'" class="grid gap-5">
           <Tabs v-model="preferenceTab">
             <TabsList class="h-auto flex-wrap justify-start">
@@ -1435,7 +1444,7 @@ const navItem = computed(
                 :description="t('Nilai awal opsi sambung ulang saat menambah koneksi VPN.', 'Default for the reconnect option when adding a VPN connection.')"
               />
               <SettingRow v-else-if="preferenceTab === 'agent'" id="pref-agent" :label="t('Agent', 'Agent')" :description="t('Profil, perintah, dan folder kerja agent diatur di halaman Agent.', 'Agent profiles, commands and working folders are managed on the Agent page.')">
-                <Button id="pref-agent" variant="outline" class="justify-self-start" @click="view = 'agent'"><Sparkles />{{ t("Buka Agent", "Open Agent") }}</Button>
+                <Button id="pref-agent" variant="outline" class="justify-self-start" @click="openMenu('agent')"><Sparkles />{{ t("Buka Agent", "Open Agent") }}</Button>
               </SettingRow>
               <SettingRow v-else-if="preferenceTab === 'security'" id="pref-vault" :label="t('Sembunyikan isi Vault setelah', 'Hide revealed secrets after')">
                 <Select v-model="vaultTimeout">
@@ -1506,7 +1515,7 @@ const navItem = computed(
               <span class="min-w-0 flex-1 text-sm text-muted-foreground">
                 {{ t("Sesi dibuka di tab terminal dalam aplikasi. Perubahan disimpan dulu.", "The session opens in a terminal tab in the app. Changes are saved first.") }}
               </span>
-              <Button class="rounded-[9px] font-bold" @click="onConnect">{{ t("Buka terminal", "Open terminal") }}</Button>
+              <Button @click="onConnect">{{ t("Buka terminal", "Open terminal") }}</Button>
             </section>
             <section v-else :class="panel" class="flex flex-wrap items-center gap-3 p-5">
               <span class="size-2.5 shrink-0 rounded-full" :class="PHASE_DOT[phase]" />
@@ -1514,10 +1523,10 @@ const navItem = computed(
               <span class="min-w-0 flex-1 truncate text-sm text-muted-foreground">
                 {{ current ? messageOf(current) : t("Belum disimpan", "Not saved yet") }}
               </span>
-              <Button class="rounded-[9px] font-bold" :disabled="!canConnect || !!meshBusy" @click="onConnect">Connect</Button>
+              <Button :disabled="!canConnect || !!meshBusy" @click="onConnect">Connect</Button>
               <Button
                 variant="secondary"
-                class="rounded-[9px] border border-input font-bold"
+                class="border border-input"
                 :disabled="!canDisconnect || !!meshBusy"
                 @click="current && disconnect(current)"
               >
@@ -1577,7 +1586,7 @@ const navItem = computed(
                 />
 
                 <div class="flex gap-2 border-t pt-5">
-                  <Button type="submit" class="rounded-[9px] font-bold">{{ t("Simpan", "Save") }}</Button>
+                  <Button type="submit">{{ t("Simpan", "Save") }}</Button>
                   <Button v-if="form.id" type="button" variant="ghost" class="ml-auto text-destructive" @click="onDelete">
                     {{ t("Hapus koneksi", "Delete connection") }}
                   </Button>
@@ -1589,13 +1598,13 @@ const navItem = computed(
 
         <!-- Log -->
         <section v-if="view === 'logs' || (view === 'detail' && form?.id && form.kind !== 'ssh')" :class="panel" class="overflow-hidden">
-          <div class="flex items-center gap-3 border-b px-6 py-4">
-            <h3 class="text-base font-bold">{{ view === "logs" ? t("Semua log", "All logs") : t("Log koneksi", "Connection log") }}</h3>
+          <div class="flex items-center gap-3 border-b py-1.5 pr-2 pl-4">
+            <h3 class="text-sm font-semibold">{{ view === "logs" ? t("Semua log", "All logs") : t("Log koneksi", "Connection log") }}</h3>
             <label v-if="view === 'logs' && selectedId" class="ml-auto flex items-center gap-2 text-sm text-muted-foreground">
               <Switch v-model="onlyThis" /> {{ t("Hanya", "Only") }} {{ current?.name }}
             </label>
             <Button size="sm" variant="ghost" :class="view === 'logs' && selectedId ? '' : 'ml-auto'" @click="logs = []">
-              {{ t("Bersihkan", "Clear") }}
+              <Trash2 />{{ t("Bersihkan", "Clear") }}
             </Button>
           </div>
           <div ref="logEl" class="h-72 overflow-auto bg-[#080d18] p-4 font-mono text-xs leading-relaxed text-zinc-200">

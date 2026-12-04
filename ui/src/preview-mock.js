@@ -139,6 +139,8 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       push(s, `\x1b[33mTerminal simulasi, bukan shell asli. Ketik help.\x1b[0m\r\n${s.prompt}`);
       return n;
     },
+    shell_cwd: () => null,
+    scp_run: () => new Promise((r) => setTimeout(r, 800)),
     ssh_read: async ({ session }) => {
       const s = sessions[session];
       while (s && sessions[session] && !s.queue.length && !s.ended) await new Promise((r) => (s.wake = r));

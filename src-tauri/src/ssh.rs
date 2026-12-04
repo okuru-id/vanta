@@ -193,19 +193,43 @@ pub fn ssh_open(
     terminals.open(cmd, cols, rows)
 }
 
-/// Shell user di komputer ini, mulai dari folder home.
+/// Shell user di komputer ini, mulai dari `cwd` (mis. folder panel asal saat split), atau home.
 #[tauri::command(async)]
-pub fn shell_open(terminals: State<'_, Terminals>, cols: u16, rows: u16) -> Result<u32, String> {
+pub fn shell_open(terminals: State<'_, Terminals>, cols: u16, rows: u16, cwd: Option<String>) -> Result<u32, String> {
     let shell = std::env::var_os("SHELL").filter(|s| !s.is_empty() && cfg!(unix));
     let mut cmd = Command::new(shell.unwrap_or_else(|| if cfg!(windows) { "powershell.exe" } else { "/bin/sh" }.into()));
     if cfg!(target_os = "macos") {
         // Seperti Terminal.app: tanpa login shell, PATH dari ~/.zprofile (mis. Homebrew) tidak ada.
         cmd.arg("-l");
     }
-    if let Some(home) = dirs::home_dir() {
-        cmd.current_dir(home);
+    if let Some(dir) = cwd.map(std::path::PathBuf::from).filter(|d| d.is_dir()).or_else(dirs::home_dir) {
+        cmd.current_dir(dir);
     }
     terminals.open(cmd, cols, rows)
+}
+
+/// Folder kerja shell lokal di sesi ini, supaya panel hasil split mulai di folder yang sama.
+/// None bila tidak diketahui (sesi sudah selesai, atau Windows).
+#[tauri::command(async)]
+pub fn shell_cwd(terminals: State<'_, Terminals>, session: u32) -> Option<String> {
+    let pid = terminals.0.lock().unwrap().get(&session)?.pid()?;
+    process_cwd(pid)
+}
+
+#[cfg(target_os = "linux")]
+fn process_cwd(pid: u32) -> Option<String> {
+    std::fs::read_link(format!("/proc/{pid}/cwd")).ok().map(|p| p.to_string_lossy().into_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn process_cwd(pid: u32) -> Option<String> {
+    let out = Command::new("lsof").args(["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"]).output().ok()?;
+    String::from_utf8(out.stdout).ok()?.lines().find_map(|l| l.strip_prefix('n')).map(str::to_owned)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn process_cwd(_pid: u32) -> Option<String> {
+    None
 }
 
 /// Tunggu output berikutnya; kosong = sesi berakhir, lanjutkan dengan `ssh_wait`.
@@ -537,6 +561,29 @@ mod tests {
 }
 
 /// Noninteractive OpenSSH client for a saved server. Authentication uses the same keyring as the terminal.
+/// Upload/download scp tanpa terminal, untuk halaman File. Login sama seperti SFTP-nya:
+/// rahasia tersimpan, key, atau ssh-agent; tidak pernah bertanya.
+#[tauri::command(async)]
+pub fn scp_run(id: String, transfer: Transfer) -> Result<(), String> {
+    let profile = profile::find(&id)?;
+    profile.validate()?;
+    let server = ssh_config(&profile.config)?;
+    let saved = profile::get_secret(&id).is_some();
+    let mut cmd = Command::new("scp");
+    cmd.args(["-q", "-o", "ConnectTimeout=10", "-o", if saved { "BatchMode=no" } else { "BatchMode=yes" }])
+        .args(scp_args(server, saved, &transfer)?)
+        .stdin(std::process::Stdio::null());
+    if saved {
+        cmd.env("SSH_ASKPASS", platform::self_exe()?).env("SSH_ASKPASS_REQUIRE", "force").env(ASKPASS_ENV, &id);
+    }
+    let out = cmd.output().map_err(|e| trf!("Gagal menjalankan scp: {e}", "Failed to run scp: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    Err(if msg.is_empty() { tr("Transfer gagal", "Transfer failed").into() } else { msg })
+}
+
 pub(crate) fn profile_client(id: &str, subsystem: bool) -> Result<Command, String> {
     let profile = profile::find(id)?;
     profile.validate()?;

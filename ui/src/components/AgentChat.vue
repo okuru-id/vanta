@@ -15,10 +15,12 @@ import AgentToolDetail from "@/components/AgentToolDetail.vue";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { t } from "@/lib/i18n";
 import type { AcpCommand, AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, AcpPlanEntry, AcpToolCall } from "@/types";
 
+const props = defineProps<{ query: string }>();
 const emit = defineEmits<{ state: [running: boolean, busy: boolean] }>();
 
 /** Satu bagian percakapan; `id` pesan dipakai untuk menyambung potongannya. */
@@ -45,6 +47,14 @@ const editing = ref(false);
 const profileName = ref("");
 const selectedId = ref("");
 const statusFilter = ref("all");
+const shownProfiles = computed(() => {
+  const q = props.query.trim().toLowerCase();
+  return profiles.value.filter(
+    (p) =>
+      (statusFilter.value === "all" || (statusFilter.value === "running") === (running.value && selectedId.value === p.id)) &&
+      `${p.name} ${p.command}`.toLowerCase().includes(q),
+  );
+});
 function editProfile(profile?: AgentProfile) {
   selectedId.value = profile?.id ?? "";
   profileName.value = profile?.name ?? "";
@@ -490,7 +500,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="relative mx-5 mb-4 lg:mx-7 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-background shadow-sm">
+  <div class="relative mx-4 mb-4 flex min-h-0 flex-1 flex-col overflow-hidden bg-background" :class="chat && 'rounded-xl border shadow-sm'">
     <!-- Status agent -->
     <div v-if="chat" class="flex h-12 shrink-0 items-center gap-2.5 border-b px-4">
       <span class="size-2 shrink-0 rounded-full" :class="[running ? 'bg-success' : 'bg-label', busy && 'animate-pulse']" />
@@ -514,13 +524,13 @@ onUnmounted(() => {
           <ScrollText />
         </Button>
         <Button v-if="running" variant="outline" size="sm" @click="stop"><Square /> {{ t("Hentikan", "Stop") }}</Button>
-        <Button v-else size="sm" class="font-bold" @click="newChat"><Plus /> {{ t("Obrolan baru", "New chat") }}</Button>
+        <Button v-else size="sm" @click="newChat"><Plus /> {{ t("Obrolan baru", "New chat") }}</Button>
       </div>
     </div>
 
     <!-- Ruang scrollbar di kedua sisi: percakapan tetap sejajar dengan kotak tulis. -->
-    <div ref="body" class="min-h-0 flex-1 overflow-auto [scrollbar-gutter:stable_both-edges] [scrollbar-width:thin]" @scroll.passive="onScroll">
-      <div ref="content" class="mx-auto flex min-h-full w-full flex-col gap-4 px-6 py-6" :class="chat ? 'max-w-3xl' : 'max-w-5xl'">
+    <div ref="body" class="min-h-0 flex-1 overflow-auto [scrollbar-width:thin]" :class="chat && '[scrollbar-gutter:stable_both-edges]'" @scroll.passive="onScroll">
+      <div ref="content" class="flex min-h-full w-full flex-col gap-4" :class="chat ? 'mx-auto max-w-3xl px-6 py-6' : 'py-2'">
         <!-- Pengaturan -->
         <template v-if="!chat">
           <div class="flex items-center justify-between">
@@ -529,16 +539,47 @@ onUnmounted(() => {
           </div>
           <template v-if="!editing">
             <Tabs v-model="statusFilter" class="self-start"><TabsList><TabsTrigger v-for="f in ['all','running','stopped']" :key="f" :value="f">{{ f==='all'?t("Semua","All"):f==='running'?t("Berjalan","Running"):t("Berhenti","Stopped") }}</TabsTrigger></TabsList></Tabs>
-            <article v-for="p in profiles.filter(p => statusFilter==='all' || (statusFilter==='running') === (running && selectedId===p.id))" :key="p.id" class="tool-row">
-              <Sparkles class="text-violet-400" />
-              <div class="min-w-0 flex-1"><strong>{{ p.name }}</strong><p class="truncate font-mono text-xs text-muted-foreground">{{ p.command }}</p></div>
-              <span class="text-xs">{{ running && selectedId===p.id ? t("Berjalan","Running") : t("Berhenti","Stopped") }}</span>
-              <template v-if="running && selectedId===p.id">
-                <Button variant="outline" @click="stop">{{ t("Hentikan","Stop") }}</Button><Button @click="chat=true">{{ t("Buka","Open") }}</Button>
-              </template>
-              <template v-else><Button variant="outline" :disabled="running || connecting" @click="editProfile(p)">Edit</Button>
-              <Button :disabled="running || connecting" @click="launch(p)"><Play />{{ t("Mulai","Start") }}</Button></template>
-            </article>
+            <div class="overflow-hidden rounded-[15px] border bg-card">
+              <Table>
+                <TableHeader class="bg-muted">
+                  <TableRow class="text-[10px] tracking-[1.2px] uppercase hover:bg-transparent [&>th]:font-bold [&>th]:text-label">
+                    <TableHead class="pl-5">{{ t("Profil", "Profile") }}</TableHead>
+                    <TableHead class="hidden md:table-cell">{{ t("Perintah", "Command") }}</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead class="pr-5 text-right">{{ t("Aksi", "Actions") }}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  <TableRow v-for="p in shownProfiles" :key="p.id">
+                    <TableCell class="py-3 pl-5">
+                      <div class="flex items-center gap-3">
+                        <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-violet-400"><Sparkles class="size-4" /></span>
+                        <span class="font-semibold">{{ p.name }}</span>
+                      </div>
+                    </TableCell>
+                    <TableCell class="hidden max-w-80 truncate font-mono text-xs text-muted-foreground md:table-cell" :title="p.command">{{ p.command }}</TableCell>
+                    <TableCell>
+                      <span class="inline-flex items-center gap-1.5 text-xs" :class="running && selectedId===p.id ? 'text-success' : 'text-muted-foreground'">
+                        <span class="size-1.5 rounded-full bg-current" />{{ running && selectedId===p.id ? t("Berjalan","Running") : t("Berhenti","Stopped") }}
+                      </span>
+                    </TableCell>
+                    <TableCell class="pr-5">
+                      <div class="flex justify-end gap-2">
+                        <template v-if="running && selectedId===p.id">
+                          <Button variant="outline" @click="stop"><Square />{{ t("Hentikan","Stop") }}</Button>
+                          <Button @click="chat=true">{{ t("Buka","Open") }}</Button>
+                        </template>
+                        <template v-else>
+                          <Button variant="outline" :disabled="running || connecting" @click="editProfile(p)"><Pencil />Edit</Button>
+                          <Button :disabled="running || connecting" @click="launch(p)"><Play />{{ t("Mulai","Start") }}</Button>
+                        </template>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                  <TableEmpty v-if="!shownProfiles.length" :colspan="4">{{ t("Tidak ada profil.", "No profiles.") }}</TableEmpty>
+                </TableBody>
+              </Table>
+            </div>
           </template>
           <form v-else class="grid gap-5 rounded-xl border bg-card p-6 shadow-sm" @submit.prevent="saveProfile">
             <Field><FieldLabel for="profile-name">{{ t("Nama profil","Profile name") }}</FieldLabel><Input id="profile-name" v-model="profileName" required /></Field>
@@ -592,11 +633,11 @@ onUnmounted(() => {
               </div>
             </Field>
             <div class="flex gap-2">
-              <Button type="submit" class="h-11 flex-1 rounded-[9px] font-extrabold" :disabled="connecting || !command.trim() || !profileName.trim()">
+              <Button type="submit" class="flex-1" :disabled="connecting || !command.trim() || !profileName.trim()">
                 <LoaderCircle v-if="connecting" class="animate-spin" /><Play v-else />
                 {{ t("Simpan profil","Save profile") }}
               </Button>
-              <Button type="button" variant="outline" class="h-11 rounded-[9px] px-5 font-bold" @click="editing=false">{{ t("Batal", "Cancel") }}</Button>
+              <Button type="button" variant="outline" @click="editing=false">{{ t("Batal", "Cancel") }}</Button>
             </div>
           </form>
         </template>
@@ -718,14 +759,13 @@ onUnmounted(() => {
             :key="o.optionId"
             size="sm"
             :variant="o.kind === 'allow_once' ? 'default' : 'outline'"
-            class="font-bold"
             :class="optionClass(o)"
             @click="answer(o.optionId)"
           >
             {{ o.name }}
           </Button>
           <!-- Hanya bila agent tidak menyediakan pilihan menolak sendiri. -->
-          <Button v-if="!request.options.some(isReject)" size="sm" variant="outline" class="font-bold text-destructive hover:text-destructive" @click="answer(null)">
+          <Button v-if="!request.options.some(isReject)" size="sm" variant="outline" class="text-destructive hover:text-destructive" @click="answer(null)">
             {{ t("Tolak", "Reject") }}
           </Button>
         </div>
