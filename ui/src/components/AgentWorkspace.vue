@@ -2,7 +2,7 @@
 import { computed, nextTick, onUnmounted, reactive, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { createReusableTemplate, useElementSize, useStorage } from "@vueuse/core";
+import { createReusableTemplate, useElementBounding, useElementSize, useStorage, useWindowSize } from "@vueuse/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
 import { ChevronRight, CornerDownRight, Folder, FolderOpen, GitBranch, Globe, GripHorizontal, Layers3, Minus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Settings2, ShieldAlert } from "@lucide/vue";
@@ -83,24 +83,67 @@ watch(
   },
 );
 
-/** Chat melayang: posisi & ukuran (px dari kiri-atas area kerja); x/y < 0 = pojok kanan bawah. */
+/** Chat melayang: ukurannya disimpan, posisinya menempel di samping pet (kiri, atau kanan bila tak muat). */
 const floatBox = useStorage("vanta-agent-float", { x: -1, y: -1, w: 440, h: 560 });
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), Math.max(lo, hi));
+const { left: workspaceLeft, top: workspaceTop } = useElementBounding(workspace);
+const viewport = useWindowSize();
+/** Posisi pet di layar, sama seperti yang digambar App. */
+const petScreen = computed(() => {
+  const s = petChat.size;
+  const p = petChat.pos ?? { x: viewport.width.value - s - 16, y: viewport.height.value - s - 16 };
+  return { x: clamp(p.x, 0, viewport.width.value - s), y: clamp(p.y, 0, viewport.height.value - s), s };
+});
+/** Jarak awan ke kepala pet; diisi dua gelembung kecil seperti awan pikiran. */
+const PET_GAP = 40;
 const floatRect = computed(() => {
   const W = workspaceWidth.value;
   const H = workspaceHeight.value;
   const w = clamp(floatBox.value.w, 300, W - 32);
   const h = clamp(floatBox.value.h, 240, H - 32);
-  const x = floatBox.value.x < 0 ? W - w - 16 : clamp(floatBox.value.x, 0, W - w);
-  const y = floatBox.value.y < 0 ? H - h - 16 : clamp(floatBox.value.y, 0, H - h);
-  return { x, y, w, h };
+  const pet = { ...petScreen.value, x: petScreen.value.x - workspaceLeft.value, y: petScreen.value.y - workspaceTop.value };
+  const cx = pet.x + pet.s / 2;
+  // Awan di atas pet (di bawahnya bila tak muat), memanjang ke sisi yang lebih lega.
+  const above = pet.y - PET_GAP - h >= 0 || pet.y > H - pet.y - pet.s;
+  const toLeft = cx - w >= 0 || cx > W - cx;
+  const x = clamp(toLeft ? cx - w : cx, 0, W - w);
+  const y = clamp(above ? pet.y - PET_GAP - h : pet.y + pet.s + PET_GAP, 0, H - h);
+  // Gelembung: besar dekat awan, kecil dekat kepala pet.
+  const dir = toLeft ? -1 : 1;
+  const edge = above ? y + h : y;
+  const v = above ? 1 : -1;
+  const dots = [
+    { d: 16, x: cx + dir * 34 - 8, y: edge + v * 8 - (above ? 0 : 16) },
+    { d: 9, x: cx + dir * 14 - 4.5, y: edge + v * 26 - (above ? 0 : 9) },
+  ];
+  return { x, y, w, h, dots, puffs: cloudPuffs(w, h) };
 });
+/** Tonjolan awan di sepanjang tepi (relatif ke kotak chat); ukurannya berselang supaya tidak kaku. */
+function cloudPuffs(w: number, h: number) {
+  const puffs: { x: number; y: number; d: number }[] = [];
+  const along = (len: number, sizes: number[], gap: number, at: (pos: number, d: number) => { x: number; y: number }) => {
+    const n = Math.max(1, Math.round((len - 60) / gap));
+    for (let i = 0; i <= n; i++) {
+      const d = sizes[i % sizes.length];
+      puffs.push({ ...at(30 + ((len - 60) * i) / n, d), d });
+    }
+  };
+  // Gumpalan saling tumpang tindih (jarak < diameter) supaya tepinya bergelombang tanpa celah lurus.
+  along(w, [80, 96, 86, 102], 64, (p, d) => ({ x: p - d / 2, y: -d * 0.2 }));
+  along(w, [90, 78, 98, 84], 66, (p, d) => ({ x: p - d / 2, y: h - d * 0.8 }));
+  along(h, [64, 74, 68], 54, (p, d) => ({ x: -d * 0.18, y: p - d / 2 }));
+  along(h, [70, 62, 76], 54, (p, d) => ({ x: w - d * 0.82, y: p - d / 2 }));
+  return puffs;
+}
+/** Garis tepi 1px dan bayangan mengikuti bentuk awan (gabungan kotak + tonjolan). */
+const CLOUD_FILTER = ["1px 0", "-1px 0", "0 1px", "0 -1px"].map((o) => `drop-shadow(${o} 0 var(--border))`).join(" ")
+  + " drop-shadow(0 14px 28px rgb(0 0 0 / 0.35))";
 /** "move" atau arah tepi yang ditarik untuk ubah ukuran: kombinasi n/s/e/w. */
 const floatDrag = ref<string | null>(null);
-let floatStart = { px: 0, py: 0, x: 0, y: 0, w: 0, h: 0 };
+let floatStart = { px: 0, py: 0, x: 0, y: 0, w: 0, h: 0, petX: 0, petY: 0 };
 function grabFloat(mode: string, e: PointerEvent) {
   (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-  floatStart = { px: e.clientX, py: e.clientY, ...floatRect.value };
+  floatStart = { px: e.clientX, py: e.clientY, ...floatRect.value, petX: petScreen.value.x, petY: petScreen.value.y };
   floatDrag.value = mode;
 }
 function dragFloat(e: PointerEvent) {
@@ -112,7 +155,12 @@ function dragFloat(e: PointerEvent) {
   const H = workspaceHeight.value;
   const mode = floatDrag.value;
   if (mode === "move") {
-    floatBox.value = { x: clamp(x + dx, 0, W - w), y: clamp(y + dy, 0, H - h), w, h };
+    // Chat menempel di pet: yang dipindah petnya, chat mengikuti.
+    const s = petScreen.value.s;
+    petChat.pos = {
+      x: clamp(floatStart.petX + dx, 0, viewport.width.value - s),
+      y: clamp(floatStart.petY + dy, 0, viewport.height.value - s),
+    };
     return;
   }
   // Tepi lawan tetap di tempat; ukuran minimal 300×240.
@@ -527,21 +575,38 @@ function stateDot(id: string) {
         @dblclick="sidebarWidth = DEFAULT_SIDEBAR_WIDTH"
         @keydown="onSeparatorKey"
       />
+      <template v-if="fullBrowser">
+        <span
+          v-for="(dot, i) in floatRect.dots"
+          v-show="!petChat.hidden"
+          :key="i"
+          aria-hidden="true"
+          class="pointer-events-none absolute z-20 rounded-full bg-card"
+          :style="{ left: `${dot.x}px`, top: `${dot.y}px`, width: `${dot.d}px`, height: `${dot.d}px`, filter: CLOUD_FILTER }"
+        />
+      </template>
       <section
         v-show="!(fullBrowser && petChat.hidden)"
         class="flex min-h-0 min-w-0 flex-col"
-        :class="fullBrowser ? 'absolute z-20 overflow-hidden rounded-xl border bg-card shadow-2xl' : 'flex-1'"
-        :style="fullBrowser ? { left: `${floatRect.x}px`, top: `${floatRect.y}px`, width: `${floatRect.w}px`, height: `${floatRect.h}px` } : undefined"
+        :class="fullBrowser ? 'absolute z-20 rounded-[2rem] bg-card' : 'flex-1'"
+        :style="fullBrowser ? { left: `${floatRect.x}px`, top: `${floatRect.y}px`, width: `${floatRect.w}px`, height: `${floatRect.h}px`, filter: CLOUD_FILTER } : undefined"
       >
+        <span
+          v-for="(puff, i) in fullBrowser ? floatRect.puffs : []"
+          :key="`puff-${i}`"
+          aria-hidden="true"
+          class="pointer-events-none absolute -z-10 rounded-full bg-card"
+          :style="{ left: `${puff.x}px`, top: `${puff.y}px`, width: `${puff.d}px`, height: `${puff.d}px` }"
+        />
         <div
           v-if="fullBrowser"
-          class="relative flex h-5 shrink-0 cursor-grab touch-none items-center justify-center border-b bg-secondary/50 text-muted-foreground select-none active:cursor-grabbing"
+          class="relative flex h-5 shrink-0 cursor-grab touch-none items-center justify-center rounded-t-[2rem] text-muted-foreground select-none active:cursor-grabbing"
           :title="t('Geser untuk memindah · Klik 2x ke pojok kanan bawah', 'Drag to move · Double-click to dock bottom-right')"
           @pointerdown="grabFloat('move', $event)"
           @pointermove="dragFloat"
           @pointerup="floatDrag = null"
           @pointercancel="floatDrag = null"
-          @dblclick="floatBox = { ...floatBox, x: -1, y: -1 }"
+          @dblclick="petChat.pos = null"
         >
           <GripHorizontal class="size-4" />
           <Button
@@ -568,6 +633,7 @@ function stateDot(id: string) {
         <AgentChat v-for="item in mountedThreads" v-show="selected === item.id" :key="item.id"
           :ref="el => { if (el) chats.set(item.id, el as InstanceType<typeof AgentChat>); else chats.delete(item.id); }"
           :thread="item" :profiles="profiles" :visible="selected === item.id" :compact="fullBrowser"
+          :class="fullBrowser && 'overflow-hidden rounded-b-[2rem]'"
           @start-session="startThread(item)" @title="item.title = $event" @state="states[item.id] = $event" @stop-tree="stopTree(item)"
           @delegate="(id, brief) => delegate(item, id, brief)">
           <template #title>
@@ -577,6 +643,8 @@ function stateDot(id: string) {
           <template #actions>
             <Select :model-value="item.profile.id" :disabled="states[item.id]?.busy || states[item.id]?.connecting" @update:model-value="async (id) => { if (await switchAgent(item, String(id))) startThread(item); }">
               <SelectTrigger size="sm" class="data-[size=sm]:h-7 border-transparent shadow-none hover:bg-accent dark:bg-transparent" :aria-label="t('Ganti agent', 'Switch agent')" :title="t('Ganti agent; riwayat thread ikut dibawa', 'Switch agent; the thread history carries over')">
+                <!-- Reka hanya menyalin teks item ke SelectValue, jadi logonya ditaruh di sini. -->
+                <AgentLogo :name="item.profile.name" :command="item.profile.command" class="size-4" />
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

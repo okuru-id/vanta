@@ -214,6 +214,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       acp[id] = value;
       return acpOptions(acp);
     },
+    agent_upload: async (_bytes, options) => `/tmp/vanta-uploads/${options?.headers?.["x-name"] || "paste.bin"}`,
     acp_prompt: async ({ run: runId, text }) => {
       const acp = agents.get(runId);
       const me = acp, n = ++me.turn;

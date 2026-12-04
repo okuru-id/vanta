@@ -9,4 +9,8 @@ export const petChat = reactive({
   /** Balon ucapan pet; kosong = tidak tampil. */
   say: "",
   tone: "" as "" | "work" | "ask" | "done",
+  /** Posisi kiri-atas pet di layar (px); null = pojok kanan bawah. Chat melayang menempel di sampingnya. */
+  pos: null as { x: number; y: number } | null,
+  /** Lebar/tinggi pet (px). */
+  size: 96,
 });

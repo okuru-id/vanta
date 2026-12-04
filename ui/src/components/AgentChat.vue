@@ -274,10 +274,17 @@ function interrupt() {
 function handle(e: AcpEvent) {
   if (e.run !== run || !run) return;
   switch (e.kind) {
-    case "log":
+    case "log": {
       logs.value.push(e.line);
       if (logs.value.length > 300) logs.value.shift();
+      // Beberapa error dari agent (mis. model tidak tersedia) hanya muncul di stderr,
+      // bukan sebagai JSON-RPC error. Tampilkan sebagai notifikasi error di UI
+      // agar pengguna tidak perlu buka log agent untuk mengetahuinya.
+      if (/model_unavailable|unavailable|api key|authentication/i.test(e.line)) {
+        error.value = e.line;
+      }
       return;
+    }
     case "exit":
       // Selagi menyambung, kesalahannya sudah dilaporkan `start`.
       if (!running.value) return;
@@ -544,6 +551,7 @@ function dataUrl(blob: Blob) {
 }
 async function addBlob(blob: Blob, name: string, path?: string) {
   path ??= await invoke<string>("agent_upload", new Uint8Array(await blob.arrayBuffer()), { headers: { "x-name": name.replace(/[^\w.-]+/g, "_") } });
+  if (!path) throw new Error(t("Gambar gagal disimpan.", "Failed to save the image."));
   const item: Attachment = { name, path };
   if (blob.type.startsWith("image/") && blob.size <= 10 << 20) {
     item.url = await dataUrl(blob);
@@ -570,8 +578,24 @@ async function browse() {
 }
 /** Tempel gambar (screenshot) atau file yang disalin dari pengelola file. */
 async function onPaste(e: ClipboardEvent) {
-  const files = [...(e.clipboardData?.files ?? [])];
-  const uris = (e.clipboardData?.getData("text/uri-list") || "").split(/\r?\n/).filter(u => u.startsWith("file://"));
+  const data = e.clipboardData;
+  let files = [...(data?.files ?? [])];
+  // WebKitGTK sering mengosongkan `files` untuk screenshot; gambarnya ada di `items`.
+  if (!files.length) files = [...(data?.items ?? [])].flatMap(it => (it.kind === "file" && it.getAsFile()) || []);
+  const uris = (data?.getData("text/uri-list") || "").split(/\r?\n/).filter(u => u.startsWith("file://"));
+  // Masih kosong tapi bukan teks (mis. gambar dari aplikasi lain): baca lewat Clipboard API.
+  if (!files.length && !uris.length && !data?.getData("text/plain") && navigator.clipboard?.read) {
+    e.preventDefault();
+    try {
+      for (const item of await navigator.clipboard.read()) {
+        const type = item.types.find(t => t.startsWith("image/"));
+        if (type) await addBlob(await item.getType(type), `paste.${type.split("/")[1]}`);
+      }
+    } catch (err) {
+      error.value = String(err);
+    }
+    return;
+  }
   if (!files.length && !uris.length) return;
   e.preventDefault();
   try {
@@ -823,11 +847,11 @@ onUnmounted(() => {
           </div>
 
           <template v-for="(entry, i) in entries" :key="i">
-            <div v-if="entry.role === 'user'" :data-entry="i" class="max-w-[85%] scroll-mt-4 self-end rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-sm break-words whitespace-pre-wrap text-accent-foreground">
-              <div v-if="splitPicks(entry.text).chips.length || entry.files?.length" class="mb-1.5 flex flex-wrap gap-1 whitespace-normal">
-                <span v-for="f in entry.files" :key="f" class="inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 text-[11px]" :title="f"><component :is="isImage(f) ? ImageIcon : FileText" class="size-3 shrink-0 text-muted-foreground" /><span class="truncate">{{ baseName(f) }}</span></span>
+            <div v-if="entry.role === 'user'" :data-entry="i" class="max-w-[85%] scroll-mt-4 self-end rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-sm break-words text-accent-foreground">
+              <div v-if="splitPicks(entry.text).chips.length || entry.files?.some(Boolean)" class="mb-1.5 flex flex-wrap gap-1">
+                <span v-for="f in entry.files?.filter(Boolean)" :key="f" class="inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 text-[11px]" :title="f"><component :is="isImage(f) ? ImageIcon : FileText" class="size-3 shrink-0 text-muted-foreground" /><span class="truncate">{{ baseName(f) }}</span></span>
                 <span v-for="(c, j) in splitPicks(entry.text).chips" :key="j" class="inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 font-mono text-[11px]"><Crosshair class="size-3 shrink-0 text-primary" /><span class="truncate">{{ c }}</span></span>
-              </div>{{ splitPicks(entry.text).text }}</div>
+              </div><AgentMarkdown :text="splitPicks(entry.text).text" /></div>
 
             <div v-else-if="entry.role === 'agent'" v-show="entry.text" :data-entry="i" class="group scroll-mt-4">
               <AgentMarkdown :text="entry.text" />

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, toRef, watch } from "vue";
 import { getVersion } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -75,7 +75,7 @@ import TransferForm from "@/components/TransferForm.vue";
 import WireguardForm from "@/components/WireguardForm.vue";
 import OpenvpnForm from "@/components/OpenvpnForm.vue";
 import NetbirdForm from "@/components/NetbirdForm.vue";
-import { useEventListener, useStorage, useTimeoutFn } from "@vueuse/core";
+import { useElementSize, useEventListener, useStorage, useTimeoutFn } from "@vueuse/core";
 import WindowControls from "@/components/WindowControls.vue";
 import TailscaleForm from "@/components/TailscaleForm.vue";
 import { confirm } from "@/lib/confirm";
@@ -266,7 +266,10 @@ const meshBusy = ref("");
 const authUrl = ref("");
 
 const logs = ref<LogEntry[]>([]);
-const petPosition = ref<{ x: number; y: number } | null>(null);
+const petPosition = toRef(petChat, "pos");
+const petButton = ref<HTMLElement | null>(null);
+const { width: petWidth } = useElementSize(petButton, undefined, { box: "border-box" });
+watch(petWidth, (w) => { if (w) petChat.size = w; });
 let petDrag: { id: number; startX: number; startY: number; offsetX: number; offsetY: number } | null = null;
 let petMoved = false;
 
@@ -1740,6 +1743,7 @@ const navItem = computed(
 
     <button
       type="button"
+      ref="petButton"
       class="pet-button fixed z-40 flex touch-none select-none items-center justify-center rounded-lg bg-transparent"
       :style="petPosition ? {
         left: `clamp(0px, ${petPosition.x}px, calc(100vw - var(--pet-size)))`,
