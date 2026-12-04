@@ -152,6 +152,35 @@ pub fn generate_key(name: String) -> Result<PublicKey, String> {
     pipe(cmd, &[])?;
     inspect_key(public)
 }
+/// Isi key untuk disalin: public key, atau private key pasangannya (file yang sama tanpa .pub).
+#[tauri::command(async)]
+pub fn key_text(path: String, private: bool) -> Result<String, String> {
+    let key = inspect_key(path)?;
+    if !private {
+        return Ok(key.public);
+    }
+    crate::ssh::read_key(key.path.trim_end_matches(".pub"))
+}
+/// Simpan salinan key ke `dest`; private key hanya bisa dibaca pemiliknya (0600).
+#[tauri::command(async)]
+pub fn export_key(path: String, private: bool, dest: String) -> Result<(), String> {
+    let text = if private {
+        key_text(path, true)?
+    } else {
+        inspect_key(path.clone())?;
+        fs::read_to_string(&path).map_err(err)?
+    };
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(if private { 0o600 } else { 0o644 });
+    }
+    opts.open(&dest)
+        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .map_err(err)
+}
 #[tauri::command(async)]
 pub fn deploy_key(server: String, path: String) -> Result<(), String> {
     let key = inspect_key(path)?.public;

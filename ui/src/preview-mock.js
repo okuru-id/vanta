@@ -74,7 +74,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
   const commands = {
     tunnel_stats: () => ({ rx: 130_600_000, tx: 33_700_000, routes: [{ dst: "10.11.0.0/16", dev: "wg0" }, { dst: "192.168.0.0/24", dev: "wg0" }, { dst: "10.96.0.0/12", dev: "wg0" }] }),
     resolve_host: ({ host }) => (host.includes("db") || host.includes("10.") ? null : ["203.0.113.1", "203.0.113.2", "203.0.113.3"][[...host].reduce((n, ch) => n + ch.charCodeAt(0), 0) % 3]),
-    inspect_key: desktopKeys, generate_key: desktopKeys, deploy_key: desktopKeys,
+    inspect_key: desktopKeys, generate_key: desktopKeys, deploy_key: desktopKeys, key_text: desktopKeys, export_key: desktopKeys,
     vault_value: ({id,action,value}) => {
       if (action === "write") vault.set(id,value);
       if (action === "delete") vault.delete(id);

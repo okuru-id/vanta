@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { homeDir, join } from "@tauri-apps/api/path";
+import { toast } from "vue-sonner";
 import { useStorage } from "@vueuse/core";
 import { t } from "@/lib/i18n";
 import { confirm } from "@/lib/confirm";
-import { Copy, FileUp, KeyRound, Server, Upload } from "@lucide/vue";
+import { ChevronDown, Copy, Download, FileUp, KeyRound, Server, Upload } from "@lucide/vue";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -26,15 +29,40 @@ const name = ref(""),
   server = ref(""),
   message = ref(""),
   busy = ref(false);
-async function manage(mode: "generate" | "import" | "deploy" | "copy", key?: PublicKey) {
+/** Private key = file yang sama tanpa .pub; dibaca dari disk hanya saat diminta. */
+async function copyKey(k: PublicKey, priv: boolean) {
+  if (
+    priv &&
+    !(await confirm({
+      title: t("Salin private key?", "Copy private key?"),
+      description: t("Siapa pun yang memegang private key bisa masuk ke server Anda. Jangan bagikan.", "Anyone holding the private key can log in to your servers. Do not share it."),
+      action: t("Salin", "Copy"),
+      destructive: true,
+    }))
+  )
+    return;
+  try {
+    await navigator.clipboard.writeText(priv ? await invoke<string>("key_text", { path: k.path, private: true }) : k.public);
+    toast.success(priv ? t("Private key disalin.", "Private key copied.") : t("Public key disalin.", "Public key copied."));
+  } catch (e) {
+    toast.error(String(e));
+  }
+}
+async function downloadKey(k: PublicKey, priv: boolean) {
+  const file = k.path.split(/[\\/]/).pop()!;
+  const dest = await save({ defaultPath: priv ? file.replace(/\.pub$/, "") : file });
+  if (!dest) return;
+  try {
+    await invoke("export_key", { path: k.path, private: priv, dest });
+    toast.success(t(`Disimpan ke ${dest}`, `Saved to ${dest}`));
+  } catch (e) {
+    toast.error(String(e));
+  }
+}
+async function manage(mode: "generate" | "import" | "deploy", key?: PublicKey) {
   busy.value = true;
   message.value = "";
   try {
-    if (mode === "copy") {
-      await navigator.clipboard.writeText(key!.public);
-      message.value = t("Public key disalin.", "Public key copied.");
-      return;
-    }
     if (mode === "deploy") {
       if (
         !(await confirm({
@@ -48,7 +76,10 @@ async function manage(mode: "generate" | "import" | "deploy" | "copy", key?: Pub
       message.value = t("Public key terpasang.", "Public key deployed.");
       return;
     }
-    const path = mode === "import" ? await open({ filters: [{ name: "OpenSSH public key", extensions: ["pub"] }] }) : "";
+    const path = mode === "import" ? await open({
+            defaultPath: await homeDir().then((h) => join(h, ".ssh")).catch(() => undefined),
+            filters: [{ name: "OpenSSH public key", extensions: ["pub"] }],
+          }) : "";
     if (mode === "import" && !path) return;
     const item = await invoke<PublicKey>(mode === "generate" ? "generate_key" : "inspect_key", { name: name.value, path });
     keys.value = [item, ...keys.value.filter((k) => k.path !== item.path)];
@@ -113,7 +144,18 @@ async function manage(mode: "generate" | "import" | "deploy" | "copy", key?: Pub
             <Button variant="ghost" size="sm" @click="preferred = preferred === k.path ? '' : k.path">
               {{ preferred === k.path ? t("Hapus default", "Unset default") : t("Jadikan default", "Set default") }}
             </Button>
-            <Button variant="outline" size="sm" :disabled="busy" @click="manage('copy', k)"><Copy />{{ t("Salin", "Copy") }}</Button>
+            <DropdownMenu v-for="act in [
+                { label: t('Salin', 'Copy'), icon: Copy, run: copyKey },
+                { label: t('Unduh', 'Download'), icon: Download, run: downloadKey },
+              ]" :key="act.label">
+              <DropdownMenuTrigger as-child>
+                <Button variant="outline" size="sm"><component :is="act.icon" />{{ act.label }}<ChevronDown class="opacity-60" /></Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem @select="act.run(k, false)">Public key</DropdownMenuItem>
+                <DropdownMenuItem @select="act.run(k, true)">Private key</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
             <Button size="sm" :disabled="busy || !server" :title="!server ? t('Pilih server dulu', 'Choose a server first') : undefined" @click="manage('deploy', k)">
               <Upload />{{ t("Pasang", "Deploy") }}
             </Button>

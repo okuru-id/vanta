@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
+import { homeDir, join } from "@tauri-apps/api/path";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -28,7 +29,9 @@ const auth = computed({
 });
 
 async function pickKey() {
-  const path = await open({ title: t("Pilih private key", "Choose a private key"), multiple: false, directory: false });
+  // Mulai di ~/.ssh, tempat key biasanya disimpan.
+  const defaultPath = await homeDir().then((h) => join(h, ".ssh")).catch(() => undefined);
+  const path = await open({ title: t("Pilih private key", "Choose a private key"), multiple: false, directory: false, defaultPath });
   if (path) p.value.key_path = path;
 }
 </script>

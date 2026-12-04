@@ -954,10 +954,11 @@ const navItem = computed(
     :class="collapsed ? 'grid-cols-[68px_1fr]' : 'grid-cols-[244px_1fr]'"
   >
     <!-- Sidebar (bisa diciutkan jadi ikon saja) -->
-    <aside class="flex flex-col gap-1 overflow-x-hidden overflow-y-auto py-6 [&>*]:shrink-0" :class="collapsed ? 'px-2.5' : 'px-4'">
+    <!-- Logo tetap di atas; hanya menu di bawahnya yang di-scroll. -->
+    <aside class="flex min-h-0 flex-col overflow-hidden pt-6">
       <!-- Ruang untuk tombol jendela macOS, sekaligus area geser. -->
       <div v-if="isMac" data-tauri-drag-region class="-mt-6 h-12 shrink-0" />
-      <div data-tauri-drag-region title="VPN, Agent and Terminal" class="mb-8 flex items-center gap-3" :class="collapsed ? 'justify-center' : 'px-2'">
+      <div data-tauri-drag-region title="VPN, Agent and Terminal" class="mb-8 flex shrink-0 items-center gap-3" :class="collapsed ? 'mx-2.5 justify-center' : 'mx-4 px-2'">
         <span aria-hidden="true" class="vanta-mark" />
         <span v-if="!collapsed" class="grid">
           <span class="font-display text-[22px] leading-6 font-bold">Vanta</span>
@@ -965,6 +966,7 @@ const navItem = computed(
         </span>
       </div>
 
+      <div class="flex min-h-0 flex-1 flex-col gap-1 overflow-x-hidden overflow-y-auto pb-6 [&>*]:shrink-0" :class="collapsed ? 'px-2.5' : 'px-4'">
       <div v-if="!collapsed" :class="tinyLabel" class="px-3.5 pb-2 text-[10px]">{{ t("Ruang kerja", "Workspace") }}</div>
       <button
         v-for="n in NAV"
@@ -1026,6 +1028,7 @@ const navItem = computed(
           <RefreshCw :class="checking && 'animate-spin'" />
           <template v-if="!collapsed">{{ t("Cek pembaruan", "Check for updates") }}</template>
         </Button>
+      </div>
       </div>
     </aside>
 
