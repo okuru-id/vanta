@@ -6,6 +6,7 @@ import { Eye, EyeOff, LockKeyhole, Pencil, Plus, Trash2 } from "@lucide/vue";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -26,7 +27,8 @@ const name = ref(""),
 const shown = ref(""),
   revealed = ref(""),
   error = ref(""),
-  busy = ref(false);
+  busy = ref(false),
+  adding = ref(false);
 const card = "rounded-[15px] border bg-card";
 const rows = computed(() =>
   entries.value.filter((x) => (x.name + " " + x.kind).toLowerCase().includes(props.query.trim().toLowerCase())),
@@ -38,11 +40,13 @@ watch(shown, (id, _, cleanup) => {
   }, props.hideSeconds * 1000);
   cleanup(() => clearTimeout(timer));
 });
-function startEdit(row: RecordInfo) {
-  edit.value = row.id;
-  name.value = row.name;
-  kind.value = row.kind;
-  value.value = shown.value = revealed.value = "";
+/** Buka dialog: tanpa `row` = tambah baru, dengan `row` = edit. */
+function startEdit(row?: RecordInfo) {
+  edit.value = row?.id || "";
+  name.value = row?.name || "";
+  kind.value = row?.kind || "Password";
+  value.value = shown.value = revealed.value = error.value = "";
+  adding.value = true;
 }
 async function action(mode: "write" | "read" | "delete", row?: RecordInfo) {
   if (busy.value) return;
@@ -70,6 +74,7 @@ async function action(mode: "write" | "read" | "delete", row?: RecordInfo) {
       entries.value =
         mode === "write" ? [{ id, name: name.value.trim(), kind: kind.value, updated: Date.now() }, ...others] : others;
       name.value = value.value = edit.value = "";
+      adding.value = false;
     }
   } catch (e) {
     error.value = String(e);
@@ -81,41 +86,48 @@ async function action(mode: "write" | "read" | "delete", row?: RecordInfo) {
 <template>
   <div class="grid gap-4">
     <!-- Tambah atau perbarui -->
-    <section :class="card" class="p-4">
-      <h2 class="text-sm font-semibold">{{ edit ? t("Edit rahasia", "Edit secret") : t("Tambah rahasia", "Add a secret") }}</h2>
-      <p class="text-xs text-muted-foreground">
-        {{
-          edit
-            ? t("Isi nilai baru untuk menggantikan nilai lama.", "Enter a new value to replace the old one.")
-            : t("Nilai disimpan di keyring sistem, bukan di file aplikasi.", "Values are stored in the system keyring, not in app files.")
-        }}
-      </p>
-      <form class="mt-3 grid items-end gap-3 sm:grid-cols-[1fr_10rem_1fr_auto]" @submit.prevent="action('write')">
-        <Field class="gap-1.5">
-          <FieldLabel for="vault-name">{{ t("Nama", "Name") }}</FieldLabel>
-          <Input id="vault-name" v-model="name" required :placeholder="t('mis. Token GitHub', 'e.g. GitHub token')" />
-        </Field>
-        <Field class="gap-1.5">
-          <FieldLabel for="vault-kind">{{ t("Tipe", "Type") }}</FieldLabel>
-          <Select v-model="kind">
-            <SelectTrigger id="vault-kind" class="w-full"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="k in ['Password', 'API Token', 'Webhook']" :key="k" :value="k">{{ k }}</SelectItem>
-            </SelectContent>
-          </Select>
-        </Field>
-        <Field class="gap-1.5">
-          <FieldLabel for="vault-value">{{ t("Nilai rahasia", "Secret value") }}</FieldLabel>
-          <Input id="vault-value" v-model="value" type="password" required autocomplete="new-password" />
-        </Field>
-        <div class="flex gap-2">
-          <Button type="submit" :disabled="busy || !name.trim() || !value">
-            <Plus v-if="!edit" />{{ edit ? t("Perbarui", "Update") : t("Tambah", "Add") }}
-          </Button>
-          <Button v-if="edit" type="button" variant="ghost" @click="edit = name = value = ''">{{ t("Batal", "Cancel") }}</Button>
-        </div>
-      </form>
-    </section>
+    <Dialog v-model:open="adding">
+      <DialogContent>
+        <form class="grid gap-4" @submit.prevent="action('write')">
+          <DialogHeader>
+            <DialogTitle>{{ edit ? t("Edit rahasia", "Edit secret") : t("Tambah rahasia", "Add a secret") }}</DialogTitle>
+            <DialogDescription>
+              {{
+                edit
+                  ? t("Isi nilai baru untuk menggantikan nilai lama.", "Enter a new value to replace the old one.")
+                  : t("Nilai disimpan di keyring sistem, bukan di file aplikasi.", "Values are stored in the system keyring, not in app files.")
+              }}
+            </DialogDescription>
+          </DialogHeader>
+          <div class="grid gap-3 sm:grid-cols-[1fr_10rem]">
+            <Field class="gap-1.5">
+              <FieldLabel for="vault-name">{{ t("Nama", "Name") }}</FieldLabel>
+              <Input id="vault-name" v-model="name" required :placeholder="t('mis. Token GitHub', 'e.g. GitHub token')" />
+            </Field>
+            <Field class="gap-1.5">
+              <FieldLabel for="vault-kind">{{ t("Tipe", "Type") }}</FieldLabel>
+              <Select v-model="kind">
+                <SelectTrigger id="vault-kind" class="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem v-for="k in ['Password', 'API Token', 'Webhook']" :key="k" :value="k">{{ k }}</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field class="gap-1.5 sm:col-span-2">
+              <FieldLabel for="vault-value">{{ t("Nilai rahasia", "Secret value") }}</FieldLabel>
+              <Input id="vault-value" v-model="value" type="password" required autocomplete="new-password" />
+            </Field>
+          </div>
+          <Alert v-if="error" variant="destructive"><AlertDescription>{{ error }}</AlertDescription></Alert>
+          <DialogFooter>
+            <Button type="button" variant="outline" @click="adding = false">{{ t("Batal", "Cancel") }}</Button>
+            <Button type="submit" :disabled="busy || !name.trim() || !value">
+              <Plus v-if="!edit" />{{ edit ? t("Perbarui", "Update") : t("Tambah", "Add") }}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
 
     <!-- Daftar rahasia -->
     <section :class="card" class="overflow-hidden">
@@ -123,8 +135,9 @@ async function action(mode: "write" | "read" | "delete", row?: RecordInfo) {
         <h2 class="mr-auto text-sm font-semibold">
           {{ t("Rahasia", "Secrets") }} <span class="font-normal text-muted-foreground">· {{ entries.length }}</span>
         </h2>
+        <Button @click="startEdit()"><Plus />{{ t("Tambah rahasia", "Add secret") }}</Button>
       </div>
-      <Alert v-if="error" variant="destructive" class="m-4 w-auto"><AlertDescription>{{ error }}</AlertDescription></Alert>
+      <Alert v-if="error && !adding" variant="destructive" class="m-4 w-auto"><AlertDescription>{{ error }}</AlertDescription></Alert>
       <ul v-if="rows.length">
         <li v-for="row in rows" :key="row.id" class="flex flex-wrap items-center gap-3 border-b px-4 py-2.5 last:border-0">
           <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><LockKeyhole class="size-4" /></span>
@@ -149,7 +162,7 @@ async function action(mode: "write" | "read" | "delete", row?: RecordInfo) {
         <span class="grid size-12 place-items-center rounded-xl bg-secondary text-muted-foreground"><LockKeyhole /></span>
         <p class="font-semibold">{{ query ? t("Tidak ditemukan", "No matches") : t("Belum ada rahasia", "No secrets yet") }}</p>
         <p class="text-sm text-muted-foreground">
-          {{ query ? t("Coba kata kunci lain.", "Try another keyword.") : t("Tambahkan password, token API, atau webhook di atas.", "Add a password, API token, or webhook above.") }}
+          {{ query ? t("Coba kata kunci lain.", "Try another keyword.") : t("Klik Tambah rahasia untuk menyimpan password, token API, atau webhook.", "Click Add secret to store a password, API token, or webhook.") }}
         </p>
       </div>
     </section>

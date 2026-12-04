@@ -20,6 +20,7 @@
   },
   "app": {
     "withGlobalTauri": true,
+    "macOSPrivateApi": true,
     "windows": [
       {
         "title": "Vanta",
@@ -28,6 +29,7 @@
         "minWidth": 960,
         "minHeight": 600,
         "decorations": false,
+        "transparent": true,
         "visible": false
       }
     ],

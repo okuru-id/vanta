@@ -16,6 +16,7 @@ import {
   FileDown,
   LoaderCircle,
   LayoutGrid,
+  Monitor,
   Moon,
   ChevronDown,
   Power,
@@ -79,7 +80,7 @@ import { confirm } from "@/lib/confirm";
 import { textMenu, type MenuEntry } from "@/lib/context-menu";
 import { isLinux, isMac } from "@/lib/os";
 import { closePane, newTab, tabTitle, splitPane, type TermTab } from "@/lib/split";
-import { isDark, setDark } from "@/lib/theme";
+import { ACCENTS, BACKGROUNDS, backgroundLabel, FONTS, FONT_SIZES, WINDOW_RADII, accent, background, font, fontSize, setFont, setFontSize, type Font, type FontSize, isDark, mode, setAccent, setBackground, setDark, setMode, setWindowBorder, setWindowRadius, windowBorder, windowRadius, type Accent, type Background, type Mode, type WindowRadius } from "@/lib/theme";
 import { THEMES, termConfig } from "@/lib/terminal";
 import { lang, setLang, t, type Lang } from "@/lib/i18n";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -950,15 +951,18 @@ const navItem = computed(
     @pointerdown.capture="resetPetStandby"
     @input="onPetInput"
     @keydown.capture="onPetKeydown"
-    class="grid h-screen overflow-hidden bg-sidebar transition-[grid-template-columns] duration-200"
+    class="grid h-screen overflow-hidden bg-background transition-[grid-template-columns] duration-200"
     :class="collapsed ? 'grid-cols-[68px_1fr]' : 'grid-cols-[244px_1fr]'"
   >
     <!-- Sidebar (bisa diciutkan jadi ikon saja) -->
     <!-- Logo tetap di atas; hanya menu di bawahnya yang di-scroll. -->
-    <aside class="flex min-h-0 flex-col overflow-hidden pt-6">
+    <!-- Panel melayang; sudutnya mengikuti pengaturan Sudut jendela. -->
+    <aside class="my-2 ml-2 flex min-h-0 flex-col overflow-hidden rounded-[var(--window-radius)] border bg-sidebar">
       <!-- Ruang untuk tombol jendela macOS, sekaligus area geser. -->
-      <div v-if="isMac" data-tauri-drag-region class="-mt-6 h-12 shrink-0" />
-      <div data-tauri-drag-region title="VPN, Agent and Terminal" class="mb-8 flex shrink-0 items-center gap-3" :class="collapsed ? 'mx-2.5 justify-center' : 'mx-4 px-2'">
+      <div v-if="isMac" data-tauri-drag-region class="h-6 shrink-0" />
+      <!-- Area geser jendela: padding atas ikut di sini, dan isinya tidak menangkap klik
+           (drag region Tauri hanya berlaku untuk elemen yang diklik langsung, bukan anaknya). -->
+      <div data-tauri-drag-region title="VPN, Agent and Terminal" class="mb-8 flex shrink-0 items-center gap-3 pt-6 *:pointer-events-none" :class="collapsed ? 'px-2.5 justify-center' : 'px-6'">
         <span aria-hidden="true" class="vanta-mark" />
         <span v-if="!collapsed" class="grid">
           <span class="font-display text-[22px] leading-6 font-bold">Vanta</span>
@@ -1438,7 +1442,76 @@ const navItem = computed(
                 <FieldSeparator />
                 <SwitchField id="pref-autostart" :model-value="autostart" :label="t('Jalankan saat login', 'Launch at login')" :description="t('Vanta berjalan di tray setelah Anda masuk ke komputer.', 'Vanta starts in the tray after you sign in.')" @update:model-value="setAutostart" />
               </template>
-              <SwitchField v-else-if="preferenceTab === 'appearance'" id="pref-dark" :model-value="isDark" :label="t('Tema gelap', 'Dark theme')" @update:model-value="setDark" />
+              <template v-else-if="preferenceTab === 'appearance'">
+                <SettingRow id="pref-mode" :label="t('Mode', 'Mode')" :description="t('Sistem mengikuti pengaturan terang/gelap komputer.', 'System follows the computer light/dark setting.')">
+                  <Tabs :model-value="mode" @update:model-value="(v) => setMode(v as Mode)">
+                    <TabsList id="pref-mode" class="w-full">
+                      <TabsTrigger value="light"><Sun />{{ t("Terang", "Light") }}</TabsTrigger>
+                      <TabsTrigger value="dark"><Moon />{{ t("Gelap", "Dark") }}</TabsTrigger>
+                      <TabsTrigger value="system"><Monitor />{{ t("Sistem", "System") }}</TabsTrigger>
+                    </TabsList>
+                  </Tabs>
+                </SettingRow>
+                <SettingRow id="pref-accent" :label="t('Tema', 'Theme')" :description="t('Warna aksen untuk tombol, menu aktif, dan sorotan.', 'Accent color for buttons, active menu, and highlights.')">
+                  <div id="pref-accent" class="flex flex-wrap gap-2">
+                    <Button
+                      v-for="(a, key) in ACCENTS"
+                      :key="key"
+                      variant="outline"
+                      size="sm"
+                      :aria-pressed="accent === key"
+                      :class="accent === key && 'border-primary ring-2 ring-primary/40'"
+                      @click="setAccent(key as Accent)"
+                    >
+                      <span class="size-3 rounded-full" :style="{ background: a.color }" />{{ t(a.label[0], a.label[1]) }}
+                    </Button>
+                  </div>
+                </SettingRow>
+                <SettingRow id="pref-bg" :label="t('Latar', 'Background')" :description="t('Warna latar, kartu, dan sidebar. Tiap pilihan punya versi terang dan gelap.', 'Background, card, and sidebar colors. Each option has a light and dark version.')">
+                  <div id="pref-bg" class="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    <Button
+                      v-for="(b, key) in BACKGROUNDS"
+                      :key="key"
+                      variant="outline"
+                      size="sm"
+                      class="justify-start"
+                      :aria-pressed="background === key"
+                      :class="background === key && 'border-primary ring-2 ring-primary/40'"
+                      @click="setBackground(key as Background)"
+                    >
+                      <span class="flex size-4 shrink-0 overflow-hidden rounded-full border">
+                        <span class="flex-1" :style="{ background: (isDark ? b.dark : b.light)[0] }" /><span class="flex-1" :style="{ background: (isDark ? b.dark : b.light)[1] }" />
+                      </span>
+                      {{ t(...backgroundLabel(key as Background, isDark)) }}
+                    </Button>
+                  </div>
+                </SettingRow>
+                <FieldSeparator />
+                <SettingRow id="pref-font" :label="t('Font', 'Font')" :description="t('Font untuk seluruh aplikasi, kecuali terminal.', 'Font for the whole app, except the terminal.')">
+                  <Select :model-value="font" @update:model-value="(v) => setFont(v as Font)">
+                    <SelectTrigger id="pref-font" class="w-full" :style="{ fontFamily: FONTS[font].family }"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem v-for="(f, key) in FONTS" :key="key" :value="key" :style="{ fontFamily: f.family }">{{ t(f.label[0], f.label[1]) }}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </SettingRow>
+                <SettingRow id="pref-font-size" :label="t('Ukuran teks', 'Text size')">
+                  <Tabs :model-value="fontSize" @update:model-value="(v) => setFontSize(v as FontSize)">
+                    <TabsList id="pref-font-size" class="w-full">
+                      <TabsTrigger v-for="(f, key) in FONT_SIZES" :key="key" :value="key">{{ t(f.label[0], f.label[1]) }}</TabsTrigger>
+                    </TabsList>
+                  </Tabs>
+                </SettingRow>
+                <FieldSeparator />
+                <SettingRow id="pref-radius" :label="t('Sudut jendela', 'Window corners')" :description="t('Kembali kotak saat jendela dimaksimalkan.', 'Square again when the window is maximized.')">
+                  <Tabs :model-value="windowRadius" @update:model-value="(v) => setWindowRadius(v as WindowRadius)">
+                    <TabsList id="pref-radius" class="w-full">
+                      <TabsTrigger v-for="(r, key) in WINDOW_RADII" :key="key" :value="key">{{ t(r.label[0], r.label[1]) }}</TabsTrigger>
+                    </TabsList>
+                  </Tabs>
+                </SettingRow>
+                <SwitchField id="pref-border" :model-value="windowBorder" :label="t('Garis tepi jendela', 'Window border')" :description="t('Garis tipis di sekeliling jendela aplikasi.', 'A thin line around the app window.')" @update:model-value="setWindowBorder" />
+              </template>
               <SwitchField
                 v-else-if="preferenceTab === 'vpn'"
                 id="pref-reconnect"

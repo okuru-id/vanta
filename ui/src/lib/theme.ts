@@ -1,28 +1,159 @@
 import { ref } from "vue";
 
-const KEY = "vanta-theme";
+export type Mode = "light" | "dark" | "system";
+/** Warna aksen; nilainya dipakai sebagai `data-accent` di <html> (lihat style.css). */
+export const ACCENTS = {
+  blue: { color: "#2866e8", label: ["Biru", "Blue"] },
+  green: { color: "#17a26b", label: ["Hijau", "Green"] },
+  violet: { color: "#7c4ddb", label: ["Ungu", "Violet"] },
+  orange: { color: "#e0661a", label: ["Oranye", "Orange"] },
+  rose: { color: "#d6336c", label: ["Merah muda", "Rose"] },
+} as const;
+export type Accent = keyof typeof ACCENTS;
+/** Warna latar; nilainya dipakai sebagai `data-bg` di <html>. Contoh warna: [latar, kartu].
+ *  `lightLabel` = nama di mode terang bila berbeda (mis. hitam pekat → putih bersih). */
+export const BACKGROUNDS = {
+  navy: { label: ["Navy", "Navy"], light: ["#e4e9f3", "#f4f4f4"], dark: ["#161d34", "#1e2642"] },
+  zinc: { label: ["Netral", "Neutral"], light: ["#e8e8ea", "#f4f4f4"], dark: ["#1d1d25", "#2a2a2e"] },
+  slate: { label: ["Slate", "Slate"], light: ["#e1eaf2", "#f4f4f4"], dark: ["#172342", "#212f4e"] },
+  dim: { label: ["Redup", "Dim"], light: ["#dbdee3", "#e6e8ec"], dark: ["#2e3744", "#363d48"] },
+  black: { label: ["Hitam pekat", "Pure black"], lightLabel: ["Putih bersih", "Pure white"], light: ["#f4f4f4", "#f4f4f4"], dark: ["#000000", "#0a0a0a"] },
+  stone: { label: ["Batu", "Stone"], light: ["#eaeae8", "#f4f4f4"], dark: ["#26201d", "#312a26"] },
+  mocha: { label: ["Mocha", "Mocha"], light: ["#f1e9df", "#fff4e3"], dark: ["#30231a", "#392c24"] },
+  forest: { label: ["Hutan", "Forest"], light: ["#e2efe6", "#f4f4f4"], dark: ["#123327", "#1b3c2e"] },
+  ocean: { label: ["Laut", "Ocean"], light: ["#deedf3", "#f4f4f4"], dark: ["#0c2c3c", "#143548"] },
+  plum: { label: ["Plum", "Plum"], light: ["#eae3f3", "#f4f4f4"], dark: ["#221836", "#2b1f44"] },
+} as const;
+export type Background = keyof typeof BACKGROUNDS;
+export function backgroundLabel(key: Background, dark: boolean): readonly [string, string] {
+  const b = BACKGROUNDS[key];
+  return !dark && "lightLabel" in b ? b.lightLabel : b.label;
+}
 
-function readStored(): boolean {
+/** Sudut jendela aplikasi (px). */
+export const WINDOW_RADII = {
+  none: { px: 0, label: ["Kotak", "Square"] },
+  sm: { px: 6, label: ["Kecil", "Small"] },
+  md: { px: 10, label: ["Sedang", "Medium"] },
+  lg: { px: 16, label: ["Besar", "Large"] },
+} as const;
+export type WindowRadius = keyof typeof WINDOW_RADII;
+
+/** Font aplikasi; bawaan memakai DM Sans dengan judul Space Grotesk. */
+export const FONTS = {
+  default: { family: '"DM Sans Variable"', label: ["DM Sans (bawaan)", "DM Sans (default)"] },
+  inter: { family: '"Inter Variable"', label: ["Inter", "Inter"] },
+  jakarta: { family: '"Plus Jakarta Sans Variable"', label: ["Plus Jakarta Sans", "Plus Jakarta Sans"] },
+  plex: { family: '"IBM Plex Sans Variable"', label: ["IBM Plex Sans", "IBM Plex Sans"] },
+  manrope: { family: '"Manrope Variable"', label: ["Manrope", "Manrope"] },
+  nunito: { family: '"Nunito Variable"', label: ["Nunito", "Nunito"] },
+  system: { family: "system-ui", label: ["Font sistem", "System font"] },
+} as const;
+export type Font = keyof typeof FONTS;
+/** Ukuran teks = ukuran font dasar (rem), jadi seluruh tampilan ikut berskala. */
+export const FONT_SIZES = {
+  sm: { px: 14, label: ["Kecil", "Small"] },
+  md: { px: 16, label: ["Sedang", "Medium"] },
+  lg: { px: 17, label: ["Besar", "Large"] },
+  xl: { px: 18, label: ["Sangat besar", "Extra large"] },
+} as const;
+export type FontSize = keyof typeof FONT_SIZES;
+
+const MODE_KEY = "vanta-theme";
+const ACCENT_KEY = "vanta-accent";
+const BG_KEY = "vanta-background";
+const RADIUS_KEY = "vanta-window-radius";
+const BORDER_KEY = "vanta-window-border";
+const FONT_KEY = "vanta-font";
+const FONT_SIZE_KEY = "vanta-font-size";
+
+function read(key: string) {
   try {
-    // Default gelap, sesuai desain; terang hanya bila dipilih.
-    return localStorage.getItem(KEY) !== "light";
+    return localStorage.getItem(key);
   } catch {
-    return true;
+    return null;
   }
 }
-
-export const isDark = ref(readStored());
-
-export function applyTheme(dark: boolean) {
-  document.documentElement.classList.toggle("dark", dark);
-}
-
-export function setDark(dark: boolean) {
-  isDark.value = dark;
-  applyTheme(dark);
+function write(key: string, value: string) {
   try {
-    localStorage.setItem(KEY, dark ? "dark" : "light");
+    localStorage.setItem(key, value);
   } catch {
     // Penyimpanan tidak tersedia: tema tetap berlaku untuk sesi ini.
   }
+}
+
+const media = window.matchMedia("(prefers-color-scheme: dark)");
+const storedMode = read(MODE_KEY);
+// Default gelap, sesuai desain; terang/sistem hanya bila dipilih.
+export const mode = ref<Mode>(storedMode === "light" || storedMode === "system" ? storedMode : "dark");
+const storedAccent = read(ACCENT_KEY);
+export const accent = ref<Accent>(storedAccent && storedAccent in ACCENTS ? (storedAccent as Accent) : "blue");
+const storedBg = read(BG_KEY);
+export const background = ref<Background>(storedBg && storedBg in BACKGROUNDS ? (storedBg as Background) : "navy");
+const storedRadius = read(RADIUS_KEY);
+export const windowRadius = ref<WindowRadius>(storedRadius && storedRadius in WINDOW_RADII ? (storedRadius as WindowRadius) : "md");
+export const windowBorder = ref(read(BORDER_KEY) !== "off");
+const storedFont = read(FONT_KEY);
+export const font = ref<Font>(storedFont && storedFont in FONTS ? (storedFont as Font) : "default");
+const storedSize = read(FONT_SIZE_KEY);
+export const fontSize = ref<FontSize>(storedSize && storedSize in FONT_SIZES ? (storedSize as FontSize) : "md");
+export const isDark = ref(true);
+
+export function applyTheme() {
+  isDark.value = mode.value === "system" ? media.matches : mode.value === "dark";
+  document.documentElement.classList.toggle("dark", isDark.value);
+  document.documentElement.dataset.accent = accent.value;
+  document.documentElement.dataset.bg = background.value;
+  document.documentElement.style.setProperty("--window-radius", `${WINDOW_RADII[windowRadius.value].px}px`);
+  document.documentElement.dataset.windowBorder = windowBorder.value ? "on" : "off";
+  const root = document.documentElement.style;
+  if (font.value === "default") {
+    root.removeProperty("--app-font");
+    root.removeProperty("--app-display");
+  } else {
+    root.setProperty("--app-font", FONTS[font.value].family);
+    root.setProperty("--app-display", FONTS[font.value].family);
+  }
+  root.fontSize = `${FONT_SIZES[fontSize.value].px}px`;
+}
+media.addEventListener("change", () => mode.value === "system" && applyTheme());
+
+export function setMode(m: Mode) {
+  mode.value = m;
+  write(MODE_KEY, m);
+  applyTheme();
+}
+export function setAccent(a: Accent) {
+  accent.value = a;
+  write(ACCENT_KEY, a);
+  applyTheme();
+}
+export function setBackground(b: Background) {
+  background.value = b;
+  write(BG_KEY, b);
+  applyTheme();
+}
+export function setWindowRadius(r: WindowRadius) {
+  windowRadius.value = r;
+  write(RADIUS_KEY, r);
+  applyTheme();
+}
+export function setWindowBorder(on: boolean) {
+  windowBorder.value = on;
+  write(BORDER_KEY, on ? "on" : "off");
+  applyTheme();
+}
+export function setFont(f: Font) {
+  font.value = f;
+  write(FONT_KEY, f);
+  applyTheme();
+}
+export function setFontSize(f: FontSize) {
+  fontSize.value = f;
+  write(FONT_SIZE_KEY, f);
+  applyTheme();
+}
+/** Tombol cepat di header: pindah langsung ke terang/gelap. */
+export function setDark(dark: boolean) {
+  setMode(dark ? "dark" : "light");
 }

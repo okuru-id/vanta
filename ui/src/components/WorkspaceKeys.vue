@@ -7,10 +7,11 @@ import { toast } from "vue-sonner";
 import { useStorage } from "@vueuse/core";
 import { t } from "@/lib/i18n";
 import { confirm } from "@/lib/confirm";
-import { ChevronDown, Copy, Download, FileUp, KeyRound, Server, Upload } from "@lucide/vue";
+import { ChevronDown, Copy, Download, FileUp, KeyRound, Plus, Server, Upload } from "@lucide/vue";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -28,7 +29,8 @@ const preferred = useStorage("vanta-default-key", "");
 const name = ref(""),
   server = ref(""),
   message = ref(""),
-  busy = ref(false);
+  busy = ref(false),
+  adding = ref(false);
 /** Private key = file yang sama tanpa .pub; dibaca dari disk hanya saat diminta. */
 async function copyKey(k: PublicKey, priv: boolean) {
   if (
@@ -84,6 +86,7 @@ async function manage(mode: "generate" | "import" | "deploy", key?: PublicKey) {
     const item = await invoke<PublicKey>(mode === "generate" ? "generate_key" : "inspect_key", { name: name.value, path });
     keys.value = [item, ...keys.value.filter((k) => k.path !== item.path)];
     name.value = "";
+    adding.value = false;
   } catch (e) {
     message.value = String(e);
   } finally {
@@ -94,25 +97,32 @@ async function manage(mode: "generate" | "import" | "deploy", key?: PublicKey) {
 <template>
   <div class="grid gap-4">
     <!-- Buat atau impor -->
-    <section :class="card" class="p-4">
-      <h2 class="text-sm font-semibold">{{ t("Tambah key", "Add a key") }}</h2>
-      <p class="text-xs text-muted-foreground">
-        {{
-          t(
-            "Key baru disimpan di ~/.ssh tanpa passphrase. Untuk key berpassphrase, impor file .pub dari pasangan yang sudah ada.",
-            "New keys are saved in ~/.ssh without a passphrase. For passphrase-protected keys, import the .pub file of an existing pair.",
-          )
-        }}
-      </p>
-      <form class="mt-3 flex flex-wrap items-end gap-3" @submit.prevent="manage('generate')">
-        <Field class="w-64 max-w-full gap-1.5">
-          <FieldLabel for="key-name">{{ t("Nama key Ed25519", "Ed25519 key name") }}</FieldLabel>
-          <Input id="key-name" v-model="name" required pattern="[a-zA-Z0-9_\-]+" placeholder="id_work" spellcheck="false" />
-        </Field>
-        <Button type="submit" :disabled="busy || !name"><KeyRound />{{ t("Buat key", "Generate key") }}</Button>
-        <Button type="button" variant="outline" :disabled="busy" @click="manage('import')"><FileUp />{{ t("Impor .pub", "Import .pub") }}</Button>
-      </form>
-    </section>
+    <Dialog v-model:open="adding">
+      <DialogContent>
+        <form class="grid gap-4" @submit.prevent="manage('generate')">
+          <DialogHeader>
+            <DialogTitle>{{ t("Tambah key", "Add a key") }}</DialogTitle>
+            <DialogDescription>
+              {{
+                t(
+                  "Key baru disimpan di ~/.ssh tanpa passphrase. Untuk key berpassphrase, impor file .pub dari pasangan yang sudah ada.",
+                  "New keys are saved in ~/.ssh without a passphrase. For passphrase-protected keys, import the .pub file of an existing pair.",
+                )
+              }}
+            </DialogDescription>
+          </DialogHeader>
+          <Field class="gap-1.5">
+            <FieldLabel for="key-name">{{ t("Nama key Ed25519", "Ed25519 key name") }}</FieldLabel>
+            <Input id="key-name" v-model="name" required pattern="[a-zA-Z0-9_\-]+" placeholder="id_work" spellcheck="false" />
+          </Field>
+          <Alert v-if="message" variant="destructive"><AlertDescription>{{ message }}</AlertDescription></Alert>
+          <DialogFooter>
+            <Button type="button" variant="outline" :disabled="busy" @click="manage('import')"><FileUp />{{ t("Impor .pub", "Import .pub") }}</Button>
+            <Button type="submit" :disabled="busy || !name"><KeyRound />{{ t("Buat key", "Generate key") }}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
 
     <!-- Daftar key -->
     <section :class="card" class="overflow-hidden">
@@ -128,8 +138,9 @@ async function manage(mode: "generate" | "import" | "deploy", key?: PublicKey) {
             <SelectItem v-for="p in hosts" :key="p.id" :value="p.id">{{ p.name }}</SelectItem>
           </SelectContent>
         </Select>
+        <Button @click="(message = ''), (adding = true)"><Plus />{{ t("Tambah key", "Add key") }}</Button>
       </div>
-      <Alert v-if="message" class="m-4 w-auto"><AlertDescription>{{ message }}</AlertDescription></Alert>
+      <Alert v-if="message && !adding" class="m-4 w-auto"><AlertDescription>{{ message }}</AlertDescription></Alert>
       <ul v-if="keys.length">
         <li v-for="k in keys" :key="k.path" class="flex flex-wrap items-center gap-3 border-b px-4 py-2.5 last:border-0">
           <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><KeyRound class="size-4" /></span>
@@ -165,7 +176,7 @@ async function manage(mode: "generate" | "import" | "deploy", key?: PublicKey) {
       <div v-else class="grid justify-items-center gap-1.5 px-4 py-8 text-center">
         <span class="grid size-12 place-items-center rounded-xl bg-secondary text-muted-foreground"><KeyRound /></span>
         <p class="font-semibold">{{ t("Belum ada public key", "No public keys yet") }}</p>
-        <p class="text-sm text-muted-foreground">{{ t("Buat key baru atau impor file .pub di atas.", "Generate a new key or import a .pub file above.") }}</p>
+        <p class="text-sm text-muted-foreground">{{ t("Klik Tambah key untuk membuat atau mengimpor key.", "Click Add key to generate or import a key.") }}</p>
       </div>
     </section>
   </div>

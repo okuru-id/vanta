@@ -2,6 +2,12 @@
 @import "tw-animate-css";
 @import "@fontsource-variable/dm-sans";
 @import "@fontsource-variable/space-grotesk";
+/* Pilihan font aplikasi (Preferensi → Tampilan); file font hanya dimuat saat dipakai. */
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/plus-jakarta-sans";
+@import "@fontsource-variable/ibm-plex-sans";
+@import "@fontsource-variable/manrope";
+@import "@fontsource-variable/nunito";
 
 /* Varian dark: aktif hanya jika <html> memakai class "dark" (diatur oleh switch), bukan mengikuti OS. */
 @custom-variant dark (&:where(.dark, .dark *));
@@ -10,59 +16,89 @@
 :root {
   color-scheme: light;
   --radius: 0.5625rem;
-  --background: #f4f6fa;
+  --background: #e4e9f3;
   --foreground: #0f1a2b;
-  --card: #ffffff;
+  --card: #f4f4f4;
   --card-foreground: #0f1a2b;
-  --popover: #ffffff;
+  --popover: #f4f4f4;
   --popover-foreground: #0f1a2b;
   --primary: #2866e8;
   --primary-foreground: #ffffff;
-  --secondary: #e9eef5;
+  --secondary: #d9e2ee;
   --secondary-foreground: #0f1a2b;
-  --muted: #eef2f7;
+  --muted: #cfd8ea;
   --muted-foreground: #5d6f86;
-  --accent: #e3edff;
+  --accent: #ccdeff;
   --accent-foreground: #174d9b;
   --destructive: #d64545;
-  --border: #dce3ec;
-  --input: #d3dbe6;
+  --border: #cdd7e4;
+  --input: #c4cfde;
   --ring: #468dff;
   --success: #3f9d2a;
   --warning: #c98a12;
-  --sidebar: #ffffff;
+  --sidebar: #f4f4f4;
   --label: #7a8aa0;
-  --hero-from: #e6f7d8;
-  --hero-to: #ffffff;
+  --hero-from: #daf3c5;
+  --hero-to: #f4f4f4;
 }
 
 .dark {
   color-scheme: dark;
-  --background: #080b14;
+  --background: #161d34;
   --foreground: #e7ecf6;
-  --card: #101422;
+  --card: #1e2642;
   --card-foreground: #e7ecf6;
-  --popover: #101422;
+  --popover: #1e2642;
   --popover-foreground: #e7ecf6;
   --primary: #2866e8;
   --primary-foreground: #ffffff;
-  --secondary: #1b2236;
+  --secondary: #2b3654;
   --secondary-foreground: #f0f5fb;
-  --muted: #151a2a;
+  --muted: #252c48;
   --muted-foreground: #a6b2cd;
-  --accent: #19284b;
+  --accent: #243a6d;
   --accent-foreground: #7bcdff;
   --destructive: #f07070;
-  --border: #252c41;
-  --input: #374159;
+  --border: #35405f;
+  --input: #495575;
   --ring: #2866e8;
   --success: #44db9d;
   --warning: #f2c45a;
-  --sidebar: #0d101c;
+  --sidebar: #1b223c;
   --label: #91a2c2;
-  --hero-from: #193058;
-  --hero-to: #101422;
+  --hero-from: #23437c;
+  --hero-to: #1e2642;
 }
+
+/* Warna tema (Preferensi → Tampilan); biru = palet bawaan di atas. */
+[data-accent="green"] { --primary: #12915e; --ring: #22b77a; --accent: #caf0df; --accent-foreground: #0b6a44; }
+[data-accent="violet"] { --primary: #7c4ddb; --ring: #9a6cf0; --accent: #e0d0ff; --accent-foreground: #5b2fb8; }
+[data-accent="orange"] { --primary: #d95f14; --ring: #f08a3e; --accent: #ffe0c8; --accent-foreground: #a84a0c; }
+[data-accent="rose"] { --primary: #d6336c; --ring: #ec5f8e; --accent: #ffcde0; --accent-foreground: #a51f50; }
+.dark[data-accent="green"] { --primary: #17a26b; --ring: #17a26b; --accent: #1d5d47; --accent-foreground: #6ee7b7; --hero-from: #1d5b47; }
+.dark[data-accent="violet"] { --primary: #7c4ddb; --ring: #7c4ddb; --accent: #3c2c6e; --accent-foreground: #c4b0ff; --hero-from: #3c2e73; }
+.dark[data-accent="orange"] { --primary: #e0661a; --ring: #e0661a; --accent: #5f3b21; --accent-foreground: #ffb27a; --hero-from: #613e22; }
+.dark[data-accent="rose"] { --primary: #d6336c; --ring: #d6336c; --accent: #5f293f; --accent-foreground: #ff9fc0; --hero-from: #632a43; }
+
+/* Warna latar (Preferensi → Tampilan); navy = palet bawaan di atas. */
+[data-bg="zinc"] { --background: #e8e8ea; --card: #f4f4f4; --secondary: #e0e0e3; --muted: #d8d8db; --border: #d5d5d9; --input: #c8c8cd; --sidebar: #f4f4f4; --popover: #f4f4f4; --hero-to: #f4f4f4; }
+[data-bg="slate"] { --background: #e1eaf2; --card: #f4f4f4; --secondary: #d3dce8; --muted: #ccdbe9; --border: #cdd6e2; --input: #bcc9d9; --sidebar: #f4f4f4; --popover: #f4f4f4; --hero-to: #f4f4f4; }
+[data-bg="dim"] { --background: #dbdee3; --card: #e6e8ec; --secondary: #cfd3da; --muted: #caced6; --border: #c2c8d0; --input: #b6bdc7; --sidebar: #e1e5e8; --popover: #e6e8ec; --hero-to: #e6e8ec; }
+[data-bg="black"] { --background: #f4f4f4; --card: #f4f4f4; --secondary: #e6e6e6; --muted: #e5e5e5; --border: #dadada; --input: #cecece; --sidebar: #efefef; --popover: #f4f4f4; --hero-to: #f4f4f4; }
+[data-bg="stone"] { --background: #eaeae8; --card: #f4f4f4; --secondary: #e1ded9; --muted: #dbdbd8; --border: #d8d4ce; --input: #cbc7c5; --sidebar: #f4f4f4; --popover: #f4f4f4; --hero-to: #f4f4f4; }
+[data-bg="mocha"] { --background: #f1e9df; --card: #fff4e3; --secondary: #e6dbcd; --muted: #e8daca; --border: #ddcfbe; --input: #d1c1ad; --sidebar: #fff4e3; --popover: #fff4e3; --hero-to: #fff4e3; }
+[data-bg="forest"] { --background: #e2efe6; --card: #f4f4f4; --secondary: #d2e6da; --muted: #cee4d5; --border: #c7ddcf; --input: #b8d3c1; --sidebar: #f4f4f4; --popover: #f4f4f4; --hero-to: #f4f4f4; }
+[data-bg="ocean"] { --background: #deedf3; --card: #f4f4f4; --secondary: #cee5ee; --muted: #c8e1eb; --border: #c2dae5; --input: #b2cedb; --sidebar: #f4f4f4; --popover: #f4f4f4; --hero-to: #f4f4f4; }
+[data-bg="plum"] { --background: #eae3f3; --card: #f4f4f4; --secondary: #dfd4ed; --muted: #daceea; --border: #d5c8e7; --input: #c8b8df; --sidebar: #f4f4f4; --popover: #f4f4f4; --hero-to: #f4f4f4; }
+.dark[data-bg="zinc"] { --background: #1d1d25; --card: #2a2a2e; --secondary: #39393e; --muted: #303035; --border: #404046; --input: #55555e; --sidebar: #252529; --popover: #2a2a2e; --hero-to: #2a2a2e; }
+.dark[data-bg="slate"] { --background: #172342; --card: #212f4e; --secondary: #2e3f59; --muted: #253453; --border: #364865; --input: #455771; --sidebar: #1b294c; --popover: #212f4e; --hero-to: #212f4e; }
+.dark[data-bg="dim"] { --background: #2e3744; --card: #363d48; --secondary: #414955; --muted: #3a424d; --border: #4b5461; --input: #586270; --sidebar: #2c353f; --popover: #363d48; --hero-to: #363d48; }
+.dark[data-bg="black"] { --background: #000000; --card: #0a0a0a; --secondary: #1a1a1a; --muted: #111111; --border: #222222; --input: #333333; --sidebar: #050505; --popover: #0a0a0a; --hero-to: #0a0a0a; }
+.dark[data-bg="stone"] { --background: #26201d; --card: #312a26; --secondary: #413833; --muted: #362f2b; --border: #483f39; --input: #5c5652; --sidebar: #2c2622; --popover: #312a26; --hero-to: #312a26; }
+.dark[data-bg="mocha"] { --background: #30231a; --card: #392c24; --secondary: #48382e; --muted: #403128; --border: #514034; --input: #665142; --sidebar: #35271d; --popover: #392c24; --hero-to: #392c24; }
+.dark[data-bg="forest"] { --background: #123327; --card: #1b3c2e; --secondary: #27493a; --muted: #214032; --border: #2f5443; --input: #3e6654; --sidebar: #173628; --popover: #1b3c2e; --hero-to: #1b3c2e; }
+.dark[data-bg="ocean"] { --background: #0c2c3c; --card: #143548; --secondary: #1f4458; --muted: #1b3c4e; --border: #2a4f62; --input: #36647a; --sidebar: #113140; --popover: #143548; --hero-to: #143548; }
+.dark[data-bg="plum"] { --background: #221836; --card: #2b1f44; --secondary: #382b54; --muted: #30234c; --border: #403360; --input: #514177; --sidebar: #261b3c; --popover: #2b1f44; --hero-to: #2b1f44; }
 
 @theme inline {
   --radius-sm: calc(var(--radius) - 4px);
@@ -91,14 +127,26 @@
   --color-warning: var(--warning);
   --color-sidebar: var(--sidebar);
   --color-label: var(--label);
-  --font-sans: "DM Sans Variable", system-ui, sans-serif;
-  --font-display: "Space Grotesk Variable", "DM Sans Variable", sans-serif;
+  --font-sans: var(--app-font, "DM Sans Variable"), system-ui, sans-serif;
+  --font-display: var(--app-display, "Space Grotesk Variable", "DM Sans Variable"), sans-serif;
 }
 
 @layer base {
   * { @apply border-border outline-ring/50; }
-  body { @apply bg-background font-sans text-foreground; }
+  /* Grayscale antialiasing: tanpa ini teks gelap di latar terang tampak lebih tebal di aplikasi desktop (WebKit). */
+  body { @apply font-sans text-foreground antialiased; }
   h1, h2, h3 { @apply font-display; }
+}
+
+/* Jendela tanpa frame bawaan & transparan: sudut membulat dan garis tepi dibuat di sini
+   (Preferensi → Tampilan). `contain: paint` ikut memotong overlay dialog yang fixed. */
+html, body { background: transparent; }
+body { height: 100vh; overflow: hidden; contain: paint; border-radius: var(--window-radius, 0px); }
+#app { height: 100%; background: var(--background); }
+html.maximized body { border-radius: 0; }
+html[data-window-border="on"]:not(.maximized) body::after {
+  content: ""; position: fixed; inset: 0; z-index: 2147483647; pointer-events: none;
+  border: 1px solid var(--border); border-radius: inherit;
 }
 
 /* Bawaan vue-sonner #3f3f3f, hampir tak terbaca di tema gelap. */
