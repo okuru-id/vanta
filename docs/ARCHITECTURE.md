@@ -146,6 +146,7 @@ trait Provider {
 9. **Dua bahasa: Indonesia dan Inggris** (teks ditulis berpasangan di tempat dipakai: `t("…", "…")` di UI dan `tr`/`trf!` di Rust, tanpa file terjemahan; UI mengirim bahasa ke backend lewat `set_locale`). Bahasa mengikuti sistem, bisa diganti di pengaturan. Semua label dalam satu bahasa per tampilan, tidak campur.
 10. Tombol Hapus hanya ada di satu tempat dan selalu minta konfirmasi.
 11. Tailscale: default "Terima subnet routes" menyala; tampilkan subnet yang tersedia; perubahan langsung diterapkan dengan `tailscale set` saat sudah terhubung.
+12. **Komponen UI selalu dari shadcn-vue** (`ui/src/components/ui/`): Select, Combobox, DropdownMenu, Switch, dll. Tidak memakai elemen bawaan browser seperti `<select>`, `<datalist>`, atau checkbox HTML. Komponen yang belum ada ditambahkan dengan `npx shadcn-vue@latest add <nama>`; perilaku khusus dibungkus di komponen sendiri (mis. `GroupPicker.vue`).
 
 ## 6. Keamanan
 

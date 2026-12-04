@@ -21,6 +21,9 @@ pub struct Profile {
     pub name: String,
     #[serde(default = "yes")]
     pub auto_reconnect: bool,
+    /// Grup buatan pengguna untuk mengelompokkan daftar; kosong = tanpa grup.
+    #[serde(default)]
+    pub group: String,
     #[serde(flatten)]
     pub config: Config,
 }
@@ -285,7 +288,7 @@ fn migrate(v1: Vec<V1Profile>, ts: Option<TsConfig>) -> Vec<Profile> {
         out.push(Profile {
             id: p.id.clone(),
             name: p.name.clone(),
-            auto_reconnect: p.auto_reconnect,
+            auto_reconnect: p.auto_reconnect, group: String::new(),
             config: Config::Fortigate(p.forti),
         });
         if has_ssh && !p.ssh_host.is_empty() {
@@ -294,7 +297,7 @@ fn migrate(v1: Vec<V1Profile>, ts: Option<TsConfig>) -> Vec<Profile> {
             out.push(Profile {
                 id,
                 name: format!("{} (SSH)", p.name),
-                auto_reconnect: true,
+                auto_reconnect: true, group: String::new(),
                 config: Config::SshExit(Ssh { host: p.ssh_host, user: p.ssh_user, port: p.ssh_port, ..Default::default() }),
             });
         }
@@ -303,7 +306,7 @@ fn migrate(v1: Vec<V1Profile>, ts: Option<TsConfig>) -> Vec<Profile> {
         // ID tetap agar migrasi yang terulang memindahkan rahasia ke tempat yang sama.
         let id = "tailscale".to_string();
         move_secret("tailscale:authkey", &id);
-        out.push(Profile { id, name: "Tailscale".into(), auto_reconnect: true, config: Config::Tailscale(t) });
+        out.push(Profile { id, name: "Tailscale".into(), auto_reconnect: true, group: String::new(), config: Config::Tailscale(t) });
     }
     out
 }
@@ -509,7 +512,7 @@ pub fn import_config(path: String, kind: String) -> Result<Imported, String> {
             return Err(tr("Bukan config OpenVPN: tidak ada baris remote", "Not an OpenVPN config: no remote line").into());
         }
         warnings.extend(o.validate().err());
-        let profile = Profile { id: String::new(), name, auto_reconnect: true, config: Config::Openvpn(o) };
+        let profile = Profile { id: String::new(), name, auto_reconnect: true, group: String::new(), config: Config::Openvpn(o) };
         return Ok(Imported { profile, password, warnings });
     }
     if kind == "wireguard" && !is_wg {
@@ -524,7 +527,7 @@ pub fn import_config(path: String, kind: String) -> Result<Imported, String> {
         let name = Path::new(&path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let wg = Wg { config };
         let warnings = wg.validate().err().into_iter().collect();
-        let profile = Profile { id: String::new(), name, auto_reconnect: true, config: Config::Wireguard(wg) };
+        let profile = Profile { id: String::new(), name, auto_reconnect: true, group: String::new(), config: Config::Wireguard(wg) };
         return Ok(Imported { profile, password, warnings });
     }
 
@@ -557,7 +560,7 @@ pub fn import_config(path: String, kind: String) -> Result<Imported, String> {
             }
         }
     }
-    let profile = Profile { id: String::new(), name, auto_reconnect: true, config: Config::Fortigate(forti) };
+    let profile = Profile { id: String::new(), name, auto_reconnect: true, group: String::new(), config: Config::Fortigate(forti) };
     Ok(Imported { profile, password, warnings })
 }
 
@@ -599,7 +602,7 @@ mod tests {
         let p = Profile {
             id: "a".into(),
             name: "Kantor".into(),
-            auto_reconnect: false,
+            auto_reconnect: false, group: String::new(),
             config: Config::Fortigate(Forti { host: "vpn.x".into(), username: "u".into(), ..Default::default() }),
         };
         let json = serde_json::to_string(&p).unwrap();

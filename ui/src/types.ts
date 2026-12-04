@@ -7,6 +7,8 @@ interface Base {
   id: string;
   name: string;
   auto_reconnect: boolean;
+  /** Grup buatan pengguna; kosong = tanpa grup. */
+  group: string;
 }
 
 export interface FortiProfile extends Base {
@@ -218,7 +220,7 @@ export const PHASE_DOT: Record<Phase, string> = {
 };
 
 export function emptyProfile(kind: Kind): Profile {
-  const base = { id: "", name: "", auto_reconnect: true };
+  const base = { id: "", name: "", auto_reconnect: true, group: "" };
   switch (kind) {
     case "fortigate":
       return {

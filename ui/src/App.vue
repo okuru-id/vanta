@@ -43,13 +43,17 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSeparator } from "@/components/ui/field";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import SettingRow from "@/components/SettingRow.vue";
+import SwitchField from "@/components/SwitchField.vue";
 import { Switch } from "@/components/ui/switch";
 import { Toaster } from "@/components/ui/sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
 import ContextActions from "@/components/ContextActions.vue";
 import ConnectionTable from "@/components/ConnectionTable.vue";
+import GroupPicker from "@/components/GroupPicker.vue";
 import OverviewDashboard from "@/components/OverviewDashboard.vue";
 import { manualPlaces } from "@/lib/geo";
 import WorkspaceFiles from "@/components/WorkspaceFiles.vue";
@@ -170,6 +174,8 @@ const view = ref<View>(startPage.value);
 const search = ref("");
 const searchBox = ref<HTMLInputElement | null>(null);
 const group = ref<"all" | "ssh" | "vpn" | "favorites">("all");
+/** Filter grup buatan pengguna: "all", "none" (tanpa grup), atau "g:<nama>". */
+const folder = ref("all");
 const lastUsed = useStorage<Record<string, number>>("vanta-last-used", {});
 const favorites = useStorage<string[]>("vanta-favorites", []);
 function toggleFavorite(id: string) {
@@ -178,6 +184,7 @@ function toggleFavorite(id: string) {
 function searchConnections() {
   view.value = "connections";
   group.value = "all";
+  folder.value = "all";
 }
 // Menu bawaan WebKit (Back, Reload, dll) tidak dipakai, juga di luar area yang punya menu sendiri.
 useEventListener(window, "contextmenu", (e) => e.preventDefault());
@@ -374,7 +381,8 @@ const listedConnections = computed(() => {
     if (group.value === "favorites" && !favorites.value.includes(p.id)) return false;
     if (group.value === "ssh" && p.kind !== "ssh") return false;
     if (group.value === "vpn" && p.kind === "ssh") return false;
-    return `${p.name} ${endpoint(p)} ${KINDS[p.kind].label}`.toLowerCase().includes(query);
+    if (folder.value !== "all" && folder.value !== (p.group ? "g:" + p.group : "none")) return false;
+    return `${p.name} ${p.group} ${endpoint(p)} ${KINDS[p.kind].label}`.toLowerCase().includes(query);
   });
 });
 const connectionFilters = computed(() => [
@@ -383,6 +391,8 @@ const connectionFilters = computed(() => [
   { key: "vpn", label: "VPN", icon: ShieldCheck },
   { key: "favorites", label: t("Favorit", "Favorites"), icon: Star },
 ] as const);
+/** Grup yang sudah dipakai, untuk saran di form. */
+const groups = computed(() => [...new Set(profiles.value.map((p) => p.group?.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)));
 const vpns = computed(() => profiles.value.filter((p) => p.kind !== "ssh"));
 const sshHosts = computed(() => profiles.value.filter((p) => p.kind === "ssh"));
 /** Server untuk tab terminal yang tampil; tidak ada bila sudah dihapus. */
@@ -513,7 +523,7 @@ function pickKind(kind: Kind) {
 }
 
 async function save(): Promise<Profile> {
-  const saved = await invoke<Profile>("save_profile", { profile: form.value, secret: secret.value || null });
+  const saved = await invoke<Profile>("save_profile", { profile: { ...form.value, group: form.value?.group?.trim() ?? "" }, secret: secret.value || null });
   selectedId.value = saved.id;
   const { [saved.id]: _, ...rest } = manualPlaces.value;
   manualPlaces.value = placeDraft.value.trim() ? { ...rest, [saved.id]: placeDraft.value.trim() } : rest;
@@ -931,7 +941,7 @@ const navItem = computed(
     :class="collapsed ? 'grid-cols-[68px_1fr]' : 'grid-cols-[244px_1fr]'"
   >
     <!-- Sidebar (bisa diciutkan jadi ikon saja) -->
-    <aside class="flex flex-col gap-1 overflow-x-hidden overflow-y-auto py-6" :class="collapsed ? 'px-2.5' : 'px-4'">
+    <aside class="flex flex-col gap-1 overflow-x-hidden overflow-y-auto py-6 [&>*]:shrink-0" :class="collapsed ? 'px-2.5' : 'px-4'">
       <!-- Ruang untuk tombol jendela macOS, sekaligus area geser. -->
       <div v-if="isMac" data-tauri-drag-region class="-mt-6 h-12 shrink-0" />
       <div data-tauri-drag-region title="VPN, Agent and Terminal" class="mb-8 flex items-center gap-3" :class="collapsed ? 'justify-center' : 'px-2'">
@@ -974,21 +984,21 @@ const navItem = computed(
         </button>
       </div>
       <div
-        class="mt-auto rounded-xl border text-center"
-        :class="[connectedCount ? 'bg-accent' : 'bg-card', collapsed ? 'py-3' : 'p-4']"
+        class="mt-auto flex items-center rounded-xl border"
+        :class="[connectedCount ? 'bg-accent' : 'bg-card', collapsed ? 'justify-center py-3' : 'gap-3 px-3 py-2.5']"
         :title="collapsed ? (connectedCount ? t('Terlindungi', 'Protected') : t('Tidak terhubung', 'Not connected')) : undefined"
       >
         <component
           :is="connectedCount ? ShieldCheck : ShieldOff"
-          class="mx-auto size-6"
-          :class="[connectedCount ? 'text-success' : 'text-muted-foreground', collapsed ? '' : 'mb-2']"
+          class="size-5 shrink-0"
+          :class="connectedCount ? 'text-success' : 'text-muted-foreground'"
         />
-        <template v-if="!collapsed">
-          <strong class="block text-sm">{{ connectedCount ? t("Terlindungi", "Protected") : t("Tidak terhubung", "Not connected") }}</strong>
-          <p class="mt-1 text-xs text-muted-foreground">
-            {{ connectedCount ? `${connectedCount} ${t("koneksi aktif.", "active connection(s).")}` : t("Belum ada koneksi VPN yang aktif.", "No VPN connection is active.") }}
-          </p>
-        </template>
+        <span v-if="!collapsed" class="grid min-w-0 leading-tight">
+          <strong class="truncate text-sm">{{ connectedCount ? t("Terlindungi", "Protected") : t("Tidak terhubung", "Not connected") }}</strong>
+          <span class="truncate text-xs text-muted-foreground">
+            {{ connectedCount ? `${connectedCount} ${t("koneksi aktif", "active connection(s)")}` : t("Tidak ada VPN aktif", "No active VPN") }}
+          </span>
+        </span>
       </div>
       <div class="mt-2 flex shrink-0 items-center text-xs text-muted-foreground" :class="collapsed ? 'flex-col gap-1' : 'justify-between pl-2'">
         <span :class="collapsed && 'text-[10px]'">v{{ appVersion }}</span>
@@ -1217,10 +1227,20 @@ const navItem = computed(
           @go="(v) => openMenu(v as View)" @detail="openDetail" @tab="openTab"
         />
         <div v-if="view !== 'detail' && view !== 'overview'" class="flex flex-wrap items-end justify-between gap-4">
-          <div v-if="view === 'connections'" class="connection-filters">
-            <button v-for="f in connectionFilters" :key="f.key" type="button" :aria-pressed="group === f.key" @click="group = f.key">
-              <component :is="f.icon" />{{ f.label }}
-            </button>
+          <div v-if="view === 'connections'" class="flex flex-wrap items-center gap-3">
+            <Tabs v-model="group">
+              <TabsList class="h-11 rounded-[9px]">
+                <TabsTrigger v-for="f in connectionFilters" :key="f.key" :value="f.key" class="px-3"><component :is="f.icon" />{{ f.label }}</TabsTrigger>
+              </TabsList>
+            </Tabs>
+            <Select v-if="groups.length" v-model="folder">
+              <SelectTrigger class="h-11! min-w-40 rounded-[9px]" :aria-label="t('Filter grup', 'Filter group')"><Folder class="size-4" /><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{{ t("Semua grup", "All groups") }}</SelectItem>
+                <SelectItem v-for="g in groups" :key="g" :value="'g:' + g">{{ g }}</SelectItem>
+                <SelectItem value="none">{{ t("Tanpa grup", "No group") }}</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
           <div v-else>
             <h1 class="text-[29px] font-bold tracking-[-1px]">
@@ -1347,7 +1367,7 @@ const navItem = computed(
             :profiles="view === 'connections' ? listedConnections : vpns"
             :key="view"
             :workspace="view === 'connections'"
-            :filtered="!!search.trim() || group !== 'all'"
+            :filtered="!!search.trim() || group !== 'all' || folder !== 'all'"
             :favorites="favorites"
             :last-used="lastUsed"
             @favorite="toggleFavorite"
@@ -1381,36 +1401,55 @@ const navItem = computed(
         <WorkspaceKeys v-if="view === 'keys'" :hosts="sshHosts" />
         <WorkspaceVault :hide-seconds="vaultTimeout" v-if="view === 'vault'" />
         <WorkspaceSnippets v-if="view === 'snippets'" :tabs="terms" @run="runSnippet" />
-        <section v-if="view === 'preferences'" class="workspace-tool">
-          <div class="connection-filters flex-wrap self-start"><button v-for="(label,key) in preferencePages" :key="key" :aria-pressed="preferenceTab===key" @click="preferenceTab=key">{{ label }}</button></div>
-          <template v-if="preferenceTab==='general'">
-            <div class="tool-row">{{ t('Bahasa','Language') }}
-              <Select :model-value="lang" @update:model-value="(v) => setLang(v as Lang)">
-                <SelectTrigger class="w-48" :aria-label="t('Bahasa','Language')"><SelectValue /></SelectTrigger>
-                <SelectContent><SelectItem value="id">Indonesia</SelectItem><SelectItem value="en">English</SelectItem></SelectContent>
-              </Select>
-            </div>
-            <div class="tool-row">{{ t("Halaman awal","Startup page") }}
-              <Select v-model="startPage">
-                <SelectTrigger class="w-48" :aria-label="t('Halaman awal','Startup page')"><SelectValue /></SelectTrigger>
-                <SelectContent><SelectItem v-for="v in (['connections','overview','vpn'] as const)" :key="v" :value="v">{{ title(v) }}</SelectItem></SelectContent>
-              </Select>
-            </div>
-            <label class="tool-row"><input type="checkbox" :checked="autostart" @change="setAutostart(!autostart)" />{{ t('Jalankan saat login','Launch at login') }}</label>
-          </template>
-          <template v-else-if="preferenceTab==='appearance'">
-            <label class="tool-row"><input type="checkbox" :checked="isDark" @change="setDark(!isDark)" />{{ t('Tema gelap','Dark theme') }}</label>
-          </template>
-          <label v-else-if="preferenceTab==='vpn'" class="tool-row"><input v-model="vpnReconnect" type="checkbox" />{{ t("Hubungkan kembali profil VPN baru secara otomatis","Enable auto-reconnect for new VPN profiles") }}</label>
-          <button v-else-if="preferenceTab==='agent'" class="tool-row" @click="view='agent'"><Sparkles />{{ t("Kelola profil, perintah, dan folder kerja agent","Manage agent profiles, commands and working folders") }}</button>
-          <div v-else-if="preferenceTab==='security'" class="tool-row">{{ t("Sembunyikan isi Vault setelah","Hide revealed secrets after") }}
-            <Select v-model="vaultTimeout">
-              <SelectTrigger class="w-32" :aria-label="t('Sembunyikan isi Vault setelah','Hide revealed secrets after')"><SelectValue /></SelectTrigger>
-              <SelectContent><SelectItem v-for="n in [15,30,60]" :key="n" :value="n">{{ n }} {{ t("detik","s") }}</SelectItem></SelectContent>
-            </Select>
+        <section v-if="view === 'preferences'" class="grid gap-5">
+          <Tabs v-model="preferenceTab">
+            <TabsList class="h-auto flex-wrap justify-start">
+              <TabsTrigger v-for="(label, key) in preferencePages" :key="key" :value="key">{{ label }}</TabsTrigger>
+            </TabsList>
+          </Tabs>
+          <TerminalSettings v-if="preferenceTab === 'terminal' || preferenceTab === 'shortcuts'" :shortcuts-only="preferenceTab === 'shortcuts'" />
+          <div v-else class="rounded-[15px] border bg-card p-6">
+            <FieldGroup class="gap-6">
+              <template v-if="preferenceTab === 'general'">
+                <SettingRow id="pref-lang" :label="t('Bahasa', 'Language')">
+                  <Select :model-value="lang" @update:model-value="(v) => setLang(v as Lang)">
+                    <SelectTrigger id="pref-lang" class="w-full"><SelectValue /></SelectTrigger>
+                    <SelectContent><SelectItem value="id">Indonesia</SelectItem><SelectItem value="en">English</SelectItem></SelectContent>
+                  </Select>
+                </SettingRow>
+                <SettingRow id="pref-start" :label="t('Halaman awal', 'Startup page')" :description="t('Halaman yang terbuka saat aplikasi dijalankan.', 'The page shown when the app starts.')">
+                  <Select v-model="startPage">
+                    <SelectTrigger id="pref-start" class="w-full"><SelectValue /></SelectTrigger>
+                    <SelectContent><SelectItem v-for="v in (['connections', 'overview', 'vpn'] as const)" :key="v" :value="v">{{ title(v) }}</SelectItem></SelectContent>
+                  </Select>
+                </SettingRow>
+                <FieldSeparator />
+                <SwitchField id="pref-autostart" :model-value="autostart" :label="t('Jalankan saat login', 'Launch at login')" :description="t('Vanta berjalan di tray setelah Anda masuk ke komputer.', 'Vanta starts in the tray after you sign in.')" @update:model-value="setAutostart" />
+              </template>
+              <SwitchField v-else-if="preferenceTab === 'appearance'" id="pref-dark" :model-value="isDark" :label="t('Tema gelap', 'Dark theme')" @update:model-value="setDark" />
+              <SwitchField
+                v-else-if="preferenceTab === 'vpn'"
+                id="pref-reconnect"
+                v-model="vpnReconnect"
+                :label="t('Sambung ulang otomatis untuk VPN baru', 'Auto-reconnect for new VPN profiles')"
+                :description="t('Nilai awal opsi sambung ulang saat menambah koneksi VPN.', 'Default for the reconnect option when adding a VPN connection.')"
+              />
+              <SettingRow v-else-if="preferenceTab === 'agent'" id="pref-agent" :label="t('Agent', 'Agent')" :description="t('Profil, perintah, dan folder kerja agent diatur di halaman Agent.', 'Agent profiles, commands and working folders are managed on the Agent page.')">
+                <Button id="pref-agent" variant="outline" class="justify-self-start" @click="view = 'agent'"><Sparkles />{{ t("Buka Agent", "Open Agent") }}</Button>
+              </SettingRow>
+              <SettingRow v-else-if="preferenceTab === 'security'" id="pref-vault" :label="t('Sembunyikan isi Vault setelah', 'Hide revealed secrets after')">
+                <Select v-model="vaultTimeout">
+                  <SelectTrigger id="pref-vault" class="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent><SelectItem v-for="n in [15, 30, 60]" :key="n" :value="n">{{ n }} {{ t("detik", "seconds") }}</SelectItem></SelectContent>
+                </Select>
+              </SettingRow>
+              <SettingRow v-else id="pref-update" :label="`Vanta ${appVersion}`" :description="t('Periksa versi terbaru di GitHub Releases.', 'Check GitHub Releases for a newer version.')">
+                <Button id="pref-update" variant="outline" class="justify-self-start" :disabled="checking || updating !== null" @click="manualCheck">
+                  <RefreshCw :class="checking && 'animate-spin'" />{{ t("Cek pembaruan", "Check for updates") }}
+                </Button>
+              </SettingRow>
+            </FieldGroup>
           </div>
-          <TerminalSettings v-else-if="preferenceTab==='terminal' || preferenceTab==='shortcuts'" :shortcuts-only="preferenceTab==='shortcuts'" />
-          <div v-else class="tool-row"><strong>Vanta {{ appVersion }}</strong><Button variant="outline" :disabled="checking || updating !== null" @click="manualCheck">{{ t('Cek pembaruan','Check for updates') }}</Button></div>
         </section>
         <TerminalSettings v-if="view === 'terminal'" />
         <TransferForm v-if="view === 'transfer' && transferHost" @start="(x) => openTerm(transferHost!, x)" />
@@ -1511,6 +1550,11 @@ const navItem = computed(
                 <Field>
                   <FieldLabel for="name">{{ t("Nama koneksi", "Connection name") }}</FieldLabel>
                   <Input id="name" v-model="form.name" :placeholder="t('Kantor', 'Office')" />
+                </Field>
+                <Field>
+                  <FieldLabel for="group">{{ t("Grup", "Group") }}</FieldLabel>
+                  <GroupPicker id="group" v-model="form.group" :groups="groups" />
+                  <FieldDescription>{{ t("Koneksi dengan grup yang sama dikelompokkan di daftar. Berlaku untuk SSH dan VPN.", "Connections with the same group are listed together. Works for SSH and VPN.") }}</FieldDescription>
                 </Field>
                 <Field>
                   <FieldLabel for="place">{{ t("Lokasi", "Location") }}</FieldLabel>

@@ -1,10 +1,10 @@
 // Preview di browser (`npm run dev:ui`): backend Tauri simulasi, semua data hanya ada di memori halaman.
 // Tidak aktif di dalam aplikasi (Tauri menyisipkan __TAURI_INTERNALS__ lebih dulu) dan dibuang dari build.
 if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
-  const ssh = (id, name, host, user, auth, kind = "ssh") => ({ id, name, auto_reconnect: true, kind, host, user, port: 22, auth, key_path: "" });
+  const ssh = (id, name, host, user, auth, kind = "ssh") => ({ id, name, auto_reconnect: true, group: id === "web" || id === "db" ? "Produksi" : "", kind, host, user, port: 22, auth, key_path: "" });
   let profiles = [
-    { id: "forti", name: "Kantor (contoh)", auto_reconnect: true, kind: "fortigate", host: "vpn.example.com", port: 443, username: "budi", trusted_certs: [], set_routes: true, set_dns: true, pppd_use_peerdns: false, exit_node: false },
-    { id: "wg", name: "WireGuard contoh", auto_reconnect: true, kind: "wireguard", config: "[Interface]\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = x\nEndpoint = wg.example.com:51820\nAllowedIPs = 10.0.0.0/24\n" },
+    { id: "forti", name: "Kantor (contoh)", auto_reconnect: true, group: "Kantor", kind: "fortigate", host: "vpn.example.com", port: 443, username: "budi", trusted_certs: [], set_routes: true, set_dns: true, pppd_use_peerdns: false, exit_node: false },
+    { id: "wg", name: "WireGuard contoh", auto_reconnect: true, group: "Kantor", kind: "wireguard", config: "[Interface]\nAddress = 10.0.0.2/32\n[Peer]\nPublicKey = x\nEndpoint = wg.example.com:51820\nAllowedIPs = 10.0.0.0/24\n" },
     ssh("exit", "VPS exit (contoh)", "vps.example.com", "budi", "key", "ssh_exit"),
     ssh("web", "Server web (contoh)", "web.example.com", "deploy", "key"),
     ssh("db", "Server database (contoh)", "db.example.com", "admin", "password"),

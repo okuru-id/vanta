@@ -128,11 +128,6 @@
 .banner-stats div:nth-child(3) svg { color: #f1c760; }
 .banner-stats dt { grid-column: 2; grid-row: 2; font-size: .68rem; color: #bfcae2; }
 .banner-stats dd { grid-column: 2; grid-row: 1; font-weight: 700; font-size: 1.2rem; }
-.connection-filters { display: flex; padding: .2rem; border-radius: .8rem; background: var(--muted); }
-.connection-filters button { display: flex; align-items: center; gap: .45rem; padding: .6rem .85rem; font-size: .83rem; border-radius: .6rem; }
-.connection-filters svg { width: 1rem; height: 1rem; }
-.connection-filters button:hover { background: var(--accent); }
-.connection-filters button[aria-pressed=true] { background: linear-gradient(120deg,#1685ee,#315be5); color: white; }
 .workspace-status { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: .8rem; }
 .workspace-status button { --tint: #22aa80; display: flex; align-items: center; gap: .8rem; text-align: left; padding: 1.15rem; border: 1px solid var(--border); border-radius: .9rem; background: linear-gradient(115deg,color-mix(in srgb,var(--tint) 13%,var(--card)),var(--card)); }
 .workspace-status button:nth-child(2) { --tint: #a56ee9; }

@@ -16,11 +16,27 @@ watch(pageSize, (n) => {
     // Tetap berlaku untuk sesi ini.
   }
 });
+
+// Grup yang dilipat, juga diingat di perangkat ini.
+const FOLD_KEY = "vanta-folded-groups";
+const folded = ref<string[]>([]);
+try {
+  folded.value = JSON.parse(localStorage.getItem(FOLD_KEY) ?? "[]");
+} catch {
+  // Penyimpanan tidak tersedia: semua terbuka.
+}
+watch(folded, (v) => {
+  try {
+    localStorage.setItem(FOLD_KEY, JSON.stringify(v));
+  } catch {
+    // Tetap berlaku untuk sesi ini.
+  }
+});
 </script>
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { ArrowUpDown, ChevronLeft, ChevronRight, Pencil, Plug, Search, SquareTerminal, Star, Trash2, Unplug } from "@lucide/vue";
+import { ArrowUpDown, ChevronLeft, ChevronRight, Folder, Pencil, Plug, Search, SquareTerminal, Star, Trash2, Unplug } from "@lucide/vue";
 import ContextActions from "@/components/ContextActions.vue";
 import KindIcon from "@/components/KindIcon.vue";
 import type { MenuEntry } from "@/lib/context-menu";
@@ -47,24 +63,47 @@ const emit = defineEmits<{ open: [p: Profile]; connect: [p: Profile]; disconnect
 
 const query = ref("");
 const kind = ref<"all" | Kind>("all");
+/** "all", "none" (tanpa grup), atau "g:<nama>". */
+const folder = ref("all");
+const groupNames = computed(() => [...new Set(props.profiles.map((p) => p.group).filter(Boolean))].sort((a, b) => a.localeCompare(b)));
 
 const rows = computed(() => {
   const q = query.value.trim().toLowerCase();
-  return props.profiles.filter(
+  const list = props.profiles.filter(
     (p) =>
       (kind.value === "all" || p.kind === kind.value) &&
-      (!q || `${p.name} ${endpoint(p)} ${subtitle(p)}`.toLowerCase().includes(q)),
+      (folder.value === "all" || folder.value === (p.group ? "g:" + p.group : "none")) &&
+      (!q || `${p.name} ${p.group} ${endpoint(p)} ${subtitle(p)}`.toLowerCase().includes(q)),
   );
+  // Urut per grup (tanpa grup paling bawah); urutan di dalam grup tetap.
+  return grouped.value ? list.sort((a, b) => groupOrder(a).localeCompare(groupOrder(b))) : list;
 });
+const grouped = computed(() => props.profiles.some((p) => p.group));
+const groupOrder = (p: Profile) => (p.group ? "0" + p.group.toLowerCase() : "1");
+/** Grup yang dilipat diganti satu penanda supaya judulnya tetap tampil. */
+type Item = Profile | { group: string; folded: true };
+const items = computed(() => {
+  const out: Item[] = [];
+  for (const p of rows.value) {
+    if (!grouped.value || !folded.value.includes(p.group)) out.push(p);
+    else if (out.at(-1)?.group !== p.group) out.push({ group: p.group, folded: true });
+  }
+  return out;
+});
+const count = (group: string) => rows.value.filter((r) => r.group === group).length;
+function toggleGroup(group: string) {
+  folded.value = folded.value.includes(group) ? folded.value.filter((g) => g !== group) : [...folded.value, group];
+}
+const columns = computed(() => (props.ssh ? 3 : props.workspace ? 6 : 5));
 
 const dateFormat = computed(() => new Intl.DateTimeFormat(lang.value, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }));
 const wanted = ref(1);
-const pages = computed(() => Math.max(1, Math.ceil(rows.value.length / pageSize.value)));
+const pages = computed(() => Math.max(1, Math.ceil(items.value.length / pageSize.value)));
 // Dibatasi di sini supaya halaman tetap valid saat data berkurang (mis. koneksi dihapus).
 const page = computed(() => Math.min(wanted.value, pages.value));
 const start = computed(() => (page.value - 1) * pageSize.value);
-const pageRows = computed(() => rows.value.slice(start.value, start.value + pageSize.value));
-watch([query, kind, pageSize], () => (wanted.value = 1));
+const pageRows = computed(() => items.value.slice(start.value, start.value + pageSize.value));
+watch([query, kind, folder, pageSize], () => (wanted.value = 1));
 
 const STATUS_TEXT: Record<Phase, string> = {
   connected: "text-success",
@@ -118,6 +157,14 @@ function rowMenu(p: Profile): MenuEntry[] {
           <SelectItem v-for="k in VPN_KINDS" :key="k" :value="k">{{ KINDS[k].label }}</SelectItem>
         </SelectContent>
       </Select>
+      <Select v-if="groupNames.length" v-model="folder">
+        <SelectTrigger :aria-label="t('Filter grup', 'Filter group')"><Folder /><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="all">{{ t("Semua grup", "All groups") }}</SelectItem>
+          <SelectItem v-for="g in groupNames" :key="g" :value="'g:' + g">{{ g }}</SelectItem>
+          <SelectItem value="none">{{ t("Tanpa grup", "No group") }}</SelectItem>
+        </SelectContent>
+      </Select>
       <span class="ml-auto text-xs text-muted-foreground">{{ rows.length }} {{ t("koneksi", rows.length === 1 ? "connection" : "connections") }}</span>
     </div>
 
@@ -133,7 +180,22 @@ function rowMenu(p: Profile): MenuEntry[] {
         </TableRow>
       </TableHeader>
       <TableBody>
-        <ContextActions v-for="p in pageRows" :key="p.id" :items="() => rowMenu(p)">
+        <template v-for="(p, i) in pageRows" :key="'id' in p ? p.id : 'group:' + p.group">
+        <TableRow v-if="grouped && (i === 0 || pageRows[i - 1].group !== p.group)" class="bg-muted/40 hover:bg-muted/40">
+          <TableCell :colspan="columns" class="p-0 text-xs font-semibold text-muted-foreground">
+            <button
+              type="button"
+              class="flex w-full items-center gap-2 py-2 pl-5 text-left hover:text-foreground"
+              :aria-expanded="!folded.includes(p.group)"
+              @click="toggleGroup(p.group)"
+            >
+              <ChevronRight class="size-3.5 transition-transform" :class="!folded.includes(p.group) && 'rotate-90'" />
+              <Folder class="size-3.5" />{{ p.group || t("Tanpa grup", "No group") }}
+              <span class="font-normal">· {{ count(p.group) }}</span>
+            </button>
+          </TableCell>
+        </TableRow>
+        <ContextActions v-if="'id' in p" :items="() => rowMenu(p)">
         <TableRow class="cursor-pointer" @click="emit('open', p)">
           <TableCell class="py-3.5 pl-5">
             <div class="flex items-center gap-3">
@@ -194,7 +256,8 @@ function rowMenu(p: Profile): MenuEntry[] {
           </TableCell>
         </TableRow>
         </ContextActions>
-        <TableEmpty v-if="rows.length === 0" :colspan="ssh ? 3 : workspace ? 6 : 5" class="text-muted-foreground">
+        </template>
+        <TableEmpty v-if="rows.length === 0" :colspan="columns" class="text-muted-foreground">
           {{
             profiles.length || (workspace && filtered)
               ? t("Tidak ada koneksi yang cocok.", "No matching connections.")
@@ -218,7 +281,7 @@ function rowMenu(p: Profile): MenuEntry[] {
           <SelectItem v-for="n in PAGE_SIZES" :key="n" :value="n">{{ n }}</SelectItem>
         </SelectContent>
       </Select>
-      <span class="mr-auto ml-2">{{ start + 1 }}–{{ start + pageRows.length }} {{ t("dari", "of") }} {{ rows.length }}</span>
+      <span class="mr-auto ml-2">{{ start + 1 }}–{{ start + pageRows.length }} {{ t("dari", "of") }} {{ items.length }}</span>
       <Button size="icon-sm" variant="outline" :disabled="page === 1" :aria-label="t('Halaman sebelumnya', 'Previous page')" @click="wanted = page - 1">
         <ChevronLeft />
       </Button>

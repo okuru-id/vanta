@@ -110,8 +110,9 @@ const card = "rounded-[15px] border bg-card";
         </div>
         <div class="mt-4 grid min-h-64 grid-cols-[auto_minmax(24px,1fr)_auto_minmax(40px,1fr)_minmax(0,1.7fr)] items-center">
           <!-- Perangkat ini + yang berjalan di sini -->
-          <div class="grid w-36 justify-items-center gap-1 text-center">
+          <div class="relative grid w-36 justify-items-center">
             <span class="grid size-20 place-items-center rounded-2xl border bg-secondary text-primary shadow-[0_0_28px_-6px_var(--primary)]"><Laptop class="size-11" /></span>
+            <div class="absolute inset-x-0 top-full grid justify-items-center gap-1 text-center">
             <strong class="mt-2 text-sm">{{ t("Perangkat ini", "This device") }}</strong>
             <button v-if="locals.length" type="button" class="flex max-w-full items-center gap-1.5 rounded-full bg-secondary px-2.5 py-0.5 text-xs hover:bg-accent" :title="localApps.join(', ')" @click="emit('go', 'local')">
               <Terminal class="size-3 shrink-0 text-accent-foreground" /><span class="truncate">{{ locals.length }} {{ t("terminal lokal", locals.length === 1 ? "local terminal" : "local terminals") }}{{ localApps.length ? " · " + localApps.join(", ") : "" }}</span>
@@ -120,9 +121,10 @@ const card = "rounded-[15px] border bg-card";
               <component :is="agent.busy ? LoaderCircle : Bot" class="size-3 text-[#a599ff]" :class="agent.busy && 'animate-spin'" />Agent · {{ agent.busy ? t("bekerja", "working") : t("siap", "ready") }}
             </button>
             <span v-if="!locals.length && !agent.running" class="text-xs text-muted-foreground">{{ t("Tidak ada proses lokal", "Nothing running locally") }}</span>
+            </div>
           </div>
 
-          <svg class="h-full w-full self-stretch" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          <svg class="-ml-8 h-full w-[calc(100%+2rem)] self-stretch" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
             <path
               v-for="(p, i) in gateways.length ? gateways : [null]"
               :key="p?.id ?? 'net'"
@@ -165,14 +167,15 @@ const card = "rounded-[15px] border bg-card";
 
           <svg class="h-full w-full self-stretch" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
             <path
-              v-for="i in rows"
+              v-for="i in rows || 1"
               :key="i"
-              :d="curve(i - 1, rows)"
+              :d="curve(i - 1, rows || 1)"
               fill="none"
               vector-effect="non-scaling-stroke"
               stroke-width="1.5"
+              :stroke-dasharray="rows ? undefined : '4 4'"
               :class="i <= shown.length && 'topology-flow'"
-              :stroke="viaVpn ? 'var(--accent-foreground)' : 'var(--label)'"
+              :stroke="rows ? (viaVpn ? 'var(--accent-foreground)' : 'var(--label)') : 'var(--input)'"
             />
           </svg>
 
@@ -193,7 +196,8 @@ const card = "rounded-[15px] border bg-card";
                 +{{ more }} {{ t("sesi lain", "more sessions") }}
               </button>
             </div>
-            <div v-if="!rows" class="grid place-content-center justify-items-center gap-2 rounded-[10px] border border-dashed p-4 text-center">
+            <div v-if="!rows" class="grid justify-items-center gap-2 self-center rounded-xl border border-dashed px-4 py-4 text-center">
+              <SquareTerminal class="size-6 text-muted-foreground" />
               <p class="text-sm text-muted-foreground">{{ t("Belum ada sesi SSH atau transfer yang terbuka.", "No SSH session or transfer is open.") }}</p>
               <Button size="sm" variant="outline" @click="emit('go', 'ssh')"><SquareTerminal />{{ t("Buka SSH", "Open SSH") }}</Button>
             </div>

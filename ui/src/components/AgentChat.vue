@@ -15,6 +15,7 @@ import AgentToolDetail from "@/components/AgentToolDetail.vue";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { t } from "@/lib/i18n";
 import type { AcpCommand, AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, AcpPlanEntry, AcpToolCall } from "@/types";
 
@@ -527,7 +528,7 @@ onUnmounted(() => {
             <Button v-if="!editing" :disabled="running || connecting" @click="editProfile()"><Plus />{{ t("Tambah profil","Add profile") }}</Button>
           </div>
           <template v-if="!editing">
-            <div class="connection-filters self-start"><button v-for="f in ['all','running','stopped']" :key="f" :aria-pressed="statusFilter===f" @click="statusFilter=f">{{ f==='all'?t("Semua","All"):f==='running'?t("Berjalan","Running"):t("Berhenti","Stopped") }}</button></div>
+            <Tabs v-model="statusFilter" class="self-start"><TabsList><TabsTrigger v-for="f in ['all','running','stopped']" :key="f" :value="f">{{ f==='all'?t("Semua","All"):f==='running'?t("Berjalan","Running"):t("Berhenti","Stopped") }}</TabsTrigger></TabsList></Tabs>
             <article v-for="p in profiles.filter(p => statusFilter==='all' || (statusFilter==='running') === (running && selectedId===p.id))" :key="p.id" class="tool-row">
               <Sparkles class="text-violet-400" />
               <div class="min-w-0 flex-1"><strong>{{ p.name }}</strong><p class="truncate font-mono text-xs text-muted-foreground">{{ p.command }}</p></div>
