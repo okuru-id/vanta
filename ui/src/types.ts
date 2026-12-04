@@ -287,6 +287,42 @@ export function subtitle(p: Profile): string {
   }
 }
 
+/** Konfigurasi lengkap untuk disalin. Rahasia (password, private key WireGuard) disimpan di
+ *  keyring, bukan di profil, jadi tidak ikut tersalin. */
+export function profileConfig(p: Profile): string {
+  const lines = (...l: (string | false | undefined)[]) => l.filter(Boolean).join("\n");
+  switch (p.kind) {
+    case "wireguard":
+    case "openvpn":
+      return p.config.trim();
+    case "ssh":
+    case "ssh_exit":
+      return lines(`Host ${p.name.replace(/\s+/g, "-")}`, `  HostName ${p.host}`, `  User ${p.user}`, `  Port ${p.port}`, p.auth === "key" && p.key_path && `  IdentityFile ${p.key_path}`);
+    case "fortigate":
+      return lines(
+        `host = ${p.host}`,
+        `port = ${p.port}`,
+        `username = ${p.username}`,
+        ...p.trusted_certs.map((c) => `trusted-cert = ${c}`),
+        `set-routes = ${+p.set_routes}`,
+        `set-dns = ${+p.set_dns}`,
+        `pppd-use-peerdns = ${+p.pppd_use_peerdns}`,
+      );
+    case "tailscale":
+      return [
+        "tailscale up",
+        p.login_server && `--login-server=${p.login_server}`,
+        p.hostname && `--hostname=${p.hostname}`,
+        p.exit_node && `--exit-node=${p.exit_node}`,
+        p.exit_node && p.exit_node_allow_lan && "--exit-node-allow-lan-access",
+        `--accept-routes=${p.accept_routes}`,
+        `--accept-dns=${p.accept_dns}`,
+      ].filter(Boolean).join(" ");
+    case "netbird":
+      return ["netbird up", p.management_url && `--management-url ${p.management_url}`, p.hostname && `--hostname ${p.hostname}`, p.nb_profile && `--profile ${p.nb_profile}`].filter(Boolean).join(" ");
+  }
+}
+
 export function endpoint(p: Profile): string {
   switch (p.kind) {
     case "fortigate":
@@ -341,7 +377,12 @@ export type AcpUpdate =
   | ({ sessionUpdate: "tool_call" | "tool_call_update" } & AcpToolCall)
   | { sessionUpdate: "plan"; entries: AcpPlanEntry[] }
   | { sessionUpdate: "config_option_update"; configOptions: AcpOption[] }
-  | { sessionUpdate: "available_commands_update"; availableCommands: AcpCommand[] };
+  | { sessionUpdate: "available_commands_update"; availableCommands: AcpCommand[] }
+  /** Claude ACP menyertakan jendela rate limit akun (utilization 0..1, resetsAt detik unix). */
+  | {
+      sessionUpdate: "usage_update";
+      _meta?: { "_claude/rateLimit"?: { unifiedWindows?: Record<string, { utilization: number; resetsAt?: number }> } };
+    };
 
 /** Perintah `/` milik agent, dikirim sebagai pesan biasa (`/nama isian`). Namanya bisa berisi spasi. */
 export interface AcpCommand {
@@ -387,5 +428,7 @@ export interface AcpInfo {
   cwd: string;
   configOptions?: AcpOption[] | null;
   /** Cara lama memilih model, hanya dipakai bila `configOptions` kosong (mis. Gemini CLI). */
+  /** Agent menerima blok gambar (promptCapabilities.image). */
+  image?: boolean | null;
   models?: { availableModels: { modelId: string; name: string; description?: string | null }[]; currentModelId: string } | null;
 }

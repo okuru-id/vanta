@@ -3,89 +3,35 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
+import { Textarea } from "@/components/ui/textarea";
+import { claudeWindows, launchCommand, nextRun, readAgentEnv, readDelegation, delegationInstructions, type AgentThread, type AgentEntry, type AgentProfile, type ThreadState } from "@/lib/agentThreads";
 import { useStorage, useResizeObserver } from "@vueuse/core";
-import {
-  ArrowDown, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, FolderInput,
-  FolderOpen, Globe, ListTodo, LoaderCircle, Pencil, Play, Plus, ScrollText, Search, ShieldAlert, Sparkles, Square,
-  SquareTerminal, Trash2, Wrench,
-} from "@lucide/vue";
+import { ArrowDown, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, ListOrdered, ImageIcon, Paperclip, ListTodo, LoaderCircle, Pencil, Play, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Trash2, Wrench, X } from "@lucide/vue";
 import AgentOption from "@/components/AgentOption.vue";
+import type { BrowserPick } from "@/components/AgentBrowser.vue";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import AgentQuota from "./AgentQuota.vue";
+import AgentWorking from "@/components/AgentWorking.vue";
 import AgentMarkdown from "@/components/AgentMarkdown.vue";
 import AgentToolDetail from "@/components/AgentToolDetail.vue";
 import { Button } from "@/components/ui/button";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
-import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { t } from "@/lib/i18n";
 import type { AcpCommand, AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, AcpPlanEntry, AcpToolCall } from "@/types";
 
-const props = defineProps<{ query: string }>();
-const emit = defineEmits<{ state: [running: boolean, busy: boolean] }>();
+/** `compact`: tampilan rapat untuk chat yang melayang di atas browser. */
+const props = defineProps<{ thread: AgentThread; profiles: AgentProfile[]; visible: boolean; compact?: boolean }>();
+const emit = defineEmits<{
+  state: [state: ThreadState];
+  title: [title: string];
+  delegate: [profileId: string, task: string];
+  stopTree: [];
+  startSession: [];
+}>();
 
-/** Satu bagian percakapan; `id` pesan dipakai untuk menyambung potongannya. */
-type Entry =
-  | { role: "user" | "agent" | "thought" | "system"; text: string; id?: string }
-  | { role: "tool"; tool: AcpToolCall }
-  | { role: "plan"; plan: AcpPlanEntry[] };
-
-// Claude, Codex, dan Pi belum bisa ACP langsung; adapternya sesuai registry ACP (agentclientprotocol.com).
-const PRESETS = [
-  { name: "Claude", command: "npx -y @agentclientprotocol/claude-agent-acp" },
-  { name: "Codex", command: "npx -y @agentclientprotocol/codex-acp" },
-  { name: "Pi", command: "npx -y pi-acp" },
-  { name: "OpenCode", command: "opencode acp" },
-  { name: "Gemini CLI", command: "gemini --acp" },
-];
 const TOOL_ICONS: Record<string, typeof Wrench> = {
   read: FileText, edit: Pencil, delete: Trash2, move: FolderInput, search: Search, execute: SquareTerminal, think: Brain, fetch: Globe,
 };
 
-interface AgentProfile { id: string; name: string; command: string; cwd: string }
-const profiles = useStorage<AgentProfile[]>("vanta-agent-profiles", PRESETS.map(p => ({...p, id:p.name, cwd:""})));
-const editing = ref(false);
-const profileName = ref("");
-const selectedId = ref("");
-const statusFilter = ref("all");
-const shownProfiles = computed(() => {
-  const q = props.query.trim().toLowerCase();
-  return profiles.value.filter(
-    (p) =>
-      (statusFilter.value === "all" || (statusFilter.value === "running") === (running.value && selectedId.value === p.id)) &&
-      `${p.name} ${p.command}`.toLowerCase().includes(q),
-  );
-});
-function editProfile(profile?: AgentProfile) {
-  selectedId.value = profile?.id ?? "";
-  profileName.value = profile?.name ?? "";
-  if (profile) { command.value=profile.command; cwd.value=profile.cwd; }
-  editing.value = true;
-}
-function saveProfile() {
-  const id = selectedId.value || crypto.randomUUID();
-  profiles.value = [...profiles.value.filter(p=>p.id !== id), {id,name:profileName.value.trim(),command:command.value.trim(),cwd:cwd.value}];
-  selectedId.value=id;
-  editing.value=false;
-}
-async function launch(profile: AgentProfile) {
-  selectedId.value=profile.id;
-  command.value=profile.command;
-  cwd.value=profile.cwd;
-  await start();
-}
-const KEY = "vanta-agent";
-const saved = (() => {
-  try {
-    return JSON.parse(localStorage.getItem(KEY) || "{}");
-  } catch {
-    return {};
-  }
-})();
-
-const command = ref<string>(saved.command || "opencode acp");
-const cwd = ref<string>(saved.cwd || "");
-/** false = halaman pengaturan. */
-const chat = ref(false);
 const connecting = ref(false);
 const running = ref(false);
 /** Satu giliran sedang dikerjakan agent. */
@@ -96,16 +42,14 @@ const options = ref<AcpOption[]>([]);
 const selects = computed(() => options.value.filter((o) => o.type === "select" && o.options?.length));
 /** Pengaturan sedang diganti. */
 const changing = ref(false);
-const preset = computed(() => PRESETS.find((p) => p.command === command.value.trim()));
-const usesNpx = computed(() => /^npx\s/.test(command.value.trim()));
 const error = ref("");
-/**
- * Cermin isi kotak tulis, yang sengaja tanpa `:value`/`v-model`. Listener `input` di App (animasi
- * kucing) berjalan lebih dulu dan merender ulang komponen ini sebelum `draft` diperbarui, sehingga
- * ketikan pertama akan ditimpa nilai lama. Untuk mengubah isinya dari kode, pakai `setDraft`.
- */
 const draft = ref("");
-const entries = ref<Entry[]>([]);
+const entries = useStorage<AgentEntry[]>(`vanta-agent-history-${props.thread.id}`, [], undefined, {
+  onError: () => { error.value = t("Riwayat gagal disimpan di perangkat ini.", "Could not save history on this device."); },
+});
+const proposal = useStorage<{profileId: string; task: string} | null>(`vanta-agent-proposal-${props.thread.id}`, null, undefined, {
+  serializer: { read: JSON.parse, write: JSON.stringify },
+});
 const logs = ref<string[]>([]);
 const showLogs = ref(false);
 /** Agent bisa meminta beberapa izin sekaligus; semuanya harus dijawab, satu per satu. */
@@ -130,10 +74,88 @@ const matches = computed(() => {
 });
 /** Daftarnya bisa memendek selagi menu terbuka. */
 const activeIndex = computed(() => Math.min(active.value, matches.value.length - 1));
+/** Menu `@`: file di folder kerja (dimuat sekali per sesi), dicocokkan dengan teks setelah `@` di kursor. */
+const files = ref<string[] | null>(null);
+const caret = ref(0);
+const fileActive = ref(0);
+const fileDismissed = ref("");
+const mention = computed(() => {
+  const m = /(?:^|\s)@([^\s@]*)$/.exec(draft.value.slice(0, caret.value));
+  return m ? { query: m[1].toLowerCase(), start: caret.value - m[1].length - 1 } : null;
+});
+const fileMatches = computed(() => {
+  if (!running.value || !mention.value || !files.value || draft.value === fileDismissed.value) return [];
+  const q = mention.value.query;
+  const rank = (f: string) => {
+    const name = f.slice(f.lastIndexOf("/") + 1).toLowerCase();
+    const path = f.toLowerCase();
+    return name.startsWith(q) ? 0 : name.includes(q) ? 1 : path.includes(q) ? 2 : 3;
+  };
+  const out: [number, string][] = [];
+  for (const f of files.value) {
+    const r = rank(f);
+    if (r < 3) out.push([r, f]);
+  }
+  return out.sort((a, b) => a[0] - b[0] || a[1].length - b[1].length).slice(0, 30).map(([, f]) => f);
+});
+const fileIndex = computed(() => Math.min(fileActive.value, fileMatches.value.length - 1));
+watch(mention, async (m) => {
+  fileActive.value = 0;
+  if (!m || files.value || !running.value) return;
+  files.value = [];
+  files.value = await invoke<string[]>("agent_files", { cwd: info.value?.cwd || props.thread.cwd }).catch(() => []);
+});
+watch(fileIndex, async (i) => {
+  await nextTick();
+  document.getElementById(`agent-file-${props.thread.id}-${i}`)?.scrollIntoView({ block: "nearest" });
+});
+function syncCaret() {
+  const el = composer.value?.$el as HTMLTextAreaElement | undefined;
+  caret.value = el?.selectionStart ?? draft.value.length;
+}
+function pickFile(path: string) {
+  const m = mention.value;
+  if (!m) return;
+  const before = draft.value.slice(0, m.start) + `@${path} `;
+  draft.value = before + draft.value.slice(caret.value);
+  nextTick(() => {
+    const el = composer.value?.$el as HTMLTextAreaElement | undefined;
+    el?.focus();
+    el?.setSelectionRange(before.length, before.length);
+    caret.value = before.length;
+  });
+}
+function onFileKey(event: KeyboardEvent) {
+  const count = fileMatches.value.length;
+  if (!count || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
+  switch (event.key) {
+    case "ArrowDown":
+      fileActive.value = (fileIndex.value + 1) % count;
+      return true;
+    case "ArrowUp":
+      fileActive.value = (fileIndex.value - 1 + count) % count;
+      return true;
+    case "Escape":
+      fileDismissed.value = draft.value;
+      return true;
+    case "Enter":
+    case "Tab":
+      pickFile(fileMatches.value[fileIndex.value]);
+      return true;
+  }
+  return false;
+}
+/** File yang di-mention di teks (`@path` yang ada di daftar), sebagai path absolut. */
+function mentioned(text: string) {
+  const known = new Set(files.value ?? []);
+  const root = (info.value?.cwd || props.thread.cwd).replace(/\/$/, "");
+  return [...new Set([...text.matchAll(/(?:^|\s)@(\S+)/g)].map((m) => m[1]).filter((f) => known.has(f)))].map((f) => `${root}/${f}`);
+}
+
 /** Perintah berisian yang sudah dipilih, tetapi isiannya masih kosong. */
 const awaiting = computed(() => commands.value.find((c) => c.input?.hint && draft.value.trimEnd() === `/${c.name}`));
 
-const inputEl = ref<HTMLTextAreaElement | null>(null);
+const composer = ref<InstanceType<typeof Textarea> | null>(null);
 const body = ref<HTMLElement | null>(null);
 const content = ref<HTMLElement | null>(null);
 /** Ikuti isi terbaru, kecuali user sedang membaca bagian atas. */
@@ -143,45 +165,70 @@ let run = 0;
 let unlisten: (() => void) | null = null;
 let unmounted = false;
 
-const agentName = computed(() => info.value?.agent?.title || info.value?.agent?.name || command.value);
+const agentName = computed(() => props.thread.profile.name);
+/** Profil terbaru dari Preferences (thread menyimpan salinan), supaya switch bypass langsung berlaku. */
+const live = computed(() => props.profiles.find((p) => p.id === props.thread.profile.id) ?? props.thread.profile);
+let restoredContext = "";
+let turnStart = entries.value.length;
+let ready: Promise<void>;
+const reports: string[] = [];
 
-watch([command, cwd], () => {
-  try {
-    localStorage.setItem(KEY, JSON.stringify({ command: command.value, cwd: cwd.value }));
-  } catch {
-    // Penyimpanan tidak tersedia: hanya berlaku untuk sesi ini.
-  }
-});
-watch([running, busy], ([r, b]) => emit("state", r, b));
+watch([running, busy, connecting, request], () => {
+  emit("state", { running: running.value, busy: busy.value, connecting: connecting.value, permission: !!request.value });
+}, { flush: "sync" });
 watch(draft, (text) => {
   active.value = 0;
   if (text !== dismissed.value) dismissed.value = "";
 });
 watch(activeIndex, async (i) => {
   await nextTick();
-  document.getElementById(`agent-command-${i}`)?.scrollIntoView({ block: "nearest" });
+  document.getElementById(`agent-command-${props.thread.id}-${i}`)?.scrollIntoView({ block: "nearest" });
 });
 watch(error, (e) => e && (showLogs.value = true));
-// Kotak tulis meninggi mengikuti isinya, sampai batas max-h.
-watch(draft, async () => {
-  await nextTick();
-  const el = inputEl.value;
-  if (!el) return;
-  el.style.height = "auto";
-  el.style.height = `${el.scrollHeight}px`;
-});
-
 function toBottom() {
   stick.value = true;
   body.value?.scrollTo({ top: body.value.scrollHeight });
 }
+let lastTop = 0;
 function onScroll() {
   const el = body.value;
   // Tinggi 0 = menu lain sedang tampil.
-  if (el?.clientHeight) stick.value = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  if (el?.clientHeight) {
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    // Lepas dari bawah hanya bila user menggulir ke atas; isi yang bertambah cepat saat streaming
+    // membuat event scroll dari toBottom() terlambat dan tampak "jauh dari bawah".
+    if (near) stick.value = true;
+    else if (el.scrollTop < lastTop - 1) stick.value = false;
+    lastTop = el.scrollTop;
+  }
+  markActive();
+}
+
+/** Rail kanan: satu garis per pesan (user lebih panjang); klik = lompat ke pesan itu. */
+const marks = computed(() =>
+  entries.value.flatMap((e, i) => ((e.role === "user" || e.role === "agent") && e.text.trim() ? [{ i, user: e.role === "user", text: e.text.trim() }] : [])),
+);
+const activeMark = ref(-1);
+const entryEl = (i: number) => body.value?.querySelector<HTMLElement>(`[data-entry="${i}"]`);
+/** Pesan terakhir yang bagian atasnya sudah lewat sepertiga layar dianggap sedang dibaca. */
+function markActive() {
+  const el = body.value;
+  if (!el?.clientHeight) return;
+  const line = el.getBoundingClientRect().top + el.clientHeight / 3;
+  let current = marks.value[0]?.i ?? -1;
+  for (const m of marks.value) {
+    const top = entryEl(m.i)?.getBoundingClientRect().top;
+    if (top !== undefined && top <= line) current = m.i;
+  }
+  activeMark.value = current;
+}
+watch(() => [marks.value.length, props.visible], () => nextTick(markActive), { immediate: true });
+function jumpTo(i: number) {
+  stick.value = false;
+  entryEl(i)?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 useResizeObserver([body, content], () => {
-  if (stick.value && chat.value) toBottom();
+  if (stick.value && props.visible) toBottom();
 });
 
 const note = (text: string) => entries.value.push({ role: "system", text });
@@ -190,14 +237,15 @@ const note = (text: string) => entries.value.push({ role: "system", text });
 function chunk(role: "agent" | "thought", text: string, id?: string) {
   if (!text) return;
   const last = entries.value[entries.value.length - 1];
-  if (last?.role === role && last.id === id) last.text += text;
+  if (entries.value.length > turnStart && last?.role === role && last.id === id) last.text += text;
   else entries.value.push({ role, text, id });
 }
 
 /** Perbarui tool call, atau tambahkan bila belum ada. Field kosong berarti tidak berubah. */
 function updateTool(change: AcpToolCall) {
   const fields = Object.fromEntries(Object.entries(change).filter(([k, v]) => v != null && k !== "sessionUpdate"));
-  for (const entry of entries.value) {
+  for (let i = entries.value.length - 1; i >= turnStart; i--) {
+    const entry = entries.value[i];
     if (entry.role === "tool" && entry.tool.toolCallId === change.toolCallId) return Object.assign(entry.tool, fields);
   }
   entries.value.push({ role: "tool", tool: { ...fields, toolCallId: change.toolCallId } });
@@ -206,9 +254,8 @@ function updateTool(change: AcpToolCall) {
 
 /** Satu rencana per giliran; tiap pembaruan berisi daftar lengkapnya. */
 function updatePlan(plan: AcpPlanEntry[]) {
-  for (let i = entries.value.length - 1; i >= 0; i--) {
+  for (let i = entries.value.length - 1; i >= turnStart; i--) {
     const entry = entries.value[i];
-    if (entry.role === "user") break;
     if (entry.role === "plan") return void (entry.plan = plan);
   }
   if (plan.length) entries.value.push({ role: "plan", plan });
@@ -225,7 +272,7 @@ function interrupt() {
 }
 
 function handle(e: AcpEvent) {
-  if (e.run !== run) return;
+  if (e.run !== run || !run) return;
   switch (e.kind) {
     case "log":
       logs.value.push(e.line);
@@ -234,6 +281,10 @@ function handle(e: AcpEvent) {
     case "exit":
       // Selagi menyambung, kesalahannya sudah dilaporkan `start`.
       if (!running.value) return;
+      const exited = run;
+      run = 0;
+      void invoke("acp_stop", { run: exited }).catch(() => {});
+      reports.length = 0;
       running.value = busy.value = false;
       interrupt();
       note(t("Agent berhenti.", "Agent stopped."));
@@ -241,6 +292,13 @@ function handle(e: AcpEvent) {
     case "permission": {
       // Statusnya tidak ikut: tool call bisa sudah lebih maju.
       const { status: _, ...tool } = e.params.toolCall;
+      const options: AcpPermissionOption[] = e.params.options ?? [];
+      const allow = live.value.bypass && (options.find((o) => o.kind === "allow_once") ?? options.find((o) => o.kind.startsWith("allow")));
+      if (allow) {
+        updateTool(tool);
+        void invoke("acp_permission", { run, requestId: e.requestId, optionId: allow.optionId }).catch((err) => (error.value = String(err)));
+        return;
+      }
       requests.value.push({ requestId: e.requestId, tool: { ...updateTool(tool) }, options: e.params.options ?? [] });
       return;
     }
@@ -256,6 +314,11 @@ function handle(e: AcpEvent) {
       return void updateTool(update);
     case "plan":
       return updatePlan(update.entries ?? []);
+    case "usage_update": {
+      const windows = update._meta?.["_claude/rateLimit"]?.unifiedWindows;
+      if (windows) claudeWindows.value = { ...claudeWindows.value, [props.thread.profile.id]: windows };
+      return;
+    }
     case "available_commands_update":
       commands.value = update.availableCommands ?? [];
       return;
@@ -272,12 +335,23 @@ function modelOption(models: AcpInfo["models"]): AcpOption[] {
   return [{ id: "", name: "Model", category: "model", type: "select", currentValue: models.currentModelId, options: list }];
 }
 
+/** Nilai pengaturan sesi yang berarti akses penuh: Claude & MiniMax Code (bypassPermissions),
+ *  Codex (agent-full-access, sekalian membuka sandbox), Gemini/Qwen (yolo). */
+const FULL_ACCESS = ["bypassPermissions", "agent-full-access", "yolo"];
+async function fullAccess() {
+  for (const option of options.value) {
+    const values = (option.options ?? []).flatMap((o) => ("options" in o ? o.options : [o]));
+    const full = values.find((v) => FULL_ACCESS.includes(v.value));
+    if (full && option.currentValue !== full.value) await changeOption(option, full.value);
+  }
+}
+
 async function changeOption(option: AcpOption, value: string) {
   const mine = run;
   changing.value = true;
   error.value = "";
   try {
-    const list = await invoke<AcpOption[] | null>("acp_set_option", { id: option.id, value });
+    const list = await invoke<AcpOption[] | null>("acp_set_option", { run: mine, id: option.id, value });
     if (mine !== run) return;
     // Agent membalas dengan seluruh daftar, karena pilihan lain bisa ikut berubah.
     options.value = list ?? options.value.map((o) => (o.id === option.id ? { ...o, currentValue: value } : o));
@@ -289,26 +363,43 @@ async function changeOption(option: AcpOption, value: string) {
 }
 
 async function start() {
-  const mine = ++run;
+  if (running.value || connecting.value) return false;
+  const mine = run = nextRun();
   error.value = "";
   logs.value = [];
-  // Dikosongkan sekarang, bukan setelah tersambung: agent bisa langsung mengirim pesan dan pengaturan.
-  entries.value = [];
+  turnStart = entries.value.length;
+  restoredContext = entries.value.flatMap(e => e.role === "user" || e.role === "agent" || e.role === "report" ? [e.role + ": " + e.text] : []).join("\n").slice(-32000);
   options.value = [];
   commands.value = [];
+  files.value = null;
   showLogs.value = changing.value = false;
   connecting.value = true;
   try {
-    const result = await invoke<AcpInfo>("acp_start", { run: mine, command: command.value, cwd: cwd.value });
-    if (mine !== run) return;
+    await ready;
+    if (mine !== run) return false;
+    const result = await invoke<AcpInfo>("acp_start", {
+      run: mine,
+      command: await launchCommand(live.value),
+      cwd: props.thread.cwd,
+      env: await readAgentEnv(props.thread.profile.id),
+    });
+    if (mine !== run) {
+      await invoke("acp_stop", { run: mine });
+      return false;
+    }
     info.value = result;
     if (!options.value.length) options.value = result.configOptions?.length ? result.configOptions : modelOption(result.models);
+    if (live.value.bypass) await fullAccess();
     stick.value = true;
-    running.value = chat.value = true;
+    running.value = true;
     await nextTick();
-    inputEl.value?.focus();
+    if (props.visible) composer.value?.$el.focus();
+    return true;
   } catch (e) {
-    if (mine === run) error.value = String(e);
+    if (mine === run) {
+      error.value = String(e);
+      note(error.value);
+    }
   } finally {
     if (mine === run) connecting.value = false;
   }
@@ -316,19 +407,14 @@ async function start() {
 
 /** Hentikan agent, juga selagi masih menyambung. */
 async function stop() {
-  run++;
+  queue.value = [];
+  const previous = run;
+  run = 0;
+  reports.length = 0;
   if (running.value) note(t("Agent dihentikan.", "Agent stopped."));
   connecting.value = running.value = busy.value = changing.value = false;
   interrupt();
-  await invoke("acp_stop").catch(() => {});
-}
-
-function newChat() {
-  chat.value = showLogs.value = false;
-  // Kotak tulisnya ikut hilang, jadi cerminnya dikosongkan juga.
-  draft.value = "";
-  entries.value = [];
-  error.value = "";
+  await invoke("acp_stop", { run: previous }).catch(() => {});
 }
 
 function stopNote(reason?: string) {
@@ -349,37 +435,198 @@ function stopNote(reason?: string) {
   }
 }
 
-async function send() {
-  const text = draft.value.trim();
-  if (!text || busy.value || !running.value) return;
+async function send(text = draft.value.trim(), report = false, files: Attachment[] = []): Promise<string> {
+  if (!text || busy.value || !running.value) return "";
   const mine = run;
-  setDraft("");
+  if (!report) {
+    if (!entries.value.some(e => e.role === "user")) emit("title", text.split("\n")[0].slice(0, 72));
+    entries.value.push(files.length ? { role: "user", text, files: files.map(f => f.path) } : { role: "user", text });
+    setDraft("");
+  }
+  turnStart = entries.value.length;
+  const firstReply = turnStart;
+  const slashCommand = text.startsWith("/");
+  const prefix = !props.thread.parentId && !report && !slashCommand ? delegationInstructions(props.profiles) + "\n\n" : "";
+  const history = restoredContext && !slashCommand ? "Earlier conversation (local transcript):\n" + restoredContext + "\n\n" : "";
   error.value = "";
-  entries.value.push({ role: "user", text });
   busy.value = true;
   toBottom();
   try {
-    const result = await invoke<{ stopReason?: string } | null>("acp_prompt", { text });
-    if (mine !== run) return;
+    const result = await invoke<{ stopReason?: string } | null>("acp_prompt", { run: mine, text: prefix + history + text, files: report ? [] : [...mentioned(text), ...files.filter(f => !inline(f)).map(f => f.path)], images: files.filter(inline).map(f => ({ mimeType: f.mime, data: f.data })) });
+    if (mine !== run) return "";
+    if (!slashCommand) restoredContext = "";
     const reason = stopNote(result?.stopReason);
     if (reason) note(reason);
     if (result?.stopReason === "cancelled") interrupt();
+    paused = result?.stopReason === "cancelled";
+    const replies = entries.value.slice(firstReply).filter(e => e.role === "agent");
+    const answer = replies.flatMap(e => e.role === "agent" ? [e.text] : []).join("\n");
+    const last = replies[replies.length - 1];
+    if (!props.thread.parentId && !report && !reason && last?.role === "agent") {
+      const parsed = readDelegation(last.text, props.profiles);
+      if (parsed) {
+        proposal.value = { profileId: parsed.profileId, task: parsed.task };
+        last.text = parsed.message;
+      }
+    }
+    return reason || answer || t("Giliran selesai tanpa pesan teks.", "Turn completed without a text reply.");
   } catch (e) {
-    if (mine === run) error.value = String(e);
+    if (mine === run) {
+      error.value = String(e);
+      interrupt();
+    }
+    return mine === run ? String(e) : "";
   } finally {
-    if (mine === run) busy.value = false;
+    if (mine === run) {
+      busy.value = false;
+      flushReports();
+    }
   }
 }
 
+function deliver(report: string) {
+  entries.value.push({ role: "report", text: report });
+  if (running.value) {
+    reports.push(report);
+    flushReports();
+  }
+}
+
+function flushReports() {
+  if (reports.length && running.value && !busy.value) {
+    const text = reports.splice(0).join("\n\n");
+    void send("Delegated task result. Use this result to answer the original request.\n" + text, true);
+  }
+  // Antrean pesan jalan setelah laporan delegasi; berhenti bila giliran tadi dibatalkan.
+  const next = queue.value.length && running.value && !busy.value && !paused && queue.value.shift();
+  if (next) void send(next.text, false, next.files);
+}
+
+/** Pesan yang ditulis selagi agent bekerja; dikirim satu per satu setelah giliran selesai. */
+const queue = ref<{ text: string; files: Attachment[] }[]>([]);
+let paused = false;
+function submit() {
+  if (!draft.value.trim() && !picks.value.length && !attachments.value.length) return;
+  const item = { text: withPicks(draft.value.trim()) || t("Lihat lampiran.", "See the attachments."), files: attachments.value.splice(0) };
+  if (!busy.value) return void send(item.text, false, item.files);
+  queue.value.push(item);
+  paused = false;
+  setDraft("");
+}
+function sendQueued(i: number) {
+  const [item] = queue.value.splice(i, 1);
+  if (item && !busy.value) {
+    paused = false;
+    void send(item.text, false, item.files);
+  } else if (item) queue.value.unshift(item);
+}
+function editQueued(i: number) {
+  const [item] = queue.value.splice(i, 1);
+  attachments.value.push(...item.files);
+  setDraft(item.text);
+}
+
+/** Lampiran: gambar/file yang ditempel (disimpan ke folder sementara) atau dipilih lewat dialog. */
+interface Attachment { name: string; path: string; mime?: string; data?: string; url?: string }
+const attachments = ref<Attachment[]>([]);
+const MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
+const isImage = (path: string) => !!MIME[path.split(".").pop()!.toLowerCase()];
+/** Gambar dikirim sebagai blok image bila agent mendukungnya; selain itu sebagai link file. */
+const inline = (f: Attachment) => !!(f.data && info.value?.image);
+const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+function dataUrl(blob: Blob) {
+  return new Promise<string>((ok, fail) => {
+    const r = new FileReader();
+    r.onload = () => ok(String(r.result));
+    r.onerror = () => fail(r.error);
+    r.readAsDataURL(blob);
+  });
+}
+async function addBlob(blob: Blob, name: string, path?: string) {
+  path ??= await invoke<string>("agent_upload", new Uint8Array(await blob.arrayBuffer()), { headers: { "x-name": name.replace(/[^\w.-]+/g, "_") } });
+  const item: Attachment = { name, path };
+  if (blob.type.startsWith("image/") && blob.size <= 10 << 20) {
+    item.url = await dataUrl(blob);
+    item.mime = blob.type;
+    item.data = item.url.slice(item.url.indexOf(",") + 1);
+  }
+  attachments.value.push(item);
+}
+async function addPath(path: string) {
+  if (attachments.value.some(a => a.path === path)) return;
+  const name = baseName(path);
+  try {
+    if (!isImage(path)) throw 0;
+    const bytes = await invoke<ArrayBuffer>("agent_read_file", { path });
+    await addBlob(new Blob([bytes], { type: MIME[name.split(".").pop()!.toLowerCase()] }), name, path);
+  } catch {
+    attachments.value.push({ name, path });
+  }
+}
+async function browse() {
+  const picked = await open({ multiple: true, defaultPath: info.value?.cwd || props.thread.cwd || undefined });
+  for (const path of [picked ?? []].flat()) await addPath(path);
+  composer.value?.$el.focus();
+}
+/** Tempel gambar (screenshot) atau file yang disalin dari pengelola file. */
+async function onPaste(e: ClipboardEvent) {
+  const files = [...(e.clipboardData?.files ?? [])];
+  const uris = (e.clipboardData?.getData("text/uri-list") || "").split(/\r?\n/).filter(u => u.startsWith("file://"));
+  if (!files.length && !uris.length) return;
+  e.preventDefault();
+  try {
+    for (const f of files) await addBlob(f, f.name || `paste.${f.type.split("/")[1] || "bin"}`);
+    for (const u of uris) await addPath(decodeURIComponent(new URL(u).pathname));
+  } catch (err) {
+    error.value = String(err);
+  }
+}
+
+/** Elemen yang ditunjuk di browser: tampil sebagai chip; detailnya ditempel ke pesan saat dikirim. */
+const PICKS = "\n\n<browser-elements>";
+const picks = ref<BrowserPick[]>([]);
+const pickLabel = (p: BrowserPick) => p.selector.split(" > ").pop()!.replace(/:nth-of-type\(\d+\)/, "");
+function withPicks(text: string) {
+  if (!picks.value.length) return text;
+  const block = picks.value.map((p) => [
+    `- ${pickLabel(p)} @ ${p.url}`,
+    `  selector: ${p.selector}`,
+    p.text && `  text: ${p.text.replace(/\s+/g, " ")}`,
+    `  html: ${p.html}`,
+    `  style: ${p.styles}`,
+  ].filter(Boolean).join("\n")).join("\n");
+  picks.value = [];
+  return `${text || t("Lihat elemen ini.", "Look at this element.")}${PICKS}\n${block}\n</browser-elements>`;
+}
+/** Pisahkan teks pesan dari blok elemen; chip = baris `- label @ url`. */
+function splitPicks(text: string) {
+  const at = text.indexOf(PICKS);
+  if (at < 0) return { text, chips: [] as string[] };
+  const chips = text.slice(at).split("\n").filter((l) => l.startsWith("- ")).map((l) => l.slice(2).split(" @ ")[0]);
+  return { text: text.slice(0, at), chips };
+}
+function attach(pick: BrowserPick) {
+  if (!picks.value.some((p) => p.selector === pick.selector && p.url === pick.url)) picks.value.push(pick);
+  composer.value?.$el?.focus?.();
+}
+
+function acceptProposal() {
+  if (!proposal.value) return;
+  emit("delegate", proposal.value.profileId, proposal.value.task);
+  proposal.value = null;
+}
+
+defineExpose({ start, stop, send, deliver, note, getError: () => error.value, attach, lastReply: () => entries.value.flatMap(e => e.role === "agent" && e.text.trim() ? [e.text] : []).pop() ?? "" });
 async function cancel() {
+  reports.length = 0;
   interrupt();
-  await invoke("acp_cancel").catch((e) => (error.value = String(e)));
+  await invoke("acp_cancel", { run }).catch((e) => (error.value = String(e)));
 }
 
 async function answer(optionId: string | null) {
   const pending = requests.value.shift();
   if (!pending) return;
-  await invoke("acp_permission", { requestId: pending.requestId, optionId }).catch((e) => (error.value = String(e)));
+  await invoke("acp_permission", { run, requestId: pending.requestId, optionId }).catch((e) => (error.value = String(e)));
 }
 
 const isReject = (o: AcpPermissionOption) => o.kind.startsWith("reject");
@@ -426,11 +673,6 @@ async function copyText(text: string, i: number) {
   setTimeout(() => copied.value === i && (copied.value = -1), 1500);
 }
 
-async function pickFolder() {
-  const picked = await open({ title: t("Pilih folder kerja", "Choose the working folder"), multiple: false, directory: true, defaultPath: cwd.value || undefined });
-  if (picked) cwd.value = picked;
-}
-
 /**
  * Hanya mengisi kotak tulis, tidak mengirim: ada perintah yang langsung berlaku tanpa konfirmasi
  * (mis. `/logout` di Codex). Baru terkirim dengan Enter berikutnya.
@@ -471,50 +713,53 @@ function onMenuKey(event: KeyboardEvent) {
 function onKey(event: KeyboardEvent) {
   // isComposing: tombol untuk memilih kata di keyboard IME, bukan untuk kotak tulis.
   if (event.isComposing) return;
-  if (onMenuKey(event)) return event.preventDefault();
+  if (onFileKey(event) || onMenuKey(event)) return event.preventDefault();
   if (event.key !== "Enter" || event.shiftKey) return;
   event.preventDefault();
-  send();
-}
-
-function customCommand() {
-  if (preset.value) command.value = "";
-  document.getElementById("a-command")?.focus();
+  submit();
 }
 
 function setDraft(text: string) {
   draft.value = text;
-  if (inputEl.value) inputEl.value.value = text;
-  inputEl.value?.focus();
+  if (props.visible) composer.value?.$el.focus();
 }
 
-onMounted(async () => {
-  const off = await listen<AcpEvent>("acp-event", (e) => handle(e.payload));
-  if (unmounted) off();
-  else unlisten = off;
+onMounted(() => {
+  ready = listen<AcpEvent>("acp-event", (e) => handle(e.payload)).then(off => {
+    if (unmounted) off();
+    else unlisten = off;
+  });
+  interrupt();
 });
 onUnmounted(() => {
   unmounted = true;
   unlisten?.();
+  if (running.value || connecting.value) void stop();
 });
 </script>
 
 <template>
-  <div class="relative mx-4 mb-4 flex min-h-0 flex-1 flex-col overflow-hidden bg-background" :class="chat && 'rounded-xl border shadow-sm'">
-    <!-- Status agent -->
-    <div v-if="chat" class="flex h-12 shrink-0 items-center gap-2.5 border-b px-4">
-      <span class="size-2 shrink-0 rounded-full" :class="[running ? 'bg-success' : 'bg-label', busy && 'animate-pulse']" />
-      <Button variant="ghost" size="sm" @click="chat=false">{{ t("Profil","Profiles") }}</Button>
-      <strong class="truncate text-sm">{{ agentName }}</strong>
-      <span v-if="info?.agent?.version" class="shrink-0 text-xs text-muted-foreground">{{ info.agent.version }}</span>
-      <span class="flex min-w-0 items-center gap-1.5 rounded-md bg-secondary px-2 py-0.5 text-xs text-secondary-foreground" :title="info?.cwd">
-        <FolderOpen class="size-3.5 shrink-0" /><span class="truncate font-mono">{{ info?.cwd }}</span>
+  <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card">
+    <!-- Header thread dipindah ke header halaman Agent (#agent-thread-header); hanya thread yang tampil. -->
+    <Teleport v-if="visible" defer to="#agent-thread-header">
+    <div class="flex min-w-0 flex-1 items-center gap-2">
+      <span
+        class="size-2 shrink-0 rounded-full"
+        :class="[running ? 'bg-success' : 'bg-label', busy && 'animate-pulse']"
+        :title="[agentName, info?.agent?.version, running ? t('berjalan', 'running') : t('berhenti', 'stopped')].filter(Boolean).join(' · ')"
+      />
+      <slot name="title"><strong class="truncate text-sm">{{ agentName }}</strong></slot>
+      <span class="flex min-w-0 max-w-72 items-center gap-1 text-xs text-muted-foreground" :title="info?.cwd || thread.cwd">
+        <FolderOpen class="size-3.5 shrink-0" /><span class="truncate font-mono">{{ info?.cwd || thread.cwd || "~" }}</span>
       </span>
-      <div class="ml-auto flex shrink-0 gap-1.5">
+      <AgentQuota :profile="live" :refresh="busy" />
+      <div class="ml-auto flex shrink-0 items-center gap-1">
+        <slot name="actions" />
         <Button
           v-if="logs.length"
           variant="ghost"
           size="icon-sm"
+          class="size-7"
           :aria-pressed="showLogs"
           :class="showLogs ? 'bg-accent' : 'text-muted-foreground'"
           :aria-label="t('Log agent', 'Agent log')"
@@ -523,131 +768,49 @@ onUnmounted(() => {
         >
           <ScrollText />
         </Button>
-        <Button v-if="running" variant="outline" size="sm" @click="stop"><Square /> {{ t("Hentikan", "Stop") }}</Button>
-        <Button v-else size="sm" @click="newChat"><Plus /> {{ t("Obrolan baru", "New chat") }}</Button>
+        <Button v-if="running || connecting" variant="outline" size="sm" class="h-7 px-2.5 text-xs" @click="emit('stopTree')"><Square /> {{ t("Hentikan", "Stop") }}</Button>
+        <Button v-else size="sm" class="h-7 px-2.5 text-xs" @click="emit('startSession')"><Play /> {{ t("Mulai sesi", "Start session") }}</Button>
       </div>
     </div>
+    </Teleport>
+
+    <TooltipProvider :delay-duration="100">
+      <nav
+        v-if="marks.length > 1"
+        :aria-label="t('Navigasi pesan', 'Message navigation')"
+        class="absolute top-1/2 right-2 z-10 flex max-h-[60%] -translate-y-1/2 flex-col items-end gap-[5px] overflow-y-auto py-1 [scrollbar-width:none]"
+      >
+        <Tooltip v-for="m in marks" :key="m.i">
+          <TooltipTrigger as-child>
+            <button
+              type="button"
+              class="group/mark flex h-2 w-6 shrink-0 items-center justify-end"
+              :aria-label="(m.user ? t('Pesan Anda: ', 'Your message: ') : t('Balasan agent: ', 'Agent reply: ')) + m.text.slice(0, 60)"
+              @click="jumpTo(m.i)"
+            >
+              <span
+                class="h-0.5 rounded-full transition-all group-hover/mark:w-5 group-hover/mark:bg-primary"
+                :class="[m.user ? 'w-4' : 'w-2.5', activeMark === m.i ? 'w-5 bg-primary' : m.user ? 'bg-foreground/45' : 'bg-foreground/20']"
+              />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="left" class="max-w-72 rounded-lg border bg-popover px-3 py-2 text-popover-foreground shadow-md [&>svg]:hidden">
+            <p class="font-semibold">{{ m.user ? t("Anda", "You") : agentName }}</p>
+            <p class="mt-0.5 line-clamp-3 text-muted-foreground">{{ m.text }}</p>
+          </TooltipContent>
+        </Tooltip>
+      </nav>
+    </TooltipProvider>
 
     <!-- Ruang scrollbar di kedua sisi: percakapan tetap sejajar dengan kotak tulis. -->
-    <div ref="body" class="min-h-0 flex-1 overflow-auto [scrollbar-width:thin]" :class="chat && '[scrollbar-gutter:stable_both-edges]'" @scroll.passive="onScroll">
-      <div ref="content" class="flex min-h-full w-full flex-col gap-4" :class="chat ? 'mx-auto max-w-3xl px-6 py-6' : 'py-2'">
-        <!-- Pengaturan -->
-        <template v-if="!chat">
-          <div class="flex items-center justify-between">
-            <h1 class="text-2xl font-bold">Agent</h1>
-            <Button v-if="!editing" :disabled="running || connecting" @click="editProfile()"><Plus />{{ t("Tambah profil","Add profile") }}</Button>
-          </div>
-          <template v-if="!editing">
-            <Tabs v-model="statusFilter" class="self-start"><TabsList><TabsTrigger v-for="f in ['all','running','stopped']" :key="f" :value="f">{{ f==='all'?t("Semua","All"):f==='running'?t("Berjalan","Running"):t("Berhenti","Stopped") }}</TabsTrigger></TabsList></Tabs>
-            <div class="overflow-hidden rounded-[15px] border bg-card">
-              <Table>
-                <TableHeader class="bg-muted">
-                  <TableRow class="text-[10px] tracking-[1.2px] uppercase hover:bg-transparent [&>th]:font-bold [&>th]:text-label">
-                    <TableHead class="pl-5">{{ t("Profil", "Profile") }}</TableHead>
-                    <TableHead class="hidden md:table-cell">{{ t("Perintah", "Command") }}</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead class="pr-5 text-right">{{ t("Aksi", "Actions") }}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  <TableRow v-for="p in shownProfiles" :key="p.id">
-                    <TableCell class="py-3 pl-5">
-                      <div class="flex items-center gap-3">
-                        <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-violet-400"><Sparkles class="size-4" /></span>
-                        <span class="font-semibold">{{ p.name }}</span>
-                      </div>
-                    </TableCell>
-                    <TableCell class="hidden max-w-80 truncate font-mono text-xs text-muted-foreground md:table-cell" :title="p.command">{{ p.command }}</TableCell>
-                    <TableCell>
-                      <span class="inline-flex items-center gap-1.5 text-xs" :class="running && selectedId===p.id ? 'text-success' : 'text-muted-foreground'">
-                        <span class="size-1.5 rounded-full bg-current" />{{ running && selectedId===p.id ? t("Berjalan","Running") : t("Berhenti","Stopped") }}
-                      </span>
-                    </TableCell>
-                    <TableCell class="pr-5">
-                      <div class="flex justify-end gap-2">
-                        <template v-if="running && selectedId===p.id">
-                          <Button variant="outline" @click="stop"><Square />{{ t("Hentikan","Stop") }}</Button>
-                          <Button @click="chat=true">{{ t("Buka","Open") }}</Button>
-                        </template>
-                        <template v-else>
-                          <Button variant="outline" :disabled="running || connecting" @click="editProfile(p)"><Pencil />Edit</Button>
-                          <Button :disabled="running || connecting" @click="launch(p)"><Play />{{ t("Mulai","Start") }}</Button>
-                        </template>
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                  <TableEmpty v-if="!shownProfiles.length" :colspan="4">{{ t("Tidak ada profil.", "No profiles.") }}</TableEmpty>
-                </TableBody>
-              </Table>
-            </div>
-          </template>
-          <form v-else class="grid gap-5 rounded-xl border bg-card p-6 shadow-sm" @submit.prevent="saveProfile">
-            <Field><FieldLabel for="profile-name">{{ t("Nama profil","Profile name") }}</FieldLabel><Input id="profile-name" v-model="profileName" required /></Field>
-            <div class="grid grid-cols-3 gap-3">
-              <button
-                v-for="p in PRESETS"
-                :key="p.command"
-                type="button"
-                :disabled="connecting"
-                :aria-pressed="preset === p"
-                :title="p.command"
-                class="min-w-0 rounded-lg border p-3 text-left transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
-                :class="preset === p ? 'border-ring bg-accent text-accent-foreground' : 'hover:bg-accent/50'"
-                @click="command = p.command"
-              >
-                <span class="flex items-center justify-between text-sm font-bold">
-                  {{ p.name }} <Check v-if="preset === p" class="size-4" />
-                </span>
-                <span class="mt-0.5 block truncate font-mono text-xs text-muted-foreground">{{ p.command.replace(/^npx -y (@[^/]+\/)?/, "") }}</span>
-              </button>
-              <button
-                type="button"
-                :disabled="connecting"
-                :aria-pressed="!preset"
-                class="min-w-0 rounded-lg border border-dashed p-3 text-left transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-50"
-                :class="!preset ? 'border-ring bg-accent text-accent-foreground' : 'hover:bg-accent/50'"
-                @click="customCommand"
-              >
-                <span class="flex items-center justify-between text-sm font-bold">
-                  {{ t("Lainnya", "Other") }} <Check v-if="!preset" class="size-4" />
-                </span>
-                <span class="mt-0.5 block truncate text-xs text-muted-foreground">{{ t("tulis perintahnya", "type a command") }}</span>
-              </button>
-            </div>
-            <Field>
-              <FieldLabel for="a-command">{{ t("Perintah", "Command") }}</FieldLabel>
-              <Input id="a-command" v-model="command" :disabled="connecting" class="font-mono text-sm" placeholder="opencode acp" spellcheck="false" />
-              <FieldDescription>
-                {{
-                  usesNpx
-                    ? t("Butuh Node.js 22+. Adapternya diunduh dari npm saat pertama kali dipakai, bisa beberapa menit.", "Needs Node.js 22+. The adapter is downloaded from npm on first use, which can take a few minutes.")
-                    : t("Agent lain yang mendukung ACP juga bisa dipakai.", "Any other agent that supports ACP works too.")
-                }}
-              </FieldDescription>
-            </Field>
-            <Field>
-              <FieldLabel for="a-cwd">{{ t("Folder kerja", "Working folder") }}</FieldLabel>
-              <div class="flex gap-2">
-                <Input id="a-cwd" v-model="cwd" :disabled="connecting" class="min-w-0 flex-1 font-mono text-sm" :placeholder="t('~ (folder home)', '~ (home folder)')" spellcheck="false" />
-                <Button type="button" variant="outline" :disabled="connecting" @click="pickFolder">{{ t("Pilih…", "Browse…") }}</Button>
-              </div>
-            </Field>
-            <div class="flex gap-2">
-              <Button type="submit" class="flex-1" :disabled="connecting || !command.trim() || !profileName.trim()">
-                <LoaderCircle v-if="connecting" class="animate-spin" /><Play v-else />
-                {{ t("Simpan profil","Save profile") }}
-              </Button>
-              <Button type="button" variant="outline" @click="editing=false">{{ t("Batal", "Cancel") }}</Button>
-            </div>
-          </form>
-        </template>
-
-        <!-- Percakapan -->
-        <template v-else>
-          <div v-if="!entries.length" class="my-auto text-center">
-            <h2 class="text-xl font-bold">{{ t("Apa yang mau dikerjakan?", "What would you like to do?") }}</h2>
-            <div class="mt-4 flex flex-wrap justify-center gap-2">
-              <button
+    <div ref="body" class="min-h-0 flex-1 overflow-auto" :class="compact ? '[scrollbar-gutter:stable]' : '[scrollbar-gutter:stable_both-edges]'" @scroll.passive="onScroll">
+      <div ref="content" class="mx-auto flex min-h-full w-full max-w-3xl flex-col" :class="[compact ? 'gap-2.5 px-3 py-3 text-[13px]' : 'gap-4 px-5 py-6', marks.length > 1 && '!pr-10']">
+          <p v-if="thread.pendingTask && !running" class="rounded-lg bg-secondary/50 p-3 text-sm whitespace-pre-wrap">{{ thread.pendingTask }}</p>
+          <div v-if="!entries.length && !thread.pendingTask" class="my-auto text-center">
+            <h2 class="font-bold" :class="compact ? 'text-base' : 'text-xl'">{{ connecting ? t("Menghubungkan agent…", "Connecting to agent…") : t("Apa yang mau dikerjakan?", "What would you like to do?") }}</h2>
+            <div v-if="!compact" class="mt-4 flex flex-wrap justify-center gap-2">
+              <Button
+                variant="outline" size="sm"
                 v-for="s in [t('Jelaskan isi folder ini', 'Explain this folder'), t('Cari bug di proyek ini', 'Find bugs in this project'), t('Ringkas perubahan git terakhir', 'Summarize the latest git changes')]"
                 :key="s"
                 type="button"
@@ -655,29 +818,34 @@ onUnmounted(() => {
                 @click="setDraft(s)"
               >
                 {{ s }}
-              </button>
+              </Button>
             </div>
           </div>
 
           <template v-for="(entry, i) in entries" :key="i">
-            <div v-if="entry.role === 'user'" class="max-w-[85%] self-end rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-sm break-words whitespace-pre-wrap text-accent-foreground">{{ entry.text }}</div>
+            <div v-if="entry.role === 'user'" :data-entry="i" class="max-w-[85%] scroll-mt-4 self-end rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-sm break-words whitespace-pre-wrap text-accent-foreground">
+              <div v-if="splitPicks(entry.text).chips.length || entry.files?.length" class="mb-1.5 flex flex-wrap gap-1 whitespace-normal">
+                <span v-for="f in entry.files" :key="f" class="inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 text-[11px]" :title="f"><component :is="isImage(f) ? ImageIcon : FileText" class="size-3 shrink-0 text-muted-foreground" /><span class="truncate">{{ baseName(f) }}</span></span>
+                <span v-for="(c, j) in splitPicks(entry.text).chips" :key="j" class="inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 font-mono text-[11px]"><Crosshair class="size-3 shrink-0 text-primary" /><span class="truncate">{{ c }}</span></span>
+              </div>{{ splitPicks(entry.text).text }}</div>
 
-            <div v-else-if="entry.role === 'agent'" class="group">
+            <div v-else-if="entry.role === 'agent'" v-show="entry.text" :data-entry="i" class="group scroll-mt-4">
               <AgentMarkdown :text="entry.text" />
-              <button
+              <Button variant="ghost" size="xs"
                 type="button"
                 class="mt-1.5 flex items-center gap-1.5 rounded-md text-xs text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100"
                 @click="copyText(entry.text, i)"
               >
                 <component :is="copied === i ? Check : Copy" class="size-3.5" />
                 {{ copied === i ? t("Tersalin", "Copied") : t("Salin", "Copy") }}
-              </button>
+              </Button>
             </div>
 
             <details v-else-if="entry.role === 'thought'" class="group text-sm text-muted-foreground">
               <summary class="flex w-fit cursor-pointer list-none items-center gap-2 hover:text-foreground [&::-webkit-details-marker]:hidden">
                 <Brain class="size-4" :class="busy && i === entries.length - 1 && 'animate-pulse'" />
-                {{ busy && i === entries.length - 1 ? t("Sedang berpikir…", "Thinking…") : t("Pikiran agent", "Agent's thoughts") }}
+                <span v-if="busy && i === entries.length - 1" class="shimmer-text">{{ t("Sedang berpikir…", "Thinking…") }}</span>
+                <template v-else>{{ t("Pikiran agent", "Agent's thoughts") }}</template>
                 <ChevronRight class="size-3.5 transition-transform group-open:rotate-90" />
               </summary>
               <div class="mt-2 ml-2 border-l-2 pl-4 break-words whitespace-pre-wrap">{{ entry.text }}</div>
@@ -714,13 +882,19 @@ onUnmounted(() => {
               </ul>
             </div>
 
+            <div v-else-if="entry.role === 'report'" class="rounded-lg border-l-2 border-primary bg-secondary/50 p-3 text-sm break-words whitespace-pre-wrap">{{ entry.text }}</div>
             <div v-else class="flex items-center gap-3 text-xs text-muted-foreground before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">{{ entry.text }}</div>
           </template>
 
-          <div v-if="busy && !request" class="flex items-center gap-2 text-sm text-muted-foreground" role="status">
-            <LoaderCircle class="size-4 animate-spin" /> {{ t("Agent sedang bekerja…", "The agent is working…") }}
+          <div v-if="proposal" class="grid gap-2 rounded-lg border bg-accent/30 p-3">
+            <strong class="text-sm">{{ t("Usulan delegasi", "Proposed delegation") }} · {{ profiles.find(p => p.id === proposal?.profileId)?.name }}</strong>
+            <p class="text-sm whitespace-pre-wrap">{{ proposal.task }}</p>
+            <div class="flex gap-2">
+              <Button size="sm" :disabled="!running" @click="acceptProposal">{{ t("Jalankan tugas", "Run task") }}</Button>
+              <Button size="sm" variant="ghost" @click="proposal = null">{{ t("Abaikan", "Dismiss") }}</Button>
+            </div>
           </div>
-        </template>
+          <AgentWorking v-if="busy && !request" />
 
         <p v-if="error" role="alert" class="rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-sm break-words whitespace-pre-wrap text-destructive">{{ error }}</p>
         <div v-if="showLogs && logs.length" class="grid gap-1.5 text-xs text-muted-foreground">
@@ -731,7 +905,7 @@ onUnmounted(() => {
     </div>
 
     <!-- Izin dan kotak tulis: selalu terlihat, di mana pun posisi scroll. -->
-    <div v-if="chat" class="relative mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-3 px-6 pb-4">
+    <div class="relative mx-auto flex w-full max-w-3xl shrink-0 flex-col" :class="compact ? 'gap-2 px-2 pb-2' : 'gap-3 px-6 pb-4'">
       <Button
         v-if="!stick"
         variant="outline"
@@ -771,11 +945,52 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div class="relative rounded-2xl border border-input bg-card p-2 shadow-sm transition-shadow focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/30" :class="!running && 'opacity-60'">
+      <!-- Antrean pesan selagi agent bekerja. -->
+      <div v-if="queue.length" class="flex flex-col gap-1 rounded-xl border bg-secondary/40 p-1.5 text-xs">
+        <span class="flex items-center gap-1.5 px-1 font-semibold text-muted-foreground">
+          <ListOrdered class="size-3.5" />{{ t(`Antrean (${queue.length})`, `Queue (${queue.length})`) }}
+          <span v-if="!busy" class="font-normal">· {{ t("dijeda setelah dibatalkan", "paused after cancel") }}</span>
+        </span>
+        <div v-for="(q, i) in queue" :key="i" class="group/q flex items-center gap-1.5 rounded-lg bg-card px-2 py-1">
+          <span class="w-4 shrink-0 text-center text-muted-foreground tabular-nums">{{ i + 1 }}</span>
+          <span class="min-w-0 flex-1 truncate" :title="splitPicks(q.text).text"><Crosshair v-if="splitPicks(q.text).chips.length" class="mr-1 inline size-3 text-primary" /><Paperclip v-if="q.files.length" class="mr-1 inline size-3 text-muted-foreground" />{{ splitPicks(q.text).text }}</span>
+          <Button v-if="!busy" size="icon-xs" variant="ghost" :aria-label="t('Kirim sekarang', 'Send now')" :title="t('Kirim sekarang', 'Send now')" @click="sendQueued(i)"><ArrowUp /></Button>
+          <Button size="icon-xs" variant="ghost" :aria-label="t('Edit', 'Edit')" :title="t('Pindahkan ke kotak tulis', 'Move to the composer')" @click="editQueued(i)"><Pencil /></Button>
+          <Button size="icon-xs" variant="ghost" :aria-label="t('Hapus dari antrean', 'Remove from queue')" :title="t('Hapus dari antrean', 'Remove from queue')" @click="queue.splice(i, 1)"><X /></Button>
+        </div>
+      </div>
+      <div
+        class="relative border border-input bg-card shadow-sm transition-shadow focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/30"
+        :class="[compact ? 'rounded-xl p-1' : 'rounded-2xl p-2', !running && 'opacity-60']"
+      >
+        <!-- Menu file `@`. -->
+        <ul
+          v-if="fileMatches.length"
+          role="listbox"
+          :aria-label="t('File di folder kerja', 'Files in the working folder')"
+          class="absolute inset-x-0 bottom-full z-10 mb-2 max-h-72 overflow-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-md [scrollbar-width:thin]"
+          @mousedown.prevent
+        >
+          <li
+            v-for="(f, i) in fileMatches"
+            :id="`agent-file-${thread.id}-${i}`"
+            :key="f"
+            role="option"
+            :aria-selected="i === fileIndex"
+            class="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-sm"
+            :class="i === fileIndex && 'bg-accent text-accent-foreground'"
+            @mousemove="fileActive = i"
+            @click="pickFile(f)"
+          >
+            <FileText class="size-3.5 shrink-0 text-muted-foreground" />
+            <span class="shrink-0 font-medium">{{ f.slice(f.lastIndexOf("/") + 1) }}</span>
+            <span class="min-w-0 flex-1 truncate text-xs text-muted-foreground" dir="rtl">{{ f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : "" }}</span>
+          </li>
+        </ul>
         <!-- Menu perintah `/`. mousedown.prevent: fokus tetap di kotak tulis. -->
         <ul
           v-if="matches.length"
-          id="agent-commands"
+          :id="`agent-commands-${thread.id}`"
           role="listbox"
           :aria-label="t('Perintah agent', 'Agent commands')"
           class="absolute inset-x-0 bottom-full z-10 mb-2 max-h-72 overflow-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-md [scrollbar-width:thin]"
@@ -784,7 +999,7 @@ onUnmounted(() => {
           <!-- mousemove, bukan mouseenter: menggulir dengan tombol panah tidak memindahkan sorotan ke kursor. -->
           <li
             v-for="(c, i) in matches"
-            :id="`agent-command-${i}`"
+            :id="`agent-command-${thread.id}-${i}`"
             :key="c.name"
             role="option"
             :aria-selected="i === activeIndex"
@@ -799,41 +1014,65 @@ onUnmounted(() => {
             <span class="min-w-0 flex-1 truncate text-xs text-muted-foreground">{{ c.description }}</span>
           </li>
         </ul>
-        <textarea
-          ref="inputEl"
+        <div v-if="attachments.length" class="flex flex-wrap gap-1.5 px-1 pt-1 pb-1">
+          <div v-for="(a, i) in attachments" :key="a.path" class="group/a relative" :title="a.path">
+            <img v-if="a.url" :src="a.url" :alt="a.name" class="size-14 rounded-lg border object-cover" />
+            <span v-else class="inline-flex h-14 max-w-44 items-center gap-1.5 rounded-lg border bg-secondary/60 px-2.5 text-xs">
+              <FileText class="size-4 shrink-0 text-muted-foreground" /><span class="truncate">{{ a.name }}</span>
+            </span>
+            <Button size="icon-xs" variant="secondary" class="absolute -top-1.5 -right-1.5 size-5 rounded-full border opacity-0 shadow-sm group-hover/a:opacity-100 focus-visible:opacity-100" :aria-label="t('Lepas lampiran', 'Remove attachment')" @click="attachments.splice(i, 1)"><X class="size-3" /></Button>
+          </div>
+        </div>
+        <div v-if="picks.length" class="flex flex-wrap gap-1 px-1 pt-0.5 pb-1">
+          <span v-for="(p, i) in picks" :key="i" class="inline-flex max-w-full items-center gap-1 rounded-md border bg-secondary/60 py-0.5 pr-0.5 pl-1.5 font-mono text-[11px]" :title="`${p.selector}\n${p.url}`">
+            <Crosshair class="size-3 shrink-0 text-primary" />
+            <span class="truncate">{{ pickLabel(p) }}</span>
+            <span v-if="p.text" class="max-w-32 truncate font-sans text-muted-foreground">{{ p.text }}</span>
+            <Button size="icon-xs" variant="ghost" class="size-4 rounded-sm" :aria-label="t('Lepas elemen', 'Remove element')" @click="picks.splice(i, 1)"><X class="size-3" /></Button>
+          </span>
+        </div>
+        <Textarea
+          ref="composer"
+          v-model="draft"
           role="combobox"
           aria-autocomplete="list"
-          aria-controls="agent-commands"
+          :aria-controls="`agent-commands-${thread.id}`"
           :aria-expanded="matches.length > 0"
-          :aria-activedescendant="matches.length ? `agent-command-${activeIndex}` : undefined"
+          :aria-activedescendant="matches.length ? `agent-command-${thread.id}-${activeIndex}` : undefined"
           :disabled="!running"
-          :placeholder="running ? (commands.length ? t('Tulis pesan, atau / untuk perintah…', 'Write a message, or / for commands…') : t('Tulis pesan untuk agent…', 'Message the agent…')) : t('Agent tidak berjalan. Mulai obrolan baru.', 'The agent is not running. Start a new chat.')"
+          :placeholder="running ? busy ? t('Agent sedang bekerja — Enter memasukkan pesan ke antrean…', 'The agent is working — Enter adds the message to the queue…') : (commands.length ? t('Tulis pesan, / untuk perintah, @ untuk file…', 'Write a message, / for commands, @ for files…') : t('Tulis pesan, @ untuk file…', 'Message the agent, @ for files…')) : t('Mulai sesi untuk mengirim pesan.', 'Start the session to send a message.')"
           :aria-label="t('Pesan untuk agent', 'Message for the agent')"
+          @input="syncCaret"
+          @click="syncCaret"
+          @keyup="syncCaret"
+          @paste="onPaste"
           rows="1"
-          class="block max-h-48 w-full resize-none bg-transparent px-2 py-1.5 text-sm leading-relaxed outline-none placeholder:text-muted-foreground"
-          @input="draft = ($event.target as HTMLTextAreaElement).value"
+          class="block min-h-9 max-h-48 w-full resize-none border-0 shadow-none focus-visible:ring-0 bg-transparent px-2 py-1.5 text-sm leading-relaxed outline-none placeholder:text-muted-foreground"
           @keydown="onKey"
         />
-        <div class="flex items-end justify-between gap-2">
-          <div class="flex min-w-0 flex-wrap items-center gap-0.5">
+        <div class="flex items-center gap-1">
+          <Button size="icon-sm" variant="ghost" class="size-7 rounded-full text-muted-foreground" :disabled="!running" :aria-label="t('Lampirkan file atau gambar', 'Attach files or images')" :title="t('Lampirkan file atau gambar (atau tempel dengan Ctrl+V)', 'Attach files or images (or paste with Ctrl+V)')" @click="browse"><Paperclip /></Button>
+          <div class="flex min-w-0 flex-1 flex-wrap items-center gap-0.5">
             <AgentOption v-for="o in selects" :key="o.id" :option="o" :disabled="!running || changing" @change="changeOption(o, $event)" />
           </div>
-          <Button v-if="busy" size="icon-sm" variant="secondary" class="rounded-full" :aria-label="t('Batalkan giliran ini', 'Cancel this turn')" :title="t('Batalkan giliran ini', 'Cancel this turn')" @click="cancel">
-            <Square class="size-3.5 fill-current" />
+          <Button v-if="busy" size="icon-sm" variant="secondary" class="size-7 rounded-full" :aria-label="t('Batalkan giliran ini', 'Cancel this turn')" :title="t('Batalkan giliran ini', 'Cancel this turn')" @click="cancel">
+            <Square class="size-3 fill-current" />
           </Button>
-          <Button v-else size="icon-sm" class="rounded-full" :disabled="!running || !draft.trim()" :aria-label="t('Kirim', 'Send')" :title="t('Kirim', 'Send')" @click="send">
+          <Button
+            v-if="!busy || draft.trim() || attachments.length"
+            size="icon-sm"
+            class="size-7 rounded-full"
+            :disabled="!running || (!draft.trim() && !picks.length && !attachments.length)"
+            :aria-label="busy ? t('Masukkan ke antrean', 'Add to queue') : t('Kirim', 'Send')"
+            :title="busy ? t('Masukkan ke antrean (Enter)', 'Add to queue (Enter)') : t('Kirim (Enter)', 'Send (Enter)')"
+            @click="submit"
+          >
             <ArrowUp />
           </Button>
         </div>
       </div>
-      <p class="-mt-1 truncate text-center text-[11px] text-label">
-        {{
-          matches.length
-            ? t("↑↓ pilih · Enter atau Tab isi · Esc tutup", "↑↓ to select · Enter or Tab to fill in · Esc to close")
-            : awaiting
-              ? `/${awaiting.name} ${awaiting.input?.hint}`
-              : t("Enter kirim · Shift+Enter baris baru", "Enter to send · Shift+Enter for a new line")
-        }}
+      <p v-if="!compact && (matches.length || fileMatches.length || awaiting)" class="-mt-1 truncate text-center text-[11px] text-label">
+        {{ awaiting && !matches.length && !fileMatches.length ? `/${awaiting.name} ${awaiting.input?.hint}` : t("↑↓ pilih · Enter atau Tab isi · Esc tutup", "↑↓ to select · Enter or Tab to fill in · Esc to close") }}
       </p>
     </div>
   </div>

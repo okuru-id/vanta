@@ -40,10 +40,10 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       clear: "\x1b[2J\x1b[H", echo: rest.join(" ") + "\r\n" }[cmd];
     push(s, (out ?? `${cmd}: tidak ada di simulasi, coba help\r\n`) + s.prompt);
   };
-  let acp = null;
-  const acpEmit = (payload) => emit("acp-event", { run: acp.run, ...payload });
+  const agents = new Map();
+  const acpEmit = (acp, payload) => emit("acp-event", { run: acp.run, ...payload });
   // Effort hanya ada untuk model genap, seperti agent yang pilihannya bergantung pada model.
-  const acpOptions = () => {
+  const acpOptions = (acp) => {
     const option = (id, name, category, list) => ({ id, name, category, type: "select", currentValue: acp[id] ?? (list[0].options ?? list)[0].value, options: list });
     const models = (from, n) => Array.from({ length: n }, (_, i) => ({ value: `model-${from + i}`, name: `Model ${from + i}` }));
     return [
@@ -179,11 +179,15 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     import_config: () => { throw "Impor tidak tersedia di preview"; },
     // Agent ACP tiruan: pikiran, rencana, tool call dengan izin, lalu jawaban bertahap.
     acp_start: async ({ run, command, cwd }) => {
-      acp = { run, turn: 0 };
-      acpEmit({ kind: "log", line: `[simulasi] ${command}` });
+      const acp = { run, turn: 0 };
+      agents.set(run, acp);
+      acpEmit(acp, { kind: "log", line: `[simulasi] ${command}` });
       await sleep(600);
-      if (acp?.run !== run) throw "Agent berhenti";
-      if (command.includes("gagal")) throw `${command}: simulasi gagal`;
+      if (agents.get(run) !== acp) throw "Agent berhenti";
+      if (command.includes("gagal")) {
+        agents.delete(run);
+        throw `${command}: simulasi gagal`;
+      }
       // Seperti agent asli: dikirim sebelum jawaban acp_start, lalu diperbarui sesudahnya.
       const commands = [
         ["review", "Periksa perubahan git", "cabang atau commit"], ["review-branch", "Bandingkan dengan cabang lain", "nama cabang"],
@@ -191,37 +195,49 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
         ["$skill-contoh", "Skill contoh. ".repeat(60)], ["logout", "Keluar dari akun"],
         ...Array.from({ length: 100 }, (_, i) => [`tugas-${i + 1}`, `Jalankan tugas nomor ${i + 1}`]),
       ].map(([name, description, hint]) => ({ name, description, input: hint ? { hint } : null }));
-      const sendCommands = (availableCommands) => acpEmit({ kind: "update", params: { update: { sessionUpdate: "available_commands_update", availableCommands } } });
+      const sendCommands = (availableCommands) => acpEmit(acp, { kind: "update", params: { update: { sessionUpdate: "available_commands_update", availableCommands } } });
       sendCommands(commands.slice(0, -1));
-      setTimeout(() => acp?.run === run && sendCommands(commands), 300);
+      setTimeout(() => agents.get(run) === acp && sendCommands(commands), 300);
       const info = { agent: { name: "simulasi", title: "Agent simulasi", version: "1.0" }, cwd: cwd || "/home/contoh" };
       // Gemini CLI memakai cara lama; agent lain configOptions.
       if (command.startsWith("gemini")) {
         return { ...info, models: { currentModelId: "auto", availableModels: ["auto", "pro", "flash"].map((modelId) => ({ modelId, name: `Gemini ${modelId}` })) } };
       }
       acp.model = "model-1";
-      return { ...info, configOptions: acpOptions() };
+      return { ...info, configOptions: acpOptions(acp) };
     },
-    acp_set_option: async ({ id, value }) => {
+    acp_set_option: async ({ run, id, value }) => {
+      const acp = agents.get(run);
       await sleep(200);
       if (value === "model-13") throw "Model tidak tersedia di akun ini (simulasi)";
       if (!id) return null;
       acp[id] = value;
-      return acpOptions();
+      return acpOptions(acp);
     },
-    acp_prompt: async ({ text }) => {
+    acp_prompt: async ({ run: runId, text }) => {
+      const acp = agents.get(runId);
       const me = acp, n = ++me.turn;
-      const update = (u) => me === acp && acpEmit({ kind: "update", params: { update: u } });
+      const update = (u) => agents.has(runId) && acpEmit(acp, { kind: "update", params: { update: u } });
       const plan = (...status) => update({ sessionUpdate: "plan", entries: ["Periksa folder", "Ubah konfigurasi", "Tulis ringkasan"].map((content, i) => ({ content, status: status[i] })) });
       const stream = async (kind, full) => {
         for (const part of full.match(/[^]{1,6}/g)) {
-          if (me !== acp || me.cancelled) return;
+          if (!agents.has(runId) || me.cancelled) return;
           update({ sessionUpdate: kind, messageId: `${kind}-${n}`, content: { type: "text", text: part } });
           await sleep(12);
         }
       };
       me.cancelled = false;
-      await stream("agent_thought_chunk", `Permintaannya: "${text}". Saya periksa foldernya dulu.`);
+      const prompt = text.split("\n\n").pop() || text;
+      const profilesLine = text.match(/^Available profiles \(id and name\): (.+)$/m);
+      const target = profilesLine && /delegat|delegasi/i.test(prompt)
+        && JSON.parse(profilesLine[1]).find(p => prompt.toLowerCase().includes(p.name.toLowerCase()));
+      if (target) {
+        const block = JSON.stringify({ profileId: target.id, task: prompt });
+        await stream("agent_message_chunk", "```vanta-delegate\n" + block + "\n```");
+        return { stopReason: me.cancelled ? "cancelled" : "end_turn" };
+      }
+      await stream("agent_thought_chunk", `Permintaannya: "${prompt.slice(0, 220)}". Saya periksa foldernya dulu.`);
+      if (!agents.has(runId) || me.cancelled) return { stopReason: "cancelled" };
       plan("in_progress", "pending", "pending");
       const run = { toolCallId: `run-${n}`, title: "git status --short", kind: "execute", rawInput: { command: "git status --short", cwd: "/home/contoh" } };
       const edit = { toolCallId: `edit-${n}`, title: "config.toml", kind: "edit", content: [{ type: "diff", path: "/home/contoh/config.toml", oldText: "[server]\nhost = \"0.0.0.0\"\nport = 80\nlog = true", newText: "[server]\nhost = \"0.0.0.0\"\nport = 8080\nlog = true" }] };
@@ -230,27 +246,27 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       const options = [["once", "allow_once", "Allow once"], ["always", "allow_always", "Always allow"], ["reject", "reject_once", "Reject"]].map(([optionId, kind, name]) => ({ optionId, kind, name }));
       const ask = (toolCall, requestId) => new Promise((done) => {
         (me.asks ??= new Map()).set(requestId, done);
-        acpEmit({ kind: "permission", requestId, params: { toolCall, options } });
+        acpEmit(acp, { kind: "permission", requestId, params: { toolCall, options } });
       });
       const [first, second] = await Promise.all([ask(run, `izin-${n}`), ask(edit, n)]);
-      if (me !== acp) throw "Agent berhenti";
+      if (!agents.has(runId)) throw "Agent berhenti";
       if (me.cancelled) return { stopReason: "cancelled" };
       const ok = (id) => (id && id !== "reject" ? "completed" : "failed");
       update({ sessionUpdate: "tool_call_update", toolCallId: run.toolCallId, status: ok(first), content: [{ type: "content", content: { type: "text", text: " M config.toml\n" } }] });
       update({ sessionUpdate: "tool_call_update", toolCallId: edit.toolCallId, status: ok(second) });
       plan("completed", "completed", "in_progress");
-      await stream("agent_message_chunk", "## Ringkasan\n\nPort di `config.toml` **diubah** ke 8080:\n\n- Perubahan lain tidak ada\n- Lihat [dokumentasi](https://example.com/docs)\n\n```toml\n[server]\nport = 8080\n```\n\n| Kunci | Nilai |\n| --- | --- |\n| port | 8080 |\n\n<img src=x onerror=alert(1)> ![x](https://example.com/x.png)");
+      await stream("agent_message_chunk", "## Ringkasan\n\nPort di `config.toml` **diubah** ke 8080:\n\n- Perubahan lain tidak ada\n- Lihat [dokumentasi](https://example.com/docs)\n\n```toml\n[server]\nport = 8080\n```\n\n| Kunci | Nilai |\n| --- | --- |\n| port | 8080 |");
       if (me.cancelled) return { stopReason: "cancelled" };
       plan("completed", "completed", "completed");
       return { stopReason: "end_turn" };
     },
-    acp_cancel: () => { acp.cancelled = true; acp.asks?.forEach((done) => done(null)); },
-    acp_permission: ({ requestId, optionId }) => acp.asks.get(requestId)(optionId),
-    acp_stop: () => {
-      const old = acp;
+    acp_cancel: ({ run }) => { const acp = agents.get(run); acp.cancelled = true; acp.asks?.forEach((done) => done(null)); },
+    acp_permission: ({ run, requestId, optionId }) => agents.get(run).asks.get(requestId)(optionId),
+    acp_stop: ({ run }) => {
+      const old = agents.get(run);
       if (!old) return;
-      acpEmit({ kind: "exit" });
-      acp = null;
+      acpEmit(old, { kind: "exit" });
+      agents.delete(run);
       old.asks?.forEach((done) => done(null));
     },
   };

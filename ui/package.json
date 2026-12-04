@@ -16,6 +16,7 @@
     "@fontsource-variable/nunito": "^5.3.0",
     "@fontsource-variable/plus-jakarta-sans": "^5.3.0",
     "@fontsource-variable/space-grotesk": "^5.3.0",
+    "@lobehub/icons-static-svg": "^1.107.0",
     "@lucide/vue": "^1.80.0",
     "@tauri-apps/api": "^2.12.5",
     "@tauri-apps/plugin-dialog": "^2.8.4",

@@ -36,7 +36,9 @@ watch(folded, (v) => {
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { ArrowUpDown, ChevronLeft, ChevronRight, Folder, Pencil, Plug, SquareTerminal, Star, Trash2, Unplug } from "@lucide/vue";
+import { useStorage } from "@vueuse/core";
+import { toast } from "vue-sonner";
+import { ArrowUpDown, ChevronLeft, ChevronRight, Copy, Eye, EyeOff, Folder, Pencil, Plug, SquareTerminal, Star, Trash2, Unplug } from "@lucide/vue";
 import ContextActions from "@/components/ContextActions.vue";
 import KindIcon from "@/components/KindIcon.vue";
 import type { MenuEntry } from "@/lib/context-menu";
@@ -45,7 +47,7 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { lang, t } from "@/lib/i18n";
-import { KINDS, PHASE_TEXT, VPN_KINDS, endpoint, subtitle, type Kind, type Phase, type Profile } from "@/types";
+import { KINDS, PHASE_TEXT, VPN_KINDS, endpoint, profileConfig, subtitle, type Kind, type Phase, type Profile } from "@/types";
 
 const props = defineProps<{
   profiles: Profile[];
@@ -119,6 +121,17 @@ function running(p: Profile) {
 }
 
 /** Sama dengan tombol di kolom aksi, ditambah Hapus. */
+/** Sensor endpoint/IP dan login (mis. saat berbagi layar); berlaku untuk semua tabel dan diingat. */
+const hideEndpoints = useStorage("vanta-hide-endpoints", false);
+const MASK = "••••••••••";
+async function copyConfig(p: Profile) {
+  try {
+    await navigator.clipboard.writeText(profileConfig(p));
+    toast.success(t("Konfigurasi disalin", "Config copied"));
+  } catch (e) {
+    toast.error(String(e));
+  }
+}
 function rowMenu(p: Profile): MenuEntry[] {
   const vpn = p.kind !== "ssh";
   const favorite = props.favorites?.includes(p.id);
@@ -133,6 +146,7 @@ function rowMenu(p: Profile): MenuEntry[] {
         },
     ...(vpn ? [] : [{ label: t("Transfer file", "Transfer files"), icon: ArrowUpDown, action: () => emit("transfer", p) }]),
     { label: "Edit", icon: Pencil, action: () => emit("open", p) },
+    { label: t("Salin konfigurasi", "Copy config"), icon: Copy, action: () => copyConfig(p) },
     ...(props.workspace
       ? [{ label: favorite ? t("Hapus dari favorit", "Remove from favorites") : t("Tambah ke favorit", "Add to favorites"), icon: Star, action: () => emit("favorite", p.id) }]
       : []),
@@ -166,10 +180,24 @@ function rowMenu(p: Profile): MenuEntry[] {
 
     <Table>
       <TableHeader class="bg-muted">
-        <TableRow class="text-[10px] tracking-[1.2px] uppercase hover:bg-transparent [&>th]:font-bold [&>th]:text-label">
+        <TableRow class="text-[11px] tracking-[1px] uppercase hover:bg-transparent [&>th]:font-bold [&>th]:text-foreground/75">
           <TableHead class="pl-5">{{ t("Koneksi", "Connection") }}</TableHead>
           <TableHead v-if="!ssh">{{ t("Tipe", "Type") }}</TableHead>
-          <TableHead class="hidden md:table-cell">Endpoint</TableHead>
+          <TableHead class="hidden md:table-cell">
+            <span class="inline-flex items-center gap-1">
+              Endpoint
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                :aria-pressed="hideEndpoints"
+                :aria-label="hideEndpoints ? t('Tampilkan endpoint dan login', 'Show endpoints and logins') : t('Sensor endpoint dan login', 'Hide endpoints and logins')"
+                :title="hideEndpoints ? t('Tampilkan endpoint dan login', 'Show endpoints and logins') : t('Sensor endpoint dan login', 'Hide endpoints and logins')"
+                @click="hideEndpoints = !hideEndpoints"
+              >
+                <component :is="hideEndpoints ? EyeOff : Eye" />
+              </Button>
+            </span>
+          </TableHead>
           <TableHead v-if="!ssh">Status</TableHead>
           <TableHead v-if="workspace" class="hidden xl:table-cell">{{ t("Terakhir dipakai", "Last used") }}</TableHead>
           <TableHead class="pr-5 text-right">{{ t("Aksi", "Actions") }}</TableHead>
@@ -192,7 +220,7 @@ function rowMenu(p: Profile): MenuEntry[] {
           </TableCell>
         </TableRow>
         <ContextActions v-if="'id' in p" :items="() => rowMenu(p)">
-        <TableRow class="cursor-pointer" @click="emit('open', p)">
+        <TableRow class="group/row cursor-pointer" @click="emit('open', p)">
           <TableCell class="py-3.5 pl-5">
             <div class="flex items-center gap-3">
               <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground">
@@ -200,14 +228,28 @@ function rowMenu(p: Profile): MenuEntry[] {
               </span>
               <span class="grid min-w-0 gap-0.5">
                 <span class="truncate font-semibold">{{ p.name }}</span>
-                <span class="truncate text-xs text-muted-foreground">{{ subtitle(p) }}</span>
+                <span class="truncate text-xs text-muted-foreground" :class="hideEndpoints && 'tracking-widest select-none'">{{ hideEndpoints ? MASK : subtitle(p) }}</span>
               </span>
             </div>
           </TableCell>
           <TableCell v-if="!ssh">
             <Badge variant="outline" :class="p.kind === 'ssh' ? 'text-violet-500 dark:text-violet-300 bg-violet-500/10' : 'text-success bg-success/10'">{{ KINDS[p.kind].label }}</Badge>
           </TableCell>
-          <TableCell class="hidden max-w-48 truncate text-muted-foreground md:table-cell">{{ endpoint(p) }}</TableCell>
+          <TableCell class="hidden max-w-56 text-muted-foreground md:table-cell">
+            <div class="flex items-center gap-1">
+              <span class="truncate" :class="hideEndpoints && 'tracking-widest select-none'">{{ hideEndpoints ? MASK : endpoint(p) || "—" }}</span>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                class="shrink-0 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100"
+                :aria-label="t('Salin konfigurasi', 'Copy config')"
+                :title="t('Salin konfigurasi', 'Copy config')"
+                @click.stop="copyConfig(p)"
+              >
+                <Copy />
+              </Button>
+            </div>
+          </TableCell>
           <TableCell v-if="!ssh" class="text-xs" :class="STATUS_TEXT[phaseOf(p)]">{{ p.kind === "ssh" ? "—" : "● " + PHASE_TEXT[phaseOf(p)] }}</TableCell>
           <TableCell v-if="workspace" class="hidden text-xs text-muted-foreground xl:table-cell">{{ lastUsed?.[p.id] ? dateFormat.format(lastUsed[p.id]) : "—" }}</TableCell>
           <TableCell class="pr-5">

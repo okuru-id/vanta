@@ -48,6 +48,7 @@ import { Badge } from "@/components/ui/badge";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSeparator } from "@/components/ui/field";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import SettingRow from "@/components/SettingRow.vue";
+import AgentSettings from "@/components/AgentSettings.vue";
 import SwitchField from "@/components/SwitchField.vue";
 import { Switch } from "@/components/ui/switch";
 import { Toaster } from "@/components/ui/sonner";
@@ -62,7 +63,8 @@ import WorkspaceFiles from "@/components/WorkspaceFiles.vue";
 import WorkspaceVault from "@/components/WorkspaceVault.vue";
 import WorkspaceKeys from "@/components/WorkspaceKeys.vue";
 import WorkspaceSnippets from "@/components/WorkspaceSnippets.vue";
-import AgentChat from "@/components/AgentChat.vue";
+import { petChat } from "@/lib/pet";
+import AgentWorkspace from "@/components/AgentWorkspace.vue";
 import FortiForm from "@/components/FortiForm.vue";
 import KindIcon from "@/components/KindIcon.vue";
 import SshForm from "@/components/SshForm.vue";
@@ -148,7 +150,7 @@ const NAV: { view: View; icon: typeof LayoutGrid }[] = [
 ];
 const settingsNav = [{view:"vault",icon:LockKeyhole},{view:"keys",icon:KeyRound},{view:"preferences",icon:Settings2}] as const;
 const preferenceTab = ref("general");
-const startPage = useStorage<"connections" | "overview" | "vpn">("vanta-start-page", "connections");
+const startPage = useStorage<"connections" | "overview" | "vpn" | "ssh" | "agent" | "local">("vanta-start-page", "connections");
 const vpnReconnect = useStorage("vanta-vpn-default-reconnect", true);
 const vaultTimeout = useStorage("vanta-vault-hide-seconds", 30);
 const preferencePages = computed(() => ({
@@ -244,7 +246,7 @@ const termKey = computed({
 const shownTerm = computed(() => terms.value.find((x) => x.key === termKey.value));
 const harnessApps = new Set(["codex", "claude", "gemini", "opencode", "aider", "agy", "copilot", "cursor-agent", "pi"]);
 /** Keadaan menu Agent. */
-const agent = reactive({ running: false, busy: false });
+const agent = reactive({ running: false, busy: false, count: 0 });
 const robotPet = computed(() => {
   if (view.value === "agent") return agent.running;
   const tab = shownTerm.value;
@@ -291,8 +293,17 @@ function movePet(event: PointerEvent) {
   };
 }
 
+/** Di halaman Agent dengan chat melayang, pet jadi tombol buka/tutup chat. */
+const petChatMode = computed(() => view.value === "agent" && petChat.floating);
+const petBubble = computed(() => (petChatMode.value && petChat.hidden ? petChat.say : ""));
+
 function clickPet(event: MouseEvent) {
   if (event.detail && petMoved) return;
+  if (petChatMode.value) {
+    petChat.hidden = !petChat.hidden;
+    if (!petChat.hidden && petChat.tone === "done") petChat.say = "";
+    return;
+  }
   onlyThis.value = false;
   openMenu("logs");
 }
@@ -836,6 +847,12 @@ function withKey(label: string, key: string) {
 }
 
 // Sidebar diciutkan: diingat per perangkat.
+/** Halaman Agent: sidebar app disembunyikan jadi logo V di header; diklik baru tampil di layout. */
+const floating = computed(() => view.value === "agent");
+const peek = ref(false);
+watch(view, () => (peek.value = false));
+/** Sidebar mode ikon; tidak berlaku saat sidebar melayang. */
+const mini = computed(() => collapsed.value && !floating.value);
 const collapsed = ref(false);
 try {
   collapsed.value = localStorage.getItem("vanta-sidebar") === "collapsed";
@@ -917,9 +934,17 @@ async function installUpdate() {
     updating.value = null;
   }
 }
+/** Menu aktif: garis aksen di kiri saat lebar; saat sidebar mini garis itu terpotong sudut
+ *  ikon, jadi diganti pil kecil di tepi kiri panel, di luar kotak ikon. */
+const navActive = computed(() =>
+  mini.value
+    ? "relative bg-accent text-accent-foreground before:absolute before:top-1/2 before:-left-[11px] before:h-4 before:w-1 before:-translate-y-1/2 before:rounded-r-full before:bg-primary"
+    : "bg-accent text-accent-foreground shadow-[inset_3px_0_0_var(--primary)]",
+);
 const navItem = computed(
   () =>
-    `flex h-[42px] items-center gap-3 rounded-[9px] text-sm font-semibold transition-colors ${collapsed.value ? "justify-center" : "px-3.5"}`,
+    // Sidebar mini: kotak ikon 36px agar latar aktifnya tidak memanjang.
+    `flex items-center gap-3 rounded-[9px] text-sm font-semibold transition-colors ${mini.value ? "mx-auto size-9 justify-center" : "h-[42px] w-full px-3.5"}`,
 );
 </script>
 
@@ -952,26 +977,29 @@ const navItem = computed(
     @input="onPetInput"
     @keydown.capture="onPetKeydown"
     class="grid h-screen overflow-hidden bg-background transition-[grid-template-columns] duration-200"
-    :class="collapsed ? 'grid-cols-[68px_1fr]' : 'grid-cols-[244px_1fr]'"
+    :class="floating && !peek ? 'grid-cols-[0px_1fr]' : mini ? 'grid-cols-[68px_1fr]' : 'grid-cols-[244px_1fr]'"
   >
     <!-- Sidebar (bisa diciutkan jadi ikon saja) -->
     <!-- Logo tetap di atas; hanya menu di bawahnya yang di-scroll. -->
     <!-- Panel melayang; sudutnya mengikuti pengaturan Sudut jendela. -->
-    <aside class="my-2 ml-2 flex min-h-0 flex-col overflow-hidden rounded-[var(--window-radius)] border bg-sidebar">
+    <aside
+      class="my-2 ml-2 flex min-h-0 flex-col overflow-hidden rounded-[var(--window-radius)] border bg-sidebar"
+      :class="floating && !peek && 'hidden'"
+    >
       <!-- Ruang untuk tombol jendela macOS, sekaligus area geser. -->
       <div v-if="isMac" data-tauri-drag-region class="h-6 shrink-0" />
       <!-- Area geser jendela: padding atas ikut di sini, dan isinya tidak menangkap klik
            (drag region Tauri hanya berlaku untuk elemen yang diklik langsung, bukan anaknya). -->
-      <div data-tauri-drag-region title="VPN, Agent and Terminal" class="mb-8 flex shrink-0 items-center gap-3 pt-6 *:pointer-events-none" :class="collapsed ? 'px-2.5 justify-center' : 'px-6'">
+      <div data-tauri-drag-region title="VPN, Agent and Terminal" class="mb-8 flex shrink-0 items-center gap-3 pt-6 *:pointer-events-none" :class="mini ? 'px-2.5 justify-center' : 'px-6'">
         <span aria-hidden="true" class="vanta-mark" />
-        <span v-if="!collapsed" class="grid">
+        <span v-if="!mini" class="grid">
           <span class="font-display text-[22px] leading-6 font-bold">Vanta</span>
           <span class="text-[10px] font-semibold whitespace-nowrap text-label">VPN, Agent and Terminal</span>
         </span>
       </div>
 
-      <div class="flex min-h-0 flex-1 flex-col gap-1 overflow-x-hidden overflow-y-auto pb-6 [&>*]:shrink-0" :class="collapsed ? 'px-2.5' : 'px-4'">
-      <div v-if="!collapsed" :class="tinyLabel" class="px-3.5 pb-2 text-[10px]">{{ t("Ruang kerja", "Workspace") }}</div>
+      <div class="flex min-h-0 flex-1 flex-col gap-1 overflow-x-hidden overflow-y-auto pb-6 [&>*]:shrink-0" :class="mini ? 'px-2.5' : 'px-4'">
+      <div v-if="!mini" :class="tinyLabel" class="px-3.5 pb-2 text-[10px]">{{ t("Ruang kerja", "Workspace") }}</div>
       <button
         v-for="n in NAV"
         :key="n.view"
@@ -979,14 +1007,14 @@ const navItem = computed(
         :class="[
           navItem,
           n.view === menu
-            ? 'bg-accent text-accent-foreground shadow-[inset_3px_0_0_var(--primary)]'
-            : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+            ? navActive
+            : 'text-foreground/75 hover:bg-accent/60 hover:text-foreground',
         ]"
-        :title="collapsed ? title(n.view) : undefined"
+        :title="mini ? title(n.view) : undefined"
         @click="openMenu(n.view)"
       >
         <component :is="n.icon" class="size-[18px] shrink-0" />
-        <template v-if="!collapsed">
+        <template v-if="!mini">
           {{ title(n.view) }}
           <span
             v-if="n.view === 'connections' || n.view === 'ssh'"
@@ -997,49 +1025,63 @@ const navItem = computed(
 
 
       <div class="mt-4 border-t pt-4">
-        <div v-if="!collapsed" :class="tinyLabel" class="px-3.5 pb-2">{{ t("Pengaturan", "Settings") }}</div>
-        <button v-for="n in settingsNav" :key="n.view" type="button" :class="[navItem,view === n.view && 'bg-accent text-accent-foreground']" class="w-full text-muted-foreground hover:bg-accent" :title="title(n.view)" @click="view=n.view">
-          <component :is="n.icon" class="size-[18px] shrink-0" /><span v-if="!collapsed">{{ title(n.view) }}</span>
+        <div v-if="!mini" :class="tinyLabel" class="px-3.5 pb-2">{{ t("Pengaturan", "Settings") }}</div>
+        <button v-for="n in settingsNav" :key="n.view" type="button" :class="[navItem, view === n.view ? navActive : 'text-foreground/75 hover:bg-accent/60 hover:text-foreground']" :title="title(n.view)" @click="view=n.view">
+          <component :is="n.icon" class="size-[18px] shrink-0" /><span v-if="!mini">{{ title(n.view) }}</span>
         </button>
       </div>
       <div
         class="mt-auto flex items-center rounded-xl border"
-        :class="[connectedCount ? 'bg-accent' : 'bg-card', collapsed ? 'justify-center py-3' : 'gap-3 px-3 py-2.5']"
-        :title="collapsed ? (connectedCount ? t('Terlindungi', 'Protected') : t('Tidak terhubung', 'Not connected')) : undefined"
+        :class="[connectedCount ? 'bg-accent' : 'bg-card', mini ? 'justify-center py-3' : 'gap-3 px-3 py-2.5']"
+        :title="mini ? (connectedCount ? t('Terlindungi', 'Protected') : t('Tidak terhubung', 'Not connected')) : undefined"
       >
         <component
           :is="connectedCount ? ShieldCheck : ShieldOff"
           class="size-5 shrink-0"
           :class="connectedCount ? 'text-success' : 'text-muted-foreground'"
         />
-        <span v-if="!collapsed" class="grid min-w-0 leading-tight">
+        <span v-if="!mini" class="grid min-w-0 leading-tight">
           <strong class="truncate text-sm">{{ connectedCount ? t("Terlindungi", "Protected") : t("Tidak terhubung", "Not connected") }}</strong>
           <span class="truncate text-xs text-muted-foreground">
             {{ connectedCount ? `${connectedCount} ${t("koneksi aktif", "active connection(s)")}` : t("Tidak ada VPN aktif", "No active VPN") }}
           </span>
         </span>
       </div>
-      <div class="mt-2 flex shrink-0 items-center text-xs text-muted-foreground" :class="collapsed ? 'flex-col gap-1' : 'justify-between pl-2'">
-        <span :class="collapsed && 'text-[10px]'">v{{ appVersion }}</span>
+      <div class="mt-2 flex shrink-0 items-center text-xs text-muted-foreground" :class="mini ? 'flex-col gap-1' : 'justify-between pl-2'">
+        <span :class="mini && 'text-[10px]'">v{{ appVersion }}</span>
         <Button
           variant="ghost"
-          :size="collapsed ? 'icon-xs' : 'xs'"
+          :size="mini ? 'icon-xs' : 'xs'"
           :disabled="checking || updating !== null"
           :aria-label="t('Cek pembaruan', 'Check for updates')"
-          :title="collapsed ? t('Cek pembaruan', 'Check for updates') : undefined"
+          :title="mini ? t('Cek pembaruan', 'Check for updates') : undefined"
           @click="manualCheck"
         >
           <RefreshCw :class="checking && 'animate-spin'" />
-          <template v-if="!collapsed">{{ t("Cek pembaruan", "Check for updates") }}</template>
+          <template v-if="!mini">{{ t("Cek pembaruan", "Check for updates") }}</template>
         </Button>
       </div>
       </div>
     </aside>
 
-    <main class="bg-background flex min-h-0 min-w-0 flex-col">
+    <main class="col-start-2 bg-background flex min-h-0 min-w-0 flex-col">
       <!-- Jendela tanpa frame bawaan: header ini jadi area geser + tombol jendela. -->
       <header data-tauri-drag-region class="flex h-16 shrink-0 items-center gap-3 pl-9" :class="isMac ? 'pr-4' : 'pr-2'">
         <button
+          v-if="floating"
+          type="button"
+          class="-ml-5 grid shrink-0 place-items-center transition-colors hover:bg-accent"
+          :class="peek ? 'size-8 rounded-md text-muted-foreground hover:text-foreground' : 'size-9 rounded-full border bg-card shadow-sm'"
+          :aria-label="peek ? t('Sembunyikan menu', 'Hide menu') : t('Tampilkan menu', 'Show menu')"
+          :title="peek ? t('Sembunyikan menu', 'Hide menu') : t('Tampilkan menu', 'Show menu')"
+          :aria-expanded="peek"
+          @click="peek = !peek"
+        >
+          <PanelLeftClose v-if="peek" class="size-[18px]" />
+          <span v-else aria-hidden="true" class="vanta-mark" style="width: 1.3rem; height: 1.25rem" />
+        </button>
+        <button
+          v-else
           type="button"
           class="-ml-5 grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           :aria-label="collapsed ? t('Buka menu', 'Expand menu') : t('Ciutkan menu', 'Collapse menu')"
@@ -1213,7 +1255,7 @@ const navItem = computed(
       </div>
 
       <!-- v-show, bukan v-if: agent tetap hidup saat pindah menu. -->
-      <AgentChat v-show="view === 'agent'" :query="search" @state="(running, busy) => Object.assign(agent, { running, busy })" />
+      <AgentWorkspace v-show="view === 'agent'" :query="search" @state="(running, busy, count) => Object.assign(agent, { running, busy, count })" />
 
       <!-- Hanya isi halaman yang di-scroll; header tetap di luar. -->
       <div v-show="!showTerm && view !== 'agent'" class="min-h-0 flex-1 overflow-auto px-4">
@@ -1230,7 +1272,7 @@ const navItem = computed(
           <dl class="banner-stats">
             <div><Server /><dt>{{ t("Koneksi", "Connections") }}</dt><dd>{{ profiles.length }}</dd></div>
             <div><ShieldCheck /><dt>VPN</dt><dd>{{ connectedCount }}</dd></div>
-            <div><Sparkles /><dt>Agent</dt><dd>{{ agent.running ? 1 : 0 }}</dd></div>
+            <div><Sparkles /><dt>Agent</dt><dd>{{ agent.count }}</dd></div>
           </dl>
         </section>
         <!-- Judul halaman -->
@@ -1424,6 +1466,7 @@ const navItem = computed(
             </TabsList>
           </Tabs>
           <TerminalSettings v-if="preferenceTab === 'terminal' || preferenceTab === 'shortcuts'" :shortcuts-only="preferenceTab === 'shortcuts'" />
+          <AgentSettings v-else-if="preferenceTab === 'agent'" @open="openMenu('agent')" @run="(command) => runSnippet(0, command)" />
           <div v-else class="rounded-[15px] border bg-card p-6">
             <FieldGroup class="gap-6">
               <template v-if="preferenceTab === 'general'">
@@ -1436,7 +1479,7 @@ const navItem = computed(
                 <SettingRow id="pref-start" :label="t('Halaman awal', 'Startup page')" :description="t('Halaman yang terbuka saat aplikasi dijalankan.', 'The page shown when the app starts.')">
                   <Select v-model="startPage">
                     <SelectTrigger id="pref-start" class="w-full"><SelectValue /></SelectTrigger>
-                    <SelectContent><SelectItem v-for="v in (['connections', 'overview', 'vpn'] as const)" :key="v" :value="v">{{ title(v) }}</SelectItem></SelectContent>
+                    <SelectContent><SelectItem v-for="v in (['connections', 'overview', 'vpn', 'ssh', 'agent', 'local'] as const)" :key="v" :value="v">{{ title(v) }}</SelectItem></SelectContent>
                   </Select>
                 </SettingRow>
                 <FieldSeparator />
@@ -1519,9 +1562,6 @@ const navItem = computed(
                 :label="t('Sambung ulang otomatis untuk VPN baru', 'Auto-reconnect for new VPN profiles')"
                 :description="t('Nilai awal opsi sambung ulang saat menambah koneksi VPN.', 'Default for the reconnect option when adding a VPN connection.')"
               />
-              <SettingRow v-else-if="preferenceTab === 'agent'" id="pref-agent" :label="t('Agent', 'Agent')" :description="t('Profil, perintah, dan folder kerja agent diatur di halaman Agent.', 'Agent profiles, commands and working folders are managed on the Agent page.')">
-                <Button id="pref-agent" variant="outline" class="justify-self-start" @click="openMenu('agent')"><Sparkles />{{ t("Buka Agent", "Open Agent") }}</Button>
-              </SettingRow>
               <SettingRow v-else-if="preferenceTab === 'security'" id="pref-vault" :label="t('Sembunyikan isi Vault setelah', 'Hide revealed secrets after')">
                 <Select v-model="vaultTimeout">
                   <SelectTrigger id="pref-vault" class="w-full"><SelectValue /></SelectTrigger>
@@ -1709,11 +1749,17 @@ const navItem = computed(
       @pointermove="movePet"
       @lostpointercapture="petDrag = null"
       :data-pet="petState"
-      :title="t('Lihat log', 'View logs')"
-      :aria-label="t('Lihat log', 'View logs')"
+      :title="petChatMode ? (petChat.hidden ? t('Buka chat agent', 'Open the agent chat') : t('Sembunyikan chat agent', 'Hide the agent chat')) : t('Lihat log', 'View logs')"
+      :aria-label="petChatMode ? (petChat.hidden ? t('Buka chat agent', 'Open the agent chat') : t('Sembunyikan chat agent', 'Hide the agent chat')) : t('Lihat log', 'View logs')"
       @click="clickPet"
     >
       <span aria-hidden="true" class="pet-sprite size-full" :class="{ 'robot-sprite': robotPet }" />
+      <span
+        v-if="petBubble"
+        role="status"
+        class="pet-bubble absolute right-1 w-max max-w-64 rounded-2xl border bg-popover px-3 py-2 text-left text-xs leading-snug text-popover-foreground shadow-lg"
+        :class="[petPosition && petPosition.y < 140 ? 'top-full mt-1' : 'bottom-full mb-1', petChat.tone === 'ask' && 'border-warning', petChat.tone === 'done' && 'border-primary/60']"
+      >{{ petBubble }}</span>
     </button>
   </div>
   </ContextActions>
@@ -1729,6 +1775,8 @@ const navItem = computed(
   cursor: grab;
 }
 .pet-button:active { cursor: grabbing; }
+.pet-bubble { animation: pet-pop .18s ease-out; }
+@keyframes pet-pop { from { opacity: 0; transform: translateY(4px) scale(.96); } }
 .pet-sprite {
   --pet-frames: url("./assets/terminal-cat-frames.png");
   --pet-nod: url("./assets/terminal-cat-nod.png");

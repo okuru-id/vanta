@@ -18,7 +18,7 @@ const props = defineProps<{
   address: (p: Profile) => string;
   duration: (id: string) => string;
   terms: TermTab[];
-  agent: { running: boolean; busy: boolean };
+  agent: { running: boolean; busy: boolean; count: number };
   activity: { title: string; desc: string; time: string; tone: "ok" | "err" | "muted"; icon?: "vpn" | "agent" | "terminal" }[];
   now: number;
 }>();
@@ -100,106 +100,78 @@ const card = "rounded-[15px] border bg-card";
 
   <div class="grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
     <div class="grid min-w-0 gap-5">
-      <!-- Topologi jaringan: hanya yang sedang berjalan -->
-      <section :class="card" class="overflow-hidden p-5">
-        <div class="flex flex-wrap items-center gap-2">
-          <h2 class="mr-auto flex items-center gap-2 text-base font-bold"><Route class="size-5 text-accent-foreground" />{{ t("Topologi jaringan", "Network topology") }}</h2>
-          <span class="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <span class="size-1.5 rounded-full" :class="sessions.length || locals.length || agent.running ? 'animate-pulse bg-success' : 'bg-label'" />{{ t("Langsung", "Live") }}
+      <section :class="card" class="topology flex flex-col overflow-hidden" aria-labelledby="topology-title">
+        <div class="flex items-center justify-between gap-3 border-b px-5 py-4">
+          <h2 id="topology-title" class="flex items-center gap-2.5 text-base font-bold">
+            <Route class="size-5 text-accent-foreground" />{{ t("Topologi jaringan", "Network topology") }}
+          </h2>
+          <span class="flex items-center gap-2 text-xs font-medium">
+            <span class="size-1.5 rounded-full" :class="viaVpn || sessions.length || locals.length || agent.running ? 'bg-success' : 'bg-label'" />{{ t("Langsung", "Live") }}
           </span>
         </div>
-        <div class="mt-4 grid min-h-64 grid-cols-[auto_minmax(24px,1fr)_auto_minmax(40px,1fr)_minmax(0,1.7fr)] items-center">
-          <!-- Perangkat ini + yang berjalan di sini -->
-          <div class="relative grid w-36 justify-items-center">
-            <span class="grid size-20 place-items-center rounded-2xl border bg-secondary text-primary shadow-[0_0_28px_-6px_var(--primary)]"><Laptop class="size-11" /></span>
-            <div class="absolute inset-x-0 top-full grid justify-items-center gap-1 text-center">
-            <strong class="mt-2 text-sm">{{ t("Perangkat ini", "This device") }}</strong>
-            <button v-if="locals.length" type="button" class="flex max-w-full items-center gap-1.5 rounded-full bg-secondary px-2.5 py-0.5 text-xs hover:bg-accent" :title="localApps.join(', ')" @click="emit('go', 'local')">
-              <Terminal class="size-3 shrink-0 text-accent-foreground" /><span class="truncate">{{ locals.length }} {{ t("terminal lokal", locals.length === 1 ? "local terminal" : "local terminals") }}{{ localApps.length ? " · " + localApps.join(", ") : "" }}</span>
-            </button>
-            <button v-if="agent.running" type="button" class="flex items-center gap-1.5 rounded-full bg-secondary px-2.5 py-0.5 text-xs hover:bg-accent" @click="emit('go', 'agent')">
-              <component :is="agent.busy ? LoaderCircle : Bot" class="size-3 text-[#a599ff]" :class="agent.busy && 'animate-spin'" />Agent · {{ agent.busy ? t("bekerja", "working") : t("siap", "ready") }}
-            </button>
-            <span v-if="!locals.length && !agent.running" class="text-xs text-muted-foreground">{{ t("Tidak ada proses lokal", "Nothing running locally") }}</span>
+
+        <div class="topology-map">
+          <div class="topology-device grid min-w-0 justify-items-center text-center">
+            <span class="device-icon grid size-14 place-items-center rounded-2xl border border-primary/35 text-accent-foreground"><Laptop class="size-8" /></span>
+            <div class="grid max-w-full content-start justify-items-center gap-1.5 pt-2">
+              <strong class="text-sm">{{ t("Perangkat ini", "This device") }}</strong>
+              <Button v-if="locals.length" size="sm" variant="outline" class="h-auto max-w-full gap-1 px-2 py-1 text-xs" :title="localApps.join(', ')" @click="emit('go', 'local')">
+                <Terminal /><span class="truncate">{{ locals.length }} {{ t("terminal lokal", locals.length === 1 ? "local terminal" : "local terminals") }}{{ localApps.length ? " · " + localApps.join(", ") : "" }}</span>
+              </Button>
+              <Button v-if="agent.running" size="sm" variant="outline" class="h-auto max-w-full gap-1 px-2 py-1 text-xs" @click="emit('go', 'agent')">
+                <component :is="agent.busy ? LoaderCircle : Bot" :class="agent.busy && 'motion-safe:animate-spin'" />Agent · {{ agent.busy ? t("bekerja", "working") : t("siap", "ready") }}
+              </Button>
+              <span v-if="!locals.length && !agent.running" class="text-xs text-muted-foreground">{{ t("Tidak ada proses lokal", "Nothing running locally") }}</span>
             </div>
           </div>
 
-          <svg class="-ml-8 h-full w-[calc(100%+2rem)] self-stretch" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-            <path
-              v-for="(p, i) in gateways.length ? gateways : [null]"
-              :key="p?.id ?? 'net'"
-              :d="curve(i, gateways.length || 1)"
-              fill="none"
-              vector-effect="non-scaling-stroke"
-              stroke-width="1.5"
+          <svg class="map-link device-link" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+            <path v-for="(p, i) in gateways.length ? gateways : [null]" :key="p?.id ?? 'net'"
+              :d="curve(i, gateways.length || 1)" fill="none" vector-effect="non-scaling-stroke" stroke-width="1.5"
               :class="p && 'topology-flow'"
-              :stroke="!p ? 'var(--input)' : phaseOf(p) === 'connected' ? 'var(--accent-foreground)' : 'var(--warning)'"
-            />
+              :stroke="p && phaseOf(p) !== 'connected' ? 'var(--warning)' : 'var(--accent-foreground)'" />
           </svg>
 
-          <!-- VPN yang aktif, atau internet langsung -->
-          <div class="grid auto-rows-fr gap-2 self-stretch">
-            <button
-              v-for="p in gateways"
-              :key="p.id"
-              type="button"
-              class="grid w-36 content-center justify-items-center gap-1 self-center rounded-xl border px-3 py-3 text-center transition-colors hover:bg-accent"
-              :class="phaseOf(p) === 'connected' ? 'border-primary/70 shadow-[0_0_24px_-8px_var(--primary)]' : 'border-warning/60'"
-              @click="emit('detail', p)"
-            >
-              <ShieldCheck v-if="phaseOf(p) === 'connected'" class="size-7 text-accent-foreground" />
-              <LoaderCircle v-else class="size-7 animate-spin text-warning" />
+          <div class="map-gateways grid min-w-0 auto-rows-fr items-center justify-items-center gap-4">
+            <Button v-for="p in gateways" :key="p.id" variant="outline" class="h-auto w-full flex-col gap-1 whitespace-normal rounded-xl px-2 py-3"
+              :class="phaseOf(p) === 'connected' ? 'border-primary/50' : 'border-warning/60'"
+              @click="emit('detail', p)">
+              <ShieldCheck v-if="phaseOf(p) === 'connected'" class="mb-1 size-7 text-accent-foreground" />
+              <LoaderCircle v-else class="mb-1 size-7 text-warning motion-safe:animate-spin" />
               <strong class="w-full truncate text-sm" :title="p.name">{{ p.name }}</strong>
               <span class="text-xs text-muted-foreground">{{ KINDS[p.kind].label }}</span>
-              <span class="rounded-full px-2.5 py-0.5 text-xs" :class="phaseOf(p) === 'connected' ? 'bg-success/15 text-success' : 'bg-warning/15 text-warning'">{{ PHASE_TEXT[phaseOf(p)] }}</span>
-            </button>
-            <button
-              v-if="!gateways.length"
-              type="button"
-              class="grid w-36 content-center justify-items-center gap-1 self-center rounded-xl border px-3 py-3 text-center transition-colors hover:bg-accent"
-              @click="emit('go', 'vpn')"
-            >
-              <Globe class="size-7 text-muted-foreground" />
-              <strong class="text-sm">Internet</strong>
-              <span class="text-xs text-muted-foreground">{{ t("Langsung, tanpa VPN", "Direct, no VPN") }}</span>
-            </button>
+              <span class="text-xs"><span class="mr-1.5 inline-block size-1.5 rounded-full" :class="phaseOf(p) === 'connected' ? 'bg-success' : 'bg-warning'" />{{ PHASE_TEXT[phaseOf(p)] }}</span>
+            </Button>
+            <Button v-if="!gateways.length" variant="ghost" class="internet-hub h-auto flex-col gap-1 rounded-full text-center" @click="emit('go', 'vpn')">
+              <Globe class="mb-0.5 size-9 stroke-[1.4] text-accent-foreground" />
+              <strong class="text-base leading-tight">Internet</strong>
+              <span class="text-xs font-normal text-muted-foreground">{{ t("Langsung, tanpa VPN", "Direct, no VPN") }}</span>
+            </Button>
           </div>
 
-          <svg class="h-full w-full self-stretch" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-            <path
-              v-for="i in rows || 1"
-              :key="i"
-              :d="curve(i - 1, rows || 1)"
-              fill="none"
-              vector-effect="non-scaling-stroke"
-              stroke-width="1.5"
-              :stroke-dasharray="rows ? undefined : '4 4'"
-              :class="i <= shown.length && 'topology-flow'"
-              :stroke="rows ? (viaVpn ? 'var(--accent-foreground)' : 'var(--label)') : 'var(--input)'"
-            />
+          <svg class="map-link" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+            <path v-for="i in rows || 1" :key="i" :d="curve(i - 1, rows || 1)"
+              fill="none" vector-effect="non-scaling-stroke" stroke-width="1.5"
+              :stroke-dasharray="rows ? undefined : '3 5'" :class="i <= shown.length && 'topology-flow'"
+              :stroke="rows && viaVpn ? 'var(--accent-foreground)' : 'var(--label)'" />
           </svg>
 
-          <!-- Sesi jarak jauh yang terbuka -->
-          <div class="grid min-w-0 auto-rows-fr self-stretch">
-            <div v-for="x in shown" :key="x.key" class="flex items-center py-1">
-              <button type="button" class="flex w-full items-center gap-3 rounded-[10px] border bg-secondary/40 px-3 py-2.5 text-left hover:bg-accent" @click="emit('tab', x.key)">
-                <component :is="!x.transfer ? SquareTerminal : x.transfer.upload ? Upload : Download" class="size-5 shrink-0 text-accent-foreground" />
-                <span class="size-2 shrink-0 animate-pulse rounded-full bg-success" />
-                <span class="min-w-0">
-                  <strong class="block truncate text-sm">{{ x.name }}</strong>
-                  <span class="block truncate text-xs text-muted-foreground">{{ x.doing }}<template v-if="x.where"> · {{ x.where }}</template></span>
-                </span>
-              </button>
-            </div>
-            <div v-if="more" class="flex items-center py-1">
-              <button type="button" class="flex w-full items-center rounded-[10px] border border-dashed px-3 py-2 text-left text-sm text-muted-foreground hover:bg-accent" @click="emit('go', 'ssh')">
-                +{{ more }} {{ t("sesi lain", "more sessions") }}
-              </button>
-            </div>
-            <div v-if="!rows" class="grid justify-items-center gap-2 self-center rounded-xl border border-dashed px-4 py-4 text-center">
-              <SquareTerminal class="size-6 text-muted-foreground" />
-              <p class="text-sm text-muted-foreground">{{ t("Belum ada sesi SSH atau transfer yang terbuka.", "No SSH session or transfer is open.") }}</p>
-              <Button size="sm" variant="outline" @click="emit('go', 'ssh')"><SquareTerminal />{{ t("Buka SSH", "Open SSH") }}</Button>
+          <div class="map-sessions grid min-w-0 auto-rows-fr items-center gap-2">
+            <Button v-for="x in shown" :key="x.key" variant="outline" class="h-auto w-full justify-start gap-2 px-3 py-2.5 text-left" @click="emit('tab', x.key)">
+              <component :is="!x.transfer ? SquareTerminal : x.transfer.upload ? Upload : Download" class="size-5 shrink-0 text-accent-foreground" />
+              <span class="min-w-0 flex-1">
+                <strong class="block truncate text-sm">{{ x.name }}</strong>
+                <span class="block truncate text-xs font-normal text-muted-foreground">{{ x.doing }}<template v-if="x.where"> · {{ x.where }}</template></span>
+              </span>
+              <span class="size-1.5 shrink-0 rounded-full bg-success" />
+            </Button>
+            <Button v-if="more" size="sm" variant="outline" class="border-dashed" @click="emit('go', 'ssh')">+{{ more }} {{ t("sesi lain", "more sessions") }}</Button>
+            <div v-if="!rows" class="overflow-hidden rounded-xl border bg-card shadow-sm">
+              <div class="flex items-center gap-2 border-b bg-secondary/50 px-3 py-2 font-mono text-xs font-semibold"><SquareTerminal class="size-4 text-accent-foreground" />SSH</div>
+              <div class="p-3">
+                <p class="mb-3 text-xs leading-relaxed text-muted-foreground">{{ t("Belum ada sesi SSH atau transfer terbuka.", "No open SSH sessions or transfers.") }}</p>
+                <Button size="sm" variant="outline" class="max-w-full" @click="emit('go', 'ssh')">{{ t("Buka SSH", "Open SSH") }}<ArrowRight /></Button>
+              </div>
             </div>
           </div>
         </div>
@@ -217,7 +189,7 @@ const card = "rounded-[15px] border bg-card";
         </button>
         <button type="button" :class="card" class="flex items-center gap-4 p-4 text-left hover:bg-accent" @click="emit('go', 'agent')">
           <span class="grid size-12 place-items-center rounded-xl bg-secondary text-[#a599ff]"><Bot /></span>
-          <div><p class="text-sm font-semibold">{{ t("Agent berjalan", "Running agents") }}</p><p class="text-2xl font-bold">{{ agent.running ? 1 : 0 }}</p></div>
+          <div><p class="text-sm font-semibold">{{ t("Agent berjalan", "Running agents") }}</p><p class="text-2xl font-bold">{{ agent.count }}</p></div>
         </button>
         <div :class="card" class="flex items-center gap-4 p-4">
           <span class="grid size-12 place-items-center rounded-xl bg-secondary text-[#f1c760]"><ArrowLeftRight /></span>
@@ -299,3 +271,104 @@ const card = "rounded-[15px] border bg-card";
     </section>
   </div>
 </template>
+
+<style scoped>
+.topology {
+  container-type: inline-size;
+}
+
+.topology-map {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(2, minmax(3.5rem, .5fr)) minmax(1.25rem, .6fr) 9rem minmax(1.25rem, .6fr) minmax(9rem, 1.35fr);
+  align-items: center;
+  min-height: 16rem;
+  padding: 2rem clamp(1rem, 3cqi, 2rem);
+  background-image:
+    radial-gradient(circle, color-mix(in srgb, var(--foreground) 14%, transparent) .8px, transparent 1px),
+    radial-gradient(ellipse at 43% 48%, color-mix(in srgb, var(--primary) 8%, transparent), transparent 67%);
+  background-size: 14px 14px, 100% 100%;
+}
+
+.topology-device {
+  align-self: stretch;
+  grid-template-rows: 1fr auto 1fr;
+}
+
+.topology-device::before {
+  content: "";
+}
+
+.device-icon {
+  background: linear-gradient(145deg, var(--card) 15%, var(--accent));
+  box-shadow: 0 3px 0 var(--border);
+}
+
+.map-link, .map-gateways, .map-sessions {
+  align-self: stretch;
+}
+
+.map-link {
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+@container (width > 34rem) {
+  .topology-device {
+    grid-area: 1 / 1 / 2 / 3;
+  }
+
+  /* Kolom kedua dimulai di pusat ikon. Geser pangkal garis ke tepi kanannya. */
+  .device-link {
+    grid-area: 1 / 2 / 2 / 4;
+    margin-left: 1.75rem;
+    width: calc(100% - 1.75rem);
+  }
+}
+
+.internet-hub {
+  width: 8.25rem;
+  aspect-ratio: 1;
+  border: 1px solid color-mix(in srgb, var(--primary) 40%, var(--border));
+  background: radial-gradient(circle at 50% 12%, var(--accent), var(--card) 73%);
+  outline: 1px dashed color-mix(in srgb, var(--primary) 36%, transparent);
+  outline-offset: 5px;
+}
+
+.internet-hub:hover, .internet-hub:focus-visible {
+  outline-style: solid;
+  border-color: var(--primary);
+}
+
+@container (max-width: 34rem) {
+  .topology-map {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    padding: 1.5rem 1rem;
+  }
+
+  .topology-device {
+    grid-template-rows: auto auto;
+  }
+
+  .topology-device::before {
+    display: none;
+  }
+
+  .map-link {
+    width: 0;
+    height: 2rem;
+    border-left: 1.5px solid var(--accent-foreground);
+    overflow: hidden;
+  }
+
+  .map-link:nth-last-child(2) {
+    border-left: 1.5px dashed var(--label);
+  }
+
+  .map-sessions, .map-gateways {
+    width: min(100%, 17rem);
+  }
+}
+</style>

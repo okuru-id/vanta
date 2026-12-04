@@ -6,6 +6,7 @@
 #[macro_use]
 mod i18n;
 mod acp;
+mod browser;
 #[cfg_attr(windows, path = "daemon_windows.rs")]
 #[cfg_attr(not(any(target_os = "linux", windows)), path = "daemon_stub.rs")]
 mod daemon;
@@ -40,6 +41,13 @@ fn main() {
     // ssh memanggil vanta sebagai askpass dengan teks prompt sebagai argumen, jadi cek ini dulu.
     if let Ok(id) = std::env::var(ssh::ASKPASS_ENV) {
         std::process::exit(ssh::run_askpass(&id));
+    }
+    // Server MCP browser untuk agent (dijalankan agent ACP, lihat browser.rs).
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if args.get(1).map(String::as_str) == Some("--mcp-browser") {
+            std::process::exit(browser::run_bridge(args.get(2), args.get(3)));
+        }
     }
     // Mode helper dijalankan sebagai root lewat daemon atau `pkexec vanta --helper`.
     #[cfg(target_os = "linux")]
@@ -89,6 +97,7 @@ fn main() {
             }
         })
         .setup(|app| {
+            browser::start_mcp(app.handle().clone());
             // Pinch touchpad men-zoom halaman WebKitGTK dan tidak bisa dicegah dari halaman, jadi
             // event-nya dibuang sebelum sampai ke GTK. Windows dan macOS sudah mematikannya.
             #[cfg(target_os = "linux")]
@@ -154,6 +163,12 @@ fn main() {
             acp::acp_permission,
             acp::acp_set_option,
             acp::acp_stop,
+            acp::agent_quota,
+            acp::agent_files,
+            acp::agent_upload,
+            acp::agent_read_file,
+            browser::browser_proxy,
+            browser::browser_tool_result,
             update::check_update,
             update::install_update,
             open_link,

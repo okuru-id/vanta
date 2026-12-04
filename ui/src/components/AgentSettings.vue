@@ -1,0 +1,219 @@
+<script setup lang="ts">
+import { ref } from "vue";
+import { open } from "@tauri-apps/plugin-dialog";
+import { toast } from "vue-sonner";
+import { ChevronDown, CircleUser, FolderOpen, KeyRound, LoaderCircle, LogIn, Pencil, ShieldOff, Plus, Sparkles, Trash2, X } from "@lucide/vue";
+import AgentLogo from "@/components/AgentLogo.vue";
+import AgentQuota from "@/components/AgentQuota.vue";
+import SwitchField from "@/components/SwitchField.vue";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { agentProfiles as profiles, agyLoginCommand, catalog, isAgy, readAgentEnv, writeAgentEnv, type AgentProfile } from "@/lib/agentThreads";
+import { confirm } from "@/lib/confirm";
+import { t } from "@/lib/i18n";
+
+const emit = defineEmits<{ open: []; run: [command: string] }>();
+
+interface Draft {
+  id: string;
+  name: string;
+  command: string;
+  cwd: string;
+  account: string;
+  bypass: boolean;
+  env: { key: string; value: string }[];
+}
+const draft = ref<Draft | null>(null);
+const isNew = ref(false);
+const busy = ref(false);
+
+async function edit(p?: AgentProfile, preset?: (typeof catalog)[number], account = "") {
+  isNew.value = !p;
+  const saved = p ? await readAgentEnv(p.id) : {};
+  draft.value = {
+    id: p?.id || crypto.randomUUID(),
+    name: p?.name || preset?.name || "",
+    command: p?.command || preset?.command || "",
+    cwd: p?.cwd || "",
+    account: p?.account || account,
+    bypass: !!p?.bypass,
+    env: p ? Object.entries(saved).map(([key, value]) => ({ key, value })) : (preset?.env || []).map((key) => ({ key, value: "" })),
+  };
+}
+
+async function pickFolder() {
+  const dir = await open({ directory: true, multiple: false, defaultPath: draft.value?.cwd || undefined });
+  if (dir && draft.value) draft.value.cwd = dir;
+}
+
+async function save() {
+  const d = draft.value;
+  if (!d || !d.name.trim() || !d.command.trim()) return;
+  const env = Object.fromEntries(d.env.filter((e) => e.key.trim()).map((e) => [e.key.trim(), e.value]));
+  busy.value = true;
+  try {
+    await writeAgentEnv(d.id, env);
+    const account = isAgy(d.command) ? d.account.trim() : "";
+    const profile: AgentProfile = { id: d.id, name: d.name.trim(), command: d.command.trim(), cwd: d.cwd.trim(), envKeys: Object.keys(env), ...(account && { account }), ...(d.bypass && { bypass: true }) };
+    const i = profiles.value.findIndex((p) => p.id === d.id);
+    if (i < 0) profiles.value.push(profile);
+    else profiles.value.splice(i, 1, profile);
+    draft.value = null;
+    toast.success(t(`Profil ${profile.name} disimpan`, `Profile ${profile.name} saved`));
+  } catch (e) {
+    toast.error(String(e));
+  } finally {
+    busy.value = false;
+  }
+}
+
+/** Akun agy baru: profil Antigravity dengan folder login sendiri. */
+function addAgyAccount() {
+  const n = profiles.value.filter((p) => isAgy(p.command)).length + 1;
+  edit(undefined, catalog.find((c) => c.command === "agy acp"), `akun-${n}`);
+  if (draft.value) draft.value.name = `Antigravity (akun-${n})`;
+}
+async function login(p: AgentProfile) {
+  emit("run", await agyLoginCommand(p.account || ""));
+  toast.info(t("Login Google di terminal; agy keluar sendiri setelah selesai.", "Sign in with Google in the terminal; agy exits by itself when done."));
+}
+
+async function remove(p: AgentProfile) {
+  if (!(await confirm({ title: t("Hapus profil agent?", "Delete agent profile?"), description: p.name, action: t("Hapus", "Delete"), destructive: true }))) return;
+  profiles.value = profiles.value.filter((x) => x.id !== p.id);
+  await writeAgentEnv(p.id, {}).catch(() => {});
+}
+</script>
+
+<template>
+  <section class="overflow-hidden rounded-[15px] border bg-card">
+    <div class="flex flex-wrap items-center gap-3 border-b py-2 pr-2 pl-4">
+      <div class="mr-auto grid">
+        <h2 class="text-sm font-semibold">
+          {{ t("Koneksi agent", "Agent connections") }} <span class="font-normal text-muted-foreground">· {{ profiles.length }}</span>
+        </h2>
+        <p class="text-xs text-muted-foreground">
+          {{ t("Perintah ACP, folder kerja, dan variabel lingkungan untuk tiap agent.", "ACP command, working folder, and environment variables for each agent.") }}
+        </p>
+      </div>
+      <Button variant="ghost" @click="emit('open')"><Sparkles />{{ t("Buka Agent", "Open Agent") }}</Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger as-child>
+          <Button variant="outline">{{ t("Dari preset", "From preset") }}<ChevronDown class="opacity-60" /></Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" class="min-w-56">
+          <DropdownMenuItem v-for="c in catalog" :key="c.name" @select="edit(undefined, c)">
+            <AgentLogo :name="c.name" :command="c.command" class="size-4" /><span class="font-medium">{{ c.name }}</span>
+            <span class="ml-auto max-w-40 truncate font-mono text-xs text-muted-foreground">{{ c.command }}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem @select="addAgyAccount">
+            <CircleUser /><span class="font-medium">{{ t("Antigravity — akun lain", "Antigravity — another account") }}</span>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Button @click="edit()"><Plus />{{ t("Tambah agent", "Add agent") }}</Button>
+    </div>
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead class="pl-4">{{ t("Agent", "Agent") }}</TableHead>
+          <TableHead>{{ t("Perintah", "Command") }}</TableHead>
+          <TableHead>{{ t("Sisa kuota", "Quota left") }}</TableHead>
+          <TableHead class="pr-4 text-right">{{ t("Aksi", "Actions") }}</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        <TableRow v-for="p in profiles" :key="p.id">
+          <TableCell class="pl-4 whitespace-normal">
+            <span class="flex items-center gap-3">
+              <span class="grid size-8 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><AgentLogo :name="p.name" :command="p.command" class="size-[18px]" /></span>
+              <span class="grid min-w-0 gap-1">
+                <strong class="truncate">{{ p.name }}</strong>
+                <span v-if="p.cwd" class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground" :title="t('Folder kerja', 'Working folder') + ': ' + p.cwd">
+                  <FolderOpen class="size-3.5 shrink-0" /><span class="truncate font-mono">{{ p.cwd }}</span>
+                </span>
+                <span v-if="(p.account && isAgy(p.command)) || p.bypass || p.envKeys?.length" class="flex flex-wrap gap-1">
+                  <Badge v-if="p.account && isAgy(p.command)" variant="outline"><CircleUser />{{ p.account }}</Badge>
+                  <Badge v-if="p.envKeys?.length" variant="outline" :title="t('Variabel lingkungan', 'Environment variables') + ': ' + p.envKeys.join(', ')"><KeyRound />{{ p.envKeys.length }} env</Badge>
+                  <Badge v-if="p.bypass" variant="outline" class="border-amber-500/40 text-amber-600 dark:text-amber-400" :title="t('Semua aksi diizinkan otomatis', 'All actions auto-approved')"><ShieldOff />Bypass</Badge>
+                </span>
+              </span>
+            </span>
+          </TableCell>
+          <TableCell class="max-w-64 truncate font-mono text-xs text-muted-foreground" :title="p.command">{{ p.command }}</TableCell>
+          <TableCell><AgentQuota :profile="p" dash /></TableCell>
+          <TableCell class="pr-4">
+            <div class="flex justify-end gap-1">
+              <Button v-if="p.account && isAgy(p.command)" variant="outline" size="sm" @click="login(p)"><LogIn />Login</Button>
+              <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${p.name}`" @click="edit(p)"><Pencil /></Button>
+              <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${p.name}`, `Delete ${p.name}`)" @click="remove(p)"><Trash2 /></Button>
+            </div>
+          </TableCell>
+        </TableRow>
+        <TableEmpty v-if="!profiles.length" :colspan="4">{{ t("Belum ada agent. Tambahkan dari preset atau buat sendiri.", "No agents yet. Add one from a preset or create your own.") }}</TableEmpty>
+      </TableBody>
+    </Table>
+
+    <Dialog :open="!!draft" @update:open="(v) => v || (draft = null)">
+      <DialogContent class="sm:max-w-xl">
+        <form v-if="draft" class="grid gap-4" @submit.prevent="save">
+          <DialogHeader>
+            <DialogTitle>{{ isNew ? t("Tambah agent", "Add agent") : t("Edit agent", "Edit agent") }}</DialogTitle>
+            <DialogDescription>{{ t("Agent harus mendukung Agent Client Protocol (ACP) lewat stdio.", "The agent must speak the Agent Client Protocol (ACP) over stdio.") }}</DialogDescription>
+          </DialogHeader>
+          <Field class="gap-1.5">
+            <FieldLabel for="agent-name">{{ t("Nama", "Name") }}</FieldLabel>
+            <Input id="agent-name" v-model="draft.name" required placeholder="Claude" />
+          </Field>
+          <Field class="gap-1.5">
+            <FieldLabel for="agent-command">{{ t("Perintah", "Command") }}</FieldLabel>
+            <Input id="agent-command" v-model="draft.command" required class="font-mono" spellcheck="false" placeholder="npx -y @agentclientprotocol/claude-agent-acp" />
+          </Field>
+          <Field v-if="isAgy(draft.command)" class="gap-1.5">
+            <FieldLabel for="agent-account">{{ t("Akun Antigravity", "Antigravity account") }}</FieldLabel>
+            <Input id="agent-account" v-model="draft.account" spellcheck="false" :placeholder="t('Kosong = akun bawaan agy', 'Empty = agy default account')" />
+            <FieldDescription class="text-xs">
+              {{ t("Tiap nama akun punya login Google sendiri. Setelah disimpan, klik Login di tabel untuk masuk.", "Each account name has its own Google sign-in. After saving, click Login in the table to sign in.") }}
+            </FieldDescription>
+          </Field>
+          <Field class="gap-1.5">
+            <FieldLabel for="agent-cwd">{{ t("Folder kerja bawaan", "Default working folder") }}</FieldLabel>
+            <div class="flex gap-2">
+              <Input id="agent-cwd" v-model="draft.cwd" class="font-mono" spellcheck="false" :placeholder="t('Kosong = folder home', 'Empty = home folder')" />
+              <Button type="button" variant="outline" @click="pickFolder"><FolderOpen />{{ t("Pilih", "Browse") }}</Button>
+            </div>
+          </Field>
+          <Field class="gap-1.5">
+            <FieldLabel>{{ t("Variabel lingkungan", "Environment variables") }}</FieldLabel>
+            <FieldDescription class="text-xs">
+              {{ t("Mis. API key atau base URL. Nilai disimpan di keyring sistem, bukan di file aplikasi.", "E.g. API keys or base URLs. Values are stored in the system keyring, not in app files.") }}
+            </FieldDescription>
+            <div v-for="(e, i) in draft.env" :key="i" class="flex gap-2">
+              <Input v-model="e.key" class="w-2/5 font-mono" spellcheck="false" placeholder="API_KEY" :aria-label="t('Nama variabel', 'Variable name')" />
+              <Input v-model="e.value" type="password" class="flex-1 font-mono" autocomplete="off" :aria-label="t('Nilai', 'Value')" />
+              <Button type="button" variant="ghost" size="icon" :aria-label="t('Hapus variabel', 'Remove variable')" @click="draft.env.splice(i, 1)"><X /></Button>
+            </div>
+            <Button type="button" variant="outline" size="sm" class="justify-self-start" @click="draft.env.push({ key: '', value: '' })"><Plus />{{ t("Tambah variabel", "Add variable") }}</Button>
+          </Field>
+          <SwitchField
+            id="agent-bypass"
+            v-model="draft.bypass"
+            :label="t('Izinkan semua aksi (bypass)', 'Allow all actions (bypass)')"
+            :description="t('Mode akses penuh agent diaktifkan (Claude, Codex, MiniMax Code, Qoder, agy) dan sisa permintaan izin disetujui otomatis. Pakai hanya di folder yang Anda percaya.', 'Turns on the agent full-access mode (Claude, Codex, MiniMax Code, Qoder, agy) and approves any remaining permission requests automatically. Use only in folders you trust.')"
+          />
+          <DialogFooter>
+            <Button type="button" variant="outline" @click="draft = null">{{ t("Batal", "Cancel") }}</Button>
+            <Button type="submit" :disabled="busy || !draft.name.trim() || !draft.command.trim()">
+              <LoaderCircle v-if="busy" class="animate-spin" />{{ t("Simpan", "Save") }}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  </section>
+</template>

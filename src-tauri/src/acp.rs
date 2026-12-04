@@ -8,9 +8,9 @@
 use crate::i18n::tr;
 use crate::platform;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
@@ -28,9 +28,9 @@ const INIT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
-/// State aplikasi: agent yang sedang berjalan (satu per aplikasi, seperti terminal).
+/// State aplikasi: proses ACP yang sedang berjalan, dipisahkan menurut run thread.
 #[derive(Default)]
-pub struct Acp(Mutex<Option<Arc<Agent>>>);
+pub struct Acp(Mutex<HashMap<u64, Arc<Agent>>>);
 
 type Id = u64;
 /// Jawaban untuk permintaan kita yang masih ditunggu.
@@ -57,13 +57,15 @@ struct Agent {
 
 impl Agent {
     /// Jalankan `command` di `cwd`, lalu sambungkan pipa JSON-RPC-nya.
-    fn spawn<A: Notify>(app: A, command: &str, cwd: &str) -> Result<Arc<Self>, String> {
+    /// `env` = variabel lingkungan tambahan dari profil (mis. API key), di atas lingkungan aplikasi.
+    fn spawn<A: Notify>(app: A, command: &str, cwd: &str, env: &HashMap<String, String>) -> Result<Arc<Self>, String> {
         let command = command.trim();
         if command.is_empty() {
             return Err(tr("Perintah agent masih kosong.", "The agent command is empty.").into());
         }
         let mut child = shell(command)
             .current_dir(cwd)
+            .envs(env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -297,8 +299,71 @@ fn no_session() -> String {
     tr("Sesi agent belum dibuat.", "The agent session has not been created.").into()
 }
 
-fn current(state: &State<'_, Acp>) -> Result<Arc<Agent>, String> {
-    state.0.lock().unwrap().clone().ok_or_else(|| tr("Agent belum berjalan.", "The agent is not running.").to_string())
+impl Acp {
+    fn start<A: Notify>(&self, run: u64, ui: A, command: &str, dir: &str, env: &HashMap<String, String>) -> Result<Arc<Agent>, String> {
+        let mut runs = self.0.lock().unwrap();
+        let Entry::Vacant(slot) = runs.entry(run) else {
+            return Err(tr("Run sudah aktif.", "This run is already active.").into());
+        };
+        let agent = Agent::spawn(ui, command, dir, env)?;
+        slot.insert(agent.clone());
+        Ok(agent)
+    }
+
+    fn current(&self, run: u64) -> Result<Arc<Agent>, String> {
+        self.0.lock().unwrap().get(&run).cloned()
+            .ok_or_else(|| tr("Agent belum berjalan.", "The agent is not running.").to_string())
+    }
+
+    fn stop(&self, run: u64) {
+        let removed = self.0.lock().unwrap().remove(&run);
+        if let Some(agent) = removed {
+            agent.stop();
+        }
+    }
+}
+
+/// File di folder kerja untuk menu `@` (path relatif). Repo git: `git ls-files` (ikut .gitignore);
+/// selain itu ditelusuri tanpa folder tersembunyi dan folder build. Maksimal 20.000.
+#[tauri::command]
+pub async fn agent_files(cwd: String) -> Result<Vec<String>, String> {
+    const LIMIT: usize = 20_000;
+    let dir = workdir(&cwd)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let git = platform::command("git")
+            .args(["-C", &dir, "ls-files", "-co", "--exclude-standard"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        if let Some(out) = git.ok().filter(|o| o.status.success()) {
+            return Ok(String::from_utf8_lossy(&out.stdout).lines().take(LIMIT).map(str::to_string).collect());
+        }
+        const SKIP: [&str; 6] = ["node_modules", "target", "dist", "build", "vendor", "__pycache__"];
+        let root = PathBuf::from(&dir);
+        let mut files = vec![];
+        let mut stack = vec![root.clone()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') || SKIP.contains(&name.as_str()) {
+                    continue;
+                }
+                let path = e.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if let Ok(rel) = path.strip_prefix(&root) {
+                    files.push(rel.to_string_lossy().replace('\\', "/"));
+                    if files.len() >= LIMIT {
+                        return Ok(files);
+                    }
+                }
+            }
+        }
+        files.sort();
+        Ok(files)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Direktori kerja absolut (syarat ACP): kosong = home; `~/proyek` dan `proyek` dihitung dari home.
@@ -330,7 +395,7 @@ fn handshake(agent: &Agent, dir: &str) -> Result<Value, String> {
         }),
         INIT_TIMEOUT,
     )?;
-    let session = agent.request("session/new", json!({ "cwd": dir, "mcpServers": [] }), SETUP_TIMEOUT)?;
+    let session = agent.request("session/new", json!({ "cwd": dir, "mcpServers": crate::browser::mcp_servers() }), SETUP_TIMEOUT)?;
     let id = session["sessionId"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -341,6 +406,7 @@ fn handshake(agent: &Agent, dir: &str) -> Result<Value, String> {
         "cwd": dir,
         "configOptions": session["configOptions"],
         "models": session["models"],
+        "image": init["agentCapabilities"]["promptCapabilities"]["image"],
     }))
 }
 
@@ -356,14 +422,14 @@ fn set_option(agent: &Agent, id: &str, value: &str) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn acp_set_option(state: State<'_, Acp>, id: String, value: String) -> Result<Value, String> {
-    let agent = current(&state)?;
+pub async fn acp_set_option(state: State<'_, Acp>, run: u64, id: String, value: String) -> Result<Value, String> {
+    let agent = state.current(run)?;
     tauri::async_runtime::spawn_blocking(move || set_option(&agent, &id, &value))
         .await
         .map_err(|e| e.to_string())?
 }
 
-/// Mulai agent dan sesinya, menggantikan yang sedang berjalan. `run` = nomor dari UI untuk `Ui`.
+/// Setiap run memiliki proses dan sesi sendiri.
 #[tauri::command]
 pub async fn acp_start(
     app: AppHandle,
@@ -371,40 +437,88 @@ pub async fn acp_start(
     run: u64,
     command: String,
     cwd: String,
+    env: Option<HashMap<String, String>>,
 ) -> Result<Value, String> {
-    acp_stop(state.clone());
     let dir = workdir(&cwd)?;
-    let agent = Agent::spawn(Ui { app, run }, &command, &dir)?;
-    // Dicatat sebelum handshake, supaya bisa dihentikan selagi masih menyambung.
-    let old = state.0.lock().unwrap().replace(agent.clone());
-    if let Some(old) = old {
-        old.stop();
-    }
-    tauri::async_runtime::spawn_blocking(move || handshake(&agent, &dir).inspect_err(|_| agent.stop()))
+    let agent = state.start(run, Ui { app, run }, &command, &dir, &env.unwrap_or_default())?;
+    let connecting = agent.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || handshake(&connecting, &dir))
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+        .and_then(|v| v);
+    if result.is_err() {
+        let mut runs = state.0.lock().unwrap();
+        if runs.get(&run).is_some_and(|live| Arc::ptr_eq(live, &agent)) {
+            runs.remove(&run);
+        }
+        drop(runs);
+        agent.stop();
+    }
+    result
 }
 
 /// Kirim satu giliran percakapan; selesai saat agent mengembalikan `stopReason`.
 #[tauri::command]
-pub async fn acp_prompt(state: State<'_, Acp>, text: String) -> Result<Value, String> {
-    let agent = current(&state)?;
+pub async fn acp_prompt(
+    state: State<'_, Acp>,
+    run: u64,
+    text: String,
+    files: Option<Vec<String>>,
+    images: Option<Vec<Value>>,
+) -> Result<Value, String> {
+    let agent = state.current(run)?;
     let session = agent.shared.session.lock().unwrap().clone().ok_or_else(no_session)?;
+    // File yang di-mention (@) ikut sebagai resource_link; semua agent ACP wajib mendukungnya.
+    let mut prompt = vec![json!({ "type": "text", "text": text })];
+    // Gambar lampiran (`{mimeType, data}` base64), hanya bila agent mengiklankan promptCapabilities.image.
+    for image in images.unwrap_or_default() {
+        prompt.push(json!({ "type": "image", "mimeType": image["mimeType"], "data": image["data"] }));
+    }
+    for path in files.unwrap_or_default() {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            prompt.push(json!({ "type": "resource_link", "uri": format!("file://{}", path.display()), "name": name }));
+        }
+    }
     tauri::async_runtime::spawn_blocking(move || {
-        agent.request(
-            "session/prompt",
-            json!({ "sessionId": session, "prompt": [{ "type": "text", "text": text }] }),
-            PROMPT_TIMEOUT,
-        )
+        agent.request("session/prompt", json!({ "sessionId": session, "prompt": prompt }), PROMPT_TIMEOUT)
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
+/// Simpan file yang ditempel ke chat (badan mentah, nama di header `x-name`) ke folder sementara;
+/// hasilnya path file supaya agent bisa membacanya.
+#[tauri::command]
+pub fn agent_upload(request: tauri::ipc::Request) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("expected raw body".into());
+    };
+    let name = request.headers().get("x-name").and_then(|v| v.to_str().ok()).unwrap_or("file");
+    let name = Path::new(name).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("file".into());
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let dir = std::env::temp_dir().join("vanta-uploads").join(stamp.to_string());
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// Isi file gambar yang dipilih lewat dialog (pratinjau + blok image), maks. 10 MB.
+#[tauri::command]
+pub fn agent_read_file(path: String) -> Result<tauri::ipc::Response, String> {
+    let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+    if size > 10 << 20 {
+        return Err("file too large".into());
+    }
+    std::fs::read(&path).map(tauri::ipc::Response::new).map_err(|e| e.to_string())
+}
+
 /// Batalkan giliran yang sedang berjalan (notifikasi, bukan permintaan).
 #[tauri::command]
-pub fn acp_cancel(state: State<'_, Acp>) -> Result<(), String> {
-    let agent = current(&state)?;
+pub fn acp_cancel(state: State<'_, Acp>, run: u64) -> Result<(), String> {
+    let agent = state.current(run)?;
     let session = agent.shared.session.lock().unwrap().clone().ok_or_else(no_session)?;
     for id in agent.shared.waiting.lock().unwrap().drain(..) {
         let _ = agent.send(json!({
@@ -416,10 +530,84 @@ pub fn acp_cancel(state: State<'_, Acp>) -> Result<(), String> {
     agent.send(json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": session } }))
 }
 
+/// Sisa kuota akun agent: `[{label, remaining (0..1), resets}]`. `resets` = waktu reset (ISO
+/// atau detik unix). Hanya agy (`agy usage --json`) dan Codex (log sesi ~/.codex) yang
+/// menyediakannya; agent lain menghasilkan daftar kosong.
+#[tauri::command]
+pub async fn agent_quota(kind: String, command: Option<String>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || match kind.as_str() {
+        "agy" => agy_quota(command.as_deref().unwrap_or("agy usage --json")),
+        "codex" => Ok(codex_quota()),
+        _ => Ok(json!([])),
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// `command` = `agy usage --json`, bisa dibungkus keyring akun agy (lihat agentThreads.ts).
+fn agy_quota(command: &str) -> Result<Value, String> {
+    let out = shell(command).stdin(Stdio::null()).stderr(Stdio::null()).output().map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| tr("Kuota agy tidak terbaca. Sudah login?", "Could not read agy quota. Signed in?"))?;
+    let mut list = vec![];
+    for group in v["command"]["data"]["groups"].as_array().into_iter().flatten() {
+        for bucket in group["buckets"].as_array().into_iter().flatten() {
+            let window = bucket["window"].as_str().unwrap_or("");
+            list.push(json!({
+                "label": format!("{} · {}", group["name"].as_str().unwrap_or("agy"), window),
+                "remaining": bucket["remaining_fraction"],
+                "resets": bucket["reset_time"],
+            }));
+        }
+    }
+    Ok(Value::Array(list))
+}
+
+/// Codex menulis `rate_limits` di event `token_count` log sesinya; ambil yang terbaru.
+fn codex_quota() -> Value {
+    let Some(root) = dirs::home_dir().map(|h| h.join(".codex/sessions")) else { return json!([]) };
+    let mut files = vec![];
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|x| x == "jsonl") {
+                let time = e.metadata().and_then(|m| m.modified()).ok();
+                files.push((time, path));
+            }
+        }
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in files.into_iter().take(20) {
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let latest = text.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find_map(|m| {
+            let limits = &m["payload"]["rate_limits"];
+            (m["payload"]["type"] == "token_count" && limits["limit_id"] == "codex" && !limits["primary"].is_null()).then(|| limits.clone())
+        });
+        let Some(limits) = latest else { continue };
+        let list: Vec<Value> = ["primary", "secondary"]
+            .iter()
+            .filter_map(|k| {
+                let w = limits.get(*k).filter(|w| !w.is_null())?;
+                let minutes = w["window_minutes"].as_u64().unwrap_or(0);
+                let label = if minutes > 0 && minutes % 1440 == 0 { format!("{}d", minutes / 1440) } else { format!("{}h", minutes / 60) };
+                Some(json!({
+                    "label": label,
+                    "remaining": 1.0 - w["used_percent"].as_f64().unwrap_or(0.0) / 100.0,
+                    "resets": w["resets_at"],
+                }))
+            })
+            .collect();
+        return Value::Array(list);
+    }
+    json!([])
+}
+
 /// Jawab `session/request_permission`. `option_id` kosong = tolak/batalkan.
 #[tauri::command]
-pub fn acp_permission(state: State<'_, Acp>, request_id: Value, option_id: Option<String>) -> Result<(), String> {
-    let agent = current(&state)?;
+pub fn acp_permission(state: State<'_, Acp>, run: u64, request_id: Value, option_id: Option<String>) -> Result<(), String> {
+    let agent = state.current(run)?;
     {
         let mut waiting = agent.shared.waiting.lock().unwrap();
         let Some(i) = waiting.iter().position(|id| *id == request_id) else {
@@ -436,17 +624,16 @@ pub fn acp_permission(state: State<'_, Acp>, request_id: Value, option_id: Optio
 
 /// Hentikan agent dan buang sesinya.
 #[tauri::command]
-pub fn acp_stop(state: State<'_, Acp>) {
-    if let Some(agent) = state.0.lock().unwrap().take() {
-        agent.stop();
-    }
+pub fn acp_stop(state: State<'_, Acp>, run: u64) {
+    state.stop(run);
 }
 
 /// Dipanggil saat halaman dimuat ulang atau aplikasi keluar: tidak ada UI lagi yang bisa
 /// menjawab izin.
 pub fn stop_all(app: &AppHandle) {
     if let Some(acp) = app.try_state::<Acp>() {
-        if let Some(agent) = acp.0.lock().unwrap().take() {
+        let runs = std::mem::take(&mut *acp.0.lock().unwrap());
+        for agent in runs.into_values() {
             agent.stop();
         }
     }
@@ -521,7 +708,7 @@ done
         std::fs::set_permissions(&script, perms).unwrap();
 
         let events = Collector::default();
-        let agent = Agent::spawn(events.clone(), script.to_str().unwrap(), dir.to_str().unwrap()).unwrap();
+        let agent = Agent::spawn(events.clone(), script.to_str().unwrap(), dir.to_str().unwrap(), &HashMap::new()).unwrap();
 
         let init = agent.request("initialize", json!({ "protocolVersion": 1 }), Duration::from_secs(30)).unwrap();
         assert_eq!(init["protocolVersion"], 1);
@@ -575,6 +762,32 @@ done
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::io::stdout().flush();
     }
+    #[test]
+    fn stopping_one_thread_keeps_the_other_session_alive() {
+        let registry = Acp::default();
+        let dir = std::env::temp_dir().join(format!("vanta-threads-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Setiap agent palsu menulis anak.pid di folder kerjanya sendiri.
+        let mut clients = Vec::new();
+        for run in [1, 2] {
+            let cwd = dir.join(run.to_string());
+            std::fs::create_dir_all(&cwd).unwrap();
+            std::fs::write(cwd.join("fake.sh"), FAKE).unwrap();
+            let path = cwd.to_str().unwrap();
+            let agent = registry.start(run, Collector::default(), "bash fake.sh", path, &HashMap::new()).unwrap();
+            handshake(&agent, path).unwrap();
+            clients.push(agent);
+        }
+        assert!(registry.start(2, Collector::default(), "bash fake.sh", "/", &HashMap::new()).is_err());
+        registry.stop(1);
+        assert!(registry.current(1).is_err());
+        let survivor = registry.current(2).unwrap();
+        assert!(Arc::ptr_eq(&survivor, &clients[1]));
+        assert_eq!(set_option(&survivor, "model", "besar").unwrap()[0]["currentValue"], "besar");
+        registry.stop(2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn folder_kerja_selalu_absolut() {
         let home = dirs::home_dir().unwrap().to_string_lossy().into_owned();
