@@ -213,24 +213,43 @@ pub fn start_mcp(app: AppHandle) {
 }
 
 /// Daftar `mcpServers` untuk `session/new` ACP; kosong bila socket gagal dibuka.
-pub fn mcp_servers() -> Value {
+pub fn mcp_servers(dir: &str) -> Value {
     let (Some((port, secret)), Ok(exe)) = (MCP.get(), std::env::current_exe()) else { return json!([]) };
-    json!([{
-        "name": "vanta-browser",
-        "command": exe.to_string_lossy(),
-        "args": ["--mcp-browser", port.to_string(), secret],
-        "env": [],
-    }])
+    let exe = exe.to_string_lossy();
+    json!([
+        { "name": "vanta-browser", "command": exe, "args": ["--mcp-browser", port.to_string(), secret], "env": [] },
+        { "name": "vanta-tasks", "command": exe, "args": ["--mcp-browser", port.to_string(), secret, dir], "env": [] },
+        { "name": "vanta-orchestrator", "command": exe, "args": ["--mcp-orchestrator", port.to_string(), secret], "env": [] },
+    ])
 }
 
-/// Proses `vanta --mcp-browser`: stdin/stdout agent <-> socket aplikasi utama.
-pub fn run_bridge(port: Option<&String>, secret: Option<&String>) -> i32 {
+enum McpTarget<'a> {
+    Browser,
+    Tasks(&'a str),
+    Orchestrator,
+}
+
+pub fn run_bridge(port: Option<&String>, secret: Option<&String>, scope: Option<&String>) -> i32 {
+    let target = scope.map_or(McpTarget::Browser, |scope| McpTarget::Tasks(scope.as_str()));
+    bridge(port, secret, target)
+}
+
+pub fn run_orchestrator_bridge(port: Option<&String>, secret: Option<&String>) -> i32 {
+    bridge(port, secret, McpTarget::Orchestrator)
+}
+
+fn bridge(port: Option<&String>, secret: Option<&String>, target: McpTarget<'_>) -> i32 {
     let (Some(port), Some(secret)) = (port, secret) else { return 2 };
     let Ok(mut socket) = TcpStream::connect(format!("127.0.0.1:{port}")) else {
         eprintln!("Vanta tidak berjalan.");
         return 1;
     };
-    if writeln!(socket, "{secret}").is_err() {
+    let hello = match target {
+        McpTarget::Browser => secret.clone(),
+        McpTarget::Tasks(scope) => format!("{secret}\t{scope}"),
+        McpTarget::Orchestrator => format!("orchestrator\t{secret}"),
+    };
+    if writeln!(socket, "{hello}").is_err() {
         return 1;
     }
     if let Ok(mut up) = socket.try_clone() {
@@ -256,9 +275,20 @@ fn relay(from: &mut impl Read, to: &mut impl Write) {
 fn mcp_session(stream: TcpStream, app: &AppHandle, secret: &str) -> std::io::Result<()> {
     let mut out = stream.try_clone()?;
     let mut lines = BufReader::new(stream).lines();
-    if lines.next().transpose()?.as_deref() != Some(secret) {
+    let hello = lines.next().transpose()?.unwrap_or_default();
+    let (given, target) = match hello.split_once('\t') {
+        Some(("orchestrator", token)) => (token, McpTarget::Orchestrator),
+        Some((token, scope)) => (token, McpTarget::Tasks(scope)),
+        None => (hello.as_str(), McpTarget::Browser),
+    };
+    if given != secret {
         return Ok(());
     }
+    let (name, instructions, tools) = match target {
+        McpTarget::Browser => ("vanta-browser", INSTRUCTIONS, tools()),
+        McpTarget::Tasks(_) => ("vanta-tasks", crate::task::INSTRUCTIONS, crate::task::tools()),
+        McpTarget::Orchestrator => ("vanta-orchestrator", crate::orchestrator::INSTRUCTIONS, crate::orchestrator::tools()),
+    };
     for line in lines {
         let Ok(msg) = serde_json::from_str::<Value>(&line?) else { continue };
         let Some(id) = msg.get("id").cloned() else { continue }; // notifikasi: tidak dijawab
@@ -266,12 +296,20 @@ fn mcp_session(stream: TcpStream, app: &AppHandle, secret: &str) -> std::io::Res
             "initialize" => Ok(json!({
                 "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "vanta-browser", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": INSTRUCTIONS,
+                "serverInfo": { "name": name, "version": env!("CARGO_PKG_VERSION") },
+                "instructions": instructions,
             })),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({ "tools": tools() })),
-            "tools/call" => Ok(call_tool(app, msg["params"]["name"].as_str().unwrap_or(""), msg["params"]["arguments"].clone())),
+            "tools/list" => Ok(json!({ "tools": tools })),
+            "tools/call" => {
+                let tool = msg["params"]["name"].as_str().unwrap_or("");
+                let args = msg["params"]["arguments"].clone();
+                Ok(match target {
+                    McpTarget::Browser => call_tool(app, tool, args),
+                    McpTarget::Tasks(scope) => crate::task::call_tool(app, scope, tool, &args),
+                    McpTarget::Orchestrator => crate::orchestrator::call_tool(app, tool, args),
+                })
+            }
             m => Err(json!({ "code": -32601, "message": format!("Method not found: {m}") })),
         };
         let reply = match result {

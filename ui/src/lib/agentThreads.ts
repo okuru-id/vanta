@@ -1,7 +1,9 @@
-import { useDb } from "@/lib/db";
+import { dbGet, flushDb, useDb } from "@/lib/db";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { appDataDir, join } from "@tauri-apps/api/path";
-import type { AcpPlanEntry, AcpToolCall } from "@/types";
+import { nextTick, ref } from "vue";
+import type { AcpPlanEntry, AcpToolCall, ClaudeRateLimit, ClaudeRateLimitWindow } from "@/types";
 
 export interface AgentProfile {
   id: string;
@@ -16,9 +18,22 @@ export interface AgentProfile {
   bypass?: boolean;
 }
 
+export interface AgentOrchestrator {
+  id: string;
+  name: string;
+  coordinatorId: string;
+  workerIds: string[];
+}
+
+export interface DelegatedTask {
+  profileId: string;
+  task: string;
+}
+
 export interface AgentThread {
   id: string;
   parentId?: string;
+  orchestrator?: AgentOrchestrator;
   pendingTask?: string;
   profile: AgentProfile;
   cwd: string;
@@ -48,6 +63,7 @@ export const presets: AgentProfile[] = [
   ["Antigravity", "agy acp"],
   ["MiniMax Code", "mcode acp"],
   ["Qoder", "qodercli --acp"],
+  ["Copilot", "copilot --acp"],
 ].map(([name, command]) => ({ id: name, name, command, cwd: "" }));
 
 /** Agent ACP yang dikenal, untuk "Tambah dari preset". `env` = variabel yang biasanya diperlukan. */
@@ -58,6 +74,7 @@ export const catalog = [
   { name: "Antigravity", command: "agy acp", env: [] },
   { name: "MiniMax Code", command: "mcode acp", env: [] },
   { name: "Qoder", command: "qodercli --acp", env: [] },
+  { name: "Copilot", command: "copilot --acp", env: [] },
   { name: "Qwen Code", command: "qwen --experimental-acp", env: ["OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL"] },
   { name: "OpenCode", command: "opencode acp", env: [] },
   { name: "Goose", command: "goose acp", env: [] },
@@ -66,7 +83,9 @@ export const catalog = [
 ];
 
 /** Daftar profil bersama untuk halaman Agent dan Preferensi. */
-export const agentProfiles = useDb<AgentProfile[]>("vanta-agent-profiles", presets);
+const PROFILES_KEY = "vanta-agent-profiles";
+const hasStoredProfiles = dbGet(PROFILES_KEY) !== null;
+export const agentProfiles = useDb<AgentProfile[]>(PROFILES_KEY, presets);
 // Preset baru (mis. Antigravity, MiniMax Code) ditambahkan sekali ke daftar yang sudah tersimpan.
 // Yang sudah pernah ditawarkan dicatat, jadi preset yang dihapus pengguna tidak muncul lagi.
 const offered = useDb<string[]>("vanta-agent-presets-offered", ["Claude", "Codex", "Pi", "OpenCode", "Gemini CLI"]);
@@ -74,6 +93,32 @@ const fresh = presets.filter((p) => !offered.value.includes(p.id));
 if (fresh.length) {
   agentProfiles.value = [...agentProfiles.value, ...fresh.filter((p) => !agentProfiles.value.some((x) => x.id === p.id || x.command === p.command))];
   offered.value = [...offered.value, ...fresh.map((p) => p.id)];
+} else if (!hasStoredProfiles) agentProfiles.value = [...agentProfiles.value];
+
+async function syncAgentProfiles() {
+  await nextTick();
+  await flushDb(PROFILES_KEY);
+}
+
+export const agentOrchestrators = ref<AgentOrchestrator[]>([]);
+let orchestratorRead = 0;
+async function refreshOrchestrators() {
+  const request = ++orchestratorRead;
+  const items = await invoke<AgentOrchestrator[]>("orchestrator_list");
+  if (request === orchestratorRead) agentOrchestrators.value = items;
+}
+const reloadOrchestrators = () => { void refreshOrchestrators().catch(() => {}); };
+void listen("agent-orchestrators-changed", reloadOrchestrators).then(reloadOrchestrators, reloadOrchestrators);
+
+export async function saveAgentOrchestrator(changes: Omit<AgentOrchestrator, "id">, id?: string) {
+  await syncAgentProfiles();
+  await invoke("orchestrator_save", { id: id ?? null, changes });
+  await refreshOrchestrators();
+}
+
+export async function removeAgentOrchestrator(id: string) {
+  await invoke("orchestrator_delete", { id });
+  await refreshOrchestrators();
 }
 
 // Nilai variabel lingkungan (sering berisi API key) disimpan di tabel rahasia vanta.db (lewat vault_value), bukan di kv.
@@ -93,23 +138,45 @@ export async function writeAgentEnv(id: string, env: Record<string, string>) {
 let sequence = Date.now() * 1000;
 export const nextRun = () => ++sequence;
 
-export function delegationInstructions(profiles: AgentProfile[]) {
+export function orchestratorWorkers(orchestrator: AgentOrchestrator, profiles: AgentProfile[]) {
+  const ids = new Set(orchestrator.workerIds);
+  ids.delete(orchestrator.coordinatorId);
+  return profiles.filter(profile => ids.has(profile.id));
+}
+
+export function delegationInstructions(profiles: AgentProfile[], parallel = false) {
   return [
     "You are the coordinator of a local Vanta project. Answer the user's request directly unless delegating useful work.",
-    "To delegate, end your response with a fenced vanta-delegate block containing one JSON object with profileId and task strings.",
-    "Vanta will show the proposal to the user, run the approved child in this working folder, and return its result to you.",
+    parallel
+      ? "To delegate, end your response with a fenced vanta-delegate block containing a JSON array of objects with profileId and task strings. Assign at most one task to each worker per batch."
+      : "To delegate, end your response with a fenced vanta-delegate block containing one JSON object with profileId and task strings.",
+    parallel
+      ? "Vanta shows the proposed tasks to the user, then runs the approved batch in parallel in the same project folder and returns all results together. Give each worker a self-contained brief. Assign disjoint files for concurrent edits, and use separate batches for dependent tasks. Summarize the results and failures for the user."
+      : "Vanta will show the proposal to the user, run the approved agent in this working folder, and return its result to you.",
     "Available profiles (id and name): " + JSON.stringify(profiles.map(({ id, name }) => ({ id, name }))),
   ].join("\n");
 }
 
-export function readDelegation(text: string, profiles: AgentProfile[]) {
+export function validateDelegation(input: unknown, profiles: AgentProfile[], parallel: boolean): DelegatedTask[] | undefined {
+  const items = Array.isArray(input) ? input : [input];
+  if (!items.length || items.length > (parallel ? profiles.length : 1)) return;
+  const available = new Set(profiles.map(p => p.id));
+  const tasks: DelegatedTask[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== "object") return;
+    const { profileId, task } = item as Partial<DelegatedTask>;
+    if (typeof profileId !== "string" || !available.delete(profileId) || typeof task !== "string" || !task.trim()) return;
+    tasks.push({ profileId, task: task.trim() });
+  }
+  return tasks;
+}
+
+export function readDelegation(text: string, profiles: AgentProfile[], parallel = false) {
   const match = /(?:^|\n)```vanta-delegate\s*\n([^]*?)\n```\s*$/.exec(text);
   if (!match) return;
   try {
-    const { profileId, task } = JSON.parse(match[1]);
-    if (typeof task === "string" && task.trim() && profiles.some(p => p.id === profileId)) {
-      return { profileId: String(profileId), task: task.trim(), message: text.slice(0, match.index).trimEnd() };
-    }
+    const tasks = validateDelegation(JSON.parse(match[1]), profiles, parallel);
+    if (tasks) return { tasks, message: text.slice(0, match.index).trimEnd() };
   } catch { /* Teks biasa jika format balasan tidak sesuai. */ }
 }
 
@@ -136,6 +203,7 @@ function inAccount(dir: string, command: string, browser = false) {
 /** Perintah saat agent dijalankan. Akun agy dipasang di depan perintah (bukan di lingkungan
  *  shell login), jadi hanya agy yang memakai folder config akun itu. */
 export async function launchCommand(p: AgentProfile) {
+  await syncAgentProfiles();
   let command = p.command.trim();
   // Adapter Claude dari npx sering tanpa binary bawaan (dependensi opsional) dan gagal dengan
   // "Claude native binary not found"; pakai `claude` yang terpasang bila variabelnya belum diisi.
@@ -154,24 +222,48 @@ export interface AgentQuota {
   /** Waktu reset: ISO (agy) atau detik unix (Codex). */
   resets?: string | number | null;
 }
-/** Claude tidak punya perintah kuota; jendela rate limit terakhir yang dikirim Claude ACP saat
- *  sesi (`usage_update._meta["_claude/rateLimit"].unifiedWindows`) disimpan per profil. */
-export const claudeWindows = useDb<Record<string, Record<string, { utilization: number; resetsAt?: number }>>>("vanta-claude-quota", {});
+/** Jendela rate limit yang dikirim Claude ACP disimpan per profil. */
+const claudeWindows = useDb<Record<string, Record<string, ClaudeRateLimitWindow>>>("vanta-claude-quota", {});
 const CLAUDE_LABELS: Record<string, string> = { five_hour: "5h", seven_day: "7d", seven_day_opus: "7d Opus", seven_day_sonnet: "7d Sonnet" };
 export const isClaude = (command: string) => /claude/i.test(command);
+
+export function updateClaudeQuota(profileId: string, rateLimit: ClaudeRateLimit) {
+  const { rateLimitType, utilization, resetsAt, unifiedWindows } = rateLimit;
+  const previous = claudeWindows.value[profileId] ?? {};
+  const windows = {
+    ...(rateLimitType && typeof utilization === "number" && { [rateLimitType]: { utilization, resetsAt } }),
+    ...unifiedWindows,
+  };
+  const changed = Object.entries(windows).filter(([key, window]) =>
+    Number.isFinite(window?.utilization) && (previous[key]?.utilization !== window.utilization || previous[key]?.resetsAt !== window.resetsAt),
+  );
+  if (changed.length) claudeWindows.value[profileId] = { ...previous, ...Object.fromEntries(changed) };
+}
+
+export function claudeQuota(profileId: string): AgentQuota[] {
+  return Object.entries(claudeWindows.value[profileId] ?? {}).map(([type, window]) => ({
+    label: CLAUDE_LABELS[type] ?? type,
+    remaining: 1 - (window.utilization > 1 ? window.utilization / 100 : window.utilization),
+    resets: window.resetsAt,
+  }));
+}
+
+export function agentQuotaSource(p: AgentProfile) {
+  if (isClaude(p.command)) return;
+  if (isAgy(p.command)) {
+    const account = p.account?.trim();
+    return { kind: "agy", key: account ? `agy:${slug(account)}` : "agy" };
+  }
+  if (/\bcodex\b/.test(p.command)) return { kind: "codex", key: "codex" };
+}
 
 /** Sisa kuota akun: agy dan Codex dibaca langsung (lihat `agent_quota` di acp.rs), Claude dari
  *  data sesi terakhir. */
 export async function agentQuota(p: AgentProfile): Promise<AgentQuota[]> {
-  if (isClaude(p.command)) {
-    return Object.entries(claudeWindows.value[p.id] ?? {}).map(([type, w]) => ({
-      label: CLAUDE_LABELS[type] ?? type,
-      remaining: 1 - (w.utilization > 1 ? w.utilization / 100 : w.utilization),
-      resets: w.resetsAt,
-    }));
-  }
-  const kind = isAgy(p.command) ? "agy" : /\bcodex\b/.test(p.command) ? "codex" : "";
-  if (!kind) return [];
+  if (isClaude(p.command)) return claudeQuota(p.id);
+  const source = agentQuotaSource(p);
+  if (!source) return [];
+  const { kind } = source;
   const command = kind === "agy" && p.account?.trim() ? await agyUsageCommand(p.account) : null;
   return invoke<AgentQuota[]>("agent_quota", { kind, command });
 }

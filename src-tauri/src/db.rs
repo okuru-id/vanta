@@ -7,7 +7,7 @@
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +22,8 @@ type Key = Zeroizing<[u8; 32]>;
 static KEY: Mutex<Option<Key>> = Mutex::new(None);
 /// Master password dipakai (ada baris `master` di tabel meta).
 static ENABLED: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(crate) static TEST_DB_SERIAL: Mutex<()> = Mutex::new(());
 
 const ENC: &str = "enc1:";
 /// Pengaturan tampilan yang tetap tidak dienkripsi, supaya layar kunci memakai tema dan
@@ -30,7 +32,7 @@ const PLAIN_KV: [&str; 7] =
     ["vanta-lang", "vanta-theme", "vanta-accent", "vanta-font", "vanta-font-size", "vanta-window-radius", "vanta-window-border"];
 const MIN_PASSWORD: usize = 8;
 
-fn db() -> Result<&'static Mutex<Connection>, String> {
+pub(crate) fn db() -> Result<&'static Mutex<Connection>, String> {
     static DB: OnceLock<Mutex<Connection>> = OnceLock::new();
     if let Some(c) = DB.get() {
         return Ok(c);
@@ -48,8 +50,8 @@ fn db() -> Result<&'static Mutex<Connection>, String> {
     let dir = crate::profile::config_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join("vanta.db");
-    let conn = Connection::open(&path).map_err(|e| e.to_string())?;
-    // Proses lain atau pembukaan bersamaan menunggu, bukan gagal "database is locked".
+    let mut conn = Connection::open(&path).map_err(|e| e.to_string())?;
+    // Proses lain (askpass SSH) atau pembukaan bersamaan menunggu, bukan gagal "database is locked".
     conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
     // Berisi config koneksi: hanya pemilik yang boleh membaca.
     #[cfg(unix)]
@@ -65,11 +67,32 @@ fn db() -> Result<&'static Mutex<Connection>, String> {
          CREATE TABLE IF NOT EXISTS profiles (
            id TEXT PRIMARY KEY, pos INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS secrets (id TEXT PRIMARY KEY, value TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS tasks (
+           id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, title TEXT NOT NULL,
+           status TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, updated INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS tasks_scope ON tasks (scope);",
     )
     .map_err(|e| e.to_string())?;
+    migrate_task_children(&mut conn).map_err(|e| e.to_string())?;
     ENABLED.store(read_master(&conn)?.is_some(), Ordering::SeqCst);
     Ok(DB.get_or_init(|| Mutex::new(conn)))
+}
+
+fn migrate_task_children(conn: &mut Connection) -> rusqlite::Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for column in ["parent_id", "plan_order"] {
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('tasks') WHERE name = ?1)",
+            [column],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            tx.execute_batch(&format!("ALTER TABLE tasks ADD COLUMN {column} INTEGER;"))?;
+        }
+    }
+    tx.execute_batch("CREATE INDEX IF NOT EXISTS tasks_parent ON tasks (scope, parent_id);")?;
+    tx.commit()
 }
 
 // ---------------------------------------------------------------- enkripsi
@@ -362,15 +385,25 @@ fn is_locked_inner() -> bool {
 #[tauri::command]
 pub fn kv_set(key: String, value: Option<String>) -> Result<(), String> {
     let c = db()?.lock().unwrap();
+    kv_write(&c, &key, value.as_deref())
+}
+
+pub(crate) fn kv_read(conn: &Connection, key: &str) -> Result<Option<String>, String> {
+    let stored = conn.query_row("SELECT value FROM kv WHERE key = ?1", [key], |row| row.get(0))
+        .optional().map_err(|e| e.to_string())?;
+    stored.map(|value| open("kv", key, value)).transpose()
+}
+
+pub(crate) fn kv_write(conn: &Connection, key: &str, value: Option<&str>) -> Result<(), String> {
     match value {
         Some(v) => {
-            let v = seal("kv", &key, &v)?;
-            c.execute(
+            let v = seal("kv", key, v)?;
+            conn.execute(
                 "INSERT INTO kv (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2",
                 params![key, v],
             )
         }
-        None => c.execute("DELETE FROM kv WHERE key = ?1", [key]),
+        None => conn.execute("DELETE FROM kv WHERE key = ?1", [key]),
     }
     .map(|_| ())
     .map_err(|e| e.to_string())
@@ -435,12 +468,23 @@ pub fn secret_delete(id: &str) {
 mod tests {
     use super::*;
 
-    /// Test master password memakai database yang sama, jadi dijalankan berurutan.
-    static SERIAL: Mutex<()> = Mutex::new(());
+    #[test]
+    fn migration_preserves_existing_root_tasks() {
+        let mut conn = super::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE tasks (id INTEGER PRIMARY KEY, scope TEXT, title TEXT);
+                            INSERT INTO tasks VALUES (1, '/proyek', 'Task lama');").unwrap();
+        super::migrate_task_children(&mut conn).unwrap();
+        super::migrate_task_children(&mut conn).unwrap();
+        let data: (String, Option<i64>, Option<i64>) = conn.query_row(
+            "SELECT title, parent_id, plan_order FROM tasks WHERE id = 1", [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).unwrap();
+        assert_eq!(data, ("Task lama".into(), None, None));
+    }
 
     #[test]
     fn simpan_muat_hapus() {
-        let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _s = TEST_DB_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         kv_set("vanta-agent-x".into(), Some("[1]".into())).unwrap();
         kv_set("lain".into(), Some("2".into())).unwrap();
         let m = kv_load("vanta-agent-".into()).unwrap();
@@ -452,7 +496,7 @@ mod tests {
 
     #[test]
     fn rahasia() {
-        let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _s = TEST_DB_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         secret_set("t1", "a").unwrap();
         secret_set("t1", "b").unwrap();
         assert_eq!(secret_get("t1").as_deref(), Some("b"));
@@ -467,7 +511,7 @@ mod tests {
 
     #[test]
     fn master_password() {
-        let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _s = TEST_DB_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         secret_set("m1", "rahasia-vpn").unwrap();
         kv_set("vanta-m-snippets".into(), Some("[\"df -h\"]".into())).unwrap();
         kv_set("vanta-theme".into(), Some("dark".into())).unwrap();
@@ -478,6 +522,10 @@ mod tests {
         // Tersimpan terenkripsi, kecuali pengaturan tampilan.
         assert!(raw("secrets", "id", "value", "m1").starts_with(ENC));
         assert!(raw("kv", "key", "value", "vanta-m-snippets").starts_with(ENC));
+        {
+            let c = db().unwrap().lock().unwrap();
+            assert_eq!(kv_read(&c, "vanta-m-snippets").unwrap().as_deref(), Some("[\"df -h\"]"));
+        }
         assert!(raw("profiles", "id", "data", "pm").starts_with(ENC));
         assert_eq!(raw("kv", "key", "value", "vanta-theme"), "dark");
         assert_eq!(secret_get("m1").as_deref(), Some("rahasia-vpn"));
@@ -485,6 +533,10 @@ mod tests {
         // Terkunci: rahasia tidak terbaca, tabel profil tidak boleh tertimpa.
         master_lock();
         assert!(is_locked());
+        {
+            let c = db().unwrap().lock().unwrap();
+            assert!(kv_read(&c, "vanta-m-snippets").is_err());
+        }
         assert_eq!(secret_get("m1"), None);
         assert!(profiles_load().is_err());
         assert!(profiles_store(&[]).is_err());

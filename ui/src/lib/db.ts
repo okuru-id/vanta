@@ -5,7 +5,8 @@ import { effectScope, ref, watch, type Ref } from "vue";
 
 const PREFIX = "vanta-";
 const cache = new Map<string, string>();
-const pending = new Map<string, () => unknown>();
+const pending = new Map<string, () => Promise<void>>();
+const writing = new Map<string, Promise<void>>();
 /** Satu ref per key, supaya komponen yang memakai key yang sama tetap sinkron. */
 const refs = new Map<string, Ref<any>>();
 
@@ -36,11 +37,14 @@ export function dbSet(key: string, value: string | null) {
 
 addEventListener("beforeunload", () => pending.forEach((f) => f()));
 
-/** Simpan sekarang semua perubahan yang masih menunggu (mis. sebelum dikunci). */
-export async function flushDb() {
-  const writes: Promise<unknown>[] = [];
-  for (const f of [...pending.values()]) writes.push(Promise.resolve(f()));
-  await Promise.allSettled(writes);
+/** Simpan perubahan untuk satu key, atau tunggu seluruh penulisan sebelum aplikasi dikunci. */
+export async function flushDb(key?: string) {
+  if (key !== undefined) {
+    await (pending.get(key)?.() ?? writing.get(key));
+    return;
+  }
+  for (const flush of [...pending.values()]) flush();
+  await Promise.allSettled(writing.values());
 }
 
 export function useDb<T>(key: string, initial: T, onError?: (e: unknown) => void): Ref<T> {
@@ -60,7 +64,13 @@ export function useDb<T>(key: string, initial: T, onError?: (e: unknown) => void
     pending.delete(key);
     const v = state.value == null ? null : JSON.stringify(state.value);
     if (v == null) cache.delete(key); else cache.set(key, v);
-    return invoke("kv_set", { key, value: v }).catch((e) => onError?.(e));
+    const previous = writing.get(key);
+    const persist = () => invoke<void>("kv_set", { key, value: v });
+    const write = (previous ? previous.then(persist) : persist())
+      .catch((e) => onError?.(e))
+      .finally(() => { if (writing.get(key) === write) writing.delete(key); });
+    writing.set(key, write);
+    return write;
   };
   // Scope terpisah: tetap menyimpan walau komponen pertama yang memakainya sudah dilepas.
   effectScope(true).run(() => watch(state, () => {

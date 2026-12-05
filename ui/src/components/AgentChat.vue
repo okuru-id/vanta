@@ -4,10 +4,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Textarea } from "@/components/ui/textarea";
-import { claudeWindows, launchCommand, nextRun, readAgentEnv, readDelegation, delegationInstructions, type AgentThread, type AgentEntry, type AgentProfile, type ThreadState } from "@/lib/agentThreads";
-import { useResizeObserver } from "@vueuse/core";
+import { launchCommand, nextRun, readAgentEnv, readDelegation, delegationInstructions, updateClaudeQuota, validateDelegation, type AgentThread, type AgentEntry, type AgentProfile, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
+import { useElementSize, useResizeObserver } from "@vueuse/core";
 import { useDb } from "@/lib/db";
-import { ArrowDown, ArrowRight, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, ListOrdered, ImageIcon, Paperclip, ListTodo, LoaderCircle, Pencil, Play, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Trash2, Wrench, X } from "@lucide/vue";
+import { ArrowDown, ArrowRight, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, ImageIcon, Paperclip, ListTodo, LoaderCircle, Pencil, Play, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Trash2, Wrench, X } from "@lucide/vue";
 import AgentOption from "@/components/AgentOption.vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import type { BrowserPick } from "@/components/AgentBrowser.vue";
@@ -15,18 +15,19 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import AgentQuota from "./AgentQuota.vue";
 import AgentWorking from "@/components/AgentWorking.vue";
+import AgentTasks from "@/components/AgentTasks.vue";
 import AgentMarkdown from "@/components/AgentMarkdown.vue";
 import AgentToolDetail from "@/components/AgentToolDetail.vue";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
-import type { AcpCommand, AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, AcpPlanEntry, AcpToolCall } from "@/types";
+import type { AcpCommand, AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, AcpPlanEntry, AcpToolCall, AgentTask, AgentTaskStatus } from "@/types";
 
 /** `compact`: tampilan rapat untuk chat yang melayang di atas browser. */
-const props = defineProps<{ thread: AgentThread; profiles: AgentProfile[]; visible: boolean; compact?: boolean }>();
+const props = defineProps<{ thread: AgentThread; profiles: AgentProfile[]; workers?: AgentProfile[]; delegating?: boolean; visible: boolean; compact?: boolean }>();
 const emit = defineEmits<{
   state: [state: ThreadState];
   title: [title: string];
-  delegate: [profileId: string, task: string];
+  delegate: [tasks: DelegatedTask[], cwd: string];
   stopTree: [];
   startSession: [];
 }>();
@@ -50,7 +51,13 @@ const draft = ref("");
 const entries = useDb<AgentEntry[]>(`vanta-agent-history-${props.thread.id}`, [], () => {
   error.value = t("Riwayat gagal disimpan di perangkat ini.", "Could not save history on this device.");
 });
-const proposal = useDb<{profileId: string; task: string} | null>(`vanta-agent-proposal-${props.thread.id}`, null);
+const proposal = useDb<DelegatedTask | DelegatedTask[] | null>(`vanta-agent-proposal-${props.thread.id}`, null);
+const proposedTasks = computed(() => proposal.value ? [proposal.value].flat() : []);
+const isOrchestrator = computed(() => !!props.thread.orchestrator);
+const delegationProfiles = computed(() => props.workers ?? props.profiles);
+const approvedTasks = computed(() => validateDelegation(proposedTasks.value, delegationProfiles.value, isOrchestrator.value));
+const waitingForWorkers = computed(() => !!props.delegating || (isOrchestrator.value && proposedTasks.value.length > 0));
+const queueing = computed(() => busy.value || waitingForWorkers.value);
 const logs = ref<string[]>([]);
 const showLogs = ref(false);
 /** Agent bisa meminta beberapa izin sekaligus; semuanya harus dijawab, satu per satu. */
@@ -256,6 +263,14 @@ function updateTool(change: AcpToolCall) {
 
 /** Satu rencana per giliran; tiap pembaruan berisi daftar lengkapnya. */
 function updatePlan(plan: AcpPlanEntry[]) {
+  const turn = activeTurn;
+  if (turn?.submitted && turn.task) {
+    const task = turn.task;
+    turn.writes = turn.writes.then(async () => {
+      const parent = await task;
+      if (parent) await invoke("task_sync_plan", { ...parent, steps: plan }).catch(() => {});
+    });
+  }
   for (let i = entries.value.length - 1; i >= turnStart; i--) {
     const entry = entries.value[i];
     if (entry.role === "plan") return void (entry.plan = plan);
@@ -313,6 +328,8 @@ function handle(e: AcpEvent) {
     }
   }
   const update = e.params?.update;
+  const rateLimit = update?._meta?.["_claude/rateLimit"];
+  if (rateLimit) updateClaudeQuota(props.thread.profile.id, rateLimit);
   switch (update?.sessionUpdate) {
     case "agent_message_chunk":
       return chunk("agent", update.content?.text ?? "", update.messageId);
@@ -323,11 +340,6 @@ function handle(e: AcpEvent) {
       return void updateTool(update);
     case "plan":
       return updatePlan(update.entries ?? []);
-    case "usage_update": {
-      const windows = update._meta?.["_claude/rateLimit"]?.unifiedWindows;
-      if (windows) claudeWindows.value = { ...claudeWindows.value, [props.thread.profile.id]: windows };
-      return;
-    }
     case "available_commands_update":
       commands.value = update.availableCommands ?? [];
       return;
@@ -441,7 +453,7 @@ async function start() {
 
 /** Hentikan agent, juga selagi masih menyambung. */
 async function stop() {
-  queue.value = [];
+  for (const q of queue.value.splice(0)) finishTask(q.task, "cancelled");
   const previous = run;
   run = 0;
   reports.length = 0;
@@ -469,9 +481,17 @@ function stopNote(reason?: string) {
   }
 }
 
-async function send(text = draft.value.trim(), report = false, files: Attachment[] = []): Promise<string> {
+async function send(text = draft.value.trim(), report = false, files: Attachment[] = [], task?: TaskRef): Promise<string> {
   if (!text || busy.value || !running.value) return "";
   const mine = run;
+  const queued = task;
+  // Setiap permintaan user jadi task; perintah `/` dan laporan delegasi tidak.
+  if (!report && !text.startsWith("/")) task ??= addTask(text, "running");
+  const turn: ChatTurn = { task, writes: queued ? finishTask(queued, "running") : Promise.resolve(), submitted: false, cancelled: false };
+  activeTurn = turn;
+  void task?.then((saved) => activeTurn === turn && (runningTask.value = saved?.id));
+  let status: AgentTaskStatus = "done";
+  let taskNote = "";
   if (!report) {
     if (!entries.value.some(e => e.role === "user")) emit("title", text.split("\n")[0].slice(0, 72));
     entries.value.push(files.length ? { role: "user", text, files: files.map(f => f.path) } : { role: "user", text });
@@ -480,37 +500,59 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
   turnStart = entries.value.length;
   const firstReply = turnStart;
   const slashCommand = text.startsWith("/");
-  const prefix = !props.thread.parentId && !report && !slashCommand ? delegationInstructions(props.profiles) + "\n\n" : "";
+  const canDelegate = !props.thread.parentId && !slashCommand && (!report || isOrchestrator.value) && delegationProfiles.value.length > 0;
+  const prefix = canDelegate ? delegationInstructions(delegationProfiles.value, isOrchestrator.value) + "\n\n" : "";
   const history = restoredContext && !slashCommand ? "Earlier conversation (local transcript):\n" + restoredContext + "\n\n" : "";
   error.value = "";
   busy.value = true;
   toBottom();
   try {
-    const result = await invoke<{ stopReason?: string } | null>("acp_prompt", { run: mine, text: prefix + history + text, files: report ? [] : [...mentioned(text), ...files.filter(f => !inline(f)).map(f => f.path)], images: files.filter(inline).map(f => ({ mimeType: f.mime, data: f.data })) });
-    if (mine !== run) return "";
+    const parent = await task;
+    await turn.writes;
+    if (mine !== run || turn.cancelled) {
+      status = "cancelled";
+      if (mine === run) paused = true;
+      return "";
+    }
+    const steps = parent && !slashCommand && !report
+      ? `Vanta task manager: parent task ID ${parent.id} for this request. For work with several meaningful steps, create and maintain a plan as the work changes. Vanta mirrors ACP plan updates as subtasks. If you use the vanta-tasks tools instead, pass parentId ${parent.id} to task_add and keep each subtask's status up to date. Use one method for the same steps. Answer simple requests directly.\n\n`
+      : "";
+    turn.submitted = true;
+    const result = await invoke<{ stopReason?: string } | null>("acp_prompt", { run: mine, text: prefix + steps + history + text, files: report ? [] : [...mentioned(text), ...files.filter(f => !inline(f)).map(f => f.path)], images: files.filter(inline).map(f => ({ mimeType: f.mime, data: f.data })) });
+    if (mine !== run) {
+      status = "cancelled";
+      return "";
+    }
     if (!slashCommand) restoredContext = "";
     const reason = stopNote(result?.stopReason);
     if (reason) note(reason);
+    if (reason) [status, taskNote] = [result?.stopReason === "cancelled" ? "cancelled" : "failed", reason];
     if (result?.stopReason === "cancelled") interrupt();
     paused = result?.stopReason === "cancelled";
     const replies = entries.value.slice(firstReply).filter(e => e.role === "agent");
     const answer = replies.flatMap(e => e.role === "agent" ? [e.text] : []).join("\n");
     const last = replies[replies.length - 1];
-    if (!props.thread.parentId && !report && !reason && last?.role === "agent") {
-      const parsed = readDelegation(last.text, props.profiles);
+    if (canDelegate && !reason && last?.role === "agent") {
+      const parsed = readDelegation(last.text, delegationProfiles.value, isOrchestrator.value);
       if (parsed) {
-        proposal.value = { profileId: parsed.profileId, task: parsed.task };
+        proposal.value = parsed.tasks;
         last.text = parsed.message;
       }
     }
     return reason || answer || t("Giliran selesai tanpa pesan teks.", "Turn completed without a text reply.");
   } catch (e) {
     if (mine === run) {
+      [status, taskNote] = ["failed", String(e)];
       error.value = String(e);
       interrupt();
-    }
+    } else status = "cancelled";
     return mine === run ? String(e) : "";
   } finally {
+    if (task) void turn.writes.then(async () => {
+      const saved = await task;
+      if (saved) await invoke("task_finish", { ...saved, status, note: taskNote || null }).catch(() => {});
+    });
+    if (activeTurn === turn) [activeTurn, runningTask.value] = [undefined, undefined];
     if (mine === run) {
       busy.value = false;
       flushReports();
@@ -532,32 +574,74 @@ function flushReports() {
     void send("Delegated task result. Use this result to answer the original request.\n" + text, true);
   }
   // Antrean pesan jalan setelah laporan delegasi; berhenti bila giliran tadi dibatalkan.
-  const next = queue.value.length && running.value && !busy.value && !paused && queue.value.shift();
-  if (next) void send(next.text, false, next.files);
+  const next = queue.value.length && running.value && !queueing.value && !paused && queue.value.shift();
+  if (next) void send(next.text, false, next.files, next.task);
 }
 
+/** Task di task manager (lihat AgentTasks.vue); scope = folder kerja sesi. */
+type TaskRef = Promise<{ scope: string; id: number } | null>;
+interface ChatTurn { task?: TaskRef; writes: Promise<void>; submitted: boolean; cancelled: boolean }
+const taskScope = computed(() => info.value?.cwd ?? "");
+function addTask(text: string, status: AgentTaskStatus): TaskRef {
+  const scope = taskScope.value;
+  const title = splitPicks(text).text.split("\n")[0].slice(0, 160) || text.slice(0, 160);
+  if (!scope) return Promise.resolve(null);
+  return invoke<number>("task_add", { scope, title, status }).then((id) => ({ scope, id }), () => null);
+}
+async function finishTask(task: TaskRef | undefined, status: AgentTaskStatus | null, note?: string) {
+  const saved = await task;
+  if (!saved) return;
+  if (status) await invoke("task_update", { ...saved, status, note: note || null }).catch(() => {});
+  else await invoke("task_delete", saved).catch(() => {});
+}
+const root = ref<HTMLElement>();
+const { width: rootWidth } = useElementSize(root);
+
 /** Pesan yang ditulis selagi agent bekerja; dikirim satu per satu setelah giliran selesai. */
-const queue = ref<{ text: string; files: Attachment[] }[]>([]);
+const queue = ref<{ text: string; files: Attachment[]; task?: TaskRef; id?: number }[]>([]);
+/** id task antrean → teks pesan (tanpa blok elemen terpilih), untuk diedit di panel task. */
+const queueTexts = computed(() => Object.fromEntries(queue.value.flatMap((q) => (q.id ? [[q.id, splitPicks(q.text).text.trim()]] : []))));
+function renameQueued(id: number, body: string) {
+  const item = queue.value[queueIndex(id)];
+  if (!item || !body.trim()) return;
+  const old = splitPicks(item.text).text;
+  item.text = body.trim() + old.slice(old.trimEnd().length) + item.text.slice(old.length);
+  const title = body.trim().split("\n")[0].slice(0, 160);
+  void invoke("task_update", { scope: taskScope.value, id, title }).catch(() => {});
+}
+/** Task giliran yang sedang berjalan di chat ini; bisa dihentikan dari panel task. */
+const runningTask = ref<number>();
+let activeTurn: ChatTurn | undefined;
+/** Antrean tampil di panel task; task yang dihapus/diubah di sana (atau oleh agent lewat MCP) keluar dari antrean. */
+function syncQueue(tasks: AgentTask[], queuedAtLoad: Record<number, string>) {
+  // Hanya periksa pesan yang sudah memiliki ID ketika permintaan daftar dimulai.
+  const queued = new Set(tasks.filter((x) => x.status === "queued").map((x) => x.id));
+  queue.value = queue.value.filter((q) => q.id == null || !(q.id in queuedAtLoad) || queued.has(q.id));
+}
+function removeQueued(id: number) {
+  const i = queueIndex(id);
+  if (i >= 0) void finishTask(queue.value.splice(i, 1)[0].task, null);
+}
+const queueIndex = (id: number) => queue.value.findIndex((q) => q.id === id);
 let paused = false;
 function submit() {
   if (!draft.value.trim() && !picks.value.length && !attachments.value.length) return;
   const item = { text: withPicks(draft.value.trim()) || t("Lihat lampiran.", "See the attachments."), files: attachments.value.splice(0) };
-  if (!busy.value) return void send(item.text, false, item.files);
-  queue.value.push(item);
+  if (!queueing.value) return void send(item.text, false, item.files);
+  const task = addTask(item.text, "queued");
+  queue.value.push({ ...item, task });
+  const pushed = queue.value.at(-1)!;
+  void task.then((saved) => saved && (pushed.id = saved.id));
   paused = false;
   setDraft("");
 }
 function sendQueued(i: number) {
+  if (i < 0 || waitingForWorkers.value) return;
   const [item] = queue.value.splice(i, 1);
   if (item && !busy.value) {
     paused = false;
-    void send(item.text, false, item.files);
+    void send(item.text, false, item.files, item.task);
   } else if (item) queue.value.unshift(item);
-}
-function editQueued(i: number) {
-  const [item] = queue.value.splice(i, 1);
-  attachments.value.push(...item.files);
-  setDraft(item.text);
 }
 
 /** Lampiran: gambar/file yang ditempel (disimpan ke folder sementara) atau dipilih lewat dialog. */
@@ -667,15 +751,24 @@ function attach(pick: BrowserPick) {
 }
 
 function acceptProposal() {
-  if (!proposal.value) return;
-  emit("delegate", proposal.value.profileId, proposal.value.task);
+  if (!approvedTasks.value || !running.value || busy.value || props.delegating) return;
+  emit("delegate", approvedTasks.value, info.value?.cwd || props.thread.cwd);
   proposal.value = null;
+}
+
+function dismissProposal() {
+  proposal.value = null;
+  flushReports();
 }
 
 defineExpose({ start, stop, send, deliver, note, getError: () => error.value, attach });
 async function cancel() {
   reports.length = 0;
   interrupt();
+  if (activeTurn && !activeTurn.submitted) {
+    activeTurn.cancelled = true;
+    return;
+  }
   await invoke("acp_cancel", { run }).catch((e) => (error.value = String(e)));
 }
 
@@ -766,10 +859,33 @@ function onMenuKey(event: KeyboardEvent) {
   return false;
 }
 
+/** ↑/↓ di kotak tulis kosong (atau saat menelusuri) memanggil pesan yang pernah dikirim, terbaru dulu. */
+const sentHistory = computed(() => {
+  const out: string[] = [];
+  for (const e of entries.value) {
+    const text = e.role === "user" ? splitPicks(e.text).text.trim() : "";
+    if (text && text !== out.at(-1)) out.push(text);
+  }
+  return out.reverse();
+});
+let historyAt = -1;
+function onHistoryKey(event: KeyboardEvent) {
+  if ((event.key !== "ArrowUp" && event.key !== "ArrowDown") || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
+  const list = sentHistory.value;
+  const browsing = historyAt >= 0 && draft.value === list[historyAt];
+  if (!browsing) historyAt = -1;
+  if (!browsing && draft.value.trim()) return false;
+  const next = historyAt + (event.key === "ArrowUp" ? 1 : -1);
+  if (next >= list.length || (next < 0 && historyAt < 0)) return false;
+  historyAt = next;
+  setDraft(next < 0 ? "" : list[next]);
+  return true;
+}
+
 function onKey(event: KeyboardEvent) {
   // isComposing: tombol untuk memilih kata di keyboard IME, bukan untuk kotak tulis.
   if (event.isComposing) return;
-  if (onFileKey(event) || onMenuKey(event)) return event.preventDefault();
+  if (onFileKey(event) || onMenuKey(event) || onHistoryKey(event)) return event.preventDefault();
   if (event.key !== "Enter" || event.shiftKey) return;
   event.preventDefault();
   submit();
@@ -795,7 +911,19 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card">
+  <div ref="root" class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card">
+    <div v-if="taskScope" class="absolute top-2 left-3 z-20"><AgentTasks
+      :scope="taskScope"
+      :narrow="compact || rootWidth < 640"
+      :queued="queueTexts"
+      :running="runningTask"
+      :can-send="!queueing"
+      @loaded="syncQueue"
+      @send="(id) => sendQueued(queueIndex(id))"
+      @rename="renameQueued"
+      @stop="cancel"
+      @remove="removeQueued"
+    /></div>
     <!-- Header thread dipindah ke header halaman Agent (#agent-thread-header); hanya thread yang tampil. -->
     <Teleport v-if="visible" defer to="#agent-thread-header">
     <div class="flex min-w-0 flex-1 items-center gap-2">
@@ -903,7 +1031,7 @@ onUnmounted(() => {
                 <template v-else>{{ t("Pikiran agent", "Agent's thoughts") }}</template>
                 <ChevronRight class="size-3.5 transition-transform group-open:rotate-90" />
               </summary>
-              <div class="mt-2 ml-2 border-l-2 pl-4 break-words whitespace-pre-wrap">{{ entry.text }}</div>
+              <AgentMarkdown :text="entry.text" class="mt-2 ml-2 border-l-2 pl-4" />
             </details>
 
             <details v-else-if="entry.role === 'tool'" class="group rounded-lg border bg-card">
@@ -949,13 +1077,25 @@ onUnmounted(() => {
             </div>
           </template>
 
-          <div v-if="proposal" class="grid gap-2 rounded-lg border bg-accent/30 p-3">
-            <strong class="text-sm">{{ t("Usulan delegasi", "Proposed delegation") }} · {{ profiles.find(p => p.id === proposal?.profileId)?.name }}</strong>
-            <p class="text-sm whitespace-pre-wrap">{{ proposal.task }}</p>
+          <div v-if="proposedTasks.length" class="grid gap-2 rounded-lg border bg-accent/30 p-3">
+            <strong class="text-sm">{{ t("Usulan delegasi", "Proposed delegation") }}</strong>
+            <ul class="grid gap-2">
+              <li v-for="item in proposedTasks" :key="item.profileId" class="grid gap-0.5 border-l-2 border-border pl-2 text-sm">
+                <span class="font-medium">{{ profileName(item.profileId) }}</span>
+                <p class="whitespace-pre-wrap break-words">{{ item.task }}</p>
+              </li>
+            </ul>
+            <p v-if="!approvedTasks" class="text-xs text-muted-foreground">{{ t("Salah satu profil worker sudah tidak tersedia.", "A worker profile is no longer available.") }}</p>
             <div class="flex gap-2">
-              <Button size="sm" :disabled="!running" @click="acceptProposal">{{ t("Jalankan tugas", "Run task") }}</Button>
-              <Button size="sm" variant="ghost" @click="proposal = null">{{ t("Abaikan", "Dismiss") }}</Button>
+              <Button size="sm" :disabled="!running || busy || delegating || !approvedTasks" @click="acceptProposal">
+                {{ proposedTasks.length === 1 ? t("Jalankan tugas", "Run task") : t(`Jalankan ${proposedTasks.length} tugas`, `Run ${proposedTasks.length} tasks`) }}
+              </Button>
+              <Button size="sm" variant="ghost" @click="dismissProposal">{{ t("Abaikan", "Dismiss") }}</Button>
             </div>
+          </div>
+          <div v-if="delegating" class="grid gap-2 rounded-lg border bg-secondary/50 p-3">
+            <strong class="flex items-center gap-2 text-sm"><LoaderCircle class="size-4 animate-spin" />{{ t("Worker sedang mengerjakan tugas", "Workers are running tasks") }}</strong>
+            <slot name="delegation" />
           </div>
           <AgentWorking v-if="busy && !request" />
 
@@ -1008,20 +1148,6 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- Antrean pesan selagi agent bekerja. -->
-      <div v-if="queue.length" class="flex flex-col gap-1 rounded-xl border bg-secondary/40 p-1.5 text-xs">
-        <span class="flex items-center gap-1.5 px-1 font-semibold text-muted-foreground">
-          <ListOrdered class="size-3.5" />{{ t(`Antrean (${queue.length})`, `Queue (${queue.length})`) }}
-          <span v-if="!busy" class="font-normal">· {{ t("dijeda setelah dibatalkan", "paused after cancel") }}</span>
-        </span>
-        <div v-for="(q, i) in queue" :key="i" class="group/q flex items-center gap-1.5 rounded-lg bg-card px-2 py-1">
-          <span class="w-4 shrink-0 text-center text-muted-foreground tabular-nums">{{ i + 1 }}</span>
-          <span class="min-w-0 flex-1 truncate" :title="splitPicks(q.text).text"><Crosshair v-if="splitPicks(q.text).chips.length" class="mr-1 inline size-3 text-primary" /><Paperclip v-if="q.files.length" class="mr-1 inline size-3 text-muted-foreground" />{{ splitPicks(q.text).text }}</span>
-          <Button v-if="!busy" size="icon-xs" variant="ghost" :aria-label="t('Kirim sekarang', 'Send now')" :title="t('Kirim sekarang', 'Send now')" @click="sendQueued(i)"><ArrowUp /></Button>
-          <Button size="icon-xs" variant="ghost" :aria-label="t('Edit', 'Edit')" :title="t('Pindahkan ke kotak tulis', 'Move to the composer')" @click="editQueued(i)"><Pencil /></Button>
-          <Button size="icon-xs" variant="ghost" :aria-label="t('Hapus dari antrean', 'Remove from queue')" :title="t('Hapus dari antrean', 'Remove from queue')" @click="queue.splice(i, 1)"><X /></Button>
-        </div>
-      </div>
       <div
         class="relative border border-border bg-background/50 shadow-xs transition-[border-color,box-shadow] focus-within:border-ring focus-within:shadow-sm dark:bg-secondary/25"
         :class="[compact ? 'rounded-xl px-2 py-1.5' : 'rounded-2xl px-3 pt-2.5 pb-2', !running && 'opacity-60']"
@@ -1111,7 +1237,7 @@ onUnmounted(() => {
           :aria-expanded="matches.length > 0"
           :aria-activedescendant="matches.length ? `agent-command-${thread.id}-${activeIndex}` : undefined"
           :disabled="!running"
-          :placeholder="running ? busy ? t('Agent sedang bekerja — Enter memasukkan pesan ke antrean…', 'The agent is working — Enter adds the message to the queue…') : (commands.length ? t('Tulis pesan, / untuk perintah, @ untuk file…', 'Write a message, / for commands, @ for files…') : t('Tulis pesan, @ untuk file…', 'Message the agent, @ for files…')) : t('Mulai sesi untuk mengirim pesan.', 'Start the session to send a message.')"
+          :placeholder="running ? queueing ? t('Enter memasukkan pesan ke antrean…', 'Press Enter to add the message to the queue…') : (commands.length ? t('Tulis pesan, / untuk perintah, @ untuk file…', 'Write a message, / for commands, @ for files…') : t('Tulis pesan, @ untuk file…', 'Message the agent, @ for files…')) : t('Mulai sesi untuk mengirim pesan.', 'Start the session to send a message.')"
           :aria-label="t('Pesan untuk agent', 'Message for the agent')"
           @input="syncCaret"
           @click="syncCaret"
@@ -1135,15 +1261,15 @@ onUnmounted(() => {
             size="icon-sm"
             class="size-7 rounded-full"
             :disabled="!running || (!draft.trim() && !picks.length && !attachments.length)"
-            :aria-label="busy ? t('Masukkan ke antrean', 'Add to queue') : t('Kirim', 'Send')"
-            :title="busy ? t('Masukkan ke antrean (Enter)', 'Add to queue (Enter)') : t('Kirim (Enter)', 'Send (Enter)')"
+            :aria-label="queueing ? t('Masukkan ke antrean', 'Add to queue') : t('Kirim', 'Send')"
+            :title="queueing ? t('Masukkan ke antrean (Enter)', 'Add to queue (Enter)') : t('Kirim (Enter)', 'Send (Enter)')"
             @click="submit"
           >
             <ArrowUp />
           </Button>
         </div>
       </div>
-      <div class="-mt-1 flex justify-end empty:hidden"><AgentQuota :profile="live" :refresh="busy" /></div>
+      <div class="-mt-1 flex justify-end empty:hidden"><AgentQuota :profile="live" :busy="busy" /></div>
       <p v-if="!compact && (matches.length || fileMatches.length || awaiting)" class="-mt-1 truncate text-center text-[11px] text-label">
         {{ awaiting && !matches.length && !fileMatches.length ? `/${awaiting.name} ${awaiting.input?.hint}` : t("↑↓ pilih · Enter atau Tab isi · Esc tutup", "↑↓ to select · Enter or Tab to fill in · Esc to close") }}
       </p>

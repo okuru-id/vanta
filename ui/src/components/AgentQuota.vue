@@ -1,34 +1,72 @@
+<script lang="ts">
+import { reactive } from "vue";
+import { agentQuota, type AgentProfile, type AgentQuota } from "@/lib/agentThreads";
+
+const QUOTA_INTERVAL = 15_000;
+interface QuotaReading {
+  list: AgentQuota[];
+  failed: string;
+  loading: boolean;
+  requestedAt: number;
+}
+
+// Chat dan Preferences membaca hasil yang sama untuk akun yang sama.
+const quotas = reactive(new Map<string, QuotaReading>());
+const pending = new Map<string, Promise<void>>();
+
+function requestQuota(profile: AgentProfile, key: string, force = false): Promise<void> {
+  const existing = pending.get(key);
+  if (existing) {
+    // Jika giliran selesai saat sampel sebelumnya masih berjalan, ambil satu sampel lagi.
+    return force ? existing.then(() => pending.get(key) ?? requestQuota(profile, key, true)) : existing;
+  }
+  let reading = quotas.get(key);
+  if (!reading) {
+    reading = reactive({ list: [], failed: "", loading: false, requestedAt: 0 });
+    quotas.set(key, reading);
+  }
+  if (!force && Date.now() - reading.requestedAt < QUOTA_INTERVAL) return Promise.resolve();
+  const target = reading;
+  target.requestedAt = Date.now();
+  target.loading = true;
+  const request = agentQuota(profile).then((list) => {
+    target.list = list ?? [];
+    target.failed = "";
+  }, (error) => {
+    target.failed = String(error);
+  }).finally(() => {
+    target.loading = false;
+    pending.delete(key);
+  });
+  pending.set(key, request);
+  return request;
+}
+</script>
+
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onUnmounted, ref, watch } from "vue";
 import { Gauge, LoaderCircle, ShieldAlert } from "@lucide/vue";
 import { toast } from "vue-sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { agentQuota, agyVerificationUrl, claudeWindows, isClaude, verifyAgyAccount, type AgentProfile, type AgentQuota } from "@/lib/agentThreads";
+import { agentQuotaSource, agyVerificationUrl, claudeQuota, isClaude, verifyAgyAccount } from "@/lib/agentThreads";
 import { t } from "@/lib/i18n";
 
-/** `refresh` berubah = baca ulang, mis. tiap giliran agent selesai. */
-const props = defineProps<{ profile: AgentProfile; refresh?: unknown; dash?: boolean }>();
+const props = defineProps<{ profile: AgentProfile; busy?: boolean; refresh?: unknown; dash?: boolean }>();
 const emit = defineEmits<{ verify: [url: string] }>();
-const list = ref<AgentQuota[]>([]);
-const failed = ref("");
-const loading = ref(false);
 const verifying = ref(false);
+const key = computed(() => agentQuotaSource(props.profile)?.key);
+const reading = computed(() => key.value ? quotas.get(key.value) : undefined);
+const failed = computed(() => reading.value?.failed ?? "");
+const loading = computed(() => reading.value?.loading ?? false);
 const verifyUrl = computed(() => agyVerificationUrl(failed.value));
+const list = computed(() => {
+  if (isClaude(props.profile.command)) return claudeQuota(props.profile.id);
+  return verifyUrl.value ? [] : reading.value?.list ?? [];
+});
 
-async function load() {
-  loading.value = true;
-  try {
-    list.value = await agentQuota(props.profile);
-    failed.value = "";
-    emit("verify", "");
-  } catch (e) {
-    list.value = [];
-    failed.value = String(e);
-    emit("verify", agyVerificationUrl(failed.value));
-  } finally {
-    loading.value = false;
-  }
+function load(force = false) {
+  return key.value ? requestQuota(props.profile, key.value, force) : Promise.resolve();
 }
 
 async function verifyNow() {
@@ -36,7 +74,7 @@ async function verifyNow() {
   try {
     const res = await verifyAgyAccount(props.profile, verifyUrl.value);
     if (res.verified) {
-      await load();
+      await load(true);
       toast.success(t(`Akun ${props.profile.name} sudah terverifikasi`, `Account ${props.profile.name} is verified`));
     } else {
       toast.info(t("Selesaikan verifikasi di browser, lalu cek ulang.", "Complete verification in your browser, then check again."));
@@ -47,8 +85,15 @@ async function verifyNow() {
     verifying.value = false;
   }
 }
-onMounted(load);
-watch(() => [props.profile.id, props.profile.command, props.profile.account, props.refresh, claudeWindows.value[props.profile.id]], load);
+watch(verifyUrl, url => emit("verify", url), { immediate: true });
+watch([key, () => props.busy, () => props.refresh], ([account, busy, refresh], [previous, wasBusy, previousRefresh]) => {
+  if (account) void load(account === previous && ((wasBusy && !busy) || refresh !== previousRefresh));
+}, { immediate: true });
+watch(() => props.busy && !!key.value, (polling, _, onCleanup) => {
+  if (!polling) return;
+  const poll = setInterval(() => void load(), QUOTA_INTERVAL);
+  onCleanup(() => clearInterval(poll));
+}, { immediate: true });
 
 // Waktu sekarang per menit, supaya hitung mundur reset ikut berjalan.
 const now = ref(Date.now());
@@ -81,7 +126,7 @@ const tone = (v: number) => (v < 0.15 ? "bg-destructive" : v < 0.4 ? "bg-amber-5
   <span
     v-if="list.length"
     class="inline-flex shrink-0 items-center gap-2.5 rounded-md bg-secondary px-2 py-0.5 text-xs text-secondary-foreground"
-    :title="list.map((q) => `${q.label}: ${Math.round(left(q) * 100)}% ${t('tersisa', 'left')}, ${until(q)}`).join('\n')"
+    :title="[...list.map((q) => `${q.label}: ${Math.round(left(q) * 100)}% ${t('tersisa', 'left')}, ${until(q)}`), ...(failed ? [t('Pembaruan kuota terakhir gagal.', 'The last quota refresh failed.')] : [])].join('\n')"
   >
     <Gauge class="size-3.5 shrink-0" />
     <span v-for="q in list" :key="q.label" class="flex items-center gap-1.5">

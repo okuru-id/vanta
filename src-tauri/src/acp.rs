@@ -193,7 +193,7 @@ fn descendants(root: libc::pid_t) -> Vec<libc::pid_t> {
 /// ~/.bashrc dan sejenisnya, jadi tanpa ini program dari nvm atau Homebrew tidak ditemukan dan
 /// API key di sana tidak terbaca. `exec env`: shell diganti agent, dan `KUNCI=nilai agent` bisa.
 #[cfg(unix)]
-fn shell(command: &str) -> Command {
+pub(crate) fn shell(command: &str) -> Command {
     use std::os::unix::process::CommandExt;
     let shell = std::env::var_os("SHELL").filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
     let mut cmd = platform::command(&shell.to_string_lossy());
@@ -211,7 +211,7 @@ fn shell(command: &str) -> Command {
 
 /// Lewat cmd: CLI dari npm di Windows berupa file `.cmd`.
 #[cfg(windows)]
-fn shell(command: &str) -> Command {
+pub(crate) fn shell(command: &str) -> Command {
     use std::os::windows::process::CommandExt;
     let mut cmd = platform::command("cmd");
     cmd.raw_arg(format!("/D /S /C \"{command}\""));
@@ -429,7 +429,7 @@ fn handshake(agent: &Agent, dir: &str) -> Result<Value, String> {
         }),
         INIT_TIMEOUT,
     )?;
-    let session = agent.request("session/new", json!({ "cwd": dir, "mcpServers": crate::browser::mcp_servers() }), SETUP_TIMEOUT)?;
+    let session = agent.request("session/new", json!({ "cwd": dir, "mcpServers": crate::browser::mcp_servers(dir) }), SETUP_TIMEOUT)?;
     let id = session["sessionId"]
         .as_str()
         .filter(|id| !id.is_empty())

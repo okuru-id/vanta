@@ -4,7 +4,8 @@ import { Sparkles } from "@lucide/vue";
 // Logo brand dari @lobehub/icons-static-svg (MIT); hanya file yang diimpor ikut ke bundle.
 import antigravity from "@lobehub/icons-static-svg/icons/antigravity-color.svg?raw";
 import claude from "@lobehub/icons-static-svg/icons/claude-color.svg?raw";
-import codex from "@lobehub/icons-static-svg/icons/codex-color.svg?raw";
+import copilot from "@lobehub/icons-static-svg/icons/githubcopilot.svg?raw";
+import codex from "@lobehub/icons-static-svg/icons/codex-color.svg?url";
 import gemini from "@lobehub/icons-static-svg/icons/geminicli-color.svg?raw";
 import goose from "@lobehub/icons-static-svg/icons/goose.svg?raw";
 import minimax from "@lobehub/icons-static-svg/icons/minimax-color.svg?raw";
@@ -27,19 +28,22 @@ const LOGOS: [RegExp, string][] = [
   [/^mcode\b|minimax/i, minimax],
   [/^pi$|\bpi-acp\b/i, pi],
   [/qoder/i, qoder],
+  [/copilot/i, copilot],
 ];
-const svg = computed(() => {
+const logo = computed(() => {
   const command = props.command.trim();
   const name = props.name.trim();
-  const svg = LOGOS.find(([re]) => re.test(command))?.[1] ?? LOGOS.find(([re]) => re.test(name))?.[1];
+  const asset = LOGOS.find(([re]) => re.test(command))?.[1] ?? LOGOS.find(([re]) => re.test(name))?.[1];
   // <title> bawaan SVG ikut terbaca sebagai teks (mis. di SelectValue jadi "AntigravityAntigravity").
-  return svg?.replace(/<title>[\s\S]*?<\/title>/, "");
+  return asset === codex ? asset : asset?.replace(/<title>[\s\S]*?<\/title>/, "");
 });
 </script>
 
 <template>
+  <!-- Gambar terpisah mengisolasi ID gradasi saat beberapa logo Codex tampil bersamaan. -->
+  <img v-if="logo === codex" :src="logo" alt="" class="shrink-0" aria-hidden="true" />
   <!-- Logo satu warna memakai currentColor, jadi ikut warna teks di mode terang/gelap. -->
-  <span v-if="svg" class="agent-logo grid place-items-center" aria-hidden="true" v-html="svg" />
+  <span v-else-if="logo" class="agent-logo grid place-items-center" aria-hidden="true" v-html="logo" />
   <Sparkles v-else aria-hidden="true" />
 </template>
 

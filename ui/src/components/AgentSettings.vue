@@ -1,10 +1,28 @@
-<script setup lang="ts">
+<script lang="ts">
 import { reactive, ref } from "vue";
+
+interface VersionInfo {
+  installed: string | null;
+  latest: string | null;
+  updateAvailable: boolean;
+  checkFailed: boolean;
+}
+
+// Pembaruan tetap berjalan saat pengguna berpindah tab Preferences.
+const versions = reactive(new Map<string, VersionInfo | null>());
+const checkingVersions = reactive(new Set<string>());
+const updating = ref("");
+</script>
+
+<script setup lang="ts">
+import { computed, watch } from "vue";
+import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEventListener } from "@vueuse/core";
 import { toast } from "vue-sonner";
-import { ChevronDown, CircleUser, FolderOpen, KeyRound, LoaderCircle, LogIn, Pencil, ShieldAlert, ShieldOff, Plus, Sparkles, Trash2, X } from "@lucide/vue";
+import { ArrowUp, ChevronDown, CircleUser, FolderOpen, KeyRound, LoaderCircle, LogIn, Pencil, RefreshCw, ShieldAlert, ShieldOff, Plus, Sparkles, Trash2, X } from "@lucide/vue";
 import AgentLogo from "@/components/AgentLogo.vue";
+import AgentOrchestratorSettings from "@/components/AgentOrchestratorSettings.vue";
 import AgentQuota from "@/components/AgentQuota.vue";
 import SwitchField from "@/components/SwitchField.vue";
 import { Badge } from "@/components/ui/badge";
@@ -36,6 +54,52 @@ const verifying = ref("");
 const verifyUrls = reactive<Record<string, string>>({});
 const refreshKey = reactive<Record<string, number>>({});
 const pendingRefresh = new Set<string>();
+
+const versionKey = (command: string) => command.trim().replace(/\s+/g, " ");
+const commands = computed(() => [...new Set(profiles.value.map(p => versionKey(p.command)))]);
+const rows = computed(() => profiles.value.map(p => {
+  const command = versionKey(p.command);
+  return { p, command, version: versions.get(command) };
+}));
+
+async function checkVersion(command: string) {
+  if (checkingVersions.has(command) || updating.value === command) return;
+  checkingVersions.add(command);
+  try {
+    versions.set(command, await invoke<VersionInfo | null>("agent_version", { command }));
+  } catch {
+    versions.delete(command);
+  } finally {
+    checkingVersions.delete(command);
+  }
+}
+
+watch(commands, (current) => {
+  for (const command of current) {
+    if (!versions.has(command)) void checkVersion(command);
+  }
+}, { immediate: true });
+
+function refreshVersions() {
+  for (const command of commands.value) void checkVersion(command);
+}
+
+async function updateAgent(profile: AgentProfile, command: string) {
+  if (updating.value || checkingVersions.has(command) || !versions.get(command)?.updateAvailable) return;
+  updating.value = command;
+  let failed = false;
+  try {
+    const result = await invoke<VersionInfo>("agent_install_update", { command });
+    versions.set(command, result);
+    toast.success(t(`${profile.name} sekarang di versi ${result.installed}`, `${profile.name} is now at version ${result.installed}`));
+  } catch (error) {
+    failed = true;
+    toast.error(t(`Gagal memperbarui ${profile.name}`, `Could not update ${profile.name}`), { description: String(error) });
+  } finally {
+    updating.value = "";
+    if (failed) void checkVersion(command);
+  }
+}
 
 function setVerify(id: string, url: string) {
   if (url) verifyUrls[id] = url;
@@ -132,6 +196,7 @@ async function remove(p: AgentProfile) {
 </script>
 
 <template>
+  <AgentOrchestratorSettings />
   <section class="overflow-hidden rounded-[15px] border bg-card">
     <div class="flex flex-wrap items-center gap-3 border-b py-2 pr-2 pl-4">
       <div class="mr-auto grid">
@@ -143,6 +208,15 @@ async function remove(p: AgentProfile) {
         </p>
       </div>
       <Button variant="ghost" @click="emit('open')"><Sparkles />{{ t("Buka Agent", "Open Agent") }}</Button>
+      <Button
+        v-if="profiles.length"
+        variant="ghost"
+        size="icon"
+        :disabled="checkingVersions.size > 0 || !!updating"
+        :aria-label="t('Cek pembaruan agent', 'Check for agent updates')"
+        :title="t('Cek pembaruan agent', 'Check for agent updates')"
+        @click="refreshVersions"
+      ><RefreshCw :class="checkingVersions.size > 0 && 'animate-spin'" /></Button>
       <DropdownMenu>
         <DropdownMenuTrigger as-child>
           <Button variant="outline">{{ t("Dari preset", "From preset") }}<ChevronDown class="opacity-60" /></Button>
@@ -164,12 +238,13 @@ async function remove(p: AgentProfile) {
         <TableRow>
           <TableHead class="pl-4">{{ t("Agent", "Agent") }}</TableHead>
           <TableHead>{{ t("Perintah", "Command") }}</TableHead>
+          <TableHead>{{ t("Versi", "Version") }}</TableHead>
           <TableHead>{{ t("Sisa kuota", "Quota left") }}</TableHead>
           <TableHead class="pr-4 text-right">{{ t("Aksi", "Actions") }}</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
-        <TableRow v-for="p in profiles" :key="p.id">
+        <TableRow v-for="{ p, command, version } in rows" :key="p.id">
           <TableCell class="pl-4 whitespace-normal">
             <span class="flex items-center gap-3">
               <span class="grid size-8 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><AgentLogo :name="p.name" :command="p.command" class="size-[18px]" /></span>
@@ -187,6 +262,26 @@ async function remove(p: AgentProfile) {
             </span>
           </TableCell>
           <TableCell class="max-w-64 truncate font-mono text-xs text-muted-foreground" :title="p.command">{{ p.command }}</TableCell>
+          <TableCell>
+            <div class="grid justify-items-start gap-1 text-xs" aria-live="polite">
+              <span v-if="version?.installed" class="font-mono tabular-nums">{{ version.installed }}</span>
+              <span v-else-if="checkingVersions.has(command)" class="flex items-center gap-1.5 text-muted-foreground"><LoaderCircle class="size-3 animate-spin" />{{ t("Memeriksa…", "Checking…") }}</span>
+              <span v-else class="text-muted-foreground">{{ version ? t("Belum terdeteksi", "Not detected") : t("Tidak tersedia", "Unavailable") }}</span>
+              <Button
+                v-if="version?.updateAvailable || updating === command"
+                variant="outline"
+                size="xs"
+                :disabled="!!updating || checkingVersions.has(command)"
+                :aria-label="t(`Perbarui ${p.name} ke ${version?.latest}`, `Update ${p.name} to ${version?.latest}`)"
+                @click="updateAgent(p, command)"
+              >
+                <LoaderCircle v-if="updating === command" class="animate-spin" />
+                <ArrowUp v-else />
+                {{ updating === command ? t("Memperbarui…", "Updating…") : t(`Perbarui ke ${version?.latest}`, `Update to ${version?.latest}`) }}
+              </Button>
+              <span v-else-if="version?.checkFailed" class="text-muted-foreground">{{ t("Cek pembaruan gagal", "Update check failed") }}</span>
+            </div>
+          </TableCell>
           <TableCell><AgentQuota :profile="p" :refresh="refreshKey[p.id]" dash @verify="(url) => setVerify(p.id, url)" /></TableCell>
           <TableCell class="pr-4">
             <div class="flex justify-end gap-1">
@@ -209,7 +304,7 @@ async function remove(p: AgentProfile) {
             </div>
           </TableCell>
         </TableRow>
-        <TableEmpty v-if="!profiles.length" :colspan="4">{{ t("Belum ada agent. Tambahkan dari preset atau buat sendiri.", "No agents yet. Add one from a preset or create your own.") }}</TableEmpty>
+        <TableEmpty v-if="!profiles.length" :colspan="5">{{ t("Belum ada agent. Tambahkan dari preset atau buat sendiri.", "No agents yet. Add one from a preset or create your own.") }}</TableEmpty>
       </TableBody>
     </Table>
 

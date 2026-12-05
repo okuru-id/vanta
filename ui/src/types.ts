@@ -371,18 +371,37 @@ export interface AcpPlanEntry {
   status?: string;
 }
 
+export type AgentTaskStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+
+export interface AgentTask {
+  id: number;
+  parentId: number | null;
+  title: string;
+  status: AgentTaskStatus;
+  note: string;
+}
+
+export interface ClaudeRateLimitWindow {
+  utilization: number;
+  resetsAt?: number;
+}
+
+export interface ClaudeRateLimit {
+  unifiedWindows?: Record<string, ClaudeRateLimitWindow>;
+  rateLimitType?: string;
+  utilization?: number;
+  resetsAt?: number;
+}
+
 /** Satu `session/update`; hanya jenis dan field yang dipakai UI. */
-export type AcpUpdate =
+export type AcpUpdate = (
   | { sessionUpdate: "agent_message_chunk" | "agent_thought_chunk"; content: AcpContent; messageId?: string }
   | ({ sessionUpdate: "tool_call" | "tool_call_update" } & AcpToolCall)
   | { sessionUpdate: "plan"; entries: AcpPlanEntry[] }
   | { sessionUpdate: "config_option_update"; configOptions: AcpOption[] }
   | { sessionUpdate: "available_commands_update"; availableCommands: AcpCommand[] }
-  /** Claude ACP menyertakan jendela rate limit akun (utilization 0..1, resetsAt detik unix). */
-  | {
-      sessionUpdate: "usage_update";
-      _meta?: { "_claude/rateLimit"?: { unifiedWindows?: Record<string, { utilization: number; resetsAt?: number }> } };
-    };
+  | { sessionUpdate: "usage_update" }
+) & { _meta?: { "_claude/rateLimit"?: ClaudeRateLimit } };
 
 /** Perintah `/` milik agent, dikirim sebagai pesan biasa (`/nama isian`). Namanya bisa berisi spasi. */
 export interface AcpCommand {

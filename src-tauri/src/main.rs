@@ -6,6 +6,7 @@
 #[macro_use]
 mod i18n;
 mod acp;
+mod agent_versions;
 mod browser;
 #[cfg_attr(windows, path = "daemon_windows.rs")]
 #[cfg_attr(not(any(target_os = "linux", windows)), path = "daemon_stub.rs")]
@@ -15,6 +16,7 @@ mod helper;
 mod install;
 mod netbird;
 mod openvpn;
+mod orchestrator;
 
 mod profile;
 mod pets;
@@ -23,6 +25,7 @@ mod platform;
 mod pty;
 mod session;
 mod sftp;
+mod task;
 // Dipakai di Windows; di Linux hanya untuk test.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod singbox;
@@ -47,8 +50,10 @@ fn main() {
     // Server MCP browser untuk agent (dijalankan agent ACP, lihat browser.rs).
     {
         let args: Vec<String> = std::env::args().collect();
-        if args.get(1).map(String::as_str) == Some("--mcp-browser") {
-            std::process::exit(browser::run_bridge(args.get(2), args.get(3)));
+        match args.get(1).map(String::as_str) {
+            Some("--mcp-browser") => std::process::exit(browser::run_bridge(args.get(2), args.get(3), args.get(4))),
+            Some("--mcp-orchestrator") => std::process::exit(browser::run_orchestrator_bridge(args.get(2), args.get(3))),
+            _ => {}
         }
     }
     // Mode helper dijalankan sebagai root lewat daemon atau `pkexec vanta --helper`.
@@ -180,12 +185,19 @@ fn main() {
             acp::acp_set_option,
             acp::acp_stop,
             acp::agent_quota,
+            agent_versions::agent_version,
+            agent_versions::agent_install_update,
             acp::agent_files,
             acp::agent_git,
             acp::agent_upload,
             acp::agent_read_file,
             browser::browser_proxy,
             browser::browser_tool_result,
+            task::task_list, task::task_add, task::task_update, task::task_delete,
+            task::task_sync_plan, task::task_finish,
+            orchestrator::orchestrator_list,
+            orchestrator::orchestrator_save,
+            orchestrator::orchestrator_delete,
             update::check_update,
             update::install_update,
             open_link,

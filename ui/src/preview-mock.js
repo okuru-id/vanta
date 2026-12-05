@@ -53,7 +53,31 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     ];
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const agentVersions = new Map(Object.entries({
+    "npx -y @agentclientprotocol/claude-agent-acp": ["0.110.0", "0.115.0"],
+    "npx -y @agentclientprotocol/codex-acp": ["2.13.0", "2.13.0"],
+    "npx -y pi-acp": [null, null],
+    "opencode acp": ["2.4.2", "2.4.5"],
+    "gemini --acp": ["0.63.0", null],
+    "agy acp": ["1.5.13", "1.5.24"],
+    "mcode acp": ["0.8.2", "0.8.2"],
+    "qodercli --acp": ["1.1.95", "1.1.106"],
+    "copilot --acp": ["1.0.121", "1.0.121"],
+  }));
+  const agentVersion = (command) => {
+    const versions = agentVersions.get(command);
+    if (!versions) return null;
+    const [installed, latest] = versions;
+    return { installed, latest, updateAvailable: !!installed && !!latest && installed !== latest, checkFailed: !!installed && !latest };
+  };
   const vault = new Map();
+  const tasks = new Map();
+  const orchestratorKey = "mockdb:vanta-agent-orchestrators";
+  const readOrchestrators = () => JSON.parse(localStorage.getItem(orchestratorKey) ?? "[]");
+  const writeOrchestrators = (items) => {
+    localStorage.setItem(orchestratorKey, JSON.stringify(items));
+    emit("agent-orchestrators-changed", null);
+  };
   const desktopKeys = () => { throw new Error("OpenSSH key management requires the desktop app."); };
   // GeoIP palsu: preview tidak memanggil layanan luar.
   const cities = { "": ["Jakarta", "Indonesia", -6.2, 106.85], "203.0.113.1": ["Singapore", "Singapore", 1.35, 103.82], "203.0.113.2": ["Surabaya", "Indonesia", -7.25, 112.75], "203.0.113.3": ["Tokyo", "Japan", 35.68, 139.69] };
@@ -121,6 +145,66 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     nb_profiles: () => [],
     autostart_enabled: () => false,
     check_update: () => "9.9.9",
+    agent_quota: () => [],
+    task_list: ({ scope }) => structuredClone(tasks.get(scope) ?? []),
+    task_add: ({ scope, title, status, parentId = null }) => {
+      const id = next++;
+      tasks.set(scope, [...(tasks.get(scope) ?? []), { id, parentId, title, status, note: "" }]);
+      emit("tasks-changed", scope);
+      return id;
+    },
+    task_update: ({ scope, id, title, status, note }) => {
+      const task = tasks.get(scope)?.find(task => task.id === id);
+      if (!task) return;
+      Object.assign(task, { title: title ?? task.title, status: status ?? task.status, note: note ?? task.note });
+      emit("tasks-changed", scope);
+    },
+    task_delete: ({ scope, id }) => {
+      const items = tasks.get(scope) ?? [];
+      const unfinished = task => ["queued", "running"].includes(task.status);
+      const ids = new Set(id != null ? [id] : items.filter(task => task.parentId == null && !unfinished(task) && !items.some(child => child.parentId === task.id && unfinished(child))).map(task => task.id));
+      tasks.set(scope, items.filter(task => !ids.has(task.id) && !ids.has(task.parentId)));
+      emit("tasks-changed", scope);
+    },
+    task_sync_plan: ({ scope, id, steps }) => {
+      const items = tasks.get(scope) ?? [];
+      if (!items.some(task => task.id === id && task.status === "running")) return;
+      const previous = items.filter(task => task.parentId === id && task.plan);
+      const remaining = items.filter(task => task.parentId !== id || !task.plan);
+      for (const step of steps) {
+        const title = step.content.trim();
+        if (!title) continue;
+        const index = previous.findIndex(task => task.title === title);
+        const row = index < 0 ? { id: next++, parentId: id, title, note: "", plan: true } : previous.splice(index, 1)[0];
+        row.status = step.status === "completed" ? "done" : step.status === "in_progress" ? "running" : "queued";
+        remaining.push(row);
+      }
+      for (const task of previous) {
+        if (["queued", "running"].includes(task.status)) task.status = "cancelled";
+        remaining.push(task);
+      }
+      tasks.set(scope, remaining);
+      emit("tasks-changed", scope);
+    },
+    task_finish: ({ scope, id, status, note }) => {
+      for (const task of tasks.get(scope) ?? []) {
+        if (task.id === id) Object.assign(task, { status, note: note ?? task.note });
+        else if (task.parentId === id && ["queued", "running"].includes(task.status)) {
+          task.status = task.status === "running" && status === "failed" ? "failed" : "cancelled";
+        }
+      }
+      emit("tasks-changed", scope);
+    },
+    agent_version: async ({ command }) => {
+      await sleep(200);
+      return agentVersion(command);
+    },
+    agent_install_update: async ({ command }) => {
+      await sleep(700);
+      const version = agentVersion(command);
+      if (version?.updateAvailable) agentVersions.set(command, [version.latest, version.latest]);
+      return agentVersion(command);
+    },
     install_update: async ({ progress }) => {
       for (let i = 0; i <= 100; i += 5) {
         callbacks[progress.id]?.({ index: i / 5, message: i });
@@ -232,6 +316,18 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     },
     kv_load: async ({ prefix }) => Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith("mockdb:" + prefix)).map((k) => [k.slice(7), localStorage.getItem(k)])),
     kv_set: async ({ key, value }) => (value == null ? localStorage.removeItem("mockdb:" + key) : localStorage.setItem("mockdb:" + key, value)),
+    orchestrator_list: readOrchestrators,
+    orchestrator_save: ({ id, changes }) => {
+      const items = readOrchestrators();
+      const index = id ? items.findIndex(item => item.id === id) : -1;
+      if (id && index < 0) throw "Orkestrator tidak ditemukan.";
+      const item = { ...items[index], ...changes, id: id ?? crypto.randomUUID() };
+      if (index < 0) items.push(item);
+      else items[index] = item;
+      writeOrchestrators(items);
+      return item;
+    },
+    orchestrator_delete: ({ id }) => writeOrchestrators(readOrchestrators().filter(item => item.id !== id)),
     agent_upload: async (_bytes, options) => `/tmp/vanta-uploads/${next++}-${options?.headers?.["x-name"] || "paste.bin"}`,
     acp_prompt: async ({ run: runId, text }) => {
       const acp = agents.get(runId);
@@ -248,10 +344,16 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       me.cancelled = false;
       const prompt = text.split("\n\n").pop() || text;
       const profilesLine = text.match(/^Available profiles \(id and name\): (.+)$/m);
-      const target = profilesLine && /delegat|delegasi/i.test(prompt)
-        && JSON.parse(profilesLine[1]).find(p => prompt.toLowerCase().includes(p.name.toLowerCase()));
-      if (target) {
-        const block = JSON.stringify({ profileId: target.id, task: prompt });
+      const parallel = text.includes("runs the approved batch in parallel");
+      if (parallel && text.includes("Delegated task result. Use this result")) {
+        await stream("agent_message_chunk", "Laporan worker sudah diterima dan dirangkum oleh koordinator.");
+        return { stopReason: me.cancelled ? "cancelled" : "end_turn" };
+      }
+      const targets = profilesLine && /delegat|delegasi/i.test(prompt)
+        ? JSON.parse(profilesLine[1]).filter(p => prompt.toLowerCase().includes(p.name.toLowerCase())) : [];
+      if (targets.length) {
+        const tasks = targets.map(target => ({ profileId: target.id, task: parallel ? `Tugas untuk ${target.name}: ${prompt}` : prompt }));
+        const block = JSON.stringify(parallel ? tasks : tasks[0]);
         await stream("agent_message_chunk", "```vanta-delegate\n" + block + "\n```");
         return { stopReason: me.cancelled ? "cancelled" : "end_turn" };
       }

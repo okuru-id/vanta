@@ -1,6 +1,6 @@
 [package]
 name = "vanta"
-version = "0.1.14"
+version = "0.1.15"
 description = "GUI client for FortiGate SSL VPN (openfortivpn)"
 edition = "2021"
 
@@ -28,8 +28,12 @@ getrandom = "0.2"
 # Impor pet Codex dari zip (codex-pets.net).
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # Unduh pet dari codex-pets.net (versi yang sama dengan milik updater).
-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "system-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
+semver = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["process", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
@@ -45,7 +49,6 @@ portable-pty = "0.9"
 [target.'cfg(windows)'.dependencies]
 native-tls = "0.2"
 sha1 = "0.10"
-sha2 = "0.10"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security_Authorization",

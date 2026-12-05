@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { useDb } from "@/lib/db";
-import { computed, nextTick, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onUnmounted, reactive, ref, shallowReactive, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createReusableTemplate, useElementSize } from "@vueuse/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
-import { ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, GitBranch, GitCompareArrows, Globe, GripHorizontal, Layers3, Minus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, ShieldAlert } from "@lucide/vue";
+import { ArrowDown, ArrowUp, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, GitBranch, GitCompareArrows, Globe, GripHorizontal, GripVertical, Layers3, Minus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, ShieldAlert, X } from "@lucide/vue";
 import AgentChat from "./AgentChat.vue";
 import AgentLogo from "./AgentLogo.vue";
 import AgentBrowser, { type BrowserPick } from "./AgentBrowser.vue";
@@ -14,11 +14,13 @@ import AgentGit from "./AgentGit.vue";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { agentProfiles, type AgentProfile, type AgentThread, type ThreadState } from "@/lib/agentThreads";
+import { agentOrchestrators, agentProfiles, orchestratorWorkers, validateDelegation, type AgentOrchestrator, type AgentProfile, type AgentThread, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
 import { t } from "@/lib/i18n";
 
 const props = defineProps<{ query: string }>();
@@ -33,6 +35,12 @@ const opened = reactive(new Set<string>());
 const mountedThreads = computed(() => threads.value.filter(x => opened.has(x.id)));
 const chats = new Map<string, InstanceType<typeof AgentChat>>();
 const states = reactive<Record<string, ThreadState>>({});
+const batches = shallowReactive(new Map<string, string[]>());
+const teamOptions = computed(() => agentOrchestrators.value.flatMap(orchestrator => {
+  const coordinator = profiles.value.find(profile => profile.id === orchestrator.coordinatorId);
+  if (!coordinator || !orchestratorWorkers(orchestrator, profiles.value).length) return [];
+  return [{ value: `orchestrator:${orchestrator.id}`, orchestrator, coordinator }];
+}));
 const dialog = ref(false);
 const profileId = ref(profiles.value[0]?.id || "");
 const folder = ref("");
@@ -225,10 +233,18 @@ function onBrowserSeparatorKey(e: KeyboardEvent) {
 
 const [DefineThreadButton, ThreadButton] = createReusableTemplate<{ thread: AgentThread; child?: boolean }>();
 
+const projectSearch = ref("");
+const projectSearchInput = ref<InstanceType<typeof InputGroupInput>>();
+function clearProjectSearch() {
+  projectSearch.value = "";
+  projectSearchInput.value?.$el.focus();
+}
+const projectQueries = computed(() => [projectSearch.value, props.query].map(query => query.trim().toLowerCase()).filter(Boolean));
+const filteringProjects = computed(() => projectQueries.value.length > 0);
 const collapsed = useDb<Record<string, boolean>>("vanta-agent-collapsed", {}, storageOptions.onError);
-const isOpen = (key: string) => !!props.query.trim() || !collapsed.value[key];
+const isOpen = (key: string) => filteringProjects.value || !collapsed.value[key];
 const toggle = (key: string) => {
-  if (props.query.trim()) return;
+  if (filteringProjects.value) return;
   collapsed.value = { ...collapsed.value, [key]: isOpen(key) };
 };
 /** Ciutkan/bentangkan semua proyek sekaligus. */
@@ -237,36 +253,170 @@ const setAll = (open: boolean) => {
   collapsed.value = { ...collapsed.value, ...Object.fromEntries([...projects.value.keys()].map((path) => ["p:" + path, !open])) };
 };
 const projectName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path || "~";
-const projectCount = (families: { root: AgentThread; children: AgentThread[] }[]) =>
+type ProjectFamily = { root: AgentThread; children: AgentThread[] };
+const projectCount = (families: ProjectFamily[]) =>
   families.reduce((sum, family) => sum + 1 + family.children.length, 0);
 
 function selectThread(thread: AgentThread) {
-  if (thread.parentId) collapsed.value = { ...collapsed.value, [thread.parentId]: false, ["p:" + thread.cwd]: false };
-  else collapsed.value = { ...collapsed.value, ["p:" + thread.cwd]: false };
-  if (thread.parentId) opened.add(thread.parentId);
+  const parent = thread.parentId && threads.value.find(item => item.id === thread.parentId);
+  const project = "p:" + (parent ? parent.cwd : thread.cwd);
+  collapsed.value = { ...collapsed.value, [project]: false, ...(parent ? { [parent.id]: false } : {}) };
+  if (parent) opened.add(parent.id);
   opened.add(thread.id);
   selected.value = thread.id;
 }
+function selectThreadById(id: string) {
+  const thread = threads.value.find(item => item.id === id);
+  if (thread) selectThread(thread);
+}
 if (current.value) selectThread(current.value);
 
-const projects = computed(() => {
-  const groups = new Map<string, { root: AgentThread; children: AgentThread[] }[]>();
-  const query = props.query.trim().toLowerCase();
+const projectGroups = computed(() => {
+  const groups = new Map<string, ProjectFamily[]>();
+  const childrenByParent = new Map<string, AgentThread[]>();
+  for (const thread of threads.value) {
+    if (!thread.parentId) continue;
+    const children = childrenByParent.get(thread.parentId) ?? [];
+    children.push(thread);
+    childrenByParent.set(thread.parentId, children);
+  }
   for (const root of threads.value.filter(x => !x.parentId)) {
-    const children = threads.value.filter(x => x.parentId === root.id);
-    if (![root, ...children].some(x => [x.title, x.cwd, x.profile.name].join(" ").toLowerCase().includes(query))) continue;
     const rows = groups.get(root.cwd) ?? [];
-    rows.push({ root, children });
+    rows.push({ root, children: childrenByParent.get(root.id) ?? [] });
     groups.set(root.cwd, rows);
   }
   return groups;
 });
+const projectOrder = useDb<string[]>("vanta-agent-project-order", [], storageOptions.onError);
+const orderedProjectPaths = computed(() => [...new Set([
+  ...projectOrder.value.filter(path => projectGroups.value.has(path)),
+  ...projectGroups.value.keys(),
+])]);
+const projects = computed(() => {
+  const result = new Map<string, ProjectFamily[]>();
+  for (const path of orderedProjectPaths.value) {
+    const families = projectGroups.value.get(path) ?? [];
+    const folder = `${projectName(path)} ${path}`.toLowerCase();
+    const search = projectQueries.value.filter(query => !folder.includes(query));
+    const matches = families.filter(({ root, children }) => search.every(query =>
+      [root, ...children].some(thread => [thread.title, thread.cwd, thread.profile.name, thread.orchestrator?.name].join(" ").toLowerCase().includes(query)),
+    ));
+    if (matches.length) result.set(path, matches);
+  }
+  return result;
+});
+
+const visibleProjectPaths = computed(() => [...projects.value.keys()]);
+const projectList = ref<HTMLElement>();
+const draggingProject = ref<string | null>(null);
+const projectDrop = ref<{ path: string; after: boolean } | null>(null);
+const projectAnnouncement = ref("");
+let projectDrag: { path: string; id: number; startX: number; startY: number; x: number; y: number } | null = null;
+let projectScrollFrame = 0;
+let suppressProjectClick = false;
+
+function reorderProject(source: string, target: string, after: boolean) {
+  const visible = visibleProjectPaths.value;
+  const next = visible.filter(path => path !== source);
+  const targetIndex = next.indexOf(target);
+  if (!visible.includes(source) || targetIndex < 0) return;
+  next.splice(targetIndex + Number(after), 0, source);
+  if (next.every((path, index) => path === visible[index])) return;
+
+  // Proyek yang tersembunyi menyimpan slotnya ketika urutan hasil pencarian berubah.
+  const slots = new Set(visible);
+  let position = 0;
+  projectOrder.value = orderedProjectPaths.value.map(path => slots.has(path) ? next[position++] : path);
+  const index = projectOrder.value.indexOf(source) + 1;
+  const name = projectName(source);
+  projectAnnouncement.value = t(`${name} dipindahkan ke urutan ${index}.`, `${name} moved to position ${index}.`);
+}
+
+function moveProjectBy(path: string, offset: -1 | 1) {
+  const visible = visibleProjectPaths.value;
+  const neighbor = visible[visible.indexOf(path) + offset];
+  if (neighbor !== undefined) reorderProject(path, neighbor, offset > 0);
+}
+
+function startProjectDrag(event: PointerEvent, path: string) {
+  if (!event.isPrimary || event.button !== 0) return;
+  suppressProjectClick = false;
+  const { clientX: x, clientY: y, pointerId: id } = event;
+  projectDrag = { path, id, startX: x, startY: y, x, y };
+  (event.currentTarget as HTMLElement).setPointerCapture(id);
+}
+
+function updateProjectDrop(x: number, y: number) {
+  const group = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-agent-project]");
+  const path = group?.dataset.agentProject;
+  if (!group || path === undefined || draggingProject.value === path || !projectList.value?.contains(group)) {
+    projectDrop.value = null;
+    return;
+  }
+  const bounds = (group.firstElementChild ?? group).getBoundingClientRect();
+  projectDrop.value = { path, after: y >= bounds.top + bounds.height / 2 };
+}
+
+function scrollProjectDrag() {
+  const list = projectList.value;
+  if (!projectDrag || !list) return;
+  const { x, y } = projectDrag;
+  const bounds = list.getBoundingClientRect();
+  if (x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom) {
+    const edge = Math.min(24, bounds.height / 3);
+    const before = list.scrollTop;
+    if (y < bounds.top + edge) list.scrollTop -= 7;
+    if (y > bounds.bottom - edge) list.scrollTop += 7;
+    if (list.scrollTop !== before) updateProjectDrop(x, y);
+  }
+  projectScrollFrame = requestAnimationFrame(scrollProjectDrag);
+}
+
+function trackProjectDrag(event: PointerEvent) {
+  if (!projectDrag || projectDrag.id !== event.pointerId) return;
+  const { clientX: x, clientY: y } = event;
+  if (draggingProject.value === null) {
+    if (Math.hypot(x - projectDrag.startX, y - projectDrag.startY) < 5) return;
+    draggingProject.value = projectDrag.path;
+    suppressProjectClick = true;
+    projectScrollFrame = requestAnimationFrame(scrollProjectDrag);
+  }
+  projectDrag.x = x;
+  projectDrag.y = y;
+  updateProjectDrop(x, y);
+}
+
+function resetProjectDrag() {
+  cancelAnimationFrame(projectScrollFrame);
+  projectDrag = null;
+  draggingProject.value = null;
+  projectDrop.value = null;
+}
+onUnmounted(resetProjectDrag);
+
+function finishProjectDrag(event: PointerEvent, commit = false) {
+  if (!projectDrag || projectDrag.id !== event.pointerId) return;
+  if (commit && draggingProject.value !== null) {
+    updateProjectDrop(event.clientX, event.clientY);
+    if (projectDrop.value) reorderProject(draggingProject.value, projectDrop.value.path, projectDrop.value.after);
+  }
+  resetProjectDrag();
+}
+
+function preventClickAfterDrag(event: MouseEvent) {
+  if (!suppressProjectClick || event.detail === 0) return;
+  suppressProjectClick = false;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}
+
 const activeCount = computed(() => Object.values(states).filter(s => s.running).length);
 watch(() => [activeCount.value, Object.values(states).some(s => s.busy)] as const,
   ([count, busy]) => emit("state", count > 0, busy, count), { immediate: true });
 
 function compose() {
-  profileId.value = profiles.value[0]?.id || "";
+  const currentTeam = teamOptions.value.find(option => option.orchestrator.id === current.value?.orchestrator?.id);
+  profileId.value = currentTeam?.value ?? profiles.value[0]?.id ?? "";
   folder.value = current.value?.cwd ?? profiles.value[0]?.cwd ?? "";
   task.value = "";
   dialog.value = true;
@@ -277,14 +427,26 @@ async function browse() {
   if (dir) folder.value = dir;
 }
 
+function selectThreadProfile(id: unknown) {
+  if (current.value) return;
+  folder.value = teamOptions.value.find(option => option.value === id)?.coordinator.cwd
+    ?? profiles.value.find(profile => profile.id === id)?.cwd ?? "";
+}
 
-async function createThread(profileKey: string, cwd: string, initialTask: string, owner?: AgentThread) {
-  const profile = profiles.value.find(x => x.id === profileKey);
-  if (!profile || (owner && !initialTask.trim())) return;
-  const thread: AgentThread = {
-    id: crypto.randomUUID(), parentId: owner?.id, pendingTask: initialTask.trim(), cwd: owner?.cwd ?? cwd.trim(), profile: { ...profile },
-    title: initialTask.trim().split("\n")[0].slice(0, 72) || t("Thread baru", "New thread"),
+function makeThread(profile: AgentProfile, cwd: string, initialTask: string, parentId?: string): AgentThread {
+  const brief = initialTask.trim();
+  return {
+    id: crypto.randomUUID(), parentId, pendingTask: brief, cwd, profile: { ...profile },
+    title: brief.split("\n")[0].slice(0, 72) || t("Thread baru", "New thread"),
   };
+}
+
+async function createThread(profileKey: string, cwd: string, initialTask: string) {
+  const team = teamOptions.value.find(option => option.value === profileKey);
+  const profile = team?.coordinator ?? profiles.value.find(x => x.id === profileKey);
+  if (!profile) return;
+  const thread = makeThread(profile, cwd.trim(), initialTask);
+  if (team) thread.orchestrator = { ...team.orchestrator, workerIds: [...team.orchestrator.workerIds] };
   threads.value.unshift(thread);
   selectThread(thread);
   dialog.value = false;
@@ -292,7 +454,15 @@ async function createThread(profileKey: string, cwd: string, initialTask: string
   await startThread(threads.value.find(item => item.id === thread.id)!);
 }
 
-async function startThread(thread: AgentThread) {
+function workerReport(thread: AgentThread, result: string | undefined, limit = 6000) {
+  const full = result || t("Tugas dihentikan.", "Task stopped.");
+  const report = full.length > limit
+    ? full.slice(0, Math.floor(limit / 4)) + t("\n…[dipotong, lihat thread worker]…\n", "\n…[truncated, see worker thread]…\n") + full.slice(-Math.floor(3 * limit / 4))
+    : full;
+  return `${thread.profile.name} · ${thread.title}\n\n${report}`;
+}
+
+async function startThread(thread: AgentThread, relay = true) {
   const chat = chats.get(thread.id);
   if (!chat || states[thread.id]?.connecting || states[thread.id]?.running) return;
   const savedProfile = profiles.value.find(p => p.id === thread.profile.id);
@@ -307,12 +477,8 @@ async function startThread(thread: AgentThread) {
   } else {
     result = chat.getError();
   }
-  if (thread.parentId) {
-    // Laporan anak dibatasi supaya tidak memenuhi konteks induk; detail lengkap tetap ada di thread anak.
-    const full = result || t("Tugas dihentikan.", "Task stopped.");
-    const report = full.length > 6000 ? full.slice(0, 1500) + "\n…[dipotong, lihat thread anak]…\n" + full.slice(-4500) : full;
-    chats.get(thread.parentId)?.deliver(`${thread.profile.name} · ${thread.title}\n\n${report}`);
-  }
+  if (thread.parentId && relay) chats.get(thread.parentId)?.deliver(workerReport(thread, result));
+  return result;
 }
 
 const agentsOf = (thread: AgentThread) => thread.agents?.length ? thread.agents : [thread.profile.id];
@@ -339,9 +505,9 @@ async function switchAgent(thread: AgentThread, profileKey: string) {
 
 /** Delegasi tanpa cabang baru: agent tujuan mengerjakan tugas di thread ini, lalu agent asal
  *  dilanjutkan dengan hasilnya. */
-async function delegate(thread: AgentThread, profileKey: string, task: string) {
+async function delegateSingle(thread: AgentThread, { profileId, task }: DelegatedTask) {
   const from = thread.profile.id;
-  if (!task.trim() || !(await switchAgent(thread, profileKey))) return;
+  if (!task.trim() || !(await switchAgent(thread, profileId))) return;
   thread.pendingTask = task.trim();
   await startThread(thread);
   const chat = chats.get(thread.id);
@@ -351,7 +517,42 @@ async function delegate(thread: AgentThread, profileKey: string, task: string) {
   }
 }
 
+function teamWorkers(orchestrator?: AgentOrchestrator) {
+  return orchestrator ? orchestratorWorkers(orchestrator, profiles.value) : undefined;
+}
+
+async function delegate(thread: AgentThread, tasks: DelegatedTask[], cwd: string) {
+  if (!thread.orchestrator) {
+    if (tasks[0]) await delegateSingle(thread, tasks[0]);
+    return;
+  }
+  if (batches.has(thread.id)) return;
+  const workers = teamWorkers(thread.orchestrator) ?? [];
+  const approved = validateDelegation(tasks, workers, true);
+  if (!approved) return;
+
+  const children = approved.map(({ profileId, task }) => makeThread(workers.find(worker => worker.id === profileId)!, cwd || thread.cwd, task, thread.id));
+  const childIds = children.map(child => child.id);
+  batches.set(thread.id, childIds);
+  // Kelompokkan subthread berdasarkan folder proyek induknya, walau cwd dari ACP sudah absolut.
+  collapsed.value = { ...collapsed.value, [thread.id]: false, ["p:" + thread.cwd]: false };
+  threads.value.unshift(...children);
+  for (const id of childIds) opened.add(id);
+  await nextTick();
+  if (batches.get(thread.id) !== childIds) return;
+
+  const reports = await Promise.all(childIds.map(async id => {
+    const child = threads.value.find(item => item.id === id)!;
+    const result = await startThread(child, false).catch(error => String(error));
+    return workerReport(child, result, Math.min(6000, Math.floor(12000 / childIds.length)));
+  }));
+  if (batches.get(thread.id) !== childIds) return;
+  batches.delete(thread.id);
+  chats.get(thread.id)?.deliver(reports.join("\n\n"));
+}
+
 function stopTree(thread: AgentThread) {
+  batches.delete(thread.id);
   void chats.get(thread.id)?.stop();
   for (const child of threads.value.filter(x => x.parentId === thread.id)) void chats.get(child.id)?.stop();
 }
@@ -360,6 +561,7 @@ function stateText(id: string) {
   const state = states[id];
   if (state?.permission) return t("Menunggu izin", "Needs approval");
   if (state?.connecting) return t("Menghubungkan", "Connecting");
+  if (batches.has(id)) return t("Worker bekerja", "Workers active");
   if (state?.busy) return t("Bekerja", "Working");
   if (state?.running) return t("Siap", "Ready");
   return t("Berhenti", "Stopped");
@@ -368,7 +570,7 @@ function stateText(id: string) {
 function stateDot(id: string) {
   const state = states[id];
   if (state?.permission) return "bg-warning";
-  if (state?.connecting || state?.busy) return "bg-warning animate-pulse";
+  if (state?.connecting || state?.busy || batches.has(id)) return "bg-warning animate-pulse";
   if (state?.running) return "bg-success";
   return "bg-muted-foreground/45";
 }
@@ -402,7 +604,7 @@ function stateDot(id: string) {
             :class="thread.id === selected ? 'text-accent-foreground/75' : 'text-muted-foreground'"
           >
             <span class="size-1.5 shrink-0 rounded-full" :class="stateDot(thread.id)" />
-            <span class="truncate">{{ thread.profile.name }} · {{ stateText(thread.id) }}</span>
+            <span class="truncate">{{ thread.orchestrator?.name ?? thread.profile.name }} · {{ stateText(thread.id) }}</span>
           </span>
         </span>
         <ShieldAlert v-if="states[thread.id]?.permission" class="size-3.5 shrink-0 text-warning" />
@@ -450,15 +652,15 @@ function stateDot(id: string) {
     <div ref="workspace" class="relative flex min-h-0 min-w-0 flex-1 flex-col md:flex-row md:overflow-hidden">
       <aside
         v-show="!projectsHidden && !fullBrowser"
-        class="max-h-48 overflow-y-auto border-b bg-secondary/15 p-2.5 md:max-h-none md:w-[var(--agent-sidebar-w)] md:shrink-0 md:border-b-0"
+        class="flex max-h-48 flex-col overflow-hidden border-b bg-secondary/15 p-2.5 md:max-h-none md:w-[var(--agent-sidebar-w)] md:shrink-0 md:border-b-0"
         :style="{ '--agent-sidebar-w': `${clampedSidebarWidth}px` }"
       >
-        <div class="flex items-center gap-0.5 pb-1 pl-2">
+        <div class="flex shrink-0 items-center gap-0.5 pb-1 pl-2">
           <h2 class="flex-1 text-[10px] font-bold tracking-[1.2px] text-label uppercase">
             {{ t("Proyek", "Projects") }}
           </h2>
           <Button
-            v-if="projects.size"
+            v-if="projects.size && !filteringProjects"
             size="icon-xs"
             variant="ghost"
             class="text-muted-foreground"
@@ -470,35 +672,83 @@ function stateDot(id: string) {
           </Button>
           <Button size="icon-xs" variant="ghost" class="text-muted-foreground" :aria-label="t('Thread baru', 'New thread')" :title="t('Thread baru', 'New thread')" @click="compose()"><Pencil /></Button>
         </div>
-        <p v-if="!projects.size" class="px-2 py-2 text-xs text-muted-foreground">{{ props.query ? t("Tidak ada hasil.", "No results.") : t("Belum ada thread.", "No threads yet.") }}</p>
-        <div class="space-y-1.5">
+        <InputGroup class="mb-2 h-8 shrink-0 bg-background">
+          <InputGroupAddon class="pl-2"><Search class="size-3.5" /></InputGroupAddon>
+          <InputGroupInput
+            ref="projectSearchInput"
+            v-model="projectSearch"
+            type="search"
+            class="h-full min-w-0 text-xs [&::-webkit-search-cancel-button]:appearance-none"
+            :aria-label="t('Cari proyek', 'Search projects')"
+            :placeholder="t('Cari proyek…', 'Search projects…')"
+            @keydown.esc.stop.prevent="clearProjectSearch"
+          />
+          <InputGroupAddon v-if="projectSearch" align="inline-end" class="pr-2">
+            <InputGroupButton size="icon-xs" :aria-label="t('Hapus pencarian proyek', 'Clear project search')" @click="clearProjectSearch"><X /></InputGroupButton>
+          </InputGroupAddon>
+        </InputGroup>
+        <p class="sr-only" role="status">{{ projectAnnouncement }}</p>
+        <div ref="projectList" class="min-h-0 flex-1 space-y-1.5 overflow-y-auto">
+          <p v-if="!projects.size" class="px-2 py-2 text-xs text-muted-foreground">{{ filteringProjects ? t("Tidak ada hasil.", "No results.") : t("Belum ada thread.", "No threads yet.") }}</p>
           <Collapsible
-            v-for="[path, families] in projects"
+            v-for="([path, families], index) in projects"
             :key="path"
             :open="isOpen('p:' + path)"
+            :data-agent-project="path"
+            class="relative"
+            :class="{
+              'opacity-50': draggingProject === path,
+              'before:pointer-events-none before:absolute before:inset-x-0 before:z-10 before:h-0.5 before:rounded-full before:bg-primary': projectDrop?.path === path,
+              'before:top-0': projectDrop?.path === path && !projectDrop.after,
+              'before:bottom-0': projectDrop?.path === path && projectDrop.after,
+            }"
             @update:open="toggle('p:' + path)"
           >
-            <CollapsibleTrigger as-child>
-              <Button
-                variant="ghost"
-                size="sm"
-                class="h-8 w-full justify-start gap-1.5 rounded-md px-2 text-left font-semibold text-foreground/90 hover:bg-accent/50"
-                :title="path || '~'"
-              >
-                <ChevronRight
-                  class="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150"
-                  :class="isOpen('p:' + path) && 'rotate-90'"
-                />
-                <component
-                  :is="isOpen('p:' + path) ? FolderOpen : Folder"
-                  class="size-4 shrink-0 text-accent-foreground"
-                />
-                <span class="min-w-0 flex-1 truncate text-[13px]">{{ projectName(path) }}</span>
-                <span class="ml-auto shrink-0 rounded bg-secondary/80 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
-                  {{ projectCount(families) }}
-                </span>
-              </Button>
-            </CollapsibleTrigger>
+            <div class="flex min-w-0 items-center gap-0.5">
+              <CollapsibleTrigger as-child>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  class="h-8 min-w-0 flex-1 justify-start gap-1.5 rounded-md px-2 text-left font-semibold text-foreground/90 hover:bg-accent/50"
+                  :title="path || '~'"
+                >
+                  <ChevronRight
+                    class="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150"
+                    :class="isOpen('p:' + path) && 'rotate-90'"
+                  />
+                  <component
+                    :is="isOpen('p:' + path) ? FolderOpen : Folder"
+                    class="size-4 shrink-0 text-accent-foreground"
+                  />
+                  <span class="min-w-0 flex-1 truncate text-[13px]">{{ projectName(path) }}</span>
+                  <span class="ml-auto shrink-0 rounded bg-secondary/80 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+                    {{ projectCount(families) }}
+                  </span>
+                </Button>
+              </CollapsibleTrigger>
+              <DropdownMenu v-if="projects.size > 1">
+                <DropdownMenuTrigger as-child>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    class="shrink-0 cursor-grab touch-none select-none text-muted-foreground active:cursor-grabbing"
+                    :aria-label="t(`Atur urutan ${projectName(path)}`, `Reorder ${projectName(path)}`)"
+                    :title="t('Seret atau klik untuk mengatur urutan', 'Drag or click to reorder')"
+                    @pointerdown="startProjectDrag($event, path)"
+                    @pointermove="trackProjectDrag"
+                    @pointerup="finishProjectDrag($event, true)"
+                    @pointercancel="finishProjectDrag"
+                    @lostpointercapture="finishProjectDrag"
+                    @click.capture="preventClickAfterDrag"
+                  ><GripVertical class="size-3.5" /></Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem :disabled="index === 0" @select="moveProjectBy(path, -1)"><ArrowUp />{{ t("Pindah ke atas", "Move up") }}</DropdownMenuItem>
+                  <DropdownMenuItem :disabled="index === projects.size - 1" @select="moveProjectBy(path, 1)"><ArrowDown />{{ t("Pindah ke bawah", "Move down") }}</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
             <CollapsibleContent class="mt-0.5 space-y-0.5 pl-3">
               <Collapsible
                 v-for="{ root, children } in families"
@@ -612,14 +862,18 @@ function stateDot(id: string) {
         <AgentChat v-for="item in mountedThreads" v-show="selected === item.id" :key="item.id"
           :ref="el => { if (el) chats.set(item.id, el as InstanceType<typeof AgentChat>); else chats.delete(item.id); }"
           :thread="item" :profiles="profiles" :visible="selected === item.id" :compact="fullBrowser"
+          :workers="teamWorkers(item.orchestrator)" :delegating="batches.has(item.id)"
           @start-session="startThread(item)" @title="item.title = $event" @state="states[item.id] = $event" @stop-tree="stopTree(item)"
-          @delegate="(id, brief) => delegate(item, id, brief)">
+          @delegate="(tasks, cwd) => delegate(item, tasks, cwd)">
           <template #title>
-            <Button v-if="item.parentId" size="icon-xs" variant="ghost" :aria-label="t('Ke thread induk', 'Go to parent thread')" :title="t('Ke thread induk', 'Go to parent thread')" @click="selectThread(threads.find(x => x.id === item.parentId)!)"><CornerDownRight /></Button>
+            <Button v-if="item.parentId" size="icon-xs" variant="ghost" :aria-label="t('Ke thread induk', 'Go to parent thread')" :title="t('Ke thread induk', 'Go to parent thread')" @click="selectThreadById(item.parentId)"><CornerDownRight /></Button>
             <strong class="min-w-0 truncate text-sm" :title="item.title">{{ item.title }}</strong>
           </template>
           <template #actions>
-            <Select :model-value="item.profile.id" :disabled="states[item.id]?.busy || states[item.id]?.connecting" @update:model-value="async (id) => { if (await switchAgent(item, String(id))) startThread(item); }">
+            <span v-if="item.orchestrator" class="flex max-w-36 items-center gap-1.5 rounded-md bg-secondary px-2 py-1 text-xs" :title="`${item.orchestrator.name} · ${item.profile.name}`">
+              <Layers3 class="size-3.5 shrink-0" /><span class="truncate">{{ item.orchestrator.name }}</span>
+            </span>
+            <Select v-else :model-value="item.profile.id" :disabled="states[item.id]?.busy || states[item.id]?.connecting" @update:model-value="async (id) => { if (await switchAgent(item, String(id))) startThread(item); }">
               <SelectTrigger size="sm" class="data-[size=sm]:h-7 border-transparent shadow-none hover:bg-accent dark:bg-transparent" :aria-label="t('Ganti agent', 'Switch agent')" :title="t('Ganti agent; riwayat thread ikut dibawa', 'Switch agent; the thread history carries over')">
                 <!-- Reka hanya menyalin teks item ke SelectValue, jadi logonya ditaruh di sini. -->
                 <AgentLogo :name="item.profile.name" :command="item.profile.command" class="size-4" />
@@ -629,6 +883,17 @@ function stateDot(id: string) {
                 <SelectItem v-for="p in profiles" :key="p.id" :value="p.id"><AgentLogo :name="p.name" :command="p.command" class="size-4" />{{ p.name }}</SelectItem>
               </SelectContent>
             </Select>
+          </template>
+          <template #delegation>
+            <div class="grid gap-1">
+              <template v-for="child in threads.filter(thread => batches.get(item.id)?.includes(thread.id))" :key="child.id">
+                <Button variant="ghost" size="sm" class="w-full justify-start" @click="selectThread(child)">
+                  <AgentLogo :name="child.profile.name" :command="child.profile.command" />
+                  {{ child.profile.name }}
+                  <span class="ml-auto text-xs text-muted-foreground">{{ stateText(child.id) }}</span>
+                </Button>
+              </template>
+            </div>
           </template>
         </AgentChat>
         <div v-if="!current" class="m-auto flex max-w-sm flex-col items-center gap-3 px-5 py-8 text-center">
@@ -699,17 +964,24 @@ function stateDot(id: string) {
         <DialogHeader>
           <DialogTitle>{{ t("Thread baru", "New thread") }}</DialogTitle>
           <DialogDescription>
-            {{ t("Pilih agent dan folder proyek yang akan dikerjakan.", "Pick an agent and the project folder to work in.") }}
+            {{ t("Pilih agent atau orkestrator dan folder proyek yang akan dikerjakan.", "Choose an agent or orchestrator and the project folder to work in.") }}
           </DialogDescription>
         </DialogHeader>
         <form class="grid gap-4" @submit.prevent="createThread(profileId, folder, task)">
           <Field class="gap-1.5"><FieldLabel for="thread-agent">Agent</FieldLabel>
-            <Select v-model="profileId" @update:model-value="id => { if (!current) folder = profiles.find(p => p.id === id)?.cwd || ''; }">
+            <Select v-model="profileId" @update:model-value="selectThreadProfile">
               <SelectTrigger id="thread-agent" class="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectItem v-for="p in profiles" :key="p.id" :value="p.id">
-                  <AgentLogo :name="p.name" :command="p.command" class="size-4" />{{ p.name }}
-                </SelectItem>
+                <SelectGroup v-if="teamOptions.length">
+                  <SelectLabel>{{ t("Orkestrator", "Orchestrators") }}</SelectLabel>
+                  <SelectItem v-for="option in teamOptions" :key="option.value" :value="option.value"><Layers3 class="size-4" />{{ option.orchestrator.name }}</SelectItem>
+                </SelectGroup>
+                <SelectGroup>
+                  <SelectLabel v-if="teamOptions.length">{{ t("Agent tunggal", "Individual agents") }}</SelectLabel>
+                  <SelectItem v-for="p in profiles" :key="p.id" :value="p.id">
+                    <AgentLogo :name="p.name" :command="p.command" class="size-4" />{{ p.name }}
+                  </SelectItem>
+                </SelectGroup>
               </SelectContent>
             </Select>
           </Field>
