@@ -6,8 +6,9 @@ import { listen } from "@tauri-apps/api/event";
 import { createReusableTemplate, useElementSize } from "@vueuse/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
-import { ArrowDown, ArrowUp, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, GitBranch, GitCompareArrows, Globe, GripHorizontal, GripVertical, Layers3, Minus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, ShieldAlert, X } from "@lucide/vue";
+import { ArrowDown, ArrowUp, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, GitCompareArrows, Globe, GripHorizontal, GripVertical, Layers3, Minus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, ShieldAlert, X } from "@lucide/vue";
 import AgentChat from "./AgentChat.vue";
+import ContextActions from "./ContextActions.vue";
 import AgentLogo from "./AgentLogo.vue";
 import AgentBrowser, { type BrowserPick } from "./AgentBrowser.vue";
 import AgentGit from "./AgentGit.vue";
@@ -21,6 +22,8 @@ import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { agentOrchestrators, agentProfiles, orchestratorWorkers, validateDelegation, type AgentOrchestrator, type AgentProfile, type AgentThread, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
+import type { MenuEntry } from "@/lib/context-menu";
+import { gitBranchName } from "@/lib/git";
 import { t } from "@/lib/i18n";
 
 const props = defineProps<{ query: string }>();
@@ -57,6 +60,25 @@ const { width: workspaceWidth, height: workspaceHeight } = useElementSize(worksp
 const projectsHidden = useDb("vanta-agent-projects-hidden", false);
 const browserOpen = useDb("vanta-agent-browser", false);
 const gitOpen = useDb("vanta-agent-git", false);
+const gitBranches = reactive<Record<string, string>>({});
+const gitBranch = computed(() => (current.value ? gitBranches[current.value.cwd] ?? "" : ""));
+const gitBranchSeqs = new Map<string, number>();
+let nextGitBranchSeq = 0;
+let gitBranchLoading = false;
+async function refreshGitBranch(cwd = current.value?.cwd) {
+  if (cwd === undefined) return;
+  const seq = ++nextGitBranchSeq;
+  gitBranchSeqs.set(cwd, seq);
+  gitBranchLoading = true;
+  try {
+    const out = await invoke<string>("agent_git", { cwd });
+    if (gitBranchSeqs.get(cwd) === seq) gitBranches[cwd] = gitBranchName(out);
+  } catch {
+    if (gitBranchSeqs.get(cwd) === seq) gitBranches[cwd] = "";
+  } finally {
+    if (seq === nextGitBranchSeq) gitBranchLoading = false;
+  }
+}
 const browser = ref<InstanceType<typeof AgentBrowser> | null>(null);
 /** Tool MCP vanta-browser dari agent: buka panel bila perlu, jalankan, kirim hasilnya ke Rust. */
 const unlistenTool = listen<{ id: number; name: string; args: Record<string, unknown> | null }>("browser-tool", async ({ payload }) => {
@@ -74,6 +96,23 @@ const unlistenTool = listen<{ id: number; name: string; args: Record<string, unk
   }
 });
 onUnmounted(() => void unlistenTool.then((f) => f()));
+watch(() => current.value?.cwd, (cwd) => {
+  if (cwd !== undefined) void refreshGitBranch(cwd);
+}, { immediate: true });
+watch(() => (current.value ? states[current.value.id]?.busy : false), (busy, prev) => {
+  if (prev && !busy) void refreshGitBranch();
+});
+const gitBranchTimer = setInterval(() => {
+  if (!gitShown.value && !gitBranchLoading && current.value && !document.hidden) void refreshGitBranch();
+}, 5000);
+const onWindowFocus = () => {
+  if (!gitShown.value && current.value) void refreshGitBranch();
+};
+window.addEventListener("focus", onWindowFocus);
+onUnmounted(() => {
+  clearInterval(gitBranchTimer);
+  window.removeEventListener("focus", onWindowFocus);
+});
 /** Browser selebar halaman; chat melayang di atasnya. */
 const browserFull = useDb("vanta-agent-browser-full", false);
 const fullBrowser = computed(() => browserOpen.value && browserFull.value);
@@ -418,12 +457,19 @@ const busy = computed(() => Object.values(states).some(s => s.busy));
 watch([activeCount, busy, chatStatus],
   ([count, working, status]) => emit("state", count > 0, working, count, status === "ask"), { immediate: true });
 
-function compose() {
+function compose(dir?: string) {
   const currentTeam = teamOptions.value.find(option => option.orchestrator.id === current.value?.orchestrator?.id);
   profileId.value = currentTeam?.value ?? profiles.value[0]?.id ?? "";
-  folder.value = current.value?.cwd ?? profiles.value[0]?.cwd ?? "";
+  folder.value = dir || current.value?.cwd || profiles.value[0]?.cwd || "";
   task.value = "";
   dialog.value = true;
+}
+
+/** Menu klik kanan pada header project: thread baru langsung di folder itu. */
+function projectMenu(path: string): MenuEntry[] {
+  return [
+    { label: t("Thread baru di folder ini", "New thread in this folder"), icon: FolderPlus, action: () => compose(path) },
+  ];
 }
 
 async function browse() {
@@ -584,17 +630,6 @@ function stateDot(id: string) {
         :class="thread.id === selected ? 'bg-accent text-accent-foreground hover:bg-accent' : 'hover:bg-accent/50'"
         @click="selectThread(thread)"
       >
-        <span class="flex shrink-0 -space-x-1.5">
-          <span
-            v-for="(a, i) in stack(thread)"
-            :key="a.id"
-            class="grid size-5 place-items-center rounded-full bg-card ring-2 ring-card"
-            :style="{ zIndex: i }"
-            :title="a.name"
-          >
-            <AgentLogo :name="a.name" :command="a.command" class="size-3" />
-          </span>
-        </span>
         <span class="min-w-0 flex-1">
           <span class="block truncate text-[13px] leading-snug font-medium" :title="thread.title">{{ thread.title }}</span>
           <span
@@ -606,6 +641,17 @@ function stateDot(id: string) {
           </span>
         </span>
         <ShieldAlert v-if="states[thread.id]?.permission" class="size-3.5 shrink-0 text-warning" />
+        <span class="flex shrink-0 -space-x-1.5">
+          <span
+            v-for="(a, i) in stack(thread)"
+            :key="a.id"
+            class="grid size-5 place-items-center rounded-full bg-card ring-2 ring-card"
+            :style="{ zIndex: i }"
+            :title="a.name"
+          >
+            <AgentLogo :name="a.name" :command="a.command" class="size-3" />
+          </span>
+        </span>
       </Button>
     </DefineThreadButton>
     <header class="flex h-11 shrink-0 items-center gap-2 border-b px-3">
@@ -626,14 +672,17 @@ function stateDot(id: string) {
       <div id="agent-thread-header" class="flex min-w-0 flex-1 items-center" />
       <Button
         v-if="current"
-        size="icon-sm" class="size-7"
+        :size="gitBranch ? 'xs' : 'icon-sm'"
+        :class="gitBranch ? 'h-7 max-w-44 gap-1.5 has-[>svg]:px-2' : 'size-7'"
         :variant="gitOpen ? 'secondary' : 'ghost'"
         :aria-pressed="gitOpen"
-        :aria-label="t('Perubahan git', 'Git changes')"
-        :title="t('Perubahan git', 'Git changes')"
+        :aria-label="gitBranch ? t(`Perubahan git (${gitBranch})`, `Git changes (${gitBranch})`) : t('Perubahan git', 'Git changes')"
+        :title="gitBranch ? t(`Perubahan git · ${gitBranch}`, `Git changes · ${gitBranch}`) : t('Perubahan git', 'Git changes')"
         @click="gitOpen = !gitOpen"
       >
-        <GitCompareArrows />
+        <GitBranch v-if="gitBranch" class="size-3.5 shrink-0" />
+        <GitCompareArrows v-else />
+        <span v-if="gitBranch" class="truncate">{{ gitBranch }}</span>
       </Button>
       <Button
         size="icon-sm" class="size-7"
@@ -702,51 +751,53 @@ function stateDot(id: string) {
             }"
             @update:open="toggle('p:' + path)"
           >
-            <div class="flex min-w-0 items-center gap-0.5">
-              <CollapsibleTrigger as-child>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  class="h-8 min-w-0 flex-1 justify-start gap-1.5 rounded-md px-2 text-left font-semibold text-foreground/90 hover:bg-accent/50"
-                  :title="path || '~'"
-                >
-                  <ChevronRight
-                    class="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150"
-                    :class="isOpen('p:' + path) && 'rotate-90'"
-                  />
-                  <component
-                    :is="isOpen('p:' + path) ? FolderOpen : Folder"
-                    class="size-4 shrink-0 text-accent-foreground"
-                  />
-                  <span class="min-w-0 flex-1 truncate text-[13px]">{{ projectName(path) }}</span>
-                  <span class="ml-auto shrink-0 rounded bg-secondary/80 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
-                    {{ projectCount(families) }}
-                  </span>
-                </Button>
-              </CollapsibleTrigger>
-              <DropdownMenu v-if="projects.size > 1">
-                <DropdownMenuTrigger as-child>
+            <ContextActions :items="() => projectMenu(path)">
+              <div class="flex min-w-0 items-center gap-0.5">
+                <CollapsibleTrigger as-child>
                   <Button
-                    type="button"
                     variant="ghost"
-                    size="icon-xs"
-                    class="shrink-0 cursor-grab touch-none select-none text-muted-foreground active:cursor-grabbing"
-                    :aria-label="t(`Atur urutan ${projectName(path)}`, `Reorder ${projectName(path)}`)"
-                    :title="t('Seret atau klik untuk mengatur urutan', 'Drag or click to reorder')"
-                    @pointerdown="startProjectDrag($event, path)"
-                    @pointermove="trackProjectDrag"
-                    @pointerup="finishProjectDrag($event, true)"
-                    @pointercancel="finishProjectDrag"
-                    @lostpointercapture="finishProjectDrag"
-                    @click.capture="preventClickAfterDrag"
-                  ><GripVertical class="size-3.5" /></Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem :disabled="index === 0" @select="moveProjectBy(path, -1)"><ArrowUp />{{ t("Pindah ke atas", "Move up") }}</DropdownMenuItem>
-                  <DropdownMenuItem :disabled="index === projects.size - 1" @select="moveProjectBy(path, 1)"><ArrowDown />{{ t("Pindah ke bawah", "Move down") }}</DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
+                    size="sm"
+                    class="h-8 min-w-0 flex-1 justify-start gap-1.5 rounded-md px-2 text-left font-semibold text-foreground/90 hover:bg-accent/50"
+                    :title="path || '~'"
+                  >
+                    <ChevronRight
+                      class="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150"
+                      :class="isOpen('p:' + path) && 'rotate-90'"
+                    />
+                    <component
+                      :is="isOpen('p:' + path) ? FolderOpen : Folder"
+                      class="size-4 shrink-0 text-accent-foreground"
+                    />
+                    <span class="min-w-0 flex-1 truncate text-[13px]">{{ projectName(path) }}</span>
+                    <span class="ml-auto shrink-0 rounded bg-secondary/80 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+                      {{ projectCount(families) }}
+                    </span>
+                  </Button>
+                </CollapsibleTrigger>
+                <DropdownMenu v-if="projects.size > 1">
+                  <DropdownMenuTrigger as-child>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      class="shrink-0 cursor-grab touch-none select-none text-muted-foreground active:cursor-grabbing"
+                      :aria-label="t(`Atur urutan ${projectName(path)}`, `Reorder ${projectName(path)}`)"
+                      :title="t('Seret atau klik untuk mengatur urutan', 'Drag or click to reorder')"
+                      @pointerdown="startProjectDrag($event, path)"
+                      @pointermove="trackProjectDrag"
+                      @pointerup="finishProjectDrag($event, true)"
+                      @pointercancel="finishProjectDrag"
+                      @lostpointercapture="finishProjectDrag"
+                      @click.capture="preventClickAfterDrag"
+                    ><GripVertical class="size-3.5" /></Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem :disabled="index === 0" @select="moveProjectBy(path, -1)"><ArrowUp />{{ t("Pindah ke atas", "Move up") }}</DropdownMenuItem>
+                    <DropdownMenuItem :disabled="index === projects.size - 1" @select="moveProjectBy(path, 1)"><ArrowDown />{{ t("Pindah ke bawah", "Move down") }}</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            </ContextActions>
             <CollapsibleContent class="mt-0.5 space-y-0.5 pl-3">
               <Collapsible
                 v-for="{ root, children } in families"
@@ -954,6 +1005,7 @@ function stateDot(id: string) {
         :cwd="current.cwd"
         class="h-[50vh] border-t md:h-auto md:w-[var(--agent-git-w)] md:shrink-0 md:border-t-0 md:border-l-0"
         :style="{ '--agent-git-w': `${clampedGitWidth}px` }"
+        @branch="(name, cwd) => { gitBranches[cwd] = name; }"
         @close="gitOpen = false"
       />
     </div>

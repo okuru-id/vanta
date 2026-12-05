@@ -5,10 +5,11 @@ import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen, GitBr
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 import { useDb } from "@/lib/db";
+import { gitBranchHeader, gitBranchName } from "@/lib/git";
 
 /** Perubahan git di folder thread: branch, file berubah, dan diff file yang dipilih. */
 const props = defineProps<{ cwd: string }>();
-defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: []; branch: [name: string, cwd: string] }>();
 
 const status = ref("");
 const error = ref("");
@@ -16,9 +17,9 @@ const loading = ref(false);
 const picked = ref("");
 const diff = ref("");
 
-const branch = computed(() => status.value.split("\n")[0]?.replace(/^## /, "").replace(/^No commits yet on /, "") ?? "");
+const branch = computed(() => gitBranchHeader(status.value));
 const files = computed(() =>
-  status.value
+  (status.value || "")
     .split("\n")
     .slice(1)
     .filter(Boolean)
@@ -68,14 +69,17 @@ const tone = (code: string) =>
   code.includes("D") ? "text-destructive" : code === "??" || code.includes("A") ? "text-success" : "text-warning";
 
 async function refresh() {
+  const cwd = props.cwd;
   loading.value = true;
   try {
-    status.value = await invoke<string>("agent_git", { cwd: props.cwd });
+    status.value = await invoke<string>("agent_git", { cwd });
     error.value = "";
+    emit("branch", gitBranchName(status.value), cwd);
     if (picked.value) await show(picked.value);
   } catch (e) {
     status.value = "";
     error.value = String(e);
+    emit("branch", "", cwd);
   } finally {
     loading.value = false;
   }

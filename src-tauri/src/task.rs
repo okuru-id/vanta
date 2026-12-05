@@ -25,6 +25,14 @@ pub struct Task {
     updated: i64,
 }
 
+/// Task satu scope, untuk panel Task global (semua project).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeTasks {
+    scope: String,
+    tasks: Vec<Task>,
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -62,6 +70,45 @@ pub fn list(scope: &str) -> Result<Vec<Task>, String> {
         })
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+/// Semua task di semua project dan thread, dikelompokkan per `scope`.
+pub fn list_all() -> Result<Vec<ScopeTasks>, String> {
+    let c = db()?.lock().unwrap();
+    let mut st = c
+        .prepare(
+            "SELECT scope, id, title, status, note, created, updated, parent_id FROM tasks
+             ORDER BY scope, COALESCE(parent_id, id), parent_id IS NOT NULL, plan_order IS NULL, plan_order, id",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = st
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                Task {
+                    id: r.get(1)?,
+                    title: r.get(2)?,
+                    status: r.get(3)?,
+                    note: r.get(4)?,
+                    created: r.get(5)?,
+                    updated: r.get(6)?,
+                    parent_id: r.get(7)?,
+                },
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut all: Vec<ScopeTasks> = Vec::new();
+    for row in rows {
+        let (scope, task) = row.map_err(|e| e.to_string())?;
+        match all.last_mut() {
+            Some(group) if group.scope == scope => group.tasks.push(task),
+            _ => all.push(ScopeTasks {
+                scope,
+                tasks: vec![task],
+            }),
+        }
+    }
+    Ok(all)
 }
 
 pub fn add(scope: &str, title: &str, status: &str, parent_id: Option<i64>) -> Result<i64, String> {
@@ -308,6 +355,11 @@ pub fn task_list(scope: String) -> Result<Vec<Task>, String> {
 }
 
 #[tauri::command]
+pub fn task_list_all() -> Result<Vec<ScopeTasks>, String> {
+    list_all()
+}
+
+#[tauri::command]
 pub fn task_add(
     app: AppHandle,
     scope: String,
@@ -489,6 +541,28 @@ mod tests {
         let failed = add(scope, "Percobaan", "running", None).unwrap();
         assert_eq!(finish(scope, failed, "failed", None).unwrap(), (true, None));
         assert_eq!(finish(scope, failed, "cancelled", None).unwrap(), (true, None));
+    }
+
+    #[test]
+    fn list_all_groups_tasks_per_scope() {
+        let folder = "/tmp/vanta-test-task-list-all";
+        let thread = "/tmp/vanta-test-task-list-all#thread-2";
+        let parent = add(folder, "Induk folder", "running", None).unwrap();
+        let child = add(folder, "Subtugas", "queued", Some(parent)).unwrap();
+        let other = add(thread, "Induk thread", "queued", None).unwrap();
+
+        let groups = list_all().unwrap();
+        let ids = |scope: &str| {
+            groups
+                .iter()
+                .find(|group| group.scope == scope)
+                .map(|group| group.tasks.iter().map(|task| task.id).collect::<Vec<_>>())
+        };
+        assert_eq!(ids(folder), Some(vec![parent, child]));
+        assert_eq!(ids(thread), Some(vec![other]));
+
+        delete(folder, Some(parent)).unwrap();
+        delete(thread, Some(other)).unwrap();
     }
 
     #[test]

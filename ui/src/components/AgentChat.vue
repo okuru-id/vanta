@@ -20,7 +20,7 @@ import AgentMarkdown from "@/components/AgentMarkdown.vue";
 import AgentToolDetail from "@/components/AgentToolDetail.vue";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
-import type { AcpCommand, AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, AcpPlanEntry, AcpToolCall, AgentTask, AgentTaskStatus } from "@/types";
+import type { AcpCommand, AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, AcpPlanEntry, AcpToolCall, AgentSkill, AgentTask, AgentTaskStatus } from "@/types";
 
 /** `compact`: tampilan rapat untuk chat yang melayang di atas browser. */
 const props = defineProps<{ thread: AgentThread; profiles: AgentProfile[]; workers?: AgentProfile[]; delegating?: boolean; visible: boolean; compact?: boolean }>();
@@ -69,31 +69,55 @@ const request = computed(() => requests.value[0]);
 const copied = ref(-1);
 
 const commands = ref<AcpCommand[]>([]);
+/** Skill global dari `~/.agents/skills`, dimuat saat sesi dimulai (atau komponen terpasang). */
+const skills = ref<AgentSkill[]>([]);
+interface SlashItem extends AcpCommand { skill?: AgentSkill }
+const skillsByName = computed(() => new Map(skills.value.map((s) => [s.name.toLowerCase(), s])));
+const nativeCommandNames = computed(() => new Set(commands.value.map((c) => c.name.toLowerCase())));
+const slashItems = computed<SlashItem[]>(() => {
+  const list: SlashItem[] = [...commands.value];
+  for (const s of skills.value) {
+    const key = s.name.toLowerCase();
+    if (!nativeCommandNames.value.has(key) && !nativeCommandNames.value.has(`$${key}`)) {
+      list.push({ name: s.name, description: s.description, input: { hint: t("tugas (opsional)", "task (optional)") }, skill: s });
+    }
+  }
+  return list;
+});
 /** Urutan perintah yang disorot di menu `/`. */
 const active = ref(0);
 /** Isi kotak tulis saat menu `/` ditutup dengan Esc; menu terbuka lagi begitu isinya berubah. */
 const dismissed = ref("");
-/** Perintah yang namanya memuat teks setelah `/`: yang sama persis, lalu yang berawalan sama, lalu sisanya. */
+/** Perintah/skill yang namanya memuat teks setelah `/`: sama persis, berawalan sama, lalu sisanya. */
 const matches = computed(() => {
   if (!running.value || !draft.value.startsWith("/") || draft.value === dismissed.value) return [];
-  const query = draft.value.slice(1).toLowerCase();
-  const rank = (c: AcpCommand) => {
+  const rawQuery = draft.value.slice(1).toLowerCase();
+  const skillQuery = rawQuery.startsWith("$") ? rawQuery.slice(1) : rawQuery;
+  const rank = (c: SlashItem) => {
     const name = c.name.toLowerCase();
-    return name === query ? 0 : name.startsWith(query) ? 1 : name.includes(query) ? 2 : 3;
+    const q = c.skill ? skillQuery : rawQuery;
+    return name === q ? 0 : name.startsWith(q) ? 1 : name.includes(q) ? 2 : 3;
   };
-  return commands.value.filter((c) => rank(c) < 3).sort((a, b) => rank(a) - rank(b));
+  return slashItems.value
+    .filter((c) => rank(c) < 3)
+    .sort((a, b) => rank(a) - rank(b) || Number(!!a.skill) - Number(!!b.skill));
 });
 /** Daftarnya bisa memendek selagi menu terbuka. */
 const activeIndex = computed(() => Math.min(active.value, matches.value.length - 1));
-/** Menu `@`: file di folder kerja (dimuat sekali per sesi), dicocokkan dengan teks setelah `@` di kursor. */
+/** Menu `@` (file di folder kerja) dan menu `$` (skill global): dicocokkan dengan teks di kursor. */
 const files = ref<string[] | null>(null);
 const caret = ref(0);
 const fileActive = ref(0);
 const fileDismissed = ref("");
-const mention = computed(() => {
-  const m = /(?:^|\s)@([^\s@]*)$/.exec(draft.value.slice(0, caret.value));
+const skillActive = ref(0);
+const skillDismissed = ref("");
+function findMention(prefix: "@" | "$") {
+  const esc = prefix === "$" ? "\\$" : prefix;
+  const m = new RegExp(`(?:^|\\s)${esc}([^\\s${esc}]*)$`).exec(draft.value.slice(0, caret.value));
   return m ? { query: m[1].toLowerCase(), start: caret.value - m[1].length - 1 } : null;
-});
+}
+const mention = computed(() => findMention("@"));
+const skillMention = computed(() => findMention("$"));
 const fileMatches = computed(() => {
   if (!running.value || !mention.value || !files.value || draft.value === fileDismissed.value) return [];
   const q = mention.value.query;
@@ -109,25 +133,40 @@ const fileMatches = computed(() => {
   }
   return out.sort((a, b) => a[0] - b[0] || a[1].length - b[1].length).slice(0, 30).map(([, f]) => f);
 });
+const skillMatches = computed(() => {
+  if (!running.value || !skillMention.value || !skills.value.length || draft.value === skillDismissed.value) return [];
+  const q = skillMention.value.query;
+  const rank = (s: AgentSkill) => {
+    const name = s.name.toLowerCase();
+    return name.startsWith(q) ? 0 : name.includes(q) ? 1 : 2;
+  };
+  return skills.value.filter((s) => rank(s) < 2).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)).slice(0, 30);
+});
 const fileIndex = computed(() => Math.min(fileActive.value, fileMatches.value.length - 1));
+const skillIndex = computed(() => Math.min(skillActive.value, skillMatches.value.length - 1));
 watch(mention, async (m) => {
   fileActive.value = 0;
   if (!m || files.value || !running.value) return;
   files.value = [];
   files.value = await invoke<string[]>("agent_files", { cwd: info.value?.cwd || props.thread.cwd }).catch(() => []);
 });
+watch(skillMention, () => {
+  skillActive.value = 0;
+});
 watch(fileIndex, async (i) => {
   await nextTick();
   document.getElementById(`agent-file-${props.thread.id}-${i}`)?.scrollIntoView({ block: "nearest" });
+});
+watch(skillIndex, async (i) => {
+  await nextTick();
+  document.getElementById(`agent-skill-${props.thread.id}-${i}`)?.scrollIntoView({ block: "nearest" });
 });
 function syncCaret() {
   const el = composer.value?.$el as HTMLTextAreaElement | undefined;
   caret.value = el?.selectionStart ?? draft.value.length;
 }
-function pickFile(path: string) {
-  const m = mention.value;
-  if (!m) return;
-  const before = draft.value.slice(0, m.start) + `@${path} `;
+function insertToken(start: number, token: string) {
+  const before = draft.value.slice(0, start) + token;
   draft.value = before + draft.value.slice(caret.value);
   nextTick(() => {
     const el = composer.value?.$el as HTMLTextAreaElement | undefined;
@@ -136,25 +175,56 @@ function pickFile(path: string) {
     caret.value = before.length;
   });
 }
-function onFileKey(event: KeyboardEvent) {
-  const count = fileMatches.value.length;
+function pickFile(path: string) {
+  if (mention.value) insertToken(mention.value.start, `@${path} `);
+}
+function pickSkill(skill: AgentSkill) {
+  if (skillMention.value) insertToken(skillMention.value.start, `$${skill.name} `);
+}
+function handleListKey(
+  event: KeyboardEvent,
+  count: number,
+  index: number,
+  setIndex: (i: number) => void,
+  onPick: () => boolean | void,
+  onDismiss: () => void,
+) {
   if (!count || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
   switch (event.key) {
     case "ArrowDown":
-      fileActive.value = (fileIndex.value + 1) % count;
+      setIndex((index + 1) % count);
       return true;
     case "ArrowUp":
-      fileActive.value = (fileIndex.value - 1 + count) % count;
+      setIndex((index - 1 + count) % count);
       return true;
     case "Escape":
-      fileDismissed.value = draft.value;
+      onDismiss();
       return true;
     case "Enter":
     case "Tab":
-      pickFile(fileMatches.value[fileIndex.value]);
-      return true;
+      return onPick() !== false;
   }
   return false;
+}
+function onFileKey(event: KeyboardEvent) {
+  return handleListKey(
+    event,
+    fileMatches.value.length,
+    fileIndex.value,
+    (i) => (fileActive.value = i),
+    () => pickFile(fileMatches.value[fileIndex.value]),
+    () => (fileDismissed.value = draft.value),
+  );
+}
+function onSkillKey(event: KeyboardEvent) {
+  return handleListKey(
+    event,
+    skillMatches.value.length,
+    skillIndex.value,
+    (i) => (skillActive.value = i),
+    () => pickSkill(skillMatches.value[skillIndex.value]),
+    () => (skillDismissed.value = draft.value),
+  );
 }
 /** File yang di-mention di teks (`@path` yang ada di daftar), sebagai path absolut. */
 function mentioned(text: string) {
@@ -162,9 +232,40 @@ function mentioned(text: string) {
   const root = (info.value?.cwd || props.thread.cwd).replace(/\/$/, "");
   return [...new Set([...text.matchAll(/(?:^|\s)@(\S+)/g)].map((m) => m[1]).filter((f) => known.has(f)))].map((f) => `${root}/${f}`);
 }
+/** Skill global dari `/nama` (non-native) atau `$nama` di pesan; dikirim lewat `resource_link` dan instruksi singkat. */
+function resolveSkills(text: string) {
+  const leading = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(text);
+  const leadingName = leading?.[1].toLowerCase();
+  const isNative = !!leadingName && nativeCommandNames.value.has(leadingName);
+  const leadingSkill = !isNative && leadingName ? skillsByName.value.get(leadingName.replace(/^\$/, "")) : undefined;
+  const body = leadingSkill ? (leading?.[2] ?? "").trim() : text;
+
+  const used: AgentSkill[] = [];
+  const seen = new Set<string>();
+  const add = (s?: AgentSkill) => {
+    if (!s || seen.has(s.path)) return;
+    seen.add(s.path);
+    used.push(s);
+  };
+  add(leadingSkill);
+  for (const m of body.matchAll(/(?:^|\s)\$([^\s$]+)/g)) {
+    add(skillsByName.value.get(m[1].toLowerCase()));
+  }
+
+  const slashCommand = !leadingSkill && text.startsWith("/");
+  let promptText = body;
+  if (leadingSkill) {
+    promptText = body
+      ? `Use the skill "${leadingSkill.name}" (${leadingSkill.path}).\n\n${body}`
+      : `Use the skill "${leadingSkill.name}" (${leadingSkill.path}).`;
+  } else if (used.length) {
+    promptText = `Referenced skills: ${used.map((s) => `${s.name} (${s.path})`).join(", ")}\n\n${body}`;
+  }
+  return { slashCommand, promptText, skillFiles: used.map((s) => s.path) };
+}
 
 /** Perintah berisian yang sudah dipilih, tetapi isiannya masih kosong. */
-const awaiting = computed(() => commands.value.find((c) => c.input?.hint && draft.value.trimEnd() === `/${c.name}`));
+const awaiting = computed(() => slashItems.value.find((c) => c.input?.hint && draft.value.trimEnd() === `/${c.name}`));
 
 const composer = ref<InstanceType<typeof Textarea> | null>(null);
 const body = ref<HTMLElement | null>(null);
@@ -466,6 +567,9 @@ async function start() {
   options.value = [];
   commands.value = [];
   files.value = null;
+  void invoke<AgentSkill[]>("agent_skills").then((list) => {
+    if (mine === run) skills.value = list;
+  }).catch(() => {});
   showLogs.value = changing.value = false;
   connecting.value = true;
   try {
@@ -535,10 +639,18 @@ function stopNote(reason?: string) {
 
 async function send(text = draft.value.trim(), report = false, files: Attachment[] = [], task?: TaskRef): Promise<string> {
   if (!text || busy.value || !running.value) return "";
+  // Sesi thread lama masih kosong (riwayat ikut pesan pertama dalam bentuk ringkas), jadi /compact agent pasti gagal.
+  if (!report && restoredContext && /^\/compact\b/.test(text)) {
+    entries.value.push({ role: "user", text }, { role: "agent", text: t("Riwayat thread ini sudah diringkas otomatis dan dikirim bersama pesan berikutnya, jadi tidak perlu /compact.", "This thread's history is already compacted and sent with your next message, so /compact isn't needed.") });
+    setDraft("");
+    return "";
+  }
   const mine = run;
   const queued = task;
+  const resolved = report ? { slashCommand: false, promptText: text, skillFiles: [] as string[] } : resolveSkills(text);
+  const slashCommand = resolved.slashCommand;
   // Setiap permintaan user jadi task; perintah `/` dan laporan delegasi tidak.
-  if (!report && !text.startsWith("/")) task ??= addTask(text, "running");
+  if (!report && !slashCommand) task ??= addTask(text, "running");
   const turn: ChatTurn = { task, writes: queued ? finishTask(queued, "running") : Promise.resolve(), submitted: false, cancelled: false };
   activeTurn = turn;
   void task?.then((saved) => activeTurn === turn && (runningTask.value = saved?.id));
@@ -551,9 +663,9 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
   }
   turnStart = entries.value.length;
   const firstReply = turnStart;
-  const slashCommand = text.startsWith("/");
   const canDelegate = !props.thread.parentId && !slashCommand && (!report || isOrchestrator.value) && delegationProfiles.value.length > 0;
   const prefix = canDelegate ? delegationInstructions(delegationProfiles.value, isOrchestrator.value) + "\n\n" : "";
+  const style = slashCommand ? "" : "Always use ASD-STE100 for your response and writing.\n\n";
   const history = restoredContext && !slashCommand ? "Earlier conversation (local transcript):\n" + restoredContext + "\n\n" : "";
   error.value = "";
   busy.value = true;
@@ -570,7 +682,8 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
       ? `Vanta task manager: parent task ID ${parent.id} for this request. For work with several meaningful steps, create and maintain a plan as the work changes. Vanta mirrors ACP plan updates as subtasks. If you use the vanta-tasks tools instead, pass parentId ${parent.id} to task_add and keep each subtask's status up to date. Use one method for the same steps. Answer simple requests directly.\n\n`
       : "";
     turn.submitted = true;
-    const result = await invoke<{ stopReason?: string } | null>("acp_prompt", { run: mine, text: prefix + steps + history + text, files: report ? [] : [...mentioned(text), ...files.filter(f => !inline(f)).map(f => f.path)], images: files.filter(inline).map(f => ({ mimeType: f.mime, data: f.data })) });
+    const linkedFiles = report ? [] : [...new Set([...mentioned(text), ...resolved.skillFiles, ...files.filter(f => !inline(f)).map(f => f.path)])];
+    const result = await invoke<{ stopReason?: string } | null>("acp_prompt", { run: mine, text: style + prefix + steps + history + resolved.promptText, files: linkedFiles, images: files.filter(inline).map(f => ({ mimeType: f.mime, data: f.data })) });
     if (mine !== run) {
       status = "cancelled";
       return "";
@@ -582,6 +695,8 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
     if (result?.stopReason === "cancelled") interrupt();
     paused = result?.stopReason === "cancelled";
     const replies = entries.value.slice(firstReply).filter(e => e.role === "agent");
+    // Sesi baru dari thread lama masih pendek, jadi /compact agent ditolak; ganti dengan penjelasan.
+    for (const e of replies) if (e.role === "agent" && /Not enough messages to compact/i.test(e.text)) e.text = t("Sesi agent ini masih pendek, jadi belum ada yang perlu diringkas. Riwayat thread lama sudah dikirim ke agent dalam bentuk ringkas.", "This agent session is still short, so there's nothing to compact yet. The old thread history was already sent to the agent in compacted form.");
     const answer = replies.flatMap(e => e.role === "agent" ? [e.text] : []).join("\n");
     const last = replies[replies.length - 1];
     if (canDelegate && !reason && last?.role === "agent") {
@@ -897,29 +1012,20 @@ function complete(command: AcpCommand) {
 
 /** Tombol untuk menu `/`; true = sudah ditangani. */
 function onMenuKey(event: KeyboardEvent) {
-  const count = matches.value.length;
-  if (!count || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
   const command = matches.value[activeIndex.value];
-  switch (event.key) {
-    case "ArrowDown":
-      active.value = (activeIndex.value + 1) % count;
-      return true;
-    case "ArrowUp":
-      active.value = (activeIndex.value - 1 + count) % count;
-      return true;
-    case "Escape":
-      dismissed.value = draft.value;
-      return true;
-    case "Enter":
+  return handleListKey(
+    event,
+    matches.value.length,
+    activeIndex.value,
+    (i) => (active.value = i),
+    () => {
       // Namanya sudah diketik lengkap: kirim.
-      if (draft.value === `/${command.name}`) return false;
+      if (event.key === "Enter" && draft.value === `/${command.name}`) return false;
       complete(command);
       return true;
-    case "Tab":
-      complete(command);
-      return true;
-  }
-  return false;
+    },
+    () => (dismissed.value = draft.value),
+  );
 }
 
 /** ↑/↓ di kotak tulis kosong (atau saat menelusuri) memanggil pesan yang pernah dikirim, terbaru dulu. */
@@ -961,7 +1067,7 @@ function onKey(event: KeyboardEvent) {
   // isComposing: tombol untuk memilih kata di keyboard IME, bukan untuk kotak tulis.
   if (event.isComposing) return;
   if (onUndoKey(event)) return event.preventDefault();
-  if (onFileKey(event) || onMenuKey(event) || onHistoryKey(event)) return event.preventDefault();
+  if (onFileKey(event) || onSkillKey(event) || onMenuKey(event) || onHistoryKey(event)) return event.preventDefault();
   if (event.key !== "Enter" || event.shiftKey) return;
   event.preventDefault();
   submit();
@@ -980,6 +1086,9 @@ watch(() => props.visible, () => nextTick(autoStart));
 
 onMounted(() => {
   void nextTick(autoStart);
+  void invoke<AgentSkill[]>("agent_skills").then((list) => {
+    if (!skills.value.length) skills.value = list;
+  }).catch(() => {});
   ready = listen<AcpEvent>("acp-event", (e) => handle(e.payload)).then(off => {
     if (unmounted) off();
     else unlisten = off;
@@ -1018,7 +1127,7 @@ onUnmounted(() => {
       />
       <slot name="title"><strong class="truncate text-sm">{{ agentName }}</strong></slot>
       <span class="flex min-w-0 max-w-72 items-center gap-1 text-xs text-muted-foreground" :title="info?.cwd || thread.cwd">
-        <FolderOpen class="size-3.5 shrink-0" /><span class="truncate font-mono">{{ info?.cwd || thread.cwd || "~" }}</span>
+        <FolderOpen class="size-3.5 shrink-0" /><span class="translate-y-0.5 truncate font-mono">{{ info?.cwd || thread.cwd || "~" }}</span>
       </span>
       <div class="ml-auto flex shrink-0 items-center gap-1">
         <slot name="actions" />
@@ -1271,6 +1380,30 @@ onUnmounted(() => {
             <span class="min-w-0 flex-1 truncate text-xs text-muted-foreground" dir="rtl">{{ f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : "" }}</span>
           </li>
         </ul>
+        <!-- Menu skill global `$`. -->
+        <ul
+          v-if="skillMatches.length"
+          role="listbox"
+          :aria-label="t('Skill global', 'Global skills')"
+          class="absolute inset-x-0 bottom-full z-10 mb-2 max-h-72 overflow-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-md [scrollbar-width:thin]"
+          @mousedown.prevent
+        >
+          <li
+            v-for="(s, i) in skillMatches"
+            :id="`agent-skill-${thread.id}-${i}`"
+            :key="s.path"
+            role="option"
+            :aria-selected="i === skillIndex"
+            :title="s.description"
+            class="flex cursor-pointer items-baseline gap-2 rounded-md px-2.5 py-1.5 text-sm"
+            :class="i === skillIndex && 'bg-accent text-accent-foreground'"
+            @mousemove="skillActive = i"
+            @click="pickSkill(s)"
+          >
+            <span class="max-w-[50%] shrink-0 truncate font-mono text-xs font-semibold">${{ s.name }}</span>
+            <span class="min-w-0 flex-1 truncate text-xs text-muted-foreground">{{ s.description }}</span>
+          </li>
+        </ul>
         <!-- Menu perintah `/`. mousedown.prevent: fokus tetap di kotak tulis. -->
         <ul
           v-if="matches.length"
@@ -1294,6 +1427,7 @@ onUnmounted(() => {
             @click="complete(c)"
           >
             <span class="max-w-[50%] shrink-0 truncate font-mono text-xs font-semibold">/{{ c.name }}</span>
+            <span v-if="c.skill" class="shrink-0 rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground">skill</span>
             <span v-if="c.input?.hint" class="max-w-[25%] shrink-0 truncate font-mono text-xs text-label">{{ c.input.hint }}</span>
             <span class="min-w-0 flex-1 truncate text-xs text-muted-foreground">{{ c.description }}</span>
           </li>
@@ -1332,7 +1466,7 @@ onUnmounted(() => {
           :aria-expanded="matches.length > 0"
           :aria-activedescendant="matches.length ? `agent-command-${thread.id}-${activeIndex}` : undefined"
           :disabled="connecting"
-          :placeholder="!connecting ? queueing ? t('Enter memasukkan pesan ke antrean…', 'Press Enter to add the message to the queue…') : (commands.length ? t('Tulis pesan, / untuk perintah, @ untuk file…', 'Write a message, / for commands, @ for files…') : t('Tulis pesan, @ untuk file…', 'Message the agent, @ for files…')) : t('Menghubungkan agent…', 'Connecting to agent…')"
+          :placeholder="!connecting ? queueing ? t('Enter memasukkan pesan ke antrean…', 'Press Enter to add the message to the queue…') : (slashItems.length ? t('Tulis pesan, / untuk perintah, @ untuk file, $ untuk skill…', 'Write a message, / for commands, @ for files, $ for skills…') : t('Tulis pesan, @ untuk file…', 'Message the agent, @ for files…')) : t('Menghubungkan agent…', 'Connecting to agent…')"
           :aria-label="t('Pesan untuk agent', 'Message for the agent')"
           @input="syncCaret"
           @click="syncCaret"
@@ -1379,8 +1513,8 @@ onUnmounted(() => {
         </div>
       </div>
       <div class="-mt-1 flex justify-end empty:hidden"><AgentQuota :profile="live" :busy="busy" /></div>
-      <p v-if="!compact && (matches.length || fileMatches.length || awaiting)" class="-mt-1 truncate text-center text-[11px] text-label">
-        {{ awaiting && !matches.length && !fileMatches.length ? `/${awaiting.name} ${awaiting.input?.hint}` : t("↑↓ pilih · Enter atau Tab isi · Esc tutup", "↑↓ to select · Enter or Tab to fill in · Esc to close") }}
+      <p v-if="!compact && (matches.length || fileMatches.length || skillMatches.length || awaiting)" class="-mt-1 truncate text-center text-[11px] text-label">
+        {{ awaiting && !matches.length && !fileMatches.length && !skillMatches.length ? `/${awaiting.name} ${awaiting.input?.hint}` : t("↑↓ pilih · Enter atau Tab isi · Esc tutup", "↑↓ to select · Enter or Tab to fill in · Esc to close") }}
       </p>
     </div>
 

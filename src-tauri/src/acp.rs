@@ -7,6 +7,7 @@
 
 use crate::i18n::tr;
 use crate::platform;
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{hash_map::Entry, HashMap};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -398,6 +399,123 @@ pub async fn agent_files(cwd: String) -> Result<Vec<String>, String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Skill global dari `~/.agents/skills/<nama>/SKILL.md` untuk kotak tulis chat.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AgentSkill {
+    pub name: String,
+    pub description: String,
+    pub path: String,
+}
+
+fn unquote_yaml(raw: &str) -> String {
+    let s = raw.trim();
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        s[1..s.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\")
+    } else if s.len() >= 2 && s.starts_with('\'') && s.ends_with('\'') {
+        s[1..s.len() - 1].replace("''", "'")
+    } else {
+        s.to_string()
+    }
+}
+
+/// Baca `name` dan `description` dari frontmatter YAML `SKILL.md` (single-line, quoted, atau `>`/`|`).
+fn parse_skill_frontmatter(content: &str, fallback_name: &str) -> (String, String) {
+    let mut lines = content.trim_start_matches('\u{feff}').lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return (fallback_name.to_string(), String::new());
+    }
+    let mut name = String::new();
+    let mut description = String::new();
+    let mut in_description = false;
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == "---" || trimmed == "..." {
+            break;
+        }
+        if in_description {
+            if line.starts_with(' ') || line.starts_with('\t') {
+                if !trimmed.is_empty() {
+                    if !description.is_empty() {
+                        description.push(' ');
+                    }
+                    description.push_str(trimmed);
+                }
+                continue;
+            }
+            if trimmed.is_empty() {
+                continue;
+            }
+            in_description = false;
+        }
+        let Some((key, val)) = line.split_once(':') else { continue };
+        match key.trim() {
+            "name" => name = unquote_yaml(val),
+            "description" => {
+                let v = val.trim();
+                if matches!(v, ">" | ">-" | "|" | "|-") {
+                    description.clear();
+                    in_description = true;
+                } else {
+                    description = unquote_yaml(v);
+                }
+            }
+            _ => {}
+        }
+    }
+    if name.is_empty() {
+        name = fallback_name.to_string();
+    }
+    (name, description)
+}
+
+fn read_skills_dir(dir: &Path) -> Vec<AgentSkill> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut skills = Vec::new();
+    for entry in entries.flatten() {
+        let fallback = entry.file_name().to_string_lossy().into_owned();
+        if fallback.starts_with('.') {
+            continue;
+        }
+        let folder = entry.path();
+        // `is_dir()` dan `is_file()` mengikuti symlink supaya skill dari skillshare ikut terbaca.
+        if !folder.is_dir() {
+            continue;
+        }
+        let skill_file = folder.join("SKILL.md");
+        if !skill_file.is_file() {
+            continue;
+        }
+        let Ok(file) = std::fs::File::open(&skill_file) else {
+            continue;
+        };
+        let mut buf = String::new();
+        if file.take(8192).read_to_string(&mut buf).is_err() {
+            continue;
+        }
+        let (name, description) = parse_skill_frontmatter(&buf, &fallback);
+        skills.push(AgentSkill {
+            name,
+            description,
+            path: skill_file.to_string_lossy().into_owned(),
+        });
+    }
+    skills.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.name.cmp(&b.name)));
+    skills
+}
+
+/// Daftar skill global di `~/.agents/skills` untuk menu `/` dan `$` pada chat box.
+#[tauri::command]
+pub async fn agent_skills() -> Result<Vec<AgentSkill>, String> {
+    let Some(dir) = dirs::home_dir().map(|h| h.join(".agents").join("skills")) else {
+        return Ok(Vec::new());
+    };
+    tauri::async_runtime::spawn_blocking(move || Ok(read_skills_dir(&dir)))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// Direktori kerja absolut (syarat ACP): kosong = home; `~/proyek` dan `proyek` dihitung dari home.
@@ -915,5 +1033,50 @@ done
         )
         .unwrap();
         assert_eq!(ok[0]["label"], "Gemini · weekly");
+    }
+
+    #[test]
+    fn skill_frontmatter_reads_quoted_multiline_and_symlinks() {
+        let (n1, d1) = parse_skill_frontmatter(
+            "---\nname: \"brainstorming\"\ndescription: 'Explore \"intent\" before coding'\n---\n# Body\n",
+            "fallback",
+        );
+        assert_eq!(n1, "brainstorming");
+        assert_eq!(d1, "Explore \"intent\" before coding");
+
+        let (n2, d2) = parse_skill_frontmatter(
+            "---\nname: caveman\ndescription: >-\n  First line\n  second line.\nallowed-tools: Read\n---\n",
+            "fallback",
+        );
+        assert_eq!(n2, "caveman");
+        assert_eq!(d2, "First line second line.");
+
+        let (n3, d3) = parse_skill_frontmatter("# No frontmatter\n", "my-skill");
+        assert_eq!(n3, "my-skill");
+        assert_eq!(d3, "");
+
+        let root = std::env::temp_dir().join(format!("vanta-skills-{}", std::process::id()));
+        let dir = root.join("skills");
+        let alpha = dir.join("alpha");
+        let target = root.join("external-beta");
+        std::fs::create_dir_all(&alpha).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(dir.join(".hidden")).unwrap();
+        std::fs::write(dir.join(".hidden/SKILL.md"), "---\nname: hidden\n---\n").unwrap();
+        std::fs::write(alpha.join("SKILL.md"), "---\nname: alpha\ndescription: Alpha skill\n---\n").unwrap();
+        std::fs::write(target.join("SKILL.md"), "---\nname: beta\ndescription: Beta skill\n---\n").unwrap();
+        std::fs::create_dir_all(dir.join("ignored-without-md")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, dir.join("beta")).unwrap();
+
+        let skills = read_skills_dir(&dir);
+        #[cfg(unix)]
+        assert_eq!(skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["alpha", "beta"]);
+        #[cfg(not(unix))]
+        assert_eq!(skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["alpha"]);
+        assert_eq!(skills[0].description, "Alpha skill");
+        #[cfg(unix)]
+        assert_eq!(skills[1].description, "Beta skill");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

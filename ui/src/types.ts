@@ -384,6 +384,12 @@ export interface AgentTask {
   note: string;
 }
 
+/** Task milik satu scope (folder kerja atau folder#thread), untuk panel Task semua project. */
+export interface AgentScopeTasks {
+  scope: string;
+  tasks: AgentTask[];
+}
+
 export interface ClaudeRateLimitWindow {
   utilization: number;
   resetsAt?: number;
@@ -411,6 +417,13 @@ export interface AcpCommand {
   name: string;
   description: string;
   input?: { hint: string } | null;
+}
+
+/** Skill global dari `~/.agents/skills/<nama>/SKILL.md`. */
+export interface AgentSkill {
+  name: string;
+  description: string;
+  path: string;
 }
 
 export interface AcpOptionValue {

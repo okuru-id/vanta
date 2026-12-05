@@ -1,10 +1,11 @@
 use crate::i18n::tr;
 use crate::profile::{self, Config, Profile};
 use crate::session::{self, Phase, Snapshot};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::image::Image;
-use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, Wry};
 
@@ -51,12 +52,16 @@ struct ProfilesCache(Mutex<Vec<Profile>>);
 /// Sidik jari daftar profil saat menu terakhir dibangun.
 struct MenuFingerprint(Mutex<String>);
 
+/// Kunci sinkronisasi agar cache profil dan sidik jari selalu sejalan.
+struct SyncLock(Mutex<()>);
+
 pub fn init(app: &AppHandle) -> tauri::Result<()> {
     let profiles = profile::load();
     app.manage(SessionSnaps(Mutex::new(Vec::new())));
     app.manage(MeshHandle(Mutex::new(MeshState::default())));
     app.manage(ProfilesCache(Mutex::new(profiles.clone())));
     app.manage(MenuFingerprint(Mutex::new(fingerprint(&profiles))));
+    app.manage(SyncLock(Mutex::new(())));
 
     let (menu, items, conns) = build_menu(app, &profiles, &[], &MeshState::default())?;
     app.manage(ItemsHandle(Mutex::new(items)));
@@ -162,6 +167,23 @@ fn toggle_profile(app: &AppHandle, id: &str) {
     });
 }
 
+/// Pisahkan profil tray (selain SSH terminal) menjadi grup terurut dan item tanpa grup.
+fn group_profiles(profiles: &[Profile]) -> (Vec<(String, Vec<&Profile>)>, Vec<&Profile>) {
+    let mut grouped: BTreeMap<(String, String), Vec<&Profile>> = BTreeMap::new();
+    let mut ungrouped = Vec::new();
+    // SSH terminal tidak punya status terhubung, jadi tidak ikut menu centang.
+    for p in profiles.iter().filter(|p| !matches!(p.config, Config::Ssh(_))) {
+        let g = p.group.trim();
+        if g.is_empty() {
+            ungrouped.push(p);
+        } else {
+            grouped.entry((g.to_lowercase(), g.to_string())).or_default().push(p);
+        }
+    }
+    let groups = grouped.into_iter().map(|((_, name), list)| (name, list)).collect();
+    (groups, ungrouped)
+}
+
 fn build_menu(
     app: &AppHandle,
     profiles: &[Profile],
@@ -170,12 +192,29 @@ fn build_menu(
 ) -> tauri::Result<(Menu<Wry>, Items, Vec<(String, CheckMenuItem<Wry>)>)> {
     let status = MenuItem::with_id(app, "status", tr("Terputus", "Disconnected"), false, None::<&str>)?;
     let mut conns: Vec<(String, CheckMenuItem<Wry>)> = Vec::new();
-    // SSH terminal tidak punya status terhubung, jadi tidak ikut menu centang.
-    for p in profiles.iter().filter(|p| !matches!(p.config, Config::Ssh(_))) {
+    let (groups, ungrouped) = group_profiles(profiles);
+
+    let mut submenus: Vec<Submenu<Wry>> = Vec::with_capacity(groups.len());
+    for (group_name, members) in groups {
+        let mut items: Vec<CheckMenuItem<Wry>> = Vec::with_capacity(members.len());
+        for p in members {
+            let checked = profile_connected(p, snaps, mesh);
+            let item = CheckMenuItem::with_id(app, format!("conn:{}", p.id), p.name.clone(), checked, true, None::<&str>)?;
+            conns.push((p.id.clone(), item.clone()));
+            items.push(item);
+        }
+        let refs: Vec<&dyn IsMenuItem<Wry>> = items.iter().map(|i| i as &dyn IsMenuItem<Wry>).collect();
+        submenus.push(Submenu::with_items(app, group_name, true, &refs)?);
+    }
+
+    let mut flat: Vec<CheckMenuItem<Wry>> = Vec::with_capacity(ungrouped.len());
+    for p in ungrouped {
         let checked = profile_connected(p, snaps, mesh);
         let item = CheckMenuItem::with_id(app, format!("conn:{}", p.id), p.name.clone(), checked, true, None::<&str>)?;
-        conns.push((p.id.clone(), item));
+        conns.push((p.id.clone(), item.clone()));
+        flat.push(item);
     }
+
     let disconnect = MenuItem::with_id(app, "disconnect", tr("Disconnect semua", "Disconnect all"), true, None::<&str>)?;
     let show = MenuItem::with_id(app, "show", tr("Tampilkan jendela", "Show window"), true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", tr("Keluar", "Quit"), true, None::<&str>)?;
@@ -183,9 +222,15 @@ fn build_menu(
     let sep2 = PredefinedMenuItem::separator(app)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
 
-    let mut list: Vec<&dyn IsMenuItem<Wry>> = vec![&status, &sep1];
-    for (_, item) in &conns {
-        list.push(item);
+    let mut list: Vec<&dyn IsMenuItem<Wry>> = vec![&status];
+    if !submenus.is_empty() || !flat.is_empty() {
+        list.push(&sep1);
+        for sub in &submenus {
+            list.push(sub);
+        }
+        for item in &flat {
+            list.push(item);
+        }
     }
     list.push(&sep2);
     list.push(&disconnect);
@@ -197,15 +242,77 @@ fn build_menu(
 }
 
 fn fingerprint(profiles: &[Profile]) -> String {
-    profiles.iter().map(|p| format!("{}:{}|", p.id, p.name)).collect()
+    profiles
+        .iter()
+        .filter(|p| !matches!(p.config, Config::Ssh(_)))
+        .map(|p| format!("{}\x1f{}\x1f{}\x1e", p.id, p.name, p.group.trim()))
+        .collect()
+}
+
+fn rebuild_if_changed(app: &AppHandle, profiles: Vec<Profile>) {
+    let fp = fingerprint(&profiles);
+    let changed = {
+        let sync_lock = app.try_state::<SyncLock>();
+        let _lock = sync_lock.as_ref().map(|l| l.0.lock().unwrap());
+        if let Some(c) = app.try_state::<ProfilesCache>() {
+            *c.0.lock().unwrap() = profiles;
+        }
+        app.try_state::<MenuFingerprint>()
+            .map(|f| {
+                let mut g = f.0.lock().unwrap();
+                let changed = *g != fp;
+                if changed {
+                    *g = fp;
+                }
+                changed
+            })
+            .unwrap_or(false)
+    };
+    if changed {
+        let handle = app.clone();
+        // Menu adalah objek toolkit; bangun di main thread dengan cache terbaru.
+        let _ = app.run_on_main_thread(move || {
+            let profiles = handle
+                .try_state::<ProfilesCache>()
+                .map(|c| c.0.lock().unwrap().clone())
+                .unwrap_or_default();
+            let snaps = handle
+                .try_state::<SessionSnaps>()
+                .map(|s| s.0.lock().unwrap().clone())
+                .unwrap_or_default();
+            let mesh = handle
+                .try_state::<MeshHandle>()
+                .map(|m| m.0.lock().unwrap().clone())
+                .unwrap_or_default();
+            match build_menu(&handle, &profiles, &snaps, &mesh) {
+                Ok((menu, items, conns)) => {
+                    if let Some(tray) = handle.tray_by_id("main") {
+                        if tray.set_menu(Some(menu)).is_ok() {
+                            if let Some(h) = handle.try_state::<ItemsHandle>() {
+                                *h.0.lock().unwrap() = items;
+                            }
+                            if let Some(c) = handle.try_state::<ConnItems>() {
+                                *c.0.lock().unwrap() = conns;
+                            }
+                        }
+                    }
+                }
+                Err(e) => eprintln!("menu tray: {e}"),
+            }
+        });
+    }
+}
+
+/// Segarkan daftar menu tray setelah profil disimpan, dihapus, atau kunci dibuka.
+pub fn sync_profiles(app: &AppHandle) {
+    let profiles = profile::load();
+    rebuild_if_changed(app, profiles);
+    refresh(app);
 }
 
 /// Ambil status terkini (sesi helper + mesh), perbarui menu bila daftar profil berubah.
 fn poll_once(app: &AppHandle) {
     let profiles = profile::load();
-    if let Some(c) = app.try_state::<ProfilesCache>() {
-        *c.0.lock().unwrap() = profiles.clone();
-    }
     let ts = crate::tailscale::ts_status();
     let (nb_connected, nb_profile) = crate::netbird::mesh_state();
     let mesh = MeshState {
@@ -215,43 +322,9 @@ fn poll_once(app: &AppHandle) {
         nb_profile,
     };
     if let Some(m) = app.try_state::<MeshHandle>() {
-        *m.0.lock().unwrap() = mesh.clone();
+        *m.0.lock().unwrap() = mesh;
     }
-    let fp = fingerprint(&profiles);
-    let changed = app
-        .try_state::<MenuFingerprint>()
-        .map(|f| {
-            let mut g = f.0.lock().unwrap();
-            let changed = *g != fp;
-            if changed {
-                *g = fp;
-            }
-            changed
-        })
-        .unwrap_or(false);
-    if changed {
-        let snaps = app
-            .try_state::<SessionSnaps>()
-            .map(|s| s.0.lock().unwrap().clone())
-            .unwrap_or_default();
-        let handle = app.clone();
-        // Menu adalah objek toolkit; bangun di main thread.
-        let _ = app.run_on_main_thread(move || match build_menu(&handle, &profiles, &snaps, &mesh) {
-            Ok((menu, items, conns)) => {
-                if let Some(tray) = handle.tray_by_id("main") {
-                    if tray.set_menu(Some(menu)).is_ok() {
-                        if let Some(h) = handle.try_state::<ItemsHandle>() {
-                            *h.0.lock().unwrap() = items;
-                        }
-                        if let Some(c) = handle.try_state::<ConnItems>() {
-                            *c.0.lock().unwrap() = conns;
-                        }
-                    }
-                }
-            }
-            Err(e) => eprintln!("menu tray: {e}"),
-        });
-    }
+    rebuild_if_changed(app, profiles);
     refresh(app);
 }
 
@@ -320,5 +393,60 @@ pub fn show_window(app: &AppHandle) {
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::{Forti, Ssh};
+
+    fn vpn(id: &str, name: &str, group: &str) -> Profile {
+        Profile {
+            id: id.into(),
+            name: name.into(),
+            auto_reconnect: true,
+            group: group.into(),
+            config: Config::Fortigate(Forti::default()),
+        }
+    }
+
+    fn ssh(id: &str, name: &str, group: &str) -> Profile {
+        Profile {
+            id: id.into(),
+            name: name.into(),
+            auto_reconnect: true,
+            group: group.into(),
+            config: Config::Ssh(Ssh::default()),
+        }
+    }
+
+    #[test]
+    fn groups_are_sorted_case_insensitively_and_ungrouped_stay_below() {
+        let profiles = vec![
+            ssh("s1", "Prod SSH", "OnlySsh"),
+            vpn("1", "Office", "Work"),
+            vpn("2", "Home", ""),
+            vpn("3", "Lab", "alpha"),
+            vpn("4", "Staging", "Work "),
+            vpn("5", "Backup", "  "),
+        ];
+        let (groups, ungrouped) = group_profiles(&profiles);
+        let group_names: Vec<&str> = groups.iter().map(|(g, _)| g.as_str()).collect();
+        assert_eq!(group_names, vec!["alpha", "Work"]);
+        assert_eq!(groups[0].1.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["3"]);
+        assert_eq!(groups[1].1.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["1", "4"]);
+        assert_eq!(ungrouped.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec!["2", "5"]);
+    }
+
+    #[test]
+    fn fingerprint_tracks_group_name_and_excludes_ssh() {
+        let base = vec![vpn("1", "Office", "Work"), ssh("s1", "Server", "Infra")];
+        let renamed = vec![vpn("1", "Office 2", "Work"), ssh("s1", "Server", "Infra")];
+        let regrouped = vec![vpn("1", "Office", "Personal"), ssh("s1", "Server", "Infra")];
+        let ssh_changed = vec![vpn("1", "Office", "Work"), ssh("s1", "Server 2", "Other")];
+        assert_eq!(fingerprint(&base), fingerprint(&ssh_changed));
+        assert_ne!(fingerprint(&base), fingerprint(&renamed));
+        assert_ne!(fingerprint(&base), fingerprint(&regrouped));
     }
 }

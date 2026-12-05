@@ -72,6 +72,19 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
   };
   const vault = new Map();
   const tasks = new Map();
+  // Contoh task di beberapa project untuk mencoba panel Task yang digrup per project.
+  const mockTask = (scope, title, status, parentId = null) => {
+    const id = next++;
+    tasks.set(scope, [...(tasks.get(scope) ?? []), { id, parentId, title, status, note: "" }]);
+    return id;
+  };
+  const mockLogin = mockTask("/home/contoh#thread-1", "Perbaiki login", "running");
+  mockTask("/home/contoh#thread-1", "Tulis test login", "running", mockLogin);
+  mockTask("/home/contoh#thread-1", "Cek build", "done", mockLogin);
+  mockTask("/home/contoh#thread-1", "Laporan review", "queued");
+  mockTask("/home/contoh-web#thread-2", "Rombak tray", "running");
+  mockTask("/home/contoh-web#thread-2", "Rapikan menu", "queued");
+  mockTask("/home/contoh-web#thread-2", "Hapus ikon lama", "cancelled");
   const orchestratorKey = "mockdb:vanta-agent-orchestrators";
   const readOrchestrators = () => JSON.parse(localStorage.getItem(orchestratorKey) ?? "[]");
   const writeOrchestrators = (items) => {
@@ -147,6 +160,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     check_update: () => "9.9.9",
     agent_quota: () => [],
     task_list: ({ scope }) => structuredClone(tasks.get(scope) ?? []),
+    task_list_all: () => [...tasks].map(([scope, list]) => ({ scope, tasks: structuredClone(list) })),
     task_add: ({ scope, title, status, parentId = null }) => {
       const id = next++;
       tasks.set(scope, [...(tasks.get(scope) ?? []), { id, parentId, title, status, note: "" }]);
@@ -278,7 +292,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     pet_import: () => { throw "Impor pet tidak tersedia di preview"; },
     pet_install: async () => { await sleep(600); throw "Tidak bisa menghubungi codex-pets.net dari preview"; },
     // Agent ACP tiruan: pikiran, rencana, tool call dengan izin, lalu jawaban bertahap.
-    acp_start: async ({ run, command, cwd }) => {
+    acp_start: async ({ run, command, cwd, thread }) => {
       const acp = { run, turn: 0 };
       agents.set(run, acp);
       acpEmit(acp, { kind: "log", line: `[simulasi] ${command}` });
@@ -298,7 +312,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       const sendCommands = (availableCommands) => acpEmit(acp, { kind: "update", params: { update: { sessionUpdate: "available_commands_update", availableCommands } } });
       sendCommands(commands.slice(0, -1));
       setTimeout(() => agents.get(run) === acp && sendCommands(commands), 300);
-      const info = { agent: { name: "simulasi", title: "Agent simulasi", version: "1.0" }, cwd: cwd || "/home/contoh" };
+      const info = { agent: { name: "simulasi", title: "Agent simulasi", version: "1.0" }, cwd: cwd || "/home/contoh", taskScope: `${cwd || "/home/contoh"}#${thread ?? "thread-1"}` };
       // Gemini CLI memakai cara lama; agent lain configOptions.
       if (command.startsWith("gemini")) {
         return { ...info, models: { currentModelId: "auto", availableModels: ["auto", "pro", "flash"].map((modelId) => ({ modelId, name: `Gemini ${modelId}` })) } };
@@ -328,6 +342,18 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       return item;
     },
     orchestrator_delete: ({ id }) => writeOrchestrators(readOrchestrators().filter(item => item.id !== id)),
+    agent_skills: () => [
+      { name: "brainstorming", description: "Explore user intent, requirements and design before implementation.", path: "/home/contoh/.agents/skills/brainstorming/SKILL.md" },
+      { name: "shadcn-vue", description: "UI components from shadcn-vue.", path: "/home/contoh/.agents/skills/shadcn-vue/SKILL.md" },
+      { name: "skill-contoh", description: "Skill contoh.", path: "/home/contoh/.agents/skills/skill-contoh/SKILL.md" },
+    ],
+    agent_git: ({ path } = {}) => {
+      if (!path) return "## main...origin/main\n M config.toml\n";
+      if (path === "config.toml") {
+        return "--- a/config.toml\n+++ b/config.toml\n@@ -1,3 +1,3 @@\n [server]\n host = \"0.0.0.0\"\n-port = 80\n+port = 8080\n";
+      }
+      return "";
+    },
     agent_upload: async (_bytes, options) => `/tmp/vanta-uploads/${next++}-${options?.headers?.["x-name"] || "paste.bin"}`,
     acp_prompt: async ({ run: runId, text }) => {
       const acp = agents.get(runId);

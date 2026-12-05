@@ -387,7 +387,7 @@ pub fn saved_secret(id: String) -> Option<String> {
 }
 
 #[tauri::command]
-pub fn save_profile(mut profile: Profile, mut secret: Option<String>) -> Result<Profile, String> {
+pub fn save_profile(app: tauri::AppHandle, mut profile: Profile, mut secret: Option<String>) -> Result<Profile, String> {
     match &mut profile.config {
         Config::Fortigate(f) => {
             f.host = f.host.trim().into();
@@ -446,15 +446,17 @@ pub fn save_profile(mut profile: Profile, mut secret: Option<String>) -> Result<
         }
         _ => {}
     }
+    crate::tray::sync_profiles(&app);
     Ok(profile)
 }
 
 #[tauri::command]
-pub fn delete_profile(id: String) -> Result<(), String> {
+pub fn delete_profile(app: tauri::AppHandle, id: String) -> Result<(), String> {
     let mut all = load();
     all.retain(|p| p.id != id);
     store(&all)?;
     delete_secret(&id);
+    crate::tray::sync_profiles(&app);
     Ok(())
 }
 

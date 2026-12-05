@@ -277,11 +277,17 @@ pub fn master_status() -> Result<MasterStatus, String> {
     Ok(MasterStatus { enabled, unlocked: !enabled || KEY.lock().unwrap().is_some() })
 }
 
-#[tauri::command(async)]
-pub fn master_unlock(password: String) -> Result<(), String> {
+fn unlock_with(password: &str) -> Result<(), String> {
     let master = read_master(&db()?.lock().unwrap())?.ok_or_else(|| tr("Master password belum diatur", "No master password is set"))?;
-    let key = unwrap_dek(&master, &password)?;
+    let key = unwrap_dek(&master, password)?;
     *KEY.lock().unwrap() = Some(key);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn master_unlock(app: tauri::AppHandle, password: String) -> Result<(), String> {
+    unlock_with(&password)?;
+    crate::tray::sync_profiles(&app);
     Ok(())
 }
 
@@ -291,11 +297,16 @@ pub fn master_verify(password: &str) -> Result<(), String> {
     master.map_or(Ok(()), |m| unwrap_dek(&m, password).map(drop))
 }
 
-#[tauri::command]
-pub fn master_lock() {
+fn lock_db() {
     if ENABLED.load(Ordering::SeqCst) {
         *KEY.lock().unwrap() = None;
     }
+}
+
+#[tauri::command]
+pub fn master_lock(app: tauri::AppHandle) {
+    lock_db();
+    crate::tray::sync_profiles(&app);
 }
 
 /// Pasang master password: enkripsi semua isi yang ada.
@@ -349,8 +360,7 @@ pub fn master_disable(password: String) -> Result<(), String> {
 }
 
 /// Lupa master password: hapus semua data terenkripsi dan master password-nya.
-#[tauri::command(async)]
-pub fn master_reset() -> Result<(), String> {
+fn reset_db() -> Result<(), String> {
     let mut c = db()?.lock().unwrap();
     let tx = c.transaction().map_err(|e| e.to_string())?;
     for (table, _, val_col) in TABLES {
@@ -362,6 +372,13 @@ pub fn master_reset() -> Result<(), String> {
     ENABLED.store(false, Ordering::SeqCst);
     *KEY.lock().unwrap() = None;
     compact(&c);
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn master_reset(app: tauri::AppHandle) -> Result<(), String> {
+    reset_db()?;
+    crate::tray::sync_profiles(&app);
     Ok(())
 }
 
@@ -543,7 +560,7 @@ mod tests {
         assert_eq!(secret_get("m1").as_deref(), Some("rahasia-vpn"));
 
         // Terkunci: rahasia tidak terbaca, tabel profil tidak boleh tertimpa.
-        master_lock();
+        lock_db();
         assert!(is_locked());
         {
             let c = db().unwrap().lock().unwrap();
@@ -558,16 +575,16 @@ mod tests {
         assert_eq!(kv[TASK_NOTIFICATIONS_KEY], "false");
         assert_eq!(kv[TASK_NOTIFICATION_SOUND_KEY], "false");
 
-        assert!(master_unlock("salah-sandinya".into()).is_err());
-        master_unlock("kata-sandi-panjang".into()).unwrap();
+        assert!(unlock_with("salah-sandinya").is_err());
+        unlock_with("kata-sandi-panjang").unwrap();
         assert_eq!(profiles_load().unwrap(), vec!["{\"host\":\"srv\"}".to_string()]);
 
         // Ganti password: data tetap terbaca dengan password baru saja.
         assert!(master_change("salah-sandinya".into(), "sandi-baru-123".into()).is_err());
         master_change("kata-sandi-panjang".into(), "sandi-baru-123".into()).unwrap();
-        master_lock();
-        assert!(master_unlock("kata-sandi-panjang".into()).is_err());
-        master_unlock("sandi-baru-123".into()).unwrap();
+        lock_db();
+        assert!(unlock_with("kata-sandi-panjang").is_err());
+        unlock_with("sandi-baru-123").unwrap();
 
         // Baris tidak bisa ditukar: nilai m1 yang dipindah ke id lain gagal dibuka.
         {
@@ -584,8 +601,8 @@ mod tests {
 
         // Lupa password: data terenkripsi dihapus, sisanya tetap.
         master_enable("kata-sandi-panjang".into()).unwrap();
-        master_lock();
-        master_reset().unwrap();
+        lock_db();
+        reset_db().unwrap();
         assert_eq!(secret_get("m1"), None);
         assert_eq!(kv_load("vanta-theme".into()).unwrap()["vanta-theme"], "dark");
         assert!(!is_locked());
