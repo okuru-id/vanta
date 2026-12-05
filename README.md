@@ -6,7 +6,7 @@ GUI client for FortiGate SSL VPN on Ubuntu, built with Tauri 2 + Rust. The app r
 
 ## Install
 
-**Linux:** download the `.deb` from [GitHub Releases](https://github.com/okuru-id/vpn-manager/releases) (or [build it yourself](#development); the result is in `src-tauri/target/release/bundle/deb/`), then run this in its folder:
+**Linux:** download the `.deb` from [GitHub Releases](https://github.com/okuru-id/vanta/releases) (or [build it yourself](#development); the result is in `src-tauri/target/release/bundle/deb/`), then run this in its folder:
 
 ```bash
 sudo apt install ./vanta_*_amd64.deb
@@ -14,7 +14,7 @@ sudo apt install ./vanta_*_amd64.deb
 
 The `openfortivpn` and `pkexec` dependencies are installed automatically by apt.
 
-Get the **macOS** (`.dmg`, Apple Silicon and Intel) and **Windows** (`.exe`, 64-bit) builds from [GitHub Releases](https://github.com/okuru-id/vpn-manager/releases). Windows supports every connection type (see [Windows](#windows)). macOS only offers SSH, file transfer, the local terminal, Tailscale and NetBird, because it has no root helper yet. On Windows, SSH needs the **OpenSSH Client** feature, and the local terminal opens PowerShell.
+Get the **macOS** (`.dmg`, Apple Silicon and Intel) and **Windows** (`.exe`, 64-bit) builds from [GitHub Releases](https://github.com/okuru-id/vanta/releases). Windows supports every connection type (see [Windows](#windows)). macOS only offers SSH, file transfer, the local terminal, Tailscale and NetBird, because it has no root helper yet. On Windows, SSH needs the **OpenSSH Client** feature, and the local terminal opens PowerShell.
 
 Neither package is signed with a developer certificate, so the OS shows a warning the first time you open it. On Windows, click **More info > Run anyway**. On macOS, open **System Settings > Privacy & Security** and click **Open Anyway**.
 
@@ -123,7 +123,7 @@ VERSION=x.y.z # use the version you just set
 git tag "v$VERSION" && git push origin "v$VERSION"
 ```
 
-Once the packages for all three OSes are built, the same workflow publishes them on [Releases](https://github.com/okuru-id/vpn-manager/releases) with generated release notes. The build stops if the tag does not match the version in `tauri.conf.json`. If one OS fails, no release is created; if the cause was temporary, use **Re-run failed jobs**.
+Once the packages for all three OSes are built, the same workflow publishes them on [Releases](https://github.com/okuru-id/vanta/releases) with generated release notes. The build stops if the tag does not match the version in `tauri.conf.json`. If one OS fails, no release is created; if the cause was temporary, use **Re-run failed jobs**.
 
 **Update key:** before a release is published, `scripts/sign-release.mjs` signs the packages and creates the `latest.json` the app reads. The public key is in `tauri.conf.json`. The private key is stored as the `TAURI_SIGNING_PRIVATE_KEY` secret in the `release` GitHub environment, which should only be available to `v*` tags. **Keep a backup.** If it is lost or replaced, installed apps reject every update and must be reinstalled manually. Anyone who has it can create updates that the app accepts.
 

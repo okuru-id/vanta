@@ -90,7 +90,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc0OEEzMEFEN0Y5MUZCRUUKUldUdSs1Ri9yVENLZEZGSVVhU0dRNmpFSjFvTWlwN0xIZklqQ1pXYUZqMG5EeVZiVktLWitWZEsK",
       "endpoints": [
-        "https://github.com/okuru-id/vpn-manager/releases/latest/download/latest.json"
+        "https://github.com/okuru-id/vanta/releases/latest/download/latest.json"
       ],
       "requireSignedVersion": true
     }

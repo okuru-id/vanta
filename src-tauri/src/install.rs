@@ -29,8 +29,8 @@ const DOWNLOADS: &[(&str, &str)] =
 /// sing-box (FortiGate dan exit lewat SSH) ikut dalam installer Vanta.
 #[cfg(windows)]
 const DOWNLOADS: &[(&str, &str)] = &[
-    ("fortigate", "https://github.com/okuru-id/vpn-manager/releases/latest"),
-    ("ssh_exit", "https://github.com/okuru-id/vpn-manager/releases/latest"),
+    ("fortigate", "https://github.com/okuru-id/vanta/releases/latest"),
+    ("ssh_exit", "https://github.com/okuru-id/vanta/releases/latest"),
     ("wireguard", "https://www.wireguard.com/install/"),
     ("openvpn", "https://openvpn.net/community/"),
     ("tailscale", "https://tailscale.com/download"),

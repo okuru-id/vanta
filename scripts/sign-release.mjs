@@ -29,7 +29,7 @@ for (const name of new Set(Object.values(PACKAGES))) {
   }
 }
 
-const url = (name) => `https://github.com/okuru-id/vpn-manager/releases/download/v${version}/${name}`;
+const url = (name) => `https://github.com/okuru-id/vanta/releases/download/v${version}/${name}`;
 const platforms = Object.fromEntries(
   Object.entries(PACKAGES).map(([target, name]) => [target, { signature: signatures[name], url: url(name) }]),
 );
