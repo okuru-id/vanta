@@ -5,6 +5,7 @@ import "vue-sonner/style.css";
 import App from "./App.vue";
 import { applyTheme } from "./lib/theme";
 import { lang, setLang } from "./lib/i18n";
+import "./lib/notify";
 
 applyTheme();
 // Saat dimaksimalkan, sudut jendela dibuat kotak lagi (lihat style.css).

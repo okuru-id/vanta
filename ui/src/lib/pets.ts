@@ -9,19 +9,19 @@ export interface PetInfo {
   removable: boolean;
 }
 
-/** Pose Vanta → baris spritesheet Codex (urutan baris format codex-pets.net). */
-export type CodexPose = "idle" | "typing" | "deleting" | "waving" | "jumping" | "failed" | "napping" | "processing" | "review";
-export const PET_ROWS: Record<CodexPose, { row: number; frames: number }> = {
+/** Baris dan jumlah frame tiap animasi standar Codex. */
+export const PET_ROWS = {
   idle: { row: 0, frames: 6 },
-  typing: { row: 1, frames: 8 }, // running-right
-  deleting: { row: 2, frames: 8 }, // running-left
+  "running-right": { row: 1, frames: 8 },
+  "running-left": { row: 2, frames: 8 },
   waving: { row: 3, frames: 4 },
   jumping: { row: 4, frames: 5 },
   failed: { row: 5, frames: 8 },
-  napping: { row: 6, frames: 6 }, // waiting
-  processing: { row: 7, frames: 6 }, // running
+  waiting: { row: 6, frames: 6 },
+  running: { row: 7, frames: 6 },
   review: { row: 8, frames: 6 },
 };
+export type CodexPose = keyof typeof PET_ROWS;
 
 export const CODEX_PETS_URL = "https://codex-pets.net/";
 

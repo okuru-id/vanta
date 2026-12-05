@@ -24,7 +24,10 @@ import { agentOrchestrators, agentProfiles, orchestratorWorkers, validateDelegat
 import { t } from "@/lib/i18n";
 
 const props = defineProps<{ query: string }>();
-const emit = defineEmits<{ state: [running: boolean, busy: boolean, count: number] }>();
+const emit = defineEmits<{
+  state: [running: boolean, busy: boolean, count: number, waiting: boolean];
+  failure: [];
+}>();
 const storageError = ref(false);
 const storageOptions = { onError: () => { storageError.value = true; } };
 const profiles = agentProfiles;
@@ -411,8 +414,9 @@ function preventClickAfterDrag(event: MouseEvent) {
 }
 
 const activeCount = computed(() => Object.values(states).filter(s => s.running).length);
-watch(() => [activeCount.value, Object.values(states).some(s => s.busy)] as const,
-  ([count, busy]) => emit("state", count > 0, busy, count), { immediate: true });
+const busy = computed(() => Object.values(states).some(s => s.busy));
+watch([activeCount, busy, chatStatus],
+  ([count, working, status]) => emit("state", count > 0, working, count, status === "ask"), { immediate: true });
 
 function compose() {
   const currentTeam = teamOptions.value.find(option => option.orchestrator.id === current.value?.orchestrator?.id);
@@ -863,7 +867,7 @@ function stateDot(id: string) {
           :ref="el => { if (el) chats.set(item.id, el as InstanceType<typeof AgentChat>); else chats.delete(item.id); }"
           :thread="item" :profiles="profiles" :visible="selected === item.id" :compact="fullBrowser"
           :workers="teamWorkers(item.orchestrator)" :delegating="batches.has(item.id)"
-          @start-session="startThread(item)" @title="item.title = $event" @state="states[item.id] = $event" @stop-tree="stopTree(item)"
+          @start-session="startThread(item)" @title="item.title = $event" @state="states[item.id] = $event" @failure="emit('failure')" @stop-tree="stopTree(item)"
           @delegate="(tasks, cwd) => delegate(item, tasks, cwd)">
           <template #title>
             <Button v-if="item.parentId" size="icon-xs" variant="ghost" :aria-label="t('Ke thread induk', 'Go to parent thread')" :title="t('Ke thread induk', 'Go to parent thread')" @click="selectThreadById(item.parentId)"><CornerDownRight /></Button>

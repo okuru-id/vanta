@@ -6,6 +6,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
+import { notify } from "@/lib/notify";
 import {
   Folder, Braces, LockKeyhole, KeyRound,
   ArrowLeft,
@@ -53,6 +54,8 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import SettingRow from "@/components/SettingRow.vue";
 import CodexPetSprite from "@/components/CodexPetSprite.vue";
 import PetChooser from "@/components/PetChooser.vue";
+import vantaCatSheet from "@/assets/vanta-cat.webp";
+import vantaRobotCatSheet from "@/assets/vanta-robot-cat.webp";
 import { petSheet, type CodexPose } from "@/lib/pets";
 import AgentSettings from "@/components/AgentSettings.vue";
 import SwitchField from "@/components/SwitchField.vue";
@@ -164,10 +167,12 @@ const startPage = useDb<"connections" | "overview" | "vpn" | "ssh" | "agent" | "
 const vpnReconnect = useDb("vanta-vpn-default-reconnect", true);
 const vaultTimeout = useDb("vanta-vault-hide-seconds", 30);
 const preferencePages = computed(() => ({
-  general:t("Umum","General"), terminal:"Terminal", vpn:"VPN", agent:"Agent", appearance:t("Tampilan","Appearance"),
+  general:t("Umum","General"), terminal:"Terminal", vpn:"VPN", agent:"Agent", notifications:t("Notifikasi","Notifications"), appearance:t("Tampilan","Appearance"),
   security:t("Keamanan","Security"), shortcuts:t("Pintasan","Shortcuts"), about:t("Tentang","About")
 }));
 const defaultKey = useDb("vanta-default-key", "");
+const taskNotifications = useDb("vanta-task-notifications", true);
+const taskNotificationSound = useDb("vanta-task-notification-sound", true);
 function title(v: View) {
   if (v === "detail") v = listView.value;
   return {
@@ -256,17 +261,21 @@ const termKey = computed({
 const shownTerm = computed(() => terms.value.find((x) => x.key === termKey.value));
 const harnessApps = new Set(["codex", "claude", "gemini", "opencode", "aider", "agy", "copilot", "cursor-agent", "pi"]);
 /** Keadaan menu Agent. */
-const agent = reactive({ running: false, busy: false, count: 0 });
+const agent = reactive({ running: false, busy: false, count: 0, waiting: false });
 /** Pengaturan pet (Preferensi > Tampilan). */
 const PET_SIZES = { small: { rem: 4.5, label: ["Kecil", "Small"] }, medium: { rem: 6, label: ["Sedang", "Medium"] }, large: { rem: 7.5, label: ["Besar", "Large"] } } as const;
 type PetSize = keyof typeof PET_SIZES;
 /** Detik diam sebelum pet tidur; 0 = tidak pernah. */
 const PET_NAPS = [30, 60, 300, 0] as const;
+const PET_SPEEDS = [0.5, 0.75, 1, 1.5, 2] as const;
+type PetSpeed = typeof PET_SPEEDS[number];
 const petShown = useDb("vanta-pet", true);
 const petSize = useDb<PetSize>("vanta-pet-size", "medium");
 const petRobot = useDb("vanta-pet-robot", true);
 const petNap = useDb<number>("vanta-pet-nap", 60);
 const petAnimate = useDb("vanta-pet-animate", true);
+const petSpeed = useDb<PetSpeed>("vanta-pet-speed", 1);
+const petRate = computed(() => PET_SPEEDS.includes(petSpeed.value) ? petSpeed.value : 1);
 /** Pet Codex yang dipakai ("" = kucing Vanta) dan spritesheet-nya. */
 const petSkin = useDb<string>("vanta-pet-skin", "");
 const petSheetUrl = ref("");
@@ -277,8 +286,17 @@ watch(petSkin, (id) => {
     if (petSkin.value === id) petSheetUrl.value = "";
   });
 }, { immediate: true });
-/** Pet Codex melambai saat diklik. */
-const petWave = useTimeoutFn(() => {}, 1600, { immediate: false });
+const petWave = useTimeoutFn(() => {}, () => 1600 / petRate.value, { immediate: false });
+const petJump = useTimeoutFn(() => {}, () => 600 / petRate.value, { immediate: false });
+const petFailure = useTimeoutFn(() => {}, () => 1800 / petRate.value, { immediate: false });
+const petReview = useTimeoutFn(() => {}, () => 1800 / petRate.value, { immediate: false });
+watch(() => agent.busy, (busy) => {
+  if (busy) petReview.stop();
+  else {
+    resetPetStandby();
+    petReview.start();
+  }
+});
 const napLabel = (n: number) => n === 0 ? t("Tidak pernah", "Never") : n < 60 ? t(`${n} detik`, `${n} seconds`) : n === 60 ? t("1 menit", "1 minute") : t(`${n / 60} menit`, `${n / 60} minutes`);
 const robotPet = computed(() => {
   if (!petRobot.value) return false;
@@ -286,6 +304,7 @@ const robotPet = computed(() => {
   const tab = shownTerm.value;
   return !!tab && harnessApps.has(tab.apps[tab.pane]?.toLowerCase());
 });
+const displayedPetSheet = computed(() => petSheetUrl.value || (robotPet.value ? vantaRobotCatSheet : vantaCatSheet));
 /** Server untuk halaman transfer file. */
 const transferHost = ref<Profile | null>(null);
 const showTerm = computed(() => termKey.value !== 0);
@@ -302,7 +321,8 @@ const authUrl = ref("");
 const logs = ref<LogEntry[]>([]);
 /** Posisi setelah digeser (px dari kiri-atas); null = pojok kanan bawah. */
 const petPosition = useDb<{ x: number; y: number } | null>("vanta-pet-position", null);
-let petDrag: { id: number; startX: number; startY: number; offsetX: number; offsetY: number } | null = null;
+let petDrag: { id: number; startX: number; startY: number; lastX: number; offsetX: number; offsetY: number } | null = null;
+const petDirection = ref<"running-left" | "running-right" | null>(null);
 let petMoved = false;
 
 function startPetDrag(event: PointerEvent) {
@@ -311,7 +331,7 @@ function startPetDrag(event: PointerEvent) {
   const bounds = button.getBoundingClientRect();
   petMoved = false;
   petDrag = {
-    id: event.pointerId, startX: event.clientX, startY: event.clientY,
+    id: event.pointerId, startX: event.clientX, startY: event.clientY, lastX: event.clientX,
     offsetX: event.clientX - bounds.left, offsetY: event.clientY - bounds.top,
   };
   button.setPointerCapture(event.pointerId);
@@ -321,11 +341,21 @@ function movePet(event: PointerEvent) {
   if (petDrag?.id !== event.pointerId) return;
   if (!petMoved && Math.hypot(event.clientX - petDrag.startX, event.clientY - petDrag.startY) < 5) return;
   petMoved = true;
+  if (event.clientX !== petDrag.lastX) {
+    petDirection.value = event.clientX < petDrag.lastX ? "running-left" : "running-right";
+    petDrag.lastX = event.clientX;
+  }
   const button = event.currentTarget as HTMLButtonElement;
   petPosition.value = {
     x: Math.max(0, Math.min(window.innerWidth - button.offsetWidth, event.clientX - petDrag.offsetX)),
     y: Math.max(0, Math.min(window.innerHeight - button.offsetHeight, event.clientY - petDrag.offsetY)),
   };
+}
+
+function endPetDrag() {
+  petDrag = null;
+  petDirection.value = null;
+  if (petMoved) resetPetStandby();
 }
 
 const editAction = ref<"typing" | "deleting">("typing");
@@ -350,17 +380,39 @@ watch([petActivity, petNap], resetPetStandby, { immediate: true });
 const petState = computed(() =>
   petActivity.value === "idle" && petNap.value > 0 && !napDelay.isPending.value ? "napping" : petActivity.value,
 );
-/** Pose pet Codex: agent berjalan = review, ganti robot pada kucing Vanta. */
 const codexPose = computed<CodexPose>(() => {
+  if (petDirection.value) return petDirection.value;
+  if (petJump.isPending.value) return "jumping";
   if (petWave.isPending.value) return "waving";
-  if (petState.value === "idle" && robotPet.value) return "review";
-  return petState.value;
+  if (petFailure.isPending.value) return "failed";
+  if (agent.waiting) return "waiting";
+  // Kucing Vanta: baris "waving" = cakar bergantian menekan keyboard.
+  const busyPose = petSheetUrl.value ? "running" : "waving";
+  if (petState.value === "typing") return petSheetUrl.value ? "running-right" : busyPose;
+  if (petState.value === "deleting") return petSheetUrl.value ? "running-left" : busyPose;
+  if (petState.value === "processing") return busyPose;
+  if (petReview.isPending.value || (petState.value === "idle" && petSheetUrl.value && robotPet.value)) return "review";
+  return petState.value === "napping" ? "waiting" : "idle";
 });
+const builtInPetSleeping = computed(() => !petSheetUrl.value && petState.value === "napping"
+  && codexPose.value === "waiting" && !agent.waiting);
+
 function petClick() {
-  if (!petMoved && petSheetUrl.value) {
+  if (!petMoved) {
     resetPetStandby();
     petWave.start();
   }
+}
+
+function petDoubleClick() {
+  if (petMoved) return;
+  petWave.stop();
+  petJump.start();
+}
+
+function reactToPetFailure() {
+  resetPetStandby();
+  petFailure.start();
 }
 
 function openPetSettings() {
@@ -524,6 +576,7 @@ watch(phaseMap, (next, prev) => {
   for (const p of profiles.value) {
     const [a, b] = [prev[p.id], next[p.id]];
     if (!a || a === b) continue;
+    if (b === "error") reactToPetFailure();
     if (b === "connected") connectedAt.value[p.id] = Date.now();
     if (b !== "connected") delete connectedAt.value[p.id];
     const entry: Record<string, [string, Activity["tone"]]> = {
@@ -535,6 +588,7 @@ watch(phaseMap, (next, prev) => {
     const [title, tone] = entry[b];
     const desc = b === "error" ? snaps.value[p.id]?.message || KINDS[p.kind].label : `${KINDS[p.kind].label} · ${endpoint(p)}`;
     recordActivity(title, desc, tone);
+    notify(title, desc);
   }
 });
 
@@ -1332,7 +1386,12 @@ const navItem = computed(
       </div>
 
       <!-- v-show, bukan v-if: agent tetap hidup saat pindah menu. -->
-      <AgentWorkspace v-show="view === 'agent'" :query="search" @state="(running, busy, count) => Object.assign(agent, { running, busy, count })" />
+      <AgentWorkspace
+        v-show="view === 'agent'"
+        :query="search"
+        @state="(running, busy, count, waiting) => Object.assign(agent, { running, busy, count, waiting })"
+        @failure="reactToPetFailure"
+      />
 
       <!-- Hanya isi halaman yang di-scroll; header tetap di luar. -->
       <div v-show="!showTerm && view !== 'agent'" class="min-h-0 flex-1 overflow-auto px-4">
@@ -1655,6 +1714,14 @@ const navItem = computed(
                   </SettingRow>
                   <SwitchField id="pref-pet-robot" v-model="petRobot" :label="t('Jadi robot saat agent berjalan', 'Turn into a robot while an agent runs')" :description="t('Di menu Agent, atau saat agent CLI (Claude, Codex, …) terbuka di terminal. Pet Codex memakai pose review.', 'In the Agent menu, or when an agent CLI (Claude, Codex, …) is open in a terminal. Codex pets use their review pose.')" />
                   <SwitchField id="pref-pet-animate" v-model="petAnimate" :label="t('Animasi pet', 'Pet animation')" :description="t('Mati: pose tetap berganti, tapi tidak bergerak. Animasi juga berhenti bila sistem meminta gerakan dikurangi.', 'Off: poses still change, but nothing moves. Animation also stops when the system asks for reduced motion.')" />
+                  <SettingRow id="pref-pet-speed" :label="t('Kecepatan animasi pet', 'Pet animation speed')">
+                    <Select v-model="petSpeed">
+                      <SelectTrigger id="pref-pet-speed" class="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem v-for="speed in PET_SPEEDS" :key="speed" :value="speed">{{ speed.toLocaleString(lang) }}×</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </SettingRow>
                   <SettingRow id="pref-pet-position" :label="t('Posisi pet', 'Pet position')" :description="t('Geser pet ke mana saja; posisinya diingat.', 'Drag the pet anywhere; its position is remembered.')">
                     <Button id="pref-pet-position" variant="outline" class="justify-self-start" :disabled="!petPosition" @click="petPosition = null">
                       <RotateCcw />{{ t("Kembalikan ke pojok", "Back to the corner") }}
@@ -1669,6 +1736,27 @@ const navItem = computed(
                 :label="t('Sambung ulang otomatis untuk VPN baru', 'Auto-reconnect for new VPN profiles')"
                 :description="t('Nilai awal opsi sambung ulang saat menambah koneksi VPN.', 'Default for the reconnect option when adding a VPN connection.')"
               />
+              <template v-else-if="preferenceTab === 'notifications'">
+                <SwitchField
+                  id="pref-task-notifications"
+                  v-model="taskNotifications"
+                  :label="t('Notifikasi sistem', 'System notifications')"
+                  :description="t('Tampilkan notifikasi saat task agent selesai, juga saat proses lain (koneksi, transfer, pembaruan, dll.) selesai atau gagal ketika jendela Vanta tidak aktif atau di tray.', 'Show a notification when an agent task finishes, and when other processes (connections, transfers, updates, etc.) finish or fail while the Vanta window is inactive or in the tray.')"
+                />
+                <SwitchField
+                  id="pref-task-notification-sound"
+                  v-model="taskNotificationSound"
+                  :disabled="!taskNotifications"
+                  :label="t('Suara notifikasi', 'Notification sound')"
+                  :description="t('Putar bunyi bersama notifikasi.', 'Play a sound with notifications.')"
+                />
+                <FieldSeparator />
+                <SettingRow id="pref-notify-test" :label="t('Uji notifikasi', 'Test notification')" :description="t('Kirim satu notifikasi contoh sesuai pengaturan di atas.', 'Send a sample notification using the settings above.')">
+                  <Button id="pref-notify-test" variant="outline" class="justify-self-start" :disabled="!taskNotifications" @click="invoke('notify', { title: 'Vanta', body: t('Notifikasi berfungsi.', 'Notifications are working.') })">
+                    {{ t("Kirim notifikasi uji", "Send test notification") }}
+                  </Button>
+                </SettingRow>
+              </template>
               <template v-else-if="preferenceTab === 'security'">
                 <MasterPasswordSettings />
                 <SettingRow id="pref-vault" :label="t('Sembunyikan isi Vault setelah', 'Hide revealed secrets after')">
@@ -1855,6 +1943,7 @@ const navItem = computed(
       :class="{ 'pet-still': !petAnimate }"
       :style="{
         '--pet-size': `${PET_SIZES[petSize]?.rem ?? 6}rem`,
+        '--pet-speed': petRate,
         ...(petPosition ? {
           left: `clamp(0px, ${petPosition.x}px, calc(100vw - var(--pet-size)))`,
           top: `clamp(0px, ${petPosition.y}px, calc(100vh - var(--pet-size)))`,
@@ -1862,15 +1951,15 @@ const navItem = computed(
       }"
       @pointerdown="startPetDrag"
       @pointermove="movePet"
-      @lostpointercapture="petDrag = null"
+      @lostpointercapture="endPetDrag"
       @click="petClick"
-      :data-pet="petState"
-      :title="t('Geser untuk memindah; klik kanan untuk pengaturan', 'Drag to move; right-click for settings')"
+      @dblclick="petDoubleClick"
+      :title="t('Geser untuk memindah, klik dua kali untuk melompat, klik kanan untuk pengaturan', 'Drag to move, double-click to jump, right-click for settings')"
       aria-hidden="true"
       tabindex="-1"
     >
-      <CodexPetSprite v-if="petSheetUrl" :sheet="petSheetUrl" :pose="codexPose" :animate="petAnimate" />
-      <span v-else aria-hidden="true" class="pet-sprite size-full" :class="{ 'robot-sprite': robotPet }" />
+      <span v-if="builtInPetSleeping" aria-hidden="true" class="pet-nap size-full" :class="{ 'robot-nap': robotPet }" />
+      <CodexPetSprite v-else :sheet="displayedPetSheet" :pose="codexPose" :animate="petAnimate" :speed="petRate" />
     </button>
     </ContextActions>
   </div>
@@ -1879,7 +1968,6 @@ const navItem = computed(
 
 
 <style scoped>
-/* Poses: resting, blinking, two keystrokes, two thinking poses. */
 .pet-button {
   --pet-size: 6rem;
   width: var(--pet-size);
@@ -1887,40 +1975,12 @@ const navItem = computed(
   cursor: grab;
 }
 .pet-button:active { cursor: grabbing; }
-/* Animasi dimatikan: pose tetap berganti, tapi tidak bergerak. */
-.pet-still .pet-sprite, .pet-still .pet-sprite::before, .pet-still .pet-sprite::after { animation: none !important; }
-.pet-sprite {
-  --pet-frames: url("./assets/terminal-cat-frames.png");
-  --pet-nod: url("./assets/terminal-cat-nod.png");
-  background: var(--pet-frames) 0 0 / 600% 100% no-repeat;
-}
-.robot-sprite {
-  --pet-frames: url("./assets/terminal-cat-robot.png");
-  --pet-nod: url("./assets/terminal-cat-robot-nod.png");
-}
-[data-pet="typing"] .pet-sprite { background-position-x: 40%; }
-[data-pet="processing"] .pet-sprite { background-position-x: 80%; }
-
-[data-pet="deleting"] .pet-sprite {
-  position: relative;
-  background-position-x: 60%;
-}
-[data-pet="deleting"] .pet-sprite::after {
-  content: "⌫";
-  position: absolute;
-  top: 0;
-  right: 0;
-  font: bold 14px/1 monospace;
-  color: var(--foreground);
-  background: var(--sidebar);
-  border-radius: 3px;
-}
-
-[data-pet="napping"] .pet-sprite {
+.pet-still .pet-nap, .pet-still .pet-nap::before, .pet-still .pet-nap::after { animation: none !important; }
+.pet-nap {
   background: url("./assets/terminal-cat-nap.png") center bottom / contain no-repeat;
   transform-origin: center bottom;
 }
-[data-pet="napping"] .robot-sprite {
+.robot-nap {
   background: url("./assets/terminal-cat-robot-nap.png") 0 bottom / 200% 100% no-repeat;
 }
 @keyframes robot-tail-sway {
@@ -1934,13 +1994,13 @@ const navItem = computed(
   50% { transform: scaleY(.96); }
 }
 @media (prefers-reduced-motion: no-preference) {
-  [data-pet="napping"] .pet-sprite:not(.robot-sprite) {
+  .pet-nap:not(.robot-nap) {
     position: relative;
     background: none;
-    animation: pet-breathe 3s ease-in-out infinite;
+    animation: pet-breathe calc(3s / var(--pet-speed)) ease-in-out infinite;
   }
-  [data-pet="napping"] .pet-sprite:not(.robot-sprite)::before,
-  [data-pet="napping"] .pet-sprite:not(.robot-sprite)::after {
+  .pet-nap:not(.robot-nap)::before,
+  .pet-nap:not(.robot-nap)::after {
     content: "";
     position: absolute;
     inset: auto 0 0;
@@ -1948,49 +2008,17 @@ const navItem = computed(
     background: url("./assets/terminal-cat-nap.png") center / contain no-repeat;
   }
   /* Follow the dark outline between the haunch and the curled tail. */
-  [data-pet="napping"] .pet-sprite:not(.robot-sprite)::before {
+  .pet-nap:not(.robot-nap)::before {
     clip-path: polygon(0 0, 80% 0, 80% 28%, 84% 40%, 87% 59%, 83% 57%, 79% 59%, 76% 65%, 76% 74%, 80% 84%, 80% 100%, 0 100%);
     z-index: 1;
   }
-  [data-pet="napping"] .pet-sprite:not(.robot-sprite)::after {
+  .pet-nap:not(.robot-nap)::after {
     clip-path: polygon(79% 0, 100% 0, 100% 100%, 79% 100%, 79% 84%, 75% 74%, 75% 65%, 78% 59%, 82% 56%, 86% 58%, 83% 40%, 79% 28%);
     transform-origin: 81% 32%;
-    animation: pet-tail-sway 2.4s ease-in-out infinite;
+    animation: pet-tail-sway calc(2.4s / var(--pet-speed)) ease-in-out infinite;
   }
-  [data-pet="napping"] .robot-sprite {
-    animation: pet-breathe 3s ease-in-out infinite, robot-tail-sway 2.4s step-end infinite;
+  .robot-nap {
+    animation: pet-breathe calc(3s / var(--pet-speed)) ease-in-out infinite, robot-tail-sway calc(2.4s / var(--pet-speed)) step-end infinite;
   }
-  [data-pet="idle"] .pet-sprite {
-    background-image: var(--pet-nod);
-    background-size: 300% 100%;
-    animation: pet-nod 3.4s step-end infinite;
-  }
-  [data-pet="deleting"] .pet-sprite { animation: pet-erase 320ms step-end infinite; }
-  [data-pet="deleting"] .pet-sprite::after { animation: pet-backspace 320ms ease-out infinite; }
-  [data-pet="typing"] .pet-sprite { animation: pet-type 240ms step-end infinite; }
-  [data-pet="processing"] .pet-sprite { animation: pet-think 1.8s step-end infinite; }
-}
-@keyframes pet-nod {
-  0%, 58%, 86%, 100% { background-position-x: 0%; }
-  38%, 52%, 66%, 80% { background-position-x: 50%; }
-  44%, 72% { background-position-x: 100%; }
-}
-@keyframes pet-erase {
-  0% { background-position-x: 60%; }
-  55% { background-position-x: 0%; }
-}
-@keyframes pet-backspace {
-  from { transform: translateX(2px); }
-  to { transform: translateX(-4px); opacity: .45; }
-}
-@keyframes pet-type {
-  0% { background-position-x: 40%; }
-  25%, 75% { background-position-x: 0%; }
-  50% { background-position-x: 60%; }
-}
-@keyframes pet-think {
-  0% { background-position-x: 80%; }
-  44%, 94% { background-position-x: 0%; }
-  50% { background-position-x: 100%; }
 }
 </style>

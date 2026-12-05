@@ -26,10 +26,14 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 pub(crate) static TEST_DB_SERIAL: Mutex<()> = Mutex::new(());
 
 const ENC: &str = "enc1:";
-/// Pengaturan tampilan yang tetap tidak dienkripsi, supaya layar kunci memakai tema dan
-/// bahasa pilihan user. Isinya tidak rahasia.
-const PLAIN_KV: [&str; 7] =
-    ["vanta-lang", "vanta-theme", "vanta-accent", "vanta-font", "vanta-font-size", "vanta-window-radius", "vanta-window-border"];
+pub(crate) const TASK_NOTIFICATIONS_KEY: &str = "vanta-task-notifications";
+pub(crate) const TASK_NOTIFICATION_SOUND_KEY: &str = "vanta-task-notification-sound";
+/// Pengaturan tampilan dan notifikasi yang tetap berlaku saat basis data terkunci.
+const PLAIN_KV: &[&str] = &[
+    "vanta-lang", "vanta-theme", "vanta-accent", "vanta-font", "vanta-font-size",
+    "vanta-window-radius", "vanta-window-border",
+    TASK_NOTIFICATIONS_KEY, TASK_NOTIFICATION_SOUND_KEY,
+];
 const MIN_PASSWORD: usize = 8;
 
 pub(crate) fn db() -> Result<&'static Mutex<Connection>, String> {
@@ -357,7 +361,7 @@ pub fn master_reset() -> Result<(), String> {
 
 // ---------------------------------------------------------------- kv
 
-/// Semua isi yang key-nya diawali `prefix`. Saat terkunci hanya pengaturan tampilan.
+/// Semua isi yang key-nya diawali `prefix`. Saat terkunci hanya nilai yang dapat dibaca.
 #[tauri::command]
 pub fn kv_load(prefix: String) -> Result<HashMap<String, String>, String> {
     let c = db()?.lock().unwrap();
@@ -519,7 +523,9 @@ mod tests {
 
         assert!(master_enable("pendek".into()).is_err());
         master_enable("kata-sandi-panjang".into()).unwrap();
-        // Tersimpan terenkripsi, kecuali pengaturan tampilan.
+        // Pengaturan yang dibutuhkan saat terkunci tetap dapat dibaca.
+        kv_set(TASK_NOTIFICATIONS_KEY.into(), Some("false".into())).unwrap();
+        kv_set(TASK_NOTIFICATION_SOUND_KEY.into(), Some("false".into())).unwrap();
         assert!(raw("secrets", "id", "value", "m1").starts_with(ENC));
         assert!(raw("kv", "key", "value", "vanta-m-snippets").starts_with(ENC));
         {
@@ -543,6 +549,8 @@ mod tests {
         assert!(secret_set("m2", "x").is_err());
         let kv = kv_load("vanta-".into()).unwrap();
         assert!(kv.contains_key("vanta-theme") && !kv.contains_key("vanta-m-snippets"));
+        assert_eq!(kv[TASK_NOTIFICATIONS_KEY], "false");
+        assert_eq!(kv[TASK_NOTIFICATION_SOUND_KEY], "false");
 
         assert!(master_unlock("salah-sandinya".into()).is_err());
         master_unlock("kata-sandi-panjang".into()).unwrap();
@@ -578,6 +586,8 @@ mod tests {
         secret_set("m1", "baru").unwrap();
         assert_eq!(raw("secrets", "id", "value", "m1"), "baru");
         secret_delete("m1");
+        kv_set(TASK_NOTIFICATIONS_KEY.into(), None).unwrap();
+        kv_set(TASK_NOTIFICATION_SOUND_KEY.into(), None).unwrap();
         kv_set("vanta-m-snippets".into(), None).unwrap();
         profiles_store(&[]).unwrap();
     }

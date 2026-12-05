@@ -15,6 +15,14 @@ use tokio::time::timeout;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(12);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
 const NPM_REGISTRY: &str = "https://registry.npmjs.org";
+// Tanpa TTY, `mcode update` hanya mencetak perintah instal lalu keluar sukses tanpa memasang.
+// `script` memberinya pseudo-TTY dan "y" menjawab konfirmasinya.
+#[cfg(target_os = "linux")]
+const MCODE_UPDATE: &str = "printf 'y\\n' | script -qec 'mcode update' /dev/null";
+#[cfg(target_os = "macos")]
+const MCODE_UPDATE: &str = "printf 'y\\n' | script -q /dev/null mcode update";
+#[cfg(not(unix))]
+const MCODE_UPDATE: &str = "mcode update";
 static HTTP: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 static INSTALLING: Mutex<()> = Mutex::const_new(());
 
@@ -75,7 +83,7 @@ impl Agent {
             Self::Gemini => ("gemini", Update::Manual),
             Self::OpenCode => ("opencode", Update::ManagedCli("opencode upgrade")),
             Self::Antigravity => ("agy", Update::ManagedCli("agy update")),
-            Self::MiniMax => ("mcode", Update::ManagedCli("mcode update")),
+            Self::MiniMax => ("mcode", Update::ManagedCli(MCODE_UPDATE)),
             Self::Qoder("qoder") => ("qoder", Update::ManagedCli("qoder update")),
             Self::Qoder(_) => ("qodercli", Update::ManagedCli("qodercli update")),
             Self::NpmCli { bin, .. } => (bin, Update::Manual),

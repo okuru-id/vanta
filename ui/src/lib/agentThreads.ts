@@ -10,6 +10,8 @@ export interface AgentProfile {
   name: string;
   command: string;
   cwd: string;
+  /** ID model ACP untuk sesi baru profil ini. */
+  defaultModel?: string;
   /** Nama variabel lingkungan; nilainya disimpan di keyring (lihat `readAgentEnv`). */
   envKeys?: string[];
   /** Akun Antigravity (agy); kosong = akun bawaan. Lihat `agyAccountDir`. */

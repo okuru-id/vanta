@@ -20,7 +20,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEventListener } from "@vueuse/core";
 import { toast } from "vue-sonner";
-import { ArrowUp, ChevronDown, CircleUser, FolderOpen, KeyRound, LoaderCircle, LogIn, Pencil, RefreshCw, ShieldAlert, ShieldOff, Plus, Sparkles, Trash2, X } from "@lucide/vue";
+import { ArrowUp, ChevronDown, CircleUser, FolderOpen, KeyRound, LoaderCircle, LogIn, Pencil, RefreshCw, ShieldAlert, ShieldOff, Plus, Sparkles, Star, Trash2, X } from "@lucide/vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import AgentOrchestratorSettings from "@/components/AgentOrchestratorSettings.vue";
 import AgentQuota from "@/components/AgentQuota.vue";
@@ -43,6 +43,7 @@ interface Draft {
   name: string;
   command: string;
   cwd: string;
+  defaultModel: string;
   account: string;
   bypass: boolean;
   env: { key: string; value: string }[];
@@ -121,6 +122,7 @@ async function edit(p?: AgentProfile, preset?: (typeof catalog)[number], account
     name: p?.name || preset?.name || "",
     command: p?.command || preset?.command || "",
     cwd: p?.cwd || "",
+    defaultModel: p?.defaultModel ?? "",
     account: p?.account || account,
     bypass: !!p?.bypass,
     env: p ? Object.entries(saved).map(([key, value]) => ({ key, value })) : (preset?.env || []).map((key) => ({ key, value: "" })),
@@ -136,11 +138,21 @@ async function save() {
   const d = draft.value;
   if (!d || !d.name.trim() || !d.command.trim()) return;
   const env = Object.fromEntries(d.env.filter((e) => e.key.trim()).map((e) => [e.key.trim(), e.value]));
+  const defaultModel = d.defaultModel.trim();
   busy.value = true;
   try {
     await writeAgentEnv(d.id, env);
     const account = isAgy(d.command) ? d.account.trim() : "";
-    const profile: AgentProfile = { id: d.id, name: d.name.trim(), command: d.command.trim(), cwd: d.cwd.trim(), envKeys: Object.keys(env), ...(account && { account }), ...(d.bypass && { bypass: true }) };
+    const profile: AgentProfile = {
+      id: d.id,
+      name: d.name.trim(),
+      command: d.command.trim(),
+      cwd: d.cwd.trim(),
+      envKeys: Object.keys(env),
+      ...(defaultModel && { defaultModel }),
+      ...(account && { account }),
+      ...(d.bypass && { bypass: true }),
+    };
     const i = profiles.value.findIndex((p) => p.id === d.id);
     if (i < 0) profiles.value.push(profile);
     else profiles.value.splice(i, 1, profile);
@@ -253,6 +265,9 @@ async function remove(p: AgentProfile) {
                 <span v-if="p.cwd" class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground" :title="t('Folder kerja', 'Working folder') + ': ' + p.cwd">
                   <FolderOpen class="size-3.5 shrink-0" /><span class="truncate font-mono">{{ p.cwd }}</span>
                 </span>
+                <span v-if="p.defaultModel" class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground" :title="t('Model default', 'Default model') + ': ' + p.defaultModel">
+                  <Star class="size-3.5 shrink-0" /><span class="truncate font-mono">{{ p.defaultModel }}</span>
+                </span>
                 <span v-if="(p.account && isAgy(p.command)) || p.bypass || p.envKeys?.length" class="flex flex-wrap gap-1">
                   <Badge v-if="p.account && isAgy(p.command)" variant="outline"><CircleUser />{{ p.account }}</Badge>
                   <Badge v-if="p.envKeys?.length" variant="outline" :title="t('Variabel lingkungan', 'Environment variables') + ': ' + p.envKeys.join(', ')"><KeyRound />{{ p.envKeys.length }} env</Badge>
@@ -309,7 +324,7 @@ async function remove(p: AgentProfile) {
     </Table>
 
     <Dialog :open="!!draft" @update:open="(v) => v || (draft = null)">
-      <DialogContent class="sm:max-w-xl">
+      <DialogContent class="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
         <form v-if="draft" class="grid gap-4" @submit.prevent="save">
           <DialogHeader>
             <DialogTitle>{{ isNew ? t("Tambah agent", "Add agent") : t("Edit agent", "Edit agent") }}</DialogTitle>
@@ -336,6 +351,13 @@ async function remove(p: AgentProfile) {
               <Input id="agent-cwd" v-model="draft.cwd" class="font-mono" spellcheck="false" :placeholder="t('Kosong = folder home', 'Empty = home folder')" />
               <Button type="button" variant="outline" @click="pickFolder"><FolderOpen />{{ t("Pilih", "Browse") }}</Button>
             </div>
+          </Field>
+          <Field class="gap-1.5">
+            <FieldLabel for="agent-default-model">{{ t("Model default", "Default model") }}</FieldLabel>
+            <Input id="agent-default-model" v-model="draft.defaultModel" class="font-mono" spellcheck="false" aria-describedby="agent-default-model-help" :placeholder="t('Ikuti pilihan agent', 'Use the agent default')" />
+            <FieldDescription id="agent-default-model-help" class="text-xs">
+              {{ t("Masukkan ID model untuk sesi baru, atau pilih model dan klik bintang di chat.", "Enter a model ID for new sessions, or choose a model and click the star in chat.") }}
+            </FieldDescription>
           </Field>
           <Field class="gap-1.5">
             <FieldLabel>{{ t("Variabel lingkungan", "Environment variables") }}</FieldLabel>

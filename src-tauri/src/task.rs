@@ -2,12 +2,14 @@
 //! Dipakai UI (setiap permintaan ke agent jadi task, antrean = task `queued`) dan agent lewat
 //! server MCP `vanta-tasks` (lihat browser.rs). Setiap perubahan memancarkan `tasks-changed`.
 
-use crate::db::db;
-use rusqlite::{params, TransactionBehavior};
+use crate::db::{db, kv_read, TASK_NOTIFICATIONS_KEY, TASK_NOTIFICATION_SOUND_KEY};
+use crate::i18n::tr;
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use tauri::{AppHandle, Emitter};
+use tauri_plugin_notification::NotificationExt;
 
 pub const STATUSES: [&str; 5] = ["queued", "running", "done", "failed", "cancelled"];
 
@@ -84,30 +86,53 @@ pub fn add(scope: &str, title: &str, status: &str, parent_id: Option<i64>) -> Re
     Ok(c.last_insert_rowid())
 }
 
-/// Field `None` tidak diubah.
+fn completed_title(
+    conn: &Connection,
+    scope: &str,
+    id: i64,
+    status: Option<&str>,
+) -> Result<Option<String>, String> {
+    if status != Some("done") {
+        return Ok(None);
+    }
+    conn.query_row(
+        "SELECT title FROM tasks WHERE id = ?1 AND scope = ?2 AND status != 'done'",
+        params![id, scope],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|e| e.to_string())
+}
+
+/// Field `None` tidak diubah. Kembalikan judul bila task baru saja selesai.
 pub fn update(
     scope: &str,
     id: i64,
     title: Option<&str>,
     status: Option<&str>,
     note: Option<&str>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     if let Some(s) = status {
         check_status(s)?;
     }
-    let c = db()?.lock().unwrap();
-    let n = c
+    let title = title.map(str::trim).filter(|t| !t.is_empty());
+    let mut conn = db()?.lock().unwrap();
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let completed = completed_title(&tx, scope, id, status)?;
+    let n = tx
         .execute(
             "UPDATE tasks SET title = COALESCE(?3, title), status = COALESCE(?4, status), note = COALESCE(?5, note), updated = ?6
              WHERE id = ?1 AND scope = ?2",
-            params![id, scope, title.map(str::trim).filter(|t| !t.is_empty()), status, note, now()],
+            params![id, scope, title, status, note, now()],
         )
         .map_err(|e| e.to_string())?;
     if n == 0 {
-        Err(format!("task {id} tidak ditemukan"))
-    } else {
-        Ok(())
+        return Err(format!("task {id} tidak ditemukan"));
     }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(completed.map(|previous| title.map_or(previous, str::to_owned)))
 }
 
 /// `id` None = hapus semua task yang sudah selesai (done/failed/cancelled).
@@ -135,7 +160,7 @@ pub struct PlanStep {
     status: Option<String>,
 }
 
-fn sync_plan(scope: &str, parent_id: i64, steps: &[PlanStep]) -> Result<bool, String> {
+fn sync_plan(scope: &str, parent_id: i64, steps: &[PlanStep]) -> Result<(bool, Vec<String>), String> {
     let mut conn = db()?.lock().unwrap();
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -146,30 +171,31 @@ fn sync_plan(scope: &str, parent_id: i64, steps: &[PlanStep]) -> Result<bool, St
     ).map_err(|e| e.to_string())?;
     // Abaikan snapshot yang sampai setelah giliran ditutup atau task dihapus.
     if !running {
-        return Ok(false);
+        return Ok((false, Vec::new()));
     }
 
-    let mut existing: HashMap<String, VecDeque<(i64, i64)>> = HashMap::new();
+    let mut existing: HashMap<String, VecDeque<(i64, i64, bool)>> = HashMap::new();
     {
         let mut stmt = tx
             .prepare(
-                "SELECT title, id, plan_order FROM tasks WHERE scope = ?1 AND parent_id = ?2
+                "SELECT title, id, plan_order, status = 'done' FROM tasks WHERE scope = ?1 AND parent_id = ?2
                                    AND plan_order IS NOT NULL ORDER BY plan_order, id",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map(params![scope, parent_id], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })
             .map_err(|e| e.to_string())?;
         for row in rows {
-            let (title, id, order) = row.map_err(|e| e.to_string())?;
-            existing.entry(title).or_default().push_back((id, order));
+            let (title, id, order, done) = row.map_err(|e| e.to_string())?;
+            existing.entry(title).or_default().push_back((id, order, done));
         }
     }
 
     let time = now();
     let mut changes = 0;
+    let mut completed = Vec::new();
     let mut order = 0_i64;
     for step in steps {
         let title = step.content.trim();
@@ -181,8 +207,12 @@ fn sync_plan(scope: &str, parent_id: i64, steps: &[PlanStep]) -> Result<bool, St
             Some("in_progress") => "running",
             _ => "queued",
         };
-        changes += match existing.get_mut(title).and_then(VecDeque::pop_front) {
-            Some((id, _)) => tx.execute(
+        let previous = existing.get_mut(title).and_then(VecDeque::pop_front);
+        if status == "done" && !previous.is_some_and(|(_, _, done)| done) {
+            completed.push(title.to_owned());
+        }
+        changes += match previous {
+            Some((id, _, _)) => tx.execute(
                 "UPDATE tasks SET status = ?1, plan_order = ?2, updated = ?3 WHERE id = ?4 AND (status != ?1 OR plan_order != ?2)",
                 params![status, order, time, id],
             ),
@@ -196,8 +226,8 @@ fn sync_plan(scope: &str, parent_id: i64, steps: &[PlanStep]) -> Result<bool, St
 
     // Simpan jejak langkah yang dicoret setelah langkah rencana aktif. Task dari MCP tetap terpisah.
     let mut removed: Vec<_> = existing.into_values().flatten().collect();
-    removed.sort_by_key(|&(id, order)| (order, id));
-    for (id, _) in removed {
+    removed.sort_by_key(|&(id, order, _)| (order, id));
+    for (id, _, _) in removed {
         changes += tx.execute(
             "UPDATE tasks SET status = CASE WHEN status IN ('queued', 'running') THEN 'cancelled' ELSE status END,
                               plan_order = ?1, updated = ?2
@@ -207,27 +237,69 @@ fn sync_plan(scope: &str, parent_id: i64, steps: &[PlanStep]) -> Result<bool, St
         order += 1;
     }
     tx.commit().map_err(|e| e.to_string())?;
-    Ok(changes > 0)
+    Ok((changes > 0, completed))
 }
 
-fn finish(scope: &str, id: i64, status: &str, note: Option<&str>) -> Result<bool, String> {
+fn finish(scope: &str, id: i64, status: &str, note: Option<&str>) -> Result<(bool, Option<String>), String> {
     if !matches!(status, "done" | "failed" | "cancelled") {
         return Err("Status akhir task tidak valid.".into());
     }
-    let conn = db()?.lock().unwrap();
+    let mut conn = db()?.lock().unwrap();
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let completed = completed_title(&tx, scope, id, Some(status))?;
     // Langkah yang belum selesai ditutup tanpa mengklaim bahwa agent telah menyelesaikannya.
-    let changes = conn.execute(
+    let changes = tx.execute(
         "UPDATE tasks SET status = CASE
            WHEN id = ?2 THEN ?3 WHEN status = 'running' AND ?3 = 'failed' THEN 'failed' ELSE 'cancelled' END,
          note = CASE WHEN id = ?2 THEN COALESCE(?4, note) ELSE note END, updated = ?5
          WHERE scope = ?1 AND (id = ?2 OR (parent_id = ?2 AND status IN ('queued', 'running')))",
         params![scope, id, status, note, now()],
     ).map_err(|e| e.to_string())?;
-    Ok(changes > 0)
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok((changes > 0, completed))
 }
 
-fn changed(app: &AppHandle, scope: &str) {
+fn changed(app: &AppHandle, scope: &str, completed: impl IntoIterator<Item = String>) {
     let _ = app.emit("tasks-changed", scope);
+    for title in completed {
+        show_notice(app, &format!("{} · {title}", tr("Task selesai", "Task completed")), None);
+    }
+}
+
+/// Notifikasi sistem untuk semua proses; mengikuti pengaturan notifikasi dan suara.
+fn show_notice(app: &AppHandle, title: &str, body: Option<&str>) {
+    let Ok((true, play_sound)) = notification_preferences() else {
+        return;
+    };
+    let mut notice = app.notification().builder().title(title);
+    if let Some(body) = body.filter(|b| !b.is_empty()) {
+        notice = notice.body(body);
+    }
+    if play_sound {
+        notice = notice.sound(if cfg!(target_os = "macos") {
+            "Ping"
+        } else if cfg!(windows) {
+            "Default"
+        } else {
+            "complete"
+        });
+    }
+    let _ = notice.show();
+}
+
+#[tauri::command]
+pub fn notify(app: AppHandle, title: String, body: Option<String>) {
+    show_notice(&app, &title, body.as_deref());
+}
+
+fn notification_preferences() -> Result<(bool, bool), String> {
+    let conn = db()?.lock().unwrap();
+    Ok((
+        kv_read(&conn, TASK_NOTIFICATIONS_KEY)?.as_deref() != Some("false"),
+        kv_read(&conn, TASK_NOTIFICATION_SOUND_KEY)?.as_deref() != Some("false"),
+    ))
 }
 
 #[tauri::command]
@@ -244,7 +316,7 @@ pub fn task_add(
     parent_id: Option<i64>,
 ) -> Result<i64, String> {
     let id = add(&scope, &title, &status, parent_id)?;
-    changed(&app, &scope);
+    changed(&app, &scope, (status == "done").then(|| title.trim().to_owned()));
     Ok(id)
 }
 
@@ -255,8 +327,9 @@ pub fn task_sync_plan(
     id: i64,
     steps: Vec<PlanStep>,
 ) -> Result<(), String> {
-    if sync_plan(&scope, id, &steps)? {
-        changed(&app, &scope);
+    let (changed_plan, completed) = sync_plan(&scope, id, &steps)?;
+    if changed_plan {
+        changed(&app, &scope, completed);
     }
     Ok(())
 }
@@ -269,8 +342,9 @@ pub fn task_finish(
     status: String,
     note: Option<String>,
 ) -> Result<(), String> {
-    if finish(&scope, id, &status, note.as_deref())? {
-        changed(&app, &scope);
+    let (updated, completed) = finish(&scope, id, &status, note.as_deref())?;
+    if updated {
+        changed(&app, &scope, completed);
     }
     Ok(())
 }
@@ -284,21 +358,21 @@ pub fn task_update(
     status: Option<String>,
     note: Option<String>,
 ) -> Result<(), String> {
-    update(
+    let completed = update(
         &scope,
         id,
         title.as_deref(),
         status.as_deref(),
         note.as_deref(),
     )?;
-    changed(&app, &scope);
+    changed(&app, &scope, completed);
     Ok(())
 }
 
 #[tauri::command]
 pub fn task_delete(app: AppHandle, scope: String, id: Option<i64>) -> Result<(), String> {
     delete(&scope, id)?;
-    changed(&app, &scope);
+    changed(&app, &scope, None);
     Ok(())
 }
 
@@ -337,10 +411,11 @@ pub fn call_tool(app: &AppHandle, scope: &str, name: &str, args: &Value) -> Valu
                 .transpose();
             parent
                 .and_then(|parent| {
-                    add(
-                        scope,
-                        s("title").unwrap_or(""),
-                        s("status").unwrap_or("queued"),
+                    task_add(
+                        app.clone(),
+                        scope.to_owned(),
+                        s("title").unwrap_or("").to_owned(),
+                        s("status").unwrap_or("queued").to_owned(),
                         parent,
                     )
                 })
@@ -348,17 +423,20 @@ pub fn call_tool(app: &AppHandle, scope: &str, name: &str, args: &Value) -> Valu
         }
         "task_update" => id
             .ok_or("id wajib".to_string())
-            .and_then(|id| update(scope, id, s("title"), s("status"), s("note")))
+            .and_then(|id| {
+                task_update(
+                    app.clone(), scope.to_owned(), id,
+                    s("title").map(str::to_owned), s("status").map(str::to_owned),
+                    s("note").map(str::to_owned),
+                )
+            })
             .map(|_| json!("ok")),
         "task_delete" => id
             .ok_or("id wajib".to_string())
-            .and_then(|id| delete(scope, Some(id)))
+            .and_then(|id| task_delete(app.clone(), scope.to_owned(), Some(id)))
             .map(|_| json!("ok")),
         _ => Err(format!("tool tidak dikenal: {name}")),
     };
-    if result.is_ok() && name != "task_list" {
-        changed(app, scope);
-    }
     match result {
         Ok(v) => {
             json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default() }] })
@@ -376,7 +454,11 @@ mod tests {
         let scope = "/tmp/test-task-scope";
         let id = super::add(scope, " Tulis test ", "running", None).unwrap();
         assert!(super::add(scope, "x", "aneh", None).is_err());
-        super::update(scope, id, None, Some("done"), Some("selesai")).unwrap();
+        assert_eq!(
+            super::update(scope, id, None, Some("done"), Some("selesai")).unwrap(),
+            Some("Tulis test".into())
+        );
+        assert_eq!(finish(scope, id, "done", None).unwrap(), (true, None));
         assert!(super::update("lain", id, None, Some("done"), None).is_err());
         let t = &super::list(scope).unwrap()[0];
         assert_eq!(
@@ -385,6 +467,28 @@ mod tests {
         );
         super::delete(scope, None).unwrap();
         assert!(super::list(scope).unwrap().is_empty());
+    }
+
+    #[test]
+    fn completion_is_reported_only_for_a_new_done_status() {
+        let scope = "/tmp/vanta-test-task-completion";
+        let id = add(scope, "Judul awal", "running", None).unwrap();
+        assert_eq!(update(scope, id, None, None, Some("progres")).unwrap(), None);
+        assert_eq!(
+            update(scope, id, Some(" Judul akhir "), Some("done"), None).unwrap(),
+            Some("Judul akhir".into())
+        );
+        assert_eq!(update(scope, id, None, Some("done"), None).unwrap(), None);
+
+        let next = add(scope, "Tugas berikutnya", "queued", None).unwrap();
+        assert_eq!(
+            finish(scope, next, "done", None).unwrap(),
+            (true, Some("Tugas berikutnya".into()))
+        );
+        assert_eq!(finish(scope, next, "done", None).unwrap(), (true, None));
+        let failed = add(scope, "Percobaan", "running", None).unwrap();
+        assert_eq!(finish(scope, failed, "failed", None).unwrap(), (true, None));
+        assert_eq!(finish(scope, failed, "cancelled", None).unwrap(), (true, None));
     }
 
     #[test]
@@ -405,8 +509,8 @@ mod tests {
             step("Implementasi", "in_progress"),
             step("Langkah lama", "pending"),
         ];
-        assert!(sync_plan(scope, parent, &first).unwrap());
-        assert!(!sync_plan(scope, parent, &first).unwrap());
+        assert_eq!(sync_plan(scope, parent, &first).unwrap(), (true, vec![]));
+        assert_eq!(sync_plan(scope, parent, &first).unwrap(), (false, vec![]));
         let id_of = |title| {
             list(scope)
                 .unwrap()
@@ -420,8 +524,8 @@ mod tests {
             step("Pemeriksaan baru", "in_progress"),
             step("Implementasi", "completed"),
         ];
-        assert!(sync_plan(scope, parent, &revised).unwrap());
-        assert!(!sync_plan(scope, parent, &revised).unwrap());
+        assert_eq!(sync_plan(scope, parent, &revised).unwrap(), (true, vec!["Implementasi".into()]));
+        assert_eq!(sync_plan(scope, parent, &revised).unwrap(), (false, vec![]));
         assert_eq!(id_of("Implementasi"), implementation_id);
         let children = |tasks: Vec<Task>| {
             tasks
@@ -445,8 +549,8 @@ mod tests {
         delete(scope, None).unwrap();
         assert_eq!(children(list(scope).unwrap()).len(), 4);
 
-        assert!(finish(scope, parent, "cancelled", None).unwrap());
-        assert!(!sync_plan(scope, parent, &first).unwrap());
+        assert_eq!(finish(scope, parent, "cancelled", None).unwrap(), (true, None));
+        assert_eq!(sync_plan(scope, parent, &first).unwrap(), (false, vec![]));
         let current = children(list(scope).unwrap());
         assert_eq!(current[1].status, "done");
         assert!(current

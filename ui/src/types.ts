@@ -347,6 +347,9 @@ export function endpoint(p: Profile): string {
 export interface AcpContent {
   type: string;
   text?: string;
+  data?: string;
+  mimeType?: string;
+  uri?: string;
 }
 
 export type AcpToolContent =

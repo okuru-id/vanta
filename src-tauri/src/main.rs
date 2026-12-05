@@ -86,6 +86,7 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         // Dijalankan saat login dengan `--hidden`: langsung ke tray tanpa jendela.
@@ -194,7 +195,7 @@ fn main() {
             browser::browser_proxy,
             browser::browser_tool_result,
             task::task_list, task::task_add, task::task_update, task::task_delete,
-            task::task_sync_plan, task::task_finish,
+            task::task_sync_plan, task::task_finish, task::notify,
             orchestrator::orchestrator_list,
             orchestrator::orchestrator_save,
             orchestrator::orchestrator_delete,

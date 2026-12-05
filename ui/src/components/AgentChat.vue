@@ -4,10 +4,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Textarea } from "@/components/ui/textarea";
-import { launchCommand, nextRun, readAgentEnv, readDelegation, delegationInstructions, updateClaudeQuota, validateDelegation, type AgentThread, type AgentEntry, type AgentProfile, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
-import { useElementSize, useResizeObserver } from "@vueuse/core";
+import { agentProfiles, launchCommand, nextRun, readAgentEnv, readDelegation, delegationInstructions, updateClaudeQuota, validateDelegation, type AgentThread, type AgentEntry, type AgentProfile, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
+import { useDebouncedRefHistory, useElementSize, useResizeObserver } from "@vueuse/core";
 import { useDb } from "@/lib/db";
-import { ArrowDown, ArrowRight, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, ImageIcon, Paperclip, ListTodo, LoaderCircle, Pencil, Play, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Trash2, Wrench, X } from "@lucide/vue";
+import { ArrowDown, ArrowRight, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, ImageIcon, Paperclip, ListTodo, LoaderCircle, Pencil, Play, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Star, Trash2, Wrench, X } from "@lucide/vue";
 import AgentOption from "@/components/AgentOption.vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import type { BrowserPick } from "@/components/AgentBrowser.vue";
@@ -26,6 +26,7 @@ import type { AcpCommand, AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, Acp
 const props = defineProps<{ thread: AgentThread; profiles: AgentProfile[]; workers?: AgentProfile[]; delegating?: boolean; visible: boolean; compact?: boolean }>();
 const emit = defineEmits<{
   state: [state: ThreadState];
+  failure: [];
   title: [title: string];
   delegate: [tasks: DelegatedTask[], cwd: string];
   stopTree: [];
@@ -48,6 +49,9 @@ const selects = computed(() => options.value.filter((o) => o.type === "select" &
 const changing = ref(false);
 const error = ref("");
 const draft = ref("");
+// Undo/redo sendiri: isi kotak tulis sering diganti kode (riwayat, @file, /perintah), dan undo
+// bawaan WebKit tidak mengikutinya.
+const draftHistory = useDebouncedRefHistory(draft, { debounce: 400, capacity: 200 });
 const entries = useDb<AgentEntry[]>(`vanta-agent-history-${props.thread.id}`, [], () => {
   error.value = t("Riwayat gagal disimpan di perangkat ini.", "Could not save history on this device.");
 });
@@ -180,8 +184,9 @@ let unlisten: (() => void) | null = null;
 let unmounted = false;
 
 const agentName = computed(() => props.thread.profile.name);
-/** Profil terbaru dari Preferences (thread menyimpan salinan), supaya switch bypass langsung berlaku. */
-const live = computed(() => props.profiles.find((p) => p.id === props.thread.profile.id) ?? props.thread.profile);
+const savedProfile = computed(() => agentProfiles.value.find((p) => p.id === props.thread.profile.id));
+/** Profil terbaru dari Preferensi, dengan salinan milik thread sebagai cadangan. */
+const live = computed(() => savedProfile.value ?? props.thread.profile);
 let restoredContext = "";
 let turnStart = entries.value.length;
 let ready: Promise<void>;
@@ -198,7 +203,11 @@ watch(activeIndex, async (i) => {
   await nextTick();
   document.getElementById(`agent-command-${props.thread.id}-${i}`)?.scrollIntoView({ block: "nearest" });
 });
-watch(error, (e) => e && (showLogs.value = true));
+watch(error, (e) => {
+  if (!e) return;
+  showLogs.value = true;
+  emit("failure");
+});
 function toBottom() {
   stick.value = true;
   body.value?.scrollTo({ top: body.value.scrollHeight });
@@ -350,16 +359,31 @@ function handle(e: AcpEvent) {
       commands.value = update.availableCommands ?? [];
       return;
     case "config_option_update":
-      options.value = update.configOptions ?? [];
+      setConfigOptions(update.configOptions ?? []);
       return;
   }
 }
 
 /** Cara lama memilih model, disamakan bentuknya. `id` kosong = `session/set_model`. */
-function modelOption(models: AcpInfo["models"]): AcpOption[] {
-  if (!models) return [];
+function legacyModelOption(models: AcpInfo["models"]): AcpOption | undefined {
+  if (!models) return;
   const list = models.availableModels.map(({ modelId, ...x }) => ({ ...x, value: modelId }));
-  return [{ id: "", name: "Model", category: "model", type: "select", currentValue: models.currentModelId, options: list }];
+  return { id: "", name: "Model", category: "model", type: "select", currentValue: models.currentModelId, options: list };
+}
+
+function isModelOption(option: AcpOption) {
+  return option.type === "select" && (option.category ?? option.id) === "model";
+}
+
+function setConfigOptions(next: AcpOption[], legacy = options.value.find((o) => o.id === "") ?? legacyModelOption(info.value?.models)) {
+  options.value = legacy && !next.some(isModelOption) ? [...next, legacy] : next;
+}
+
+function toggleDefaultModel(value: string) {
+  const profile = savedProfile.value;
+  if (!profile || !value) return;
+  if (profile.defaultModel === value) delete profile.defaultModel;
+  else profile.defaultModel = value;
 }
 
 /** Nilai pengaturan sesi yang berarti akses penuh: Claude & MiniMax Code (bypassPermissions),
@@ -373,20 +397,38 @@ async function fullAccess() {
   }
 }
 
-async function changeOption(option: AcpOption, value: string) {
+async function changeOption(option: AcpOption, value: string, quiet = false) {
   const mine = run;
   changing.value = true;
-  error.value = "";
+  if (!quiet) error.value = "";
   try {
     const list = await invoke<AcpOption[] | null>("acp_set_option", { run: mine, id: option.id, value });
     if (mine !== run) return;
     // Agent membalas dengan seluruh daftar, karena pilihan lain bisa ikut berubah.
-    options.value = list ?? options.value.map((o) => (o.id === option.id ? { ...o, currentValue: value } : o));
+    if (list) setConfigOptions(list, option.id === "" ? { ...option, currentValue: value } : undefined);
+    else options.value = options.value.map((o) => (o.id === option.id ? { ...o, currentValue: value } : o));
   } catch (e) {
-    if (mine === run) error.value = String(e);
+    if (mine === run && !quiet) error.value = String(e);
   } finally {
     if (mine === run) changing.value = false;
   }
+}
+
+async function applyDefaultModel() {
+  const model = live.value.defaultModel;
+  if (!model) return;
+  const mine = run;
+  const option = options.value.find(isModelOption);
+  if (option?.currentValue === model) return;
+  const offered = (option?.options ?? []).flatMap((item) => ("options" in item ? item.options : [item]));
+  if (option && (!offered.length || offered.some(({ value }) => value === model))) {
+    await changeOption(option, model, true);
+  }
+  if (mine !== run || options.value.find(isModelOption)?.currentValue === model) return;
+  note(t(
+    `Gagal memakai model default ${model}. Sesi memakai model dari agent.`,
+    `Could not use the default model ${model}. This session uses the agent's model.`,
+  ));
 }
 
 /** Potong teks panjang: simpan awal dan akhir (kesimpulan biasanya di akhir). */
@@ -421,6 +463,7 @@ async function start() {
   logs.value = [];
   turnStart = entries.value.length;
   restoredContext = compactHistory();
+  info.value = null;
   options.value = [];
   commands.value = [];
   files.value = null;
@@ -441,8 +484,11 @@ async function start() {
       return false;
     }
     info.value = result;
-    if (!options.value.length) options.value = result.configOptions?.length ? result.configOptions : modelOption(result.models);
+    setConfigOptions(options.value.length ? options.value : result.configOptions ?? []);
     if (live.value.bypass) await fullAccess();
+    if (mine !== run) return false;
+    await applyDefaultModel();
+    if (mine !== run) return false;
     stick.value = true;
     running.value = true;
     await nextTick();
@@ -662,6 +708,17 @@ interface Attachment { name: string; path: string; mime?: string; data?: string;
 const attachments = ref<Attachment[]>([]);
 const previewImage = ref<Attachment | null>(null);
 const MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", svg: "image/svg+xml" };
+const TOOL_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp", "image/avif"]);
+
+function toolImages(tool: AcpToolCall) {
+  return (tool.content ?? []).flatMap((block) => {
+    if (block.type !== "content" || block.content?.type !== "image") return [];
+    const { data, mimeType, uri } = block.content;
+    if (!mimeType || !TOOL_IMAGE_TYPES.has(mimeType) || typeof data !== "string" || !data) return [];
+    return [{ name: t("Hasil gambar", "Image result"), path: uri ?? "", url: `data:${mimeType};base64,${data}` }];
+  });
+}
+
 const extMime = (name: string) => MIME[name.split(".").pop()?.toLowerCase() ?? ""] ?? "";
 const isImage = (path: string) => !!extMime(path);
 const mimeExt = (mime: string) => mime.split("/")[1]?.replace(/^x-/, "").split("+")[0] || "bin";
@@ -895,9 +952,22 @@ function onHistoryKey(event: KeyboardEvent) {
   return true;
 }
 
+function onUndoKey(event: KeyboardEvent) {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) return false;
+  const key = event.key.toLowerCase();
+  const redo = key === "y" || (key === "z" && event.shiftKey);
+  if (key !== "z" && !redo) return false;
+  // Ketikan yang belum tercatat (masih dalam jeda debounce) dicatat dulu agar bisa di-redo.
+  if (draftHistory.last.value.snapshot !== draft.value) draftHistory.commit();
+  if (redo) draftHistory.redo();
+  else draftHistory.undo();
+  return true;
+}
+
 function onKey(event: KeyboardEvent) {
   // isComposing: tombol untuk memilih kata di keyboard IME, bukan untuk kotak tulis.
   if (event.isComposing) return;
+  if (onUndoKey(event)) return event.preventDefault();
   if (onFileKey(event) || onMenuKey(event) || onHistoryKey(event)) return event.preventDefault();
   if (event.key !== "Enter" || event.shiftKey) return;
   event.preventDefault();
@@ -1048,21 +1118,34 @@ onUnmounted(() => {
               <AgentMarkdown v-if="expandedEntries.has(i)" :text="entry.text" class="mt-2 ml-2 border-l-2 pl-4" />
             </details>
 
-            <details v-else-if="entry.role === 'tool'" class="group rounded-lg border bg-card" @toggle="toggleEntry(i, $event)">
-              <summary class="flex cursor-pointer list-none items-center gap-2.5 px-3 py-2 [&::-webkit-details-marker]:hidden">
-                <component :is="TOOL_ICONS[entry.tool.kind ?? ''] ?? Wrench" class="size-4 shrink-0 text-muted-foreground" />
-                <span class="min-w-0 flex-1 truncate font-mono text-xs">{{ entry.tool.title || entry.tool.name || t("Alat", "Tool") }}</span>
-                <span class="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-                  {{ statusText(entry.tool.status) }}
-                  <CircleCheck v-if="entry.tool.status === 'completed'" class="size-4 text-success" />
-                  <CircleX v-else-if="entry.tool.status === 'failed'" class="size-4 text-destructive" />
-                  <CircleSlash v-else-if="entry.tool.status === 'cancelled'" class="size-4" />
-                  <LoaderCircle v-else class="size-4 animate-spin text-warning" />
-                </span>
-                <ChevronRight class="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
-              </summary>
-              <AgentToolDetail v-if="expandedEntries.has(i)" :tool="entry.tool" class="border-t p-3" />
-            </details>
+            <template v-else-if="entry.role === 'tool'">
+              <details class="group rounded-lg border bg-card" @toggle="toggleEntry(i, $event)">
+                <summary class="flex cursor-pointer list-none items-center gap-2.5 px-3 py-2 [&::-webkit-details-marker]:hidden">
+                  <component :is="TOOL_ICONS[entry.tool.kind ?? ''] ?? Wrench" class="size-4 shrink-0 text-muted-foreground" />
+                  <span class="min-w-0 flex-1 truncate font-mono text-xs">{{ entry.tool.title || entry.tool.name || t("Alat", "Tool") }}</span>
+                  <span class="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                    {{ statusText(entry.tool.status) }}
+                    <CircleCheck v-if="entry.tool.status === 'completed'" class="size-4 text-success" />
+                    <CircleX v-else-if="entry.tool.status === 'failed'" class="size-4 text-destructive" />
+                    <CircleSlash v-else-if="entry.tool.status === 'cancelled'" class="size-4" />
+                    <LoaderCircle v-else class="size-4 animate-spin text-warning" />
+                  </span>
+                  <ChevronRight class="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
+                </summary>
+                <AgentToolDetail v-if="expandedEntries.has(i)" :tool="entry.tool" class="border-t p-3" />
+              </details>
+              <Button
+                v-for="(image, j) in toolImages(entry.tool)"
+                :key="j"
+                type="button"
+                variant="outline"
+                class="h-auto w-fit max-w-full overflow-hidden bg-muted/40 p-0"
+                :aria-label="t('Perbesar hasil gambar', 'Enlarge image result')"
+                @click="previewImage = image"
+              >
+                <img :src="image.url" :alt="image.name" class="block h-auto max-h-[28rem] w-auto max-w-full object-contain" decoding="async" loading="lazy" />
+              </Button>
+            </template>
 
             <div v-else-if="entry.role === 'plan'" v-show="entry.plan.length" class="rounded-lg border bg-card p-3.5">
               <div class="flex items-center gap-2 text-xs font-semibold text-muted-foreground">
@@ -1265,7 +1348,21 @@ onUnmounted(() => {
           <Button size="icon-sm" variant="ghost" class="-ml-1 size-7 rounded-full text-muted-foreground hover:text-foreground" :disabled="!running" :aria-label="t('Lampirkan file atau gambar', 'Attach files or images')" :title="t('Lampirkan file atau gambar (atau tempel dengan Ctrl+V)', 'Attach files or images (or paste with Ctrl+V)')" @click="browse"><Paperclip /></Button>
           <!-- Satu baris; bila sempit digeser ke samping, tidak turun ke baris baru. -->
           <div class="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
-            <AgentOption v-for="o in selects" :key="o.id" :option="o" :disabled="!running || changing" @change="changeOption(o, $event)" />
+            <template v-for="o in selects" :key="o.id">
+              <AgentOption :option="o" :disabled="!running || changing" @change="changeOption(o, $event)" />
+              <Button
+                v-if="savedProfile && isModelOption(o) && o.currentValue"
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                class="text-muted-foreground"
+                :disabled="!running || changing"
+                :aria-label="t('Model default profil', 'Profile default model')"
+                :aria-pressed="savedProfile.defaultModel === o.currentValue"
+                :title="savedProfile.defaultModel === o.currentValue ? t('Hapus model default', 'Clear default model') : t('Jadikan model default', 'Set as default model')"
+                @click="toggleDefaultModel(o.currentValue)"
+              ><Star :class="savedProfile.defaultModel === o.currentValue && 'fill-current text-warning'" /></Button>
+            </template>
           </div>
           <Button v-if="busy" size="icon-sm" variant="secondary" class="size-7 rounded-full" :aria-label="t('Batalkan giliran ini', 'Cancel this turn')" :title="t('Batalkan giliran ini', 'Cancel this turn')" @click="cancel">
             <Square class="size-3 fill-current" />
@@ -1293,7 +1390,9 @@ onUnmounted(() => {
       <DialogContent class="max-w-3xl gap-3 p-4">
         <DialogHeader>
           <DialogTitle class="truncate pr-6 text-sm">{{ previewImage?.name }}</DialogTitle>
-          <DialogDescription class="truncate font-mono text-xs">{{ previewImage?.path }}</DialogDescription>
+          <DialogDescription :class="previewImage?.path ? 'truncate font-mono text-xs' : 'sr-only'">
+            {{ previewImage?.path || t("Pratinjau gambar", "Image preview") }}
+          </DialogDescription>
         </DialogHeader>
         <div class="flex max-h-[75vh] items-center justify-center overflow-hidden rounded-lg border border-border/70 bg-muted/30 p-2">
           <img v-if="previewImage?.url" :src="previewImage.url" :alt="previewImage.name" class="max-h-[70vh] w-auto max-w-full rounded object-contain" />
