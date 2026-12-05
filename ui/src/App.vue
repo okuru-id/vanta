@@ -266,8 +266,8 @@ const termKey = computed({
   },
 });
 const shownTerm = computed(() => terms.value.find((x) => x.key === termKey.value));
-/** Menu terminal terakhir, tujuan Ctrl+` dari Agent. */
-let lastTermView: "ssh" | "local" = "ssh";
+/** Menu terminal terakhir (tombol terminal di topbar dan Ctrl+`); awalnya terminal lokal. */
+let lastTermView: "ssh" | "local" = "local";
 const agentWorkspace = ref<{ $el: HTMLElement } | null>(null);
 watch(view, async (v) => {
   if (v === "ssh" || v === "local") lastTermView = v;
@@ -1236,11 +1236,11 @@ const navItem = computed(
           variant="outline"
           size="icon"
           class="size-7 shrink-0 rounded-md bg-card shadow-none"
-          :class="menu === n.view ? 'border-primary/50 text-primary' : 'text-muted-foreground hover:text-foreground'"
-          :aria-pressed="menu === n.view"
+          :class="menu === n.view || (n.view === 'local' && menu === 'ssh') ? 'border-primary/50 text-primary' : 'text-muted-foreground hover:text-foreground'"
+          :aria-pressed="menu === n.view || (n.view === 'local' && menu === 'ssh')"
           :aria-label="title(n.view)"
           :title="`${title(n.view)} (Ctrl+\`)`"
-          @click="openMenu(n.view)"
+          @click="openMenu(n.view === 'local' ? lastTermView : n.view)"
         >
           <component :is="n.icon" class="size-3.5" />
         </Button>

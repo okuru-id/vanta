@@ -5,9 +5,9 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { agentProfiles, launchCommand, nextRun, readAgentEnv, readDelegation, delegationInstructions, updateClaudeQuota, validateDelegation, type AgentThread, type AgentEntry, type AgentProfile, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
-import { useDebouncedRefHistory, useElementSize, useResizeObserver } from "@vueuse/core";
+import { useDebouncedRefHistory, useResizeObserver } from "@vueuse/core";
 import { useDb } from "@/lib/db";
-import { ArrowDown, ArrowRight, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, ImageIcon, Paperclip, ListTodo, LoaderCircle, Pencil, Play, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Star, Trash2, Wrench, X } from "@lucide/vue";
+import { ArrowDown, ArrowRight, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, ImageIcon, Paperclip, ListTodo, LoaderCircle, Pencil, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Star, Trash2, Wrench, X } from "@lucide/vue";
 import AgentOption from "@/components/AgentOption.vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import type { BrowserPick } from "@/components/AgentBrowser.vue";
@@ -29,7 +29,6 @@ const emit = defineEmits<{
   failure: [];
   title: [title: string];
   delegate: [tasks: DelegatedTask[], cwd: string];
-  stopTree: [];
   startSession: [];
 }>();
 
@@ -647,14 +646,7 @@ async function finishTask(task: TaskRef | undefined, status: AgentTaskStatus | n
   if (status) await invoke("task_update", { ...saved, status, note: note || null }).catch(() => {});
   else await invoke("task_delete", saved).catch(() => {});
 }
-const root = ref<HTMLElement>();
-const { width: rootWidth } = useElementSize(root);
-const dockTasks = computed(() => !props.compact && rootWidth.value >= 900);
-/** Card task melayang; kolom chat diberi ruang selebar (lebar) atau setinggi (sempit) card. */
-const taskBox = ref<HTMLElement>();
-const { width: taskW, height: taskH } = useElementSize(taskBox, undefined, { box: "border-box" });
-const taskSpace = computed(() => !taskW.value ? undefined
-  : dockTasks.value ? { paddingLeft: `${taskW.value + 8}px` } : { paddingTop: `${taskH.value + 8}px` });
+
 
 /** Pesan yang ditulis selagi agent bekerja; dikirim satu per satu setelah giliran selesai. */
 const queue = ref<{ text: string; files: Attachment[]; task?: TaskRef; id?: number }[]>([]);
@@ -683,8 +675,9 @@ function removeQueued(id: number) {
 }
 const queueIndex = (id: number) => queue.value.findIndex((q) => q.id === id);
 let paused = false;
-function submit() {
+async function submit() {
   if (!draft.value.trim() && !picks.value.length && !attachments.value.length) return;
+  if (!running.value && !(await start())) return;
   const item = { text: withPicks(draft.value.trim()) || t("Lihat lampiran.", "See the attachments."), files: attachments.value.splice(0) };
   if (!queueing.value) return void send(item.text, false, item.files);
   const task = addTask(item.text, "queued");
@@ -979,7 +972,14 @@ function setDraft(text: string) {
   if (props.visible) composer.value?.$el.focus();
 }
 
+/** Sesi agent dimulai otomatis saat thread dibuka; thread dengan tugas awal dimulai oleh workspace. */
+function autoStart() {
+  if (props.visible && !running.value && !connecting.value && !props.thread.pendingTask) emit("startSession");
+}
+watch(() => props.visible, () => nextTick(autoStart));
+
 onMounted(() => {
+  void nextTick(autoStart);
   ready = listen<AcpEvent>("acp-event", (e) => handle(e.payload)).then(off => {
     if (unmounted) off();
     else unlisten = off;
@@ -994,10 +994,10 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div ref="root" class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card">
-    <div v-if="taskScope" ref="taskBox" class="absolute top-2 left-2 z-20 flex max-h-[calc(100%-1rem)]"><AgentTasks
+  <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card">
+    <!-- Task tampil di separuh bawah panel proyek (AgentWorkspace); hanya thread yang tampil. -->
+    <Teleport v-if="visible && taskScope" defer to="#agent-tasks-panel"><AgentTasks
       :scope="taskScope"
-      :docked="dockTasks"
       :queued="queueTexts"
       :running="runningTask"
       :can-send="!queueing"
@@ -1006,8 +1006,8 @@ onUnmounted(() => {
       @rename="renameQueued"
       @stop="cancel"
       @remove="removeQueued"
-    /></div>
-  <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" :style="taskSpace">
+    /></Teleport>
+  <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
     <!-- Header thread dipindah ke header halaman Agent (#agent-thread-header); hanya thread yang tampil. -->
     <Teleport v-if="visible" defer to="#agent-thread-header">
     <div class="flex min-w-0 flex-1 items-center gap-2">
@@ -1035,8 +1035,6 @@ onUnmounted(() => {
         >
           <ScrollText />
         </Button>
-        <Button v-if="running || connecting" variant="outline" size="sm" class="h-7 px-2.5 text-xs" @click="emit('stopTree')"><Square /> {{ t("Hentikan", "Stop") }}</Button>
-        <Button v-else size="sm" class="h-7 px-2.5 text-xs" @click="emit('startSession')"><Play /> {{ t("Mulai sesi", "Start session") }}</Button>
       </div>
     </div>
     </Teleport>
@@ -1247,7 +1245,7 @@ onUnmounted(() => {
 
       <div
         class="relative border border-border bg-background/50 shadow-xs transition-[border-color,box-shadow] focus-within:border-ring focus-within:shadow-sm dark:bg-secondary/25"
-        :class="[compact ? 'rounded-xl px-2 py-1.5' : 'rounded-2xl px-3 pt-2.5 pb-2', !running && 'opacity-60']"
+        :class="[compact ? 'rounded-xl px-2 py-1.5' : 'rounded-2xl px-3 pt-2.5 pb-2', connecting && 'opacity-60']"
       >
         <!-- Menu file `@`. -->
         <ul
@@ -1333,8 +1331,8 @@ onUnmounted(() => {
           :aria-controls="`agent-commands-${thread.id}`"
           :aria-expanded="matches.length > 0"
           :aria-activedescendant="matches.length ? `agent-command-${thread.id}-${activeIndex}` : undefined"
-          :disabled="!running"
-          :placeholder="running ? queueing ? t('Enter memasukkan pesan ke antrean…', 'Press Enter to add the message to the queue…') : (commands.length ? t('Tulis pesan, / untuk perintah, @ untuk file…', 'Write a message, / for commands, @ for files…') : t('Tulis pesan, @ untuk file…', 'Message the agent, @ for files…')) : t('Mulai sesi untuk mengirim pesan.', 'Start the session to send a message.')"
+          :disabled="connecting"
+          :placeholder="!connecting ? queueing ? t('Enter memasukkan pesan ke antrean…', 'Press Enter to add the message to the queue…') : (commands.length ? t('Tulis pesan, / untuk perintah, @ untuk file…', 'Write a message, / for commands, @ for files…') : t('Tulis pesan, @ untuk file…', 'Message the agent, @ for files…')) : t('Menghubungkan agent…', 'Connecting to agent…')"
           :aria-label="t('Pesan untuk agent', 'Message for the agent')"
           @input="syncCaret"
           @click="syncCaret"
@@ -1371,7 +1369,7 @@ onUnmounted(() => {
             v-if="!busy || draft.trim() || attachments.length"
             size="icon-sm"
             class="size-7 rounded-full"
-            :disabled="!running || (!draft.trim() && !picks.length && !attachments.length)"
+            :disabled="connecting || (!draft.trim() && !picks.length && !attachments.length)"
             :aria-label="queueing ? t('Masukkan ke antrean', 'Add to queue') : t('Kirim', 'Send')"
             :title="queueing ? t('Masukkan ke antrean (Enter)', 'Add to queue (Enter)') : t('Kirim (Enter)', 'Send (Enter)')"
             @click="submit"

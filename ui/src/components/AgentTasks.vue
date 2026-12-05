@@ -11,7 +11,7 @@ import { t } from "@/lib/i18n";
 import type { AgentTask, AgentTaskStatus } from "@/types";
 
 /** Task manager per thread (tabel `tasks`, juga diakses agent lewat MCP `vanta-tasks`). */
-const props = defineProps<{ scope: string; docked: boolean; /** Antrean chat ini: id task → teks pesan. */ queued?: Record<number, string>; /** Task giliran yang berjalan di chat ini. */ running?: number; canSend?: boolean }>();
+const props = defineProps<{ scope: string; /** Antrean chat ini: id task → teks pesan. */ queued?: Record<number, string>; /** Task giliran yang berjalan di chat ini. */ running?: number; canSend?: boolean }>();
 const emit = defineEmits<{ loaded: [tasks: AgentTask[], queuedAtLoad: Record<number, string>]; send: [id: number]; rename: [id: number, text: string]; remove: [id: number]; stop: [] }>();
 const isQueued = (id: number) => !!props.queued && id in props.queued;
 /** Edit pesan antrean langsung di panel. */
@@ -32,15 +32,9 @@ function onEditKey(e: KeyboardEvent) {
 
 const tasks = ref<AgentTask[]>([]);
 const [DefineTask, TaskRow] = createReusableTemplate<{ task: AgentTask; hasChildren?: boolean }>();
-const dockedOpen = useDb("vanta-agent-tasks-open", true);
-const inlineOpen = ref(false);
-const expanded = computed(() => props.docked ? dockedOpen.value : inlineOpen.value);
-const collapsedDock = computed(() => props.docked && !expanded.value);
+const expanded = useDb("vanta-agent-tasks-open", true);
 const taskListId = useId();
-function toggleTasks() {
-  const open = props.docked ? dockedOpen : inlineOpen;
-  open.value = !open.value;
-}
+const toggleTasks = () => (expanded.value = !expanded.value);
 
 let loadSequence = 0;
 async function load() {
@@ -102,23 +96,21 @@ const remove = (id?: number) => invoke("task_delete", { scope: props.scope, id: 
   <aside
     v-if="tasks.length"
     :aria-label="t('Task', 'Tasks')"
-    class="flex min-h-0 flex-col overflow-hidden rounded-lg border bg-popover text-xs shadow-md"
-    :class="docked ? (expanded ? 'w-64' : 'w-10') : ['max-h-72', expanded ? 'w-72' : 'w-auto']"
+    class="mt-2 -mx-2.5 -mb-2.5 flex min-h-0 flex-col overflow-hidden border-t text-xs"
+    :class="expanded ? 'flex-1' : 'shrink-0'"
   >
     <Button
       type="button" variant="ghost"
-      class="h-8 w-full shrink-0 gap-2 rounded-none text-xs font-semibold hover:bg-accent/60"
-      :class="collapsedDock ? 'justify-center px-0' : 'justify-start px-3'"
+      class="h-8 w-full shrink-0 gap-2 rounded-none text-xs font-semibold hover:bg-accent/60 justify-start px-3"
       :aria-expanded="expanded"
       :aria-controls="expanded ? taskListId : undefined"
-      :title="collapsedDock ? t('Task', 'Tasks') : undefined"
       @click="toggleTasks"
     >
       <LoaderCircle v-if="active" class="size-3.5 animate-spin text-primary" />
       <ListChecks v-else class="size-3.5 text-muted-foreground" />
-      <span :class="collapsedDock ? 'sr-only' : 'flex-1 text-left'">{{ t("Task", "Tasks") }}</span>
-      <span :class="collapsedDock ? 'sr-only' : 'font-normal text-muted-foreground tabular-nums'">{{ doneCount }}/{{ tasks.length }}</span>
-      <ChevronDown v-if="!collapsedDock" class="size-3.5 text-muted-foreground" :class="!expanded && '-rotate-90'" />
+      <span class="flex-1 text-left">{{ t("Task", "Tasks") }}</span>
+      <span class="font-normal text-muted-foreground tabular-nums">{{ doneCount }}/{{ tasks.length }}</span>
+      <ChevronDown class="size-3.5 text-muted-foreground" :class="!expanded && '-rotate-90'" />
     </Button>
     <div v-if="expanded" :id="taskListId" class="min-h-0 overflow-y-auto overscroll-contain border-t">
       <ul class="p-1">

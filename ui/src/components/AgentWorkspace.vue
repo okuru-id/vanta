@@ -555,12 +555,6 @@ async function delegate(thread: AgentThread, tasks: DelegatedTask[], cwd: string
   chats.get(thread.id)?.deliver(reports.join("\n\n"));
 }
 
-function stopTree(thread: AgentThread) {
-  batches.delete(thread.id);
-  void chats.get(thread.id)?.stop();
-  for (const child of threads.value.filter(x => x.parentId === thread.id)) void chats.get(child.id)?.stop();
-}
-
 function stateText(id: string) {
   const state = states[id];
   if (state?.permission) return t("Menunggu izin", "Needs approval");
@@ -787,6 +781,7 @@ function stateDot(id: string) {
             </CollapsibleContent>
           </Collapsible>
         </div>
+        <div id="agent-tasks-panel" class="contents" />
       </aside>
       <div
         v-show="!projectsHidden && !fullBrowser"
@@ -867,7 +862,7 @@ function stateDot(id: string) {
           :ref="el => { if (el) chats.set(item.id, el as InstanceType<typeof AgentChat>); else chats.delete(item.id); }"
           :thread="item" :profiles="profiles" :visible="selected === item.id" :compact="fullBrowser"
           :workers="teamWorkers(item.orchestrator)" :delegating="batches.has(item.id)"
-          @start-session="startThread(item)" @title="item.title = $event" @state="states[item.id] = $event" @failure="emit('failure')" @stop-tree="stopTree(item)"
+          @start-session="startThread(item)" @title="item.title = $event" @state="states[item.id] = $event" @failure="emit('failure')"
           @delegate="(tasks, cwd) => delegate(item, tasks, cwd)">
           <template #title>
             <Button v-if="item.parentId" size="icon-xs" variant="ghost" :aria-label="t('Ke thread induk', 'Go to parent thread')" :title="t('Ke thread induk', 'Go to parent thread')" @click="selectThreadById(item.parentId)"><CornerDownRight /></Button>
