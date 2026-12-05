@@ -66,6 +66,31 @@
     Object.assign(tip.style, { left: `${Math.max(0, Math.min(r.left, innerWidth - tip.offsetWidth))}px`, top: `${above ? r.top - 19 : Math.min(r.bottom + 3, innerHeight - 18)}px` });
   }, true);
 
+  // Pratinjau elemen: DOM → SVG lewat modern-screenshot (font, gambar, ::before/::after ikut).
+  // SVG tanpa canvas, jadi aman lintas origin. Gagal/terlalu besar = tanpa pratinjau.
+  // Latar yang terlihat di belakang elemen: background pertama yang tidak transparan dari elemen
+  // ke atas. Tanpa ini latar pratinjau transparan dan ikut tema Vanta, bukan tema halaman.
+  const backdrop = (el) => {
+    for (let n = el; n; n = n.parentElement) {
+      const bg = getComputedStyle(n).backgroundColor;
+      if (bg && bg !== "transparent" && !/rgba\(.*,\s*0\)$/.test(bg)) return bg;
+    }
+    const scheme = getComputedStyle(document.documentElement).colorScheme;
+    const dark = scheme.includes("dark") && (!scheme.includes("light") || matchMedia("(prefers-color-scheme: dark)").matches);
+    return dark ? "#121212" : "#fff";
+  };
+  const snap = async (el) => {
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height || !window.__vantaShot) return "";
+    try {
+      const cs = getComputedStyle(el);
+      const url = await window.__vantaShot.domToSvg(el, { timeout: 3000, backgroundColor: backdrop(el), style: { colorScheme: cs.colorScheme } });
+      return url.length > 3_000_000 ? "" : url;
+    } catch {
+      return "";
+    }
+  };
+
   const block = (e) => {
     if (!on) return;
     e.preventDefault();
@@ -73,7 +98,7 @@
   };
   window.addEventListener("mousedown", block, true);
   window.addEventListener("mouseup", block, true);
-  window.addEventListener("click", (e) => {
+  window.addEventListener("click", async (e) => {
     if (!on || !(e.target instanceof Element)) return;
     block(e);
     const el = e.target;
@@ -81,6 +106,7 @@
     const styles = ["display", "width", "height", "margin", "padding", "gap", "color", "background-color", "font-family", "font-size", "font-weight", "border", "border-radius"]
       .map((k) => `${k}: ${cs.getPropertyValue(k)}`)
       .join("; ");
+    stop();
     send({
       type: "pick",
       path: location.pathname + location.search + location.hash,
@@ -89,8 +115,8 @@
       text: (el.innerText || "").trim().slice(0, 200),
       html: el.outerHTML.slice(0, 800),
       styles,
+      image: await snap(el),
     });
-    stop();
   }, true);
 
   // Perintah dari agent (tool MCP vanta-browser), lewat Vanta.

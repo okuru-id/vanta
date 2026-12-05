@@ -39,6 +39,8 @@ export interface AgentThread {
   pendingTask?: string;
   profile: AgentProfile;
   cwd: string;
+  /** Folder proyek asal bila thread berjalan di git worktree (untuk pengelompokan). */
+  repo?: string;
   title: string;
   /** Id profil agent yang pernah dipakai di thread ini, urut pemakaian (untuk tumpukan ikon). */
   agents?: string[];

@@ -6,12 +6,14 @@ import { listen } from "@tauri-apps/api/event";
 import { createReusableTemplate, useElementSize } from "@vueuse/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
-import { ArrowDown, ArrowUp, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, GitCompareArrows, Globe, GripHorizontal, GripVertical, Layers3, Minus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, ShieldAlert, X } from "@lucide/vue";
+import { ArrowDown, ArrowUp, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, GitCompareArrows, Globe, GripHorizontal, GripVertical, Layers3, Minus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Network, ShieldAlert, Square, X } from "@lucide/vue";
 import AgentChat from "./AgentChat.vue";
 import ContextActions from "./ContextActions.vue";
 import AgentLogo from "./AgentLogo.vue";
 import AgentBrowser, { type BrowserPick } from "./AgentBrowser.vue";
 import AgentGit from "./AgentGit.vue";
+import AgentMap from "./AgentMap.vue";
+import SwitchField from "./SwitchField.vue";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -50,6 +52,8 @@ const teamOptions = computed(() => agentOrchestrators.value.flatMap(orchestrator
 const dialog = ref(false);
 const profileId = ref(profiles.value[0]?.id || "");
 const folder = ref("");
+const worktree = ref(false);
+const mapOpen = ref(false);
 const task = ref("");
 
 const DEFAULT_SIDEBAR_WIDTH = 248;
@@ -294,6 +298,7 @@ const anyOpen = computed(() => [...projects.value.keys()].some((path) => isOpen(
 const setAll = (open: boolean) => {
   collapsed.value = { ...collapsed.value, ...Object.fromEntries([...projects.value.keys()].map((path) => ["p:" + path, !open])) };
 };
+const projectPath = (thread: AgentThread) => thread.repo ?? thread.cwd;
 const projectName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path || "~";
 type ProjectFamily = { root: AgentThread; children: AgentThread[] };
 const projectCount = (families: ProjectFamily[]) =>
@@ -301,7 +306,7 @@ const projectCount = (families: ProjectFamily[]) =>
 
 function selectThread(thread: AgentThread) {
   const parent = thread.parentId && threads.value.find(item => item.id === thread.parentId);
-  const project = "p:" + (parent ? parent.cwd : thread.cwd);
+  const project = "p:" + projectPath(parent || thread);
   collapsed.value = { ...collapsed.value, [project]: false, ...(parent ? { [parent.id]: false } : {}) };
   if (parent) opened.add(parent.id);
   opened.add(thread.id);
@@ -323,9 +328,9 @@ const projectGroups = computed(() => {
     childrenByParent.set(thread.parentId, children);
   }
   for (const root of threads.value.filter(x => !x.parentId)) {
-    const rows = groups.get(root.cwd) ?? [];
+    const rows = groups.get(projectPath(root)) ?? [];
     rows.push({ root, children: childrenByParent.get(root.id) ?? [] });
-    groups.set(root.cwd, rows);
+    groups.set(projectPath(root), rows);
   }
   return groups;
 });
@@ -496,6 +501,14 @@ async function createThread(profileKey: string, cwd: string, initialTask: string
   const profile = team?.coordinator ?? profiles.value.find(x => x.id === profileKey);
   if (!profile) return;
   const thread = makeThread(profile, cwd.trim(), initialTask);
+  if (worktree.value) {
+    try {
+      thread.cwd = await invoke<string>("agent_worktree", { cwd: thread.repo = cwd.trim(), name: thread.id.slice(0, 8) });
+    } catch (e) {
+      toast.error(t("Gagal membuat worktree", "Could not create the worktree"), { description: String(e) });
+      return;
+    }
+  }
   if (team) thread.orchestrator = { ...team.orchestrator, workerIds: [...team.orchestrator.workerIds] };
   threads.value.unshift(thread);
   selectThread(thread);
@@ -527,8 +540,17 @@ async function startThread(thread: AgentThread, relay = true) {
   } else {
     result = chat.getError();
   }
-  if (thread.parentId && relay) chats.get(thread.parentId)?.deliver(workerReport(thread, result));
+  if (thread.parentId && relay) await report(thread.parentId, workerReport(thread, result));
   return result;
+}
+
+/** Kirim laporan worker ke koordinator; sesi koordinator dimulai lagi bila sudah berhenti,
+ *  karena laporan hanya diteruskan ke agent yang berjalan. */
+async function report(parentId: string, text: string) {
+  const chat = chats.get(parentId);
+  if (!chat) return;
+  if (!states[parentId]?.running) await chat.start();
+  chat.deliver(text);
 }
 
 const agentsOf = (thread: AgentThread) => thread.agents?.length ? thread.agents : [thread.profile.id];
@@ -543,13 +565,31 @@ function stack(thread: AgentThread) {
 async function switchAgent(thread: AgentThread, profileKey: string) {
   const profile = profiles.value.find(p => p.id === profileKey);
   const chat = chats.get(thread.id);
-  if (!profile || !chat || profile.id === thread.profile.id) return false;
+  if (!profile || !chat || (profile.id === thread.profile.id && !thread.orchestrator)) return false;
+  delete thread.orchestrator;
   await chat.stop();
   await nextTick(); // status "running" di `states` diperbarui lewat event, tunggu dulu
   const from = thread.profile.id;
   thread.agents = [...agentsOf(thread).filter(id => id !== profile.id), profile.id];
   thread.profile = { ...profile };
   chat.note(t(`Beralih ke ${profile.name}.`, `Switched to ${profile.name}.`), [from, profile.id]);
+  return true;
+}
+
+/** Pilihan di header thread: agent tunggal atau orkestrator (koordinatornya jadi agent thread). */
+const threadMode = (thread: AgentThread) => thread.orchestrator ? `orchestrator:${thread.orchestrator.id}` : thread.profile.id;
+async function switchMode(thread: AgentThread, value: string) {
+  const team = teamOptions.value.find(option => option.value === value);
+  if (!team) return switchAgent(thread, value);
+  const chat = chats.get(thread.id);
+  if (!chat || value === threadMode(thread)) return false;
+  await chat.stop();
+  await nextTick();
+  const from = thread.profile.id;
+  thread.agents = [...agentsOf(thread).filter(id => id !== team.coordinator.id), team.coordinator.id];
+  thread.profile = { ...team.coordinator };
+  thread.orchestrator = { ...team.orchestrator, workerIds: [...team.orchestrator.workerIds] };
+  chat.note(t(`Beralih ke orkestrator ${team.orchestrator.name}.`, `Switched to orchestrator ${team.orchestrator.name}.`), [from, team.coordinator.id]);
   return true;
 }
 
@@ -585,7 +625,7 @@ async function delegate(thread: AgentThread, tasks: DelegatedTask[], cwd: string
   const childIds = children.map(child => child.id);
   batches.set(thread.id, childIds);
   // Kelompokkan subthread berdasarkan folder proyek induknya, walau cwd dari ACP sudah absolut.
-  collapsed.value = { ...collapsed.value, [thread.id]: false, ["p:" + thread.cwd]: false };
+  collapsed.value = { ...collapsed.value, [thread.id]: false, ["p:" + projectPath(thread)]: false };
   threads.value.unshift(...children);
   for (const id of childIds) opened.add(id);
   await nextTick();
@@ -598,8 +638,35 @@ async function delegate(thread: AgentThread, tasks: DelegatedTask[], cwd: string
   }));
   if (batches.get(thread.id) !== childIds) return;
   batches.delete(thread.id);
-  chats.get(thread.id)?.deliver(reports.join("\n\n"));
+  await report(thread.id, reports.join("\n\n"));
 }
+
+/** Worker untuk peta agent: batch yang berjalan, atau thread terakhir tiap worker orkestrator.
+ *  Worker yang belum pernah diberi tugas tampil sebagai node tanpa thread (id `profile:`). */
+function mapWorkers(thread: AgentThread): AgentThread[] {
+  const ids = batches.get(thread.id);
+  if (ids) return threads.value.filter(item => ids.includes(item.id));
+  return (teamWorkers(thread.orchestrator) ?? []).map(profile =>
+    threads.value.find(item => item.parentId === thread.id && item.profile.id === profile.id)
+      ?? { id: `profile:${profile.id}`, cwd: thread.cwd, title: "", profile });
+}
+const mapThread = (id: string) => !id.startsWith("profile:");
+const mapState = (id: string) => mapThread(id) ? stateText(id) : t("Belum dipakai", "Not used yet");
+const mapDot = (id: string) => mapThread(id) ? stateDot(id) : "bg-muted-foreground/45";
+const mapWorking = (id: string) => !!(states[id]?.busy || states[id]?.connecting);
+
+/** Hentikan semua worker batch ini; laporan "Tugas dihentikan." tetap dikirim ke koordinator. */
+function stopWorkers(thread: AgentThread) {
+  for (const id of batches.get(thread.id) ?? []) void chats.get(id)?.stop();
+}
+
+/** Agent yang sedang bekerja: koordinator, atau worker selama batch delegasi berjalan. */
+function workingAgents(thread: AgentThread) {
+  const ids = batches.get(thread.id);
+  return ids ? threads.value.filter(item => ids.includes(item.id)).map(item => item.profile.name).join(", ") : thread.profile.name;
+}
+const agentLabel = (thread: AgentThread) =>
+  thread.orchestrator ? `${thread.orchestrator.name} · ${workingAgents(thread)}` : thread.profile.name;
 
 function stateText(id: string) {
   const state = states[id];
@@ -637,7 +704,7 @@ function stateDot(id: string) {
             :class="thread.id === selected ? 'text-accent-foreground/75' : 'text-muted-foreground'"
           >
             <span class="size-1.5 shrink-0 rounded-full" :class="stateDot(thread.id)" />
-            <span class="truncate">{{ thread.orchestrator?.name ?? thread.profile.name }} · {{ stateText(thread.id) }}</span>
+            <span class="truncate">{{ agentLabel(thread) }} · {{ stateText(thread.id) }}</span>
           </span>
         </span>
         <ShieldAlert v-if="states[thread.id]?.permission" class="size-3.5 shrink-0 text-warning" />
@@ -920,29 +987,45 @@ function stateDot(id: string) {
             <strong class="min-w-0 truncate text-sm" :title="item.title">{{ item.title }}</strong>
           </template>
           <template #actions>
-            <span v-if="item.orchestrator" class="flex max-w-36 items-center gap-1.5 rounded-md bg-secondary px-2 py-1 text-xs" :title="`${item.orchestrator.name} · ${item.profile.name}`">
-              <Layers3 class="size-3.5 shrink-0" /><span class="truncate">{{ item.orchestrator.name }}</span>
-            </span>
-            <Select v-else :model-value="item.profile.id" :disabled="states[item.id]?.busy || states[item.id]?.connecting" @update:model-value="async (id) => { if (await switchAgent(item, String(id))) startThread(item); }">
+            <Button v-if="item.orchestrator" variant="ghost" size="icon-sm" class="size-7" :aria-label="t('Peta agent', 'Agent map')" :title="t('Peta agent', 'Agent map')" @click="mapOpen = true"><Network /></Button>
+            <Dialog v-if="item.orchestrator" v-model:open="mapOpen">
+              <DialogContent class="gap-0 overflow-hidden p-0 sm:max-w-xl">
+                <DialogTitle class="sr-only">{{ t("Peta agent", "Agent map") }}</DialogTitle>
+                <DialogDescription class="sr-only">{{ t("Koordinator dan worker orkestrator beserta statusnya.", "The orchestrator lead and workers with their status.") }}</DialogDescription>
+                <AgentMap class="rounded-none border-0" :lead="item" :workers="mapWorkers(item)" :state="mapState" :dot="mapDot" :working="mapWorking" :openable="mapThread"
+                  @open="thread => { mapOpen = false; selectThread(thread); }" />
+              </DialogContent>
+            </Dialog>
+            <Select :model-value="threadMode(item)" :disabled="states[item.id]?.busy || states[item.id]?.connecting || batches.has(item.id)" @update:model-value="async (id) => { if (await switchMode(item, String(id))) startThread(item); }">
               <SelectTrigger size="sm" class="data-[size=sm]:h-7 border-transparent shadow-none hover:bg-accent dark:bg-transparent" :aria-label="t('Ganti agent', 'Switch agent')" :title="t('Ganti agent; riwayat thread ikut dibawa', 'Switch agent; the thread history carries over')">
                 <!-- Reka hanya menyalin teks item ke SelectValue, jadi logonya ditaruh di sini. -->
-                <AgentLogo :name="item.profile.name" :command="item.profile.command" class="size-4" />
-                <SelectValue />
+                <span v-if="item.orchestrator" class="flex min-w-0 items-center gap-1.5" :title="agentLabel(item)">
+                  <Layers3 class="size-4" />{{ item.orchestrator.name }}
+                  <span class="text-muted-foreground">·</span>
+                  <AgentLogo v-if="!batches.has(item.id)" :name="item.profile.name" :command="item.profile.command" class="size-4" />
+                  <span class="max-w-40 truncate">{{ workingAgents(item) }}</span>
+                </span>
+                <template v-else>
+                  <AgentLogo :name="item.profile.name" :command="item.profile.command" class="size-4" />
+                  <SelectValue />
+                </template>
               </SelectTrigger>
               <SelectContent>
-                <SelectItem v-for="p in profiles" :key="p.id" :value="p.id"><AgentLogo :name="p.name" :command="p.command" class="size-4" />{{ p.name }}</SelectItem>
+                <SelectGroup v-if="teamOptions.length && !item.parentId">
+                  <SelectLabel>{{ t("Orkestrator", "Orchestrators") }}</SelectLabel>
+                  <SelectItem v-for="option in teamOptions" :key="option.value" :value="option.value"><Layers3 class="size-4" />{{ option.orchestrator.name }}</SelectItem>
+                </SelectGroup>
+                <SelectGroup>
+                  <SelectLabel v-if="teamOptions.length && !item.parentId">{{ t("Agent tunggal", "Individual agents") }}</SelectLabel>
+                  <SelectItem v-for="p in profiles" :key="p.id" :value="p.id"><AgentLogo :name="p.name" :command="p.command" class="size-4" />{{ p.name }}</SelectItem>
+                </SelectGroup>
               </SelectContent>
             </Select>
           </template>
           <template #delegation>
-            <div class="grid gap-1">
-              <template v-for="child in threads.filter(thread => batches.get(item.id)?.includes(thread.id))" :key="child.id">
-                <Button variant="ghost" size="sm" class="w-full justify-start" @click="selectThread(child)">
-                  <AgentLogo :name="child.profile.name" :command="child.profile.command" />
-                  {{ child.profile.name }}
-                  <span class="ml-auto text-xs text-muted-foreground">{{ stateText(child.id) }}</span>
-                </Button>
-              </template>
+            <div class="grid gap-2">
+              <AgentMap :lead="item" :workers="mapWorkers(item)" :state="mapState" :dot="mapDot" :working="mapWorking" @open="selectThread" />
+              <Button variant="outline" size="sm" class="justify-self-start" @click="stopWorkers(item)"><Square />{{ t("Hentikan worker", "Stop workers") }}</Button>
             </div>
           </template>
         </AgentChat>
@@ -1045,6 +1128,8 @@ function stateDot(id: string) {
               <Button type="button" variant="outline" @click="browse()"><FolderOpen />{{ t("Pilih", "Browse") }}</Button>
             </div>
           </Field>
+          <SwitchField id="thread-worktree" v-model="worktree" :label="t('Git worktree terpisah', 'Separate git worktree')"
+            :description="t('Thread bekerja di branch vanta/… dan folder sendiri, sehingga folder utama tidak berubah.', 'The thread works on a vanta/… branch in its own folder, so the main folder stays unchanged.')" />
           <Field class="gap-1.5"><FieldLabel for="thread-task">{{ t("Pesan pertama", "First message") }}<span class="font-normal text-muted-foreground">({{ t("opsional", "optional") }})</span></FieldLabel>
             <Textarea id="thread-task" v-model="task" rows="4" class="resize-none" :placeholder="t('Mis. Jelaskan struktur proyek ini', 'E.g. Explain this project structure')" />
           </Field>

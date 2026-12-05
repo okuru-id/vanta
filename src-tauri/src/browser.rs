@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
 const PICKER: &str = include_str!("browser_picker.js");
+/// Library pratinjau elemen (DOM → SVG), dipakai picker lewat `window.__vantaShot`.
+const SHOT: &str = include_str!("modern_screenshot.js");
 
 /// Satu proxy untuk seluruh aplikasi; tujuannya bisa diganti tanpa membuka port baru.
 static PROXY: OnceLock<(u16, Arc<Mutex<String>>)> = OnceLock::new();
@@ -141,7 +143,9 @@ fn serve(mut client: TcpStream, target: &str) -> std::io::Result<()> {
     if header(&resp, "transfer-encoding").is_some_and(|t| t.contains("chunked")) {
         body = dechunk(&body);
     }
-    let script = format!("<script>{PICKER}</script>");
+    let script = format!(
+        "<script>(()=>{{var module={{exports:{{}}}},exports=module.exports;{SHOT}\nwindow.__vantaShot=module.exports}})();\n{PICKER}</script>"
+    );
     let text = String::from_utf8_lossy(&body);
     let page = match text.find("<head>").or_else(|| text.find("<head ")) {
         Some(i) => {

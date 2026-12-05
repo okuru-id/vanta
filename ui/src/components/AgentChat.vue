@@ -1148,6 +1148,7 @@ onUnmounted(() => {
     </div>
     </Teleport>
 
+    <div class="relative flex min-h-0 flex-1 flex-col">
     <TooltipProvider :delay-duration="100">
       <nav
         v-if="marks.length > 1"
@@ -1310,6 +1311,7 @@ onUnmounted(() => {
         </div>
       </div>
     </div>
+    </div>
 
     <!-- Izin dan kotak tulis: selalu terlihat, di mana pun posisi scroll. -->
     <div class="relative mx-auto flex w-full max-w-3xl shrink-0 flex-col" :class="compact ? 'gap-2 px-2 pb-2' : 'gap-3 px-3 pb-4'">
@@ -1449,13 +1451,24 @@ onUnmounted(() => {
             <Button type="button" size="icon-xs" variant="secondary" class="absolute -top-1.5 -right-1.5 size-4.5 rounded-full border border-border bg-card text-muted-foreground shadow-xs hover:bg-accent hover:text-foreground" :aria-label="t('Lepas lampiran', 'Remove attachment')" @click="attachments.splice(i, 1)"><X class="size-2.5" /></Button>
           </div>
         </div>
-        <div v-if="picks.length" class="flex flex-wrap gap-1.5 px-0.5 pb-1.5">
-          <span v-for="(p, i) in picks" :key="i" class="inline-flex max-w-full items-center gap-1 rounded-md border bg-secondary/60 py-0.5 pr-0.5 pl-1.5 font-mono text-[11px]" :title="`${p.selector}\n${p.url}`">
-            <Crosshair class="size-3 shrink-0 text-primary" />
-            <span class="truncate">{{ pickLabel(p) }}</span>
-            <span v-if="p.text" class="max-w-32 truncate font-sans text-muted-foreground">{{ p.text }}</span>
-            <Button size="icon-xs" variant="ghost" class="size-4 rounded-sm" :aria-label="t('Lepas elemen', 'Remove element')" @click="picks.splice(i, 1)"><X class="size-3" /></Button>
-          </span>
+        <div v-if="picks.length" class="flex flex-wrap gap-2 pt-1.5 pr-2 pb-2 pl-0.5">
+          <div v-for="(p, i) in picks" :key="i" class="relative flex max-w-64 items-center gap-2 rounded-lg border border-border/80 bg-secondary/50 p-1 pr-2.5" :title="`${p.selector}\n${p.url}`">
+            <button
+              v-if="p.image"
+              type="button"
+              class="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border/70 bg-background transition-colors hover:border-ring/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :aria-label="t('Pratinjau elemen: ', 'Preview element: ') + pickLabel(p)"
+              @click="previewImage = { name: pickLabel(p), path: p.selector, url: p.image }"
+            >
+              <img :src="p.image" :alt="pickLabel(p)" class="max-h-12 max-w-12 object-contain" @error="delete p.image" />
+            </button>
+            <span v-else class="flex size-12 shrink-0 items-center justify-center rounded-md border border-border/70 bg-background"><Crosshair class="size-4 text-primary" /></span>
+            <span class="flex min-w-0 flex-col text-[11px] leading-4">
+              <span class="truncate font-mono">{{ pickLabel(p) }}</span>
+              <span v-if="p.text" class="truncate text-muted-foreground">{{ p.text }}</span>
+            </span>
+            <Button type="button" size="icon-xs" variant="secondary" class="absolute -top-1.5 -right-1.5 size-4.5 rounded-full border border-border bg-card text-muted-foreground shadow-xs hover:bg-accent hover:text-foreground" :aria-label="t('Lepas elemen', 'Remove element')" @click="picks.splice(i, 1)"><X class="size-2.5" /></Button>
+          </div>
         </div>
         <Textarea
           ref="composer"
@@ -1519,7 +1532,7 @@ onUnmounted(() => {
     </div>
 
     <Dialog :open="!!previewImage" @update:open="(open) => { if (!open) previewImage = null; }">
-      <DialogContent class="max-w-3xl gap-3 p-4">
+      <DialogContent class="grid-cols-[minmax(0,1fr)] gap-3 p-4 sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle class="truncate pr-6 text-sm">{{ previewImage?.name }}</DialogTitle>
           <DialogDescription :class="previewImage?.path ? 'truncate font-mono text-xs' : 'sr-only'">

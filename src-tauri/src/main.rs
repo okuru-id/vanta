@@ -193,6 +193,7 @@ fn main() {
             acp::agent_files,
             acp::agent_skills,
             acp::agent_git,
+            acp::agent_worktree,
             acp::agent_upload,
             acp::agent_read_file,
             browser::browser_proxy,

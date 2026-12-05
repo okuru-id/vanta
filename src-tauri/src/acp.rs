@@ -358,6 +358,30 @@ pub async fn agent_git(cwd: String, path: Option<String>) -> Result<String, Stri
     .map_err(|e| e.to_string())?
 }
 
+/// Buat git worktree baru untuk thread: `<induk repo>/<nama repo>.worktrees/<name>`
+/// dengan branch `vanta/<name>` dari HEAD. Hasil: path absolut worktree.
+#[tauri::command]
+pub async fn agent_worktree(cwd: String, name: String) -> Result<String, String> {
+    let dir = workdir(&cwd)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let git = |dir: &str, args: &[&str]| -> Result<String, String> {
+            let out = platform::command("git").arg("-C").arg(dir).args(args).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+            }
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        };
+        let top = PathBuf::from(git(&dir, &["rev-parse", "--show-toplevel"])?);
+        let repo = top.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let path = top.with_file_name(format!("{repo}.worktrees")).join(&name);
+        let path = path.to_string_lossy().into_owned();
+        git(&dir, &["worktree", "add", "-b", &format!("vanta/{name}"), &path])?;
+        Ok(path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// File di folder kerja untuk menu `@` (path relatif). Repo git: `git ls-files` (ikut .gitignore);
 /// selain itu ditelusuri tanpa folder tersembunyi dan folder build. Maksimal 20.000.
 #[tauri::command]

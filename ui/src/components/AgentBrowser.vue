@@ -15,6 +15,7 @@ export interface BrowserPick {
   text: string;
   html: string;
   styles: string;
+  image?: string;
 }
 defineProps<{ full?: boolean }>();
 const emit = defineEmits<{ pick: [pick: BrowserPick]; close: []; toggleFull: [] }>();
@@ -129,7 +130,7 @@ function onMessage(e: MessageEvent) {
     else call?.reject(new Error(String(d.result)));
   } else if (d.type === "pick") {
     picking.value = false;
-    lastPick.value = { url: origin.value + d.path, selector: d.selector, tag: d.tag, text: d.text, html: d.html, styles: d.styles };
+    lastPick.value = { url: origin.value + d.path, selector: d.selector, tag: d.tag, text: d.text, html: d.html, styles: d.styles, image: d.image || undefined };
     emit("pick", lastPick.value);
   } else if (d.type === "cancel") picking.value = false;
 }

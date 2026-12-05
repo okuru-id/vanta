@@ -1252,7 +1252,7 @@ const navItem = computed(
           <template v-else>{{ t("Memasang…", "Installing…") }}</template>
         </Button>
         <Select :model-value="lang" @update:model-value="(v) => setLang(v as Lang)">
-          <SelectTrigger size="sm" class="h-7 gap-1 px-2 text-xs uppercase [&>svg:last-child]:hidden" :class="newVersion ? 'ml-1' : 'ml-auto'" :aria-label="t('Bahasa', 'Language')" :title="t('Bahasa', 'Language')">
+          <SelectTrigger size="sm" class="data-[size=sm]:h-7 gap-1 px-2 text-xs uppercase [&>svg:last-child]:hidden" :class="newVersion ? 'ml-1' : 'ml-auto'" :aria-label="t('Bahasa', 'Language')" :title="t('Bahasa', 'Language')">
             <Languages class="size-3.5" />{{ lang }}
           </SelectTrigger>
           <SelectContent>
