@@ -1,3 +1,4 @@
+import { dbGet, dbSet } from "@/lib/db";
 import { ref } from "vue";
 
 export type Mode = "light" | "dark" | "system";
@@ -69,14 +70,14 @@ const FONT_SIZE_KEY = "vanta-font-size";
 
 function read(key: string) {
   try {
-    return localStorage.getItem(key);
+    return dbGet(key);
   } catch {
     return null;
   }
 }
 function write(key: string, value: string) {
   try {
-    localStorage.setItem(key, value);
+    dbSet(key, value);
   } catch {
     // Penyimpanan tidak tersedia: tema tetap berlaku untuk sesi ini.
   }

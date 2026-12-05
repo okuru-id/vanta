@@ -5,11 +5,14 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { claudeWindows, launchCommand, nextRun, readAgentEnv, readDelegation, delegationInstructions, type AgentThread, type AgentEntry, type AgentProfile, type ThreadState } from "@/lib/agentThreads";
-import { useStorage, useResizeObserver } from "@vueuse/core";
-import { ArrowDown, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, ListOrdered, ImageIcon, Paperclip, ListTodo, LoaderCircle, Pencil, Play, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Trash2, Wrench, X } from "@lucide/vue";
+import { useResizeObserver } from "@vueuse/core";
+import { useDb } from "@/lib/db";
+import { ArrowDown, ArrowRight, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, ListOrdered, ImageIcon, Paperclip, ListTodo, LoaderCircle, Pencil, Play, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Trash2, Wrench, X } from "@lucide/vue";
 import AgentOption from "@/components/AgentOption.vue";
+import AgentLogo from "@/components/AgentLogo.vue";
 import type { BrowserPick } from "@/components/AgentBrowser.vue";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import AgentQuota from "./AgentQuota.vue";
 import AgentWorking from "@/components/AgentWorking.vue";
 import AgentMarkdown from "@/components/AgentMarkdown.vue";
@@ -44,12 +47,10 @@ const selects = computed(() => options.value.filter((o) => o.type === "select" &
 const changing = ref(false);
 const error = ref("");
 const draft = ref("");
-const entries = useStorage<AgentEntry[]>(`vanta-agent-history-${props.thread.id}`, [], undefined, {
-  onError: () => { error.value = t("Riwayat gagal disimpan di perangkat ini.", "Could not save history on this device."); },
+const entries = useDb<AgentEntry[]>(`vanta-agent-history-${props.thread.id}`, [], () => {
+  error.value = t("Riwayat gagal disimpan di perangkat ini.", "Could not save history on this device.");
 });
-const proposal = useStorage<{profileId: string; task: string} | null>(`vanta-agent-proposal-${props.thread.id}`, null, undefined, {
-  serializer: { read: JSON.parse, write: JSON.stringify },
-});
+const proposal = useDb<{profileId: string; task: string} | null>(`vanta-agent-proposal-${props.thread.id}`, null);
 const logs = ref<string[]>([]);
 const showLogs = ref(false);
 /** Agent bisa meminta beberapa izin sekaligus; semuanya harus dijawab, satu per satu. */
@@ -231,7 +232,8 @@ useResizeObserver([body, content], () => {
   if (stick.value && props.visible) toBottom();
 });
 
-const note = (text: string) => entries.value.push({ role: "system", text });
+const profileName = (id: string) => props.profiles.find(p => p.id === id)?.name ?? id;
+const note = (text: string, change?: [string, string]) => entries.value.push(change ? { role: "system", text, switch: change } : { role: "system", text });
 
 /** Sambung potongan teks agent yang datang berurutan, atau mulai bagian baru. */
 function chunk(role: "agent" | "thought", text: string, id?: string) {
@@ -369,13 +371,38 @@ async function changeOption(option: AcpOption, value: string) {
   }
 }
 
+/** Potong teks panjang: simpan awal dan akhir (kesimpulan biasanya di akhir). */
+function clip(text: string, max: number) {
+  text = text.replace(/<browser-elements>[\s\S]*?<\/browser-elements>/g, "[browser elements]").replace(/\n{3,}/g, "\n\n").trim();
+  return text.length <= max ? text : text.slice(0, max * 0.4) + "\n…[dipotong]…\n" + text.slice(-max * 0.6);
+}
+
+/** Riwayat ringkas untuk agent yang baru masuk: pesan terbaru diberi ruang lebih,
+ *  pesan lama dipotong pendek, dan total dibatasi supaya tidak memenuhi konteks input. */
+function compactHistory(budget = 12000) {
+  const lines: string[] = [];
+  const list = entries.value.flatMap(e => (e.role === "user" || e.role === "agent" || e.role === "report") && e.text.trim() ? [e] : []);
+  let used = 0;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const e = list[i];
+    const line = e.role + ": " + clip(e.text, list.length - i <= 4 ? 2500 : 500);
+    if (used + line.length > budget) {
+      lines.unshift(`(${i + 1} pesan lebih lama dihilangkan)`);
+      break;
+    }
+    lines.unshift(line);
+    used += line.length;
+  }
+  return lines.join("\n");
+}
+
 async function start() {
   if (running.value || connecting.value) return false;
   const mine = run = nextRun();
   error.value = "";
   logs.value = [];
   turnStart = entries.value.length;
-  restoredContext = entries.value.flatMap(e => e.role === "user" || e.role === "agent" || e.role === "report" ? [e.role + ": " + e.text] : []).join("\n").slice(-32000);
+  restoredContext = compactHistory();
   options.value = [];
   commands.value = [];
   files.value = null;
@@ -536,8 +563,11 @@ function editQueued(i: number) {
 /** Lampiran: gambar/file yang ditempel (disimpan ke folder sementara) atau dipilih lewat dialog. */
 interface Attachment { name: string; path: string; mime?: string; data?: string; url?: string }
 const attachments = ref<Attachment[]>([]);
-const MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
-const isImage = (path: string) => !!MIME[path.split(".").pop()!.toLowerCase()];
+const previewImage = ref<Attachment | null>(null);
+const MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", svg: "image/svg+xml" };
+const extMime = (name: string) => MIME[name.split(".").pop()?.toLowerCase() ?? ""] ?? "";
+const isImage = (path: string) => !!extMime(path);
+const mimeExt = (mime: string) => mime.split("/")[1]?.replace(/^x-/, "").split("+")[0] || "bin";
 /** Gambar dikirim sebagai blok image bila agent mendukungnya; selain itu sebagai link file. */
 const inline = (f: Attachment) => !!(f.data && info.value?.image);
 const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
@@ -553,9 +583,11 @@ async function addBlob(blob: Blob, name: string, path?: string) {
   path ??= await invoke<string>("agent_upload", new Uint8Array(await blob.arrayBuffer()), { headers: { "x-name": name.replace(/[^\w.-]+/g, "_") } });
   if (!path) throw new Error(t("Gambar gagal disimpan.", "Failed to save the image."));
   const item: Attachment = { name, path };
-  if (blob.type.startsWith("image/") && blob.size <= 10 << 20) {
-    item.url = await dataUrl(blob);
-    item.mime = blob.type;
+  const mime = blob.type.startsWith("image/") ? blob.type : extMime(name);
+  if (mime && blob.size <= 10 << 20) {
+    const imageBlob = blob.type === mime ? blob : new Blob([blob], { type: mime });
+    item.url = await dataUrl(imageBlob);
+    item.mime = mime;
     item.data = item.url.slice(item.url.indexOf(",") + 1);
   }
   attachments.value.push(item);
@@ -566,7 +598,7 @@ async function addPath(path: string) {
   try {
     if (!isImage(path)) throw 0;
     const bytes = await invoke<ArrayBuffer>("agent_read_file", { path });
-    await addBlob(new Blob([bytes], { type: MIME[name.split(".").pop()!.toLowerCase()] }), name, path);
+    await addBlob(new Blob([bytes], { type: extMime(name) }), name, path);
   } catch {
     attachments.value.push({ name, path });
   }
@@ -589,7 +621,7 @@ async function onPaste(e: ClipboardEvent) {
     try {
       for (const item of await navigator.clipboard.read()) {
         const type = item.types.find(t => t.startsWith("image/"));
-        if (type) await addBlob(await item.getType(type), `paste.${type.split("/")[1]}`);
+        if (type) await addBlob(await item.getType(type), `paste.${mimeExt(type)}`);
       }
     } catch (err) {
       error.value = String(err);
@@ -599,7 +631,7 @@ async function onPaste(e: ClipboardEvent) {
   if (!files.length && !uris.length) return;
   e.preventDefault();
   try {
-    for (const f of files) await addBlob(f, f.name || `paste.${f.type.split("/")[1] || "bin"}`);
+    for (const f of files) await addBlob(f, f.name || `paste.${mimeExt(f.type)}`);
     for (const u of uris) await addPath(decodeURIComponent(new URL(u).pathname));
   } catch (err) {
     error.value = String(err);
@@ -776,7 +808,6 @@ onUnmounted(() => {
       <span class="flex min-w-0 max-w-72 items-center gap-1 text-xs text-muted-foreground" :title="info?.cwd || thread.cwd">
         <FolderOpen class="size-3.5 shrink-0" /><span class="truncate font-mono">{{ info?.cwd || thread.cwd || "~" }}</span>
       </span>
-      <AgentQuota :profile="live" :refresh="busy" />
       <div class="ml-auto flex shrink-0 items-center gap-1">
         <slot name="actions" />
         <Button
@@ -907,7 +938,15 @@ onUnmounted(() => {
             </div>
 
             <div v-else-if="entry.role === 'report'" class="rounded-lg border-l-2 border-primary bg-secondary/50 p-3 text-sm break-words whitespace-pre-wrap">{{ entry.text }}</div>
-            <div v-else class="flex items-center gap-3 text-xs text-muted-foreground before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">{{ entry.text }}</div>
+            <div v-else class="flex items-center gap-3 text-xs text-muted-foreground before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">
+              <span v-if="entry.switch" class="flex items-center gap-1.5">
+                <template v-for="(id, j) in entry.switch" :key="j">
+                  <ArrowRight v-if="j" class="size-3.5" />
+                  <span class="flex items-center gap-1" :class="{ 'text-foreground': j }"><AgentLogo :name="profileName(id)" :command="profiles.find(p => p.id === id)?.command ?? ''" class="size-3.5" />{{ profileName(id) }}</span>
+                </template>
+              </span>
+              <template v-else>{{ entry.text }}</template>
+            </div>
           </template>
 
           <div v-if="proposal" class="grid gap-2 rounded-lg border bg-accent/30 p-3">
@@ -984,8 +1023,8 @@ onUnmounted(() => {
         </div>
       </div>
       <div
-        class="relative border border-input bg-card shadow-sm transition-shadow focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/30"
-        :class="[compact ? 'rounded-xl p-1' : 'rounded-2xl p-2', !running && 'opacity-60']"
+        class="relative border border-border bg-background/50 shadow-xs transition-[border-color,box-shadow] focus-within:border-ring focus-within:shadow-sm dark:bg-secondary/25"
+        :class="[compact ? 'rounded-xl px-2 py-1.5' : 'rounded-2xl px-3 pt-2.5 pb-2', !running && 'opacity-60']"
       >
         <!-- Menu file `@`. -->
         <ul
@@ -1038,16 +1077,24 @@ onUnmounted(() => {
             <span class="min-w-0 flex-1 truncate text-xs text-muted-foreground">{{ c.description }}</span>
           </li>
         </ul>
-        <div v-if="attachments.length" class="flex flex-wrap gap-1.5 px-1 pt-1 pb-1">
+        <div v-if="attachments.length" class="flex flex-wrap gap-2 px-0.5 pt-1 pb-2">
           <div v-for="(a, i) in attachments" :key="a.path" class="group/a relative" :title="a.path">
-            <img v-if="a.url" :src="a.url" :alt="a.name" class="size-14 rounded-lg border object-cover" />
-            <span v-else class="inline-flex h-14 max-w-44 items-center gap-1.5 rounded-lg border bg-secondary/60 px-2.5 text-xs">
+            <button
+              v-if="a.url"
+              type="button"
+              class="flex max-h-14 min-h-12 min-w-12 max-w-44 items-center justify-center overflow-hidden rounded-lg border border-border/80 bg-muted/40 transition-colors hover:border-ring/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              :aria-label="t('Pratinjau gambar: ', 'Preview image: ') + a.name"
+              @click="previewImage = a"
+            >
+              <img :src="a.url" :alt="a.name" class="block max-h-14 max-w-44 w-auto h-auto object-contain" @error="delete a.url" />
+            </button>
+            <span v-else class="inline-flex h-12 max-w-48 items-center gap-1.5 rounded-lg border border-border/80 bg-secondary/50 px-2.5 text-xs">
               <FileText class="size-4 shrink-0 text-muted-foreground" /><span class="truncate">{{ a.name }}</span>
             </span>
-            <Button size="icon-xs" variant="secondary" class="absolute -top-1.5 -right-1.5 size-5 rounded-full border opacity-0 shadow-sm group-hover/a:opacity-100 focus-visible:opacity-100" :aria-label="t('Lepas lampiran', 'Remove attachment')" @click="attachments.splice(i, 1)"><X class="size-3" /></Button>
+            <Button type="button" size="icon-xs" variant="secondary" class="absolute -top-1.5 -right-1.5 size-4.5 rounded-full border border-border bg-card text-muted-foreground shadow-xs hover:bg-accent hover:text-foreground" :aria-label="t('Lepas lampiran', 'Remove attachment')" @click="attachments.splice(i, 1)"><X class="size-2.5" /></Button>
           </div>
         </div>
-        <div v-if="picks.length" class="flex flex-wrap gap-1 px-1 pt-0.5 pb-1">
+        <div v-if="picks.length" class="flex flex-wrap gap-1.5 px-0.5 pb-1.5">
           <span v-for="(p, i) in picks" :key="i" class="inline-flex max-w-full items-center gap-1 rounded-md border bg-secondary/60 py-0.5 pr-0.5 pl-1.5 font-mono text-[11px]" :title="`${p.selector}\n${p.url}`">
             <Crosshair class="size-3 shrink-0 text-primary" />
             <span class="truncate">{{ pickLabel(p) }}</span>
@@ -1071,12 +1118,13 @@ onUnmounted(() => {
           @keyup="syncCaret"
           @paste="onPaste"
           rows="1"
-          class="block min-h-9 max-h-48 w-full resize-none border-0 shadow-none focus-visible:ring-0 bg-transparent px-2 py-1.5 text-sm leading-relaxed outline-none placeholder:text-muted-foreground"
+          class="block min-h-9 max-h-48 w-full resize-none rounded-none border-0 bg-transparent px-0.5 py-1 text-sm leading-relaxed shadow-none outline-none placeholder:text-muted-foreground focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent"
           @keydown="onKey"
         />
-        <div class="flex items-center gap-1">
-          <Button size="icon-sm" variant="ghost" class="size-7 rounded-full text-muted-foreground" :disabled="!running" :aria-label="t('Lampirkan file atau gambar', 'Attach files or images')" :title="t('Lampirkan file atau gambar (atau tempel dengan Ctrl+V)', 'Attach files or images (or paste with Ctrl+V)')" @click="browse"><Paperclip /></Button>
-          <div class="flex min-w-0 flex-1 flex-wrap items-center gap-0.5">
+        <div class="mt-1.5 flex items-center gap-1">
+          <Button size="icon-sm" variant="ghost" class="-ml-1 size-7 rounded-full text-muted-foreground hover:text-foreground" :disabled="!running" :aria-label="t('Lampirkan file atau gambar', 'Attach files or images')" :title="t('Lampirkan file atau gambar (atau tempel dengan Ctrl+V)', 'Attach files or images (or paste with Ctrl+V)')" @click="browse"><Paperclip /></Button>
+          <!-- Satu baris; bila sempit digeser ke samping, tidak turun ke baris baru. -->
+          <div class="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
             <AgentOption v-for="o in selects" :key="o.id" :option="o" :disabled="!running || changing" @change="changeOption(o, $event)" />
           </div>
           <Button v-if="busy" size="icon-sm" variant="secondary" class="size-7 rounded-full" :aria-label="t('Batalkan giliran ini', 'Cancel this turn')" :title="t('Batalkan giliran ini', 'Cancel this turn')" @click="cancel">
@@ -1095,9 +1143,22 @@ onUnmounted(() => {
           </Button>
         </div>
       </div>
+      <div class="-mt-1 flex justify-end empty:hidden"><AgentQuota :profile="live" :refresh="busy" /></div>
       <p v-if="!compact && (matches.length || fileMatches.length || awaiting)" class="-mt-1 truncate text-center text-[11px] text-label">
         {{ awaiting && !matches.length && !fileMatches.length ? `/${awaiting.name} ${awaiting.input?.hint}` : t("↑↓ pilih · Enter atau Tab isi · Esc tutup", "↑↓ to select · Enter or Tab to fill in · Esc to close") }}
       </p>
     </div>
+
+    <Dialog :open="!!previewImage" @update:open="(open) => { if (!open) previewImage = null; }">
+      <DialogContent class="max-w-3xl gap-3 p-4">
+        <DialogHeader>
+          <DialogTitle class="truncate pr-6 text-sm">{{ previewImage?.name }}</DialogTitle>
+          <DialogDescription class="truncate font-mono text-xs">{{ previewImage?.path }}</DialogDescription>
+        </DialogHeader>
+        <div class="flex max-h-[75vh] items-center justify-center overflow-hidden rounded-lg border border-border/70 bg-muted/30 p-2">
+          <img v-if="previewImage?.url" :src="previewImage.url" :alt="previewImage.name" class="max-h-[70vh] w-auto max-w-full rounded object-contain" />
+        </div>
+      </DialogContent>
+    </Dialog>
   </div>
 </template>

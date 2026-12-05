@@ -1,6 +1,6 @@
+import { useDb } from "@/lib/db";
 import { invoke } from "@tauri-apps/api/core";
 import { appDataDir, join } from "@tauri-apps/api/path";
-import { useStorage } from "@vueuse/core";
 import type { AcpPlanEntry, AcpToolCall } from "@/types";
 
 export interface AgentProfile {
@@ -28,7 +28,7 @@ export interface AgentThread {
 }
 
 export type AgentEntry =
-  | { role: "user" | "agent" | "thought" | "system" | "report"; text: string; id?: string; /** Path lampiran pesan user. */ files?: string[] }
+  | { role: "user" | "agent" | "thought" | "system" | "report"; text: string; id?: string; /** Path lampiran pesan user. */ files?: string[]; /** Id profil asal dan tujuan saat ganti agent. */ switch?: [string, string] }
   | { role: "tool"; tool: AcpToolCall }
   | { role: "plan"; plan: AcpPlanEntry[] };
 
@@ -66,10 +66,10 @@ export const catalog = [
 ];
 
 /** Daftar profil bersama untuk halaman Agent dan Preferensi. */
-export const agentProfiles = useStorage<AgentProfile[]>("vanta-agent-profiles", presets);
+export const agentProfiles = useDb<AgentProfile[]>("vanta-agent-profiles", presets);
 // Preset baru (mis. Antigravity, MiniMax Code) ditambahkan sekali ke daftar yang sudah tersimpan.
 // Yang sudah pernah ditawarkan dicatat, jadi preset yang dihapus pengguna tidak muncul lagi.
-const offered = useStorage<string[]>("vanta-agent-presets-offered", ["Claude", "Codex", "Pi", "OpenCode", "Gemini CLI"]);
+const offered = useDb<string[]>("vanta-agent-presets-offered", ["Claude", "Codex", "Pi", "OpenCode", "Gemini CLI"]);
 const fresh = presets.filter((p) => !offered.value.includes(p.id));
 if (fresh.length) {
   agentProfiles.value = [...agentProfiles.value, ...fresh.filter((p) => !agentProfiles.value.some((x) => x.id === p.id || x.command === p.command))];
@@ -156,7 +156,7 @@ export interface AgentQuota {
 }
 /** Claude tidak punya perintah kuota; jendela rate limit terakhir yang dikirim Claude ACP saat
  *  sesi (`usage_update._meta["_claude/rateLimit"].unifiedWindows`) disimpan per profil. */
-export const claudeWindows = useStorage<Record<string, Record<string, { utilization: number; resetsAt?: number }>>>("vanta-claude-quota", {});
+export const claudeWindows = useDb<Record<string, Record<string, { utilization: number; resetsAt?: number }>>>("vanta-claude-quota", {});
 const CLAUDE_LABELS: Record<string, string> = { five_hour: "5h", seven_day: "7d", seven_day_opus: "7d Opus", seven_day_sonnet: "7d Sonnet" };
 export const isClaude = (command: string) => /claude/i.test(command);
 
@@ -184,4 +184,21 @@ export async function agyLoginCommand(account: string) {
 async function agyUsageCommand(account: string) {
   const dir = await agyAccountDir(account);
   return inAccount(dir, `env HOME=${quote(dir)} agy usage --json`);
+}
+/** Ambil tautan verifikasi akun Google dari pesan error `agy` (bila perlu verifikasi). */
+export function agyVerificationUrl(message: string): string {
+  if (!/verif|eligibility/i.test(message)) return "";
+  return message.match(/https:\/\/[^\s"'<>]+/)?.[0]?.replace(/[.,;)]+$/, "") ?? "";
+}
+/** Cek ulang status verifikasi akun `agy` dan buka tautan verifikasi terbaru di browser bila masih diperlukan. */
+export async function verifyAgyAccount(p: AgentProfile, fallbackUrl = ""): Promise<{ verified: boolean; url: string }> {
+  try {
+    await agentQuota(p);
+    return { verified: true, url: "" };
+  } catch (e) {
+    const url = agyVerificationUrl(String(e)) || fallbackUrl;
+    if (!url) throw e;
+    await invoke("open_link", { url });
+    return { verified: false, url };
+  }
 }

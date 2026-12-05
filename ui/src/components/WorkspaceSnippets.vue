@@ -1,6 +1,6 @@
 <script setup lang="ts">
+import { useDb } from "@/lib/db";
 import { computed, ref, watch } from "vue";
-import { useStorage } from "@vueuse/core";
 import { Braces, Pencil, Play, Plus, Star, Trash2, X } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,7 +20,7 @@ interface Snippet {
   command: string;
   favorite: boolean;
 }
-const snippets = useStorage<Snippet[]>("vanta-snippets", []);
+const snippets = useDb<Snippet[]>("vanta-snippets", []);
 const empty = () => ({ id: "", name: "", tag: "", command: "", favorite: false });
 const draft = ref(empty()),
   tag = ref(""),

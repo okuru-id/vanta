@@ -1,14 +1,16 @@
 <script setup lang="ts">
+import { useDb } from "@/lib/db";
 import { computed, nextTick, onUnmounted, reactive, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { createReusableTemplate, useElementBounding, useElementSize, useStorage, useWindowSize } from "@vueuse/core";
+import { createReusableTemplate, useElementBounding, useElementSize, useWindowSize } from "@vueuse/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
-import { ChevronRight, CornerDownRight, Folder, FolderOpen, GitBranch, Globe, GripHorizontal, Layers3, Minus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Settings2, ShieldAlert } from "@lucide/vue";
+import { ChevronRight, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, GitBranch, GitCompareArrows, Globe, GripHorizontal, Layers3, Minus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, ShieldAlert } from "@lucide/vue";
 import AgentChat from "./AgentChat.vue";
 import AgentLogo from "./AgentLogo.vue";
 import AgentBrowser, { type BrowserPick } from "./AgentBrowser.vue";
+import AgentGit from "./AgentGit.vue";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -25,27 +27,26 @@ const emit = defineEmits<{ state: [running: boolean, busy: boolean, count: numbe
 const storageError = ref(false);
 const storageOptions = { onError: () => { storageError.value = true; } };
 const profiles = agentProfiles;
-const threads = useStorage<AgentThread[]>("vanta-agent-threads", [], undefined, storageOptions);
-const selected = useStorage("vanta-agent-selected", "");
+const threads = useDb<AgentThread[]>("vanta-agent-threads", [], storageOptions.onError);
+const selected = useDb("vanta-agent-selected", "");
 const current = computed(() => threads.value.find(x => x.id === selected.value));
 const opened = reactive(new Set<string>());
 const mountedThreads = computed(() => threads.value.filter(x => opened.has(x.id)));
 const chats = new Map<string, InstanceType<typeof AgentChat>>();
 const states = reactive<Record<string, ThreadState>>({});
-const dialog = ref<"thread" | "delegate" | "profiles" | null>(null);
-const parent = ref<AgentThread>();
+const dialog = ref(false);
 const profileId = ref(profiles.value[0]?.id || "");
 const folder = ref("");
 const task = ref("");
-const editor = ref<AgentProfile | null>(null);
 
 const DEFAULT_SIDEBAR_WIDTH = 248;
 const MIN_SIDEBAR_WIDTH = 180;
 const MAX_SIDEBAR_WIDTH = 420;
 const workspace = ref<HTMLElement | null>(null);
 const { width: workspaceWidth, height: workspaceHeight } = useElementSize(workspace);
-const projectsHidden = useStorage("vanta-agent-projects-hidden", false);
-const browserOpen = useStorage("vanta-agent-browser", false);
+const projectsHidden = useDb("vanta-agent-projects-hidden", false);
+const browserOpen = useDb("vanta-agent-browser", false);
+const gitOpen = useDb("vanta-agent-git", false);
 const browser = ref<InstanceType<typeof AgentBrowser> | null>(null);
 /** Tool MCP vanta-browser dari agent: buka panel bila perlu, jalankan, kirim hasilnya ke Rust. */
 const unlistenTool = listen<{ id: number; name: string; args: Record<string, unknown> | null }>("browser-tool", async ({ payload }) => {
@@ -64,7 +65,7 @@ const unlistenTool = listen<{ id: number; name: string; args: Record<string, unk
 });
 onUnmounted(() => void unlistenTool.then((f) => f()));
 /** Browser selebar halaman; chat melayang di atasnya. */
-const browserFull = useStorage("vanta-agent-browser-full", false);
+const browserFull = useDb("vanta-agent-browser-full", false);
 const fullBrowser = computed(() => browserOpen.value && browserFull.value);
 watch(fullBrowser, (on) => Object.assign(petChat, { floating: on, hidden: false }), { immediate: true });
 /** Balon pet mengikuti thread aktif: bekerja, minta izin, atau cuplikan jawaban saat selesai. */
@@ -84,7 +85,7 @@ watch(
 );
 
 /** Chat melayang: ukurannya disimpan, posisinya menempel di samping pet (kiri, atau kanan bila tak muat). */
-const floatBox = useStorage("vanta-agent-float", { x: -1, y: -1, w: 440, h: 560 });
+const floatBox = useDb("vanta-agent-float", { x: -1, y: -1, w: 440, h: 560 });
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), Math.max(lo, hi));
 const { left: workspaceLeft, top: workspaceTop } = useElementBounding(workspace);
 const viewport = useWindowSize();
@@ -194,7 +195,7 @@ function pointAt(pick: BrowserPick) {
   if (!chat) return toast.info(t("Pilih atau buat thread dulu.", "Select or create a thread first."));
   chat.attach(pick);
 }
-const sidebarWidth = useStorage("vanta-agent-sidebar-width", DEFAULT_SIDEBAR_WIDTH, undefined, storageOptions);
+const sidebarWidth = useDb("vanta-agent-sidebar-width", DEFAULT_SIDEBAR_WIDTH, storageOptions.onError);
 const draggingSidebar = ref(false);
 let dragStartX = 0;
 let dragStartWidth = DEFAULT_SIDEBAR_WIDTH;
@@ -231,8 +232,24 @@ function onSeparatorKey(e: KeyboardEvent) {
   e.preventDefault();
 }
 
+/** Lebar panel Git (px), bisa digeser lewat garis pemisah. */
+const gitWidth = useDb("vanta-agent-git-width", 420);
+const draggingGit = ref(false);
+const clampGit = (w: number) => Math.round(Math.max(260, Math.min(Math.max(260, workspaceWidth.value - 640), w)));
+let gitStartX = 0;
+let gitStartWidth = 420;
+function grabGit(e: PointerEvent) {
+  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  gitStartX = e.clientX;
+  gitStartWidth = clampGit(Number(gitWidth.value) || 420);
+  draggingGit.value = true;
+}
+function dragGit(e: PointerEvent) {
+  if (draggingGit.value) gitWidth.value = clampGit(gitStartWidth - (e.clientX - gitStartX));
+}
+
 /** Lebar panel browser (px), bisa digeser lewat garis pemisah dengan chat. */
-const browserWidth = useStorage("vanta-agent-browser-width", 520);
+const browserWidth = useDb("vanta-agent-browser-width", 520);
 const draggingBrowser = ref(false);
 function clampBrowserWidth(width: number) {
   const room = workspaceWidth.value - (projectsHidden.value ? 0 : clampedSidebarWidth.value) - 320;
@@ -261,11 +278,16 @@ function onBrowserSeparatorKey(e: KeyboardEvent) {
 
 const [DefineThreadButton, ThreadButton] = createReusableTemplate<{ thread: AgentThread; child?: boolean }>();
 
-const collapsed = useStorage<Record<string, boolean>>("vanta-agent-collapsed", {}, undefined, storageOptions);
+const collapsed = useDb<Record<string, boolean>>("vanta-agent-collapsed", {}, storageOptions.onError);
 const isOpen = (key: string) => !!props.query.trim() || !collapsed.value[key];
 const toggle = (key: string) => {
   if (props.query.trim()) return;
   collapsed.value = { ...collapsed.value, [key]: isOpen(key) };
+};
+/** Ciutkan/bentangkan semua proyek sekaligus. */
+const anyOpen = computed(() => [...projects.value.keys()].some((path) => isOpen("p:" + path)));
+const setAll = (open: boolean) => {
+  collapsed.value = { ...collapsed.value, ...Object.fromEntries([...projects.value.keys()].map((path) => ["p:" + path, !open])) };
 };
 const projectName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path || "~";
 const projectCount = (families: { root: AgentThread; children: AgentThread[] }[]) =>
@@ -296,33 +318,18 @@ const activeCount = computed(() => Object.values(states).filter(s => s.running).
 watch(() => [activeCount.value, Object.values(states).some(s => s.busy)] as const,
   ([count, busy]) => emit("state", count > 0, busy, count), { immediate: true });
 
-function compose(owner?: AgentThread) {
-  parent.value = owner;
-  profileId.value = (owner ? profiles.value.find(p => p.id !== owner.profile.id) : profiles.value[0])?.id || profiles.value[0]?.id || "";
-  folder.value = owner?.cwd ?? current.value?.cwd ?? profiles.value.find(p => p.id === profileId.value)?.cwd ?? "";
+function compose() {
+  profileId.value = profiles.value[0]?.id || "";
+  folder.value = current.value?.cwd ?? profiles.value[0]?.cwd ?? "";
   task.value = "";
-  dialog.value = owner ? "delegate" : "thread";
+  dialog.value = true;
 }
 
-async function browse(profile?: AgentProfile) {
-  const dir = await open({ directory: true, multiple: false, defaultPath: (profile ? profile.cwd : folder.value) || undefined });
-  if (dir && profile) profile.cwd = dir;
-  else if (dir) folder.value = dir;
+async function browse() {
+  const dir = await open({ directory: true, multiple: false, defaultPath: folder.value || undefined });
+  if (dir) folder.value = dir;
 }
 
-function addProfile() {
-  editor.value = { id: crypto.randomUUID(), name: "", cwd: "", command: "" };
-}
-
-function saveProfile() {
-  const p = editor.value;
-  if (!p || !p.name.trim() || !p.command.trim()) return;
-  const stored = { ...p, name: p.name.trim(), command: p.command.trim() };
-  const index = profiles.value.findIndex(item => item.id === p.id);
-  if (index < 0) profiles.value.push(stored);
-  else profiles.value.splice(index, 1, stored);
-  editor.value = null;
-}
 
 async function createThread(profileKey: string, cwd: string, initialTask: string, owner?: AgentThread) {
   const profile = profiles.value.find(x => x.id === profileKey);
@@ -333,7 +340,7 @@ async function createThread(profileKey: string, cwd: string, initialTask: string
   };
   threads.value.unshift(thread);
   selectThread(thread);
-  dialog.value = null;
+  dialog.value = false;
   await nextTick();
   await startThread(threads.value.find(item => item.id === thread.id)!);
 }
@@ -354,7 +361,9 @@ async function startThread(thread: AgentThread) {
     result = chat.getError();
   }
   if (thread.parentId) {
-    const report = result || t("Tugas dihentikan.", "Task stopped.");
+    // Laporan anak dibatasi supaya tidak memenuhi konteks induk; detail lengkap tetap ada di thread anak.
+    const full = result || t("Tugas dihentikan.", "Task stopped.");
+    const report = full.length > 6000 ? full.slice(0, 1500) + "\n…[dipotong, lihat thread anak]…\n" + full.slice(-4500) : full;
     chats.get(thread.parentId)?.deliver(`${thread.profile.name} · ${thread.title}\n\n${report}`);
   }
 }
@@ -374,9 +383,10 @@ async function switchAgent(thread: AgentThread, profileKey: string) {
   if (!profile || !chat || profile.id === thread.profile.id) return false;
   await chat.stop();
   await nextTick(); // status "running" di `states` diperbarui lewat event, tunggu dulu
+  const from = thread.profile.id;
   thread.agents = [...agentsOf(thread).filter(id => id !== profile.id), profile.id];
   thread.profile = { ...profile };
-  chat.note(t(`Beralih ke ${profile.name}.`, `Switched to ${profile.name}.`));
+  chat.note(t(`Beralih ke ${profile.name}.`, `Switched to ${profile.name}.`), [from, profile.id]);
   return true;
 }
 
@@ -384,7 +394,6 @@ async function switchAgent(thread: AgentThread, profileKey: string) {
  *  dilanjutkan dengan hasilnya. */
 async function delegate(thread: AgentThread, profileKey: string, task: string) {
   const from = thread.profile.id;
-  dialog.value = null;
   if (!task.trim() || !(await switchAgent(thread, profileKey))) return;
   thread.pendingTask = task.trim();
   await startThread(thread);
@@ -469,6 +478,17 @@ function stateDot(id: string) {
       <span v-if="current" class="h-4 w-px shrink-0 bg-border" />
       <div id="agent-thread-header" class="flex min-w-0 flex-1 items-center" />
       <Button
+        v-if="current"
+        size="icon-sm" class="size-7"
+        :variant="gitOpen ? 'secondary' : 'ghost'"
+        :aria-pressed="gitOpen"
+        :aria-label="t('Perubahan git', 'Git changes')"
+        :title="t('Perubahan git', 'Git changes')"
+        @click="gitOpen = !gitOpen"
+      >
+        <GitCompareArrows />
+      </Button>
+      <Button
         size="icon-sm" class="size-7"
         :variant="browserOpen ? 'secondary' : 'ghost'"
         :aria-pressed="browserOpen"
@@ -478,8 +498,6 @@ function stateDot(id: string) {
       >
         <Globe />
       </Button>
-      <Button size="icon-sm" class="size-7" variant="ghost" :aria-label="t('Profil agent', 'Agent profiles')" :title="t('Profil agent', 'Agent profiles')" @click="editor = null; dialog = 'profiles'"><Settings2 /></Button>
-      <Button size="sm" class="h-7 px-2.5 text-xs" @click="compose()"><Plus />{{ t("Thread baru", "New thread") }}</Button>
     </header>
     <p v-if="storageError" role="alert" class="px-4 py-2 text-sm text-destructive">{{ t("Penyimpanan lokal penuh atau tidak tersedia.", "Local storage is full or unavailable.") }}</p>
     <div ref="workspace" class="relative flex min-h-0 flex-1 flex-col md:flex-row">
@@ -488,9 +506,23 @@ function stateDot(id: string) {
         class="max-h-48 overflow-y-auto border-b bg-secondary/15 p-2.5 md:max-h-none md:w-[var(--agent-sidebar-w)] md:shrink-0 md:border-b-0"
         :style="{ '--agent-sidebar-w': `${clampedSidebarWidth}px` }"
       >
-        <h2 class="px-2 pt-0.5 pb-1.5 text-[10px] font-bold tracking-[1.2px] text-label uppercase">
-          {{ t("Proyek", "Projects") }}
-        </h2>
+        <div class="flex items-center gap-0.5 pb-1 pl-2">
+          <h2 class="flex-1 text-[10px] font-bold tracking-[1.2px] text-label uppercase">
+            {{ t("Proyek", "Projects") }}
+          </h2>
+          <Button
+            v-if="projects.size"
+            size="icon-xs"
+            variant="ghost"
+            class="text-muted-foreground"
+            :aria-label="anyOpen ? t('Ciutkan semua', 'Collapse all') : t('Bentangkan semua', 'Expand all')"
+            :title="anyOpen ? t('Ciutkan semua', 'Collapse all') : t('Bentangkan semua', 'Expand all')"
+            @click="setAll(!anyOpen)"
+          >
+            <ChevronsDownUp v-if="anyOpen" /><ChevronsUpDown v-else />
+          </Button>
+          <Button size="icon-xs" variant="ghost" class="text-muted-foreground" :aria-label="t('Thread baru', 'New thread')" :title="t('Thread baru', 'New thread')" @click="compose()"><Pencil /></Button>
+        </div>
         <p v-if="!projects.size" class="px-2 py-2 text-xs text-muted-foreground">{{ props.query ? t("Tidak ada hasil.", "No results.") : t("Belum ada thread.", "No threads yet.") }}</p>
         <div class="space-y-1.5">
           <Collapsible
@@ -651,7 +683,6 @@ function stateDot(id: string) {
                 <SelectItem v-for="p in profiles" :key="p.id" :value="p.id"><AgentLogo :name="p.name" :command="p.command" class="size-4" />{{ p.name }}</SelectItem>
               </SelectContent>
             </Select>
-            <Button v-if="!item.parentId" size="icon-sm" variant="ghost" :disabled="!states[item.id]?.running" :aria-label="t('Delegasikan', 'Delegate')" :title="t('Delegasikan tugas ke agent lain', 'Delegate a task to another agent')" @click="compose(item)"><GitBranch /></Button>
           </template>
         </AgentChat>
         <div v-if="!current" class="m-auto flex max-w-sm flex-col items-center gap-3 px-5 py-8 text-center">
@@ -686,38 +717,48 @@ function stateDot(id: string) {
         class="border-t md:border-t-0"
         :class="[
           fullBrowser ? 'min-h-0 flex-1' : 'h-[50vh] md:h-auto md:w-[var(--agent-browser-w)] md:shrink-0',
-          (draggingBrowser || draggingSidebar || floatDrag) && '[&_iframe]:pointer-events-none',
+          (draggingBrowser || draggingGit || draggingSidebar || floatDrag) && '[&_iframe]:pointer-events-none',
         ]"
         :style="{ '--agent-browser-w': `${clampedBrowserWidth}px` }"
         @pick="pointAt"
         @close="browserOpen = false"
         @toggle-full="browserFull = !browserFull"
       />
+      <div
+        v-if="gitOpen && current && !fullBrowser"
+        role="separator"
+        aria-orientation="vertical"
+        :aria-label="t('Ubah lebar panel Git', 'Resize Git panel')"
+        :title="t('Geser untuk ubah lebar · Klik 2x untuk reset', 'Drag to resize · Double-click to reset')"
+        class="relative z-10 -mx-1 hidden w-2 shrink-0 cursor-col-resize touch-none select-none before:absolute before:inset-y-0 before:left-1/2 before:w-px before:-translate-x-1/2 before:transition-colors md:block"
+        :class="draggingGit ? 'before:w-0.5 before:bg-primary' : 'before:bg-border hover:before:w-0.5 hover:before:bg-primary/70'"
+        @mousedown.prevent
+        @pointerdown="grabGit"
+        @pointermove="dragGit"
+        @pointerup="draggingGit = false"
+        @pointercancel="draggingGit = false"
+        @dblclick="gitWidth = 420"
+      />
+      <AgentGit
+        v-if="gitOpen && current && !fullBrowser"
+        :cwd="current.cwd"
+        class="h-[50vh] border-t md:h-auto md:w-[var(--agent-git-w)] md:shrink-0 md:border-t-0 md:border-l-0"
+        :style="{ '--agent-git-w': `${clampGit(Number(gitWidth) || 420)}px` }"
+        @close="gitOpen = false"
+      />
     </div>
 
-    <Dialog :open="!!dialog" @update:open="value => { if (!value) dialog = null }">
+    <Dialog v-model:open="dialog">
       <DialogContent :aria-describedby="undefined" class="max-h-[85vh] overflow-auto">
         <DialogHeader>
-          <DialogTitle>{{ dialog === 'profiles' ? t("Profil agent", "Agent profiles") : dialog === 'delegate' ? t("Delegasikan tugas", "Delegate task") : t("Thread baru", "New thread") }}</DialogTitle>
-          <DialogDescription v-if="dialog !== 'profiles'">
-            {{ parent ? t("Agent lain mengerjakan tugas ini di folder yang sama, lalu melapor kembali.", "Another agent works on this task in the same folder, then reports back.") : t("Pilih agent dan folder proyek yang akan dikerjakan.", "Pick an agent and the project folder to work in.") }}
+          <DialogTitle>{{ t("Thread baru", "New thread") }}</DialogTitle>
+          <DialogDescription>
+            {{ t("Pilih agent dan folder proyek yang akan dikerjakan.", "Pick an agent and the project folder to work in.") }}
           </DialogDescription>
         </DialogHeader>
-        <template v-if="dialog === 'profiles'">
-          <form v-if="editor" class="grid gap-4" @submit.prevent="saveProfile">
-            <Field><FieldLabel for="profile-name">{{ t("Nama profil", "Profile name") }}</FieldLabel><Input id="profile-name" v-model="editor.name" required /></Field>
-            <Field><FieldLabel for="agent-command">{{ t("Perintah ACP", "ACP command") }}</FieldLabel><Input id="agent-command" v-model="editor.command" class="font-mono" required /></Field>
-            <Field><FieldLabel for="profile-folder">{{ t("Folder bawaan", "Default folder") }}</FieldLabel><div class="flex gap-1"><Input id="profile-folder" v-model="editor.cwd" placeholder="~" /><Button type="button" variant="outline" :aria-label="t('Pilih folder', 'Browse folder')" @click="browse(editor)"><FolderOpen /></Button></div></Field>
-            <div class="flex justify-end gap-2"><Button type="button" variant="ghost" @click="editor = null">{{ t("Batal", "Cancel") }}</Button><Button type="submit">{{ t("Simpan", "Save") }}</Button></div>
-          </form>
-          <template v-else>
-            <div v-for="p in profiles" :key="p.id" class="flex min-w-0 items-center gap-2 border-b pb-2"><div class="min-w-0 flex-1"><strong class="text-sm">{{ p.name }}</strong><p class="truncate font-mono text-xs text-muted-foreground">{{ p.command }}</p></div><Button variant="ghost" size="icon-sm" :aria-label="'Edit ' + p.name" @click="editor = { ...p }"><Pencil /></Button></div>
-            <Button variant="outline" @click="addProfile"><Plus />{{ t("Tambah profil", "Add profile") }}</Button>
-          </template>
-        </template>
-        <form v-else class="grid gap-4" @submit.prevent="parent ? delegate(parent, profileId, task) : createThread(profileId, folder, task)">
+        <form class="grid gap-4" @submit.prevent="createThread(profileId, folder, task)">
           <Field class="gap-1.5"><FieldLabel for="thread-agent">Agent</FieldLabel>
-            <Select v-model="profileId" @update:model-value="id => { if (!parent && !current) folder = profiles.find(p => p.id === id)?.cwd || ''; }">
+            <Select v-model="profileId" @update:model-value="id => { if (!current) folder = profiles.find(p => p.id === id)?.cwd || ''; }">
               <SelectTrigger id="thread-agent" class="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem v-for="p in profiles" :key="p.id" :value="p.id">
@@ -730,17 +771,17 @@ function stateDot(id: string) {
             <div class="flex gap-2">
               <div class="relative min-w-0 flex-1">
                 <Folder class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-                <Input id="thread-folder" v-model="folder" :readonly="!!parent" class="pl-9 font-mono text-[13px]" spellcheck="false" placeholder="~" />
+                <Input id="thread-folder" v-model="folder" class="pl-9 font-mono text-[13px]" spellcheck="false" placeholder="~" />
               </div>
-              <Button v-if="!parent" type="button" variant="outline" @click="browse()"><FolderOpen />{{ t("Pilih", "Browse") }}</Button>
+              <Button type="button" variant="outline" @click="browse()"><FolderOpen />{{ t("Pilih", "Browse") }}</Button>
             </div>
           </Field>
-          <Field class="gap-1.5"><FieldLabel for="thread-task">{{ parent ? t("Tugas", "Task") : t("Pesan pertama", "First message") }}<span v-if="!parent" class="font-normal text-muted-foreground">({{ t("opsional", "optional") }})</span></FieldLabel>
-            <Textarea id="thread-task" v-model="task" :required="!!parent" rows="4" class="resize-none" :placeholder="parent ? t('Jelaskan tugas untuk agent ini…', 'Describe the task for this agent…') : t('Mis. Jelaskan struktur proyek ini', 'E.g. Explain this project structure')" />
+          <Field class="gap-1.5"><FieldLabel for="thread-task">{{ t("Pesan pertama", "First message") }}<span class="font-normal text-muted-foreground">({{ t("opsional", "optional") }})</span></FieldLabel>
+            <Textarea id="thread-task" v-model="task" rows="4" class="resize-none" :placeholder="t('Mis. Jelaskan struktur proyek ini', 'E.g. Explain this project structure')" />
           </Field>
           <DialogFooter>
-            <Button type="button" variant="outline" @click="dialog = null">{{ t("Batal", "Cancel") }}</Button>
-            <Button type="submit" :disabled="!profileId || (!!parent && !task.trim())">{{ parent ? t("Jalankan tugas", "Run task") : t("Mulai thread", "Start thread") }}</Button>
+            <Button type="button" variant="outline" @click="dialog = false">{{ t("Batal", "Cancel") }}</Button>
+            <Button type="submit" :disabled="!profileId">{{ t("Mulai thread", "Start thread") }}</Button>
           </DialogFooter>
         </form>
       </DialogContent>

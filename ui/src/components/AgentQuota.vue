@@ -1,24 +1,50 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from "vue";
-import { Gauge, LoaderCircle } from "@lucide/vue";
-import { agentQuota, claudeWindows, isClaude, type AgentProfile, type AgentQuota } from "@/lib/agentThreads";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { Gauge, LoaderCircle, ShieldAlert } from "@lucide/vue";
+import { toast } from "vue-sonner";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { agentQuota, agyVerificationUrl, claudeWindows, isClaude, verifyAgyAccount, type AgentProfile, type AgentQuota } from "@/lib/agentThreads";
 import { t } from "@/lib/i18n";
 
 /** `refresh` berubah = baca ulang, mis. tiap giliran agent selesai. */
 const props = defineProps<{ profile: AgentProfile; refresh?: unknown; dash?: boolean }>();
+const emit = defineEmits<{ verify: [url: string] }>();
 const list = ref<AgentQuota[]>([]);
 const failed = ref("");
 const loading = ref(false);
+const verifying = ref(false);
+const verifyUrl = computed(() => agyVerificationUrl(failed.value));
 
 async function load() {
   loading.value = true;
   try {
     list.value = await agentQuota(props.profile);
     failed.value = "";
+    emit("verify", "");
   } catch (e) {
+    list.value = [];
     failed.value = String(e);
+    emit("verify", agyVerificationUrl(failed.value));
   } finally {
     loading.value = false;
+  }
+}
+
+async function verifyNow() {
+  verifying.value = true;
+  try {
+    const res = await verifyAgyAccount(props.profile, verifyUrl.value);
+    if (res.verified) {
+      await load();
+      toast.success(t(`Akun ${props.profile.name} sudah terverifikasi`, `Account ${props.profile.name} is verified`));
+    } else {
+      toast.info(t("Selesaikan verifikasi di browser, lalu cek ulang.", "Complete verification in your browser, then check again."));
+    }
+  } catch (e) {
+    toast.error(String(e));
+  } finally {
+    verifying.value = false;
   }
 }
 onMounted(load);
@@ -70,5 +96,26 @@ const tone = (v: number) => (v < 0.15 ? "bg-destructive" : v < 0.4 ? "bg-amber-5
   <span v-else-if="loading" class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
     <LoaderCircle class="size-3.5 animate-spin" />{{ t("Membaca kuota…", "Reading quota…") }}
   </span>
+  <Badge
+    v-else-if="verifyUrl && dash"
+    variant="outline"
+    class="border-amber-500/40 text-amber-600 dark:text-amber-400"
+    :title="failed"
+  >
+    <ShieldAlert />{{ t("Perlu verifikasi", "Needs verification") }}
+  </Badge>
+  <Button
+    v-else-if="verifyUrl"
+    variant="outline"
+    size="xs"
+    class="border-amber-500/40 text-amber-600 hover:text-amber-700 dark:text-amber-400"
+    :disabled="verifying"
+    :title="failed"
+    @click="verifyNow"
+  >
+    <LoaderCircle v-if="verifying" class="animate-spin" />
+    <ShieldAlert v-else />
+    {{ t("Verifikasi", "Verify") }}
+  </Button>
   <span v-else-if="failed || dash" class="text-muted-foreground" :title="failed || (isClaude(profile.command) ? t('Kuota Claude muncul setelah sesi pertama berjalan', 'Claude quota appears after the first session runs') : t('Agent ini tidak menyediakan info kuota', 'This agent does not report quota'))">—</span>
 </template>

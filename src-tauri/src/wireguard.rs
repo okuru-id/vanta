@@ -1,6 +1,6 @@
 //! WireGuard lewat `wg-quick`, dijalankan helper root.
 //!
-//! Profil menyimpan isi file .conf tanpa `PrivateKey`; private key disimpan di keyring.
+//! Profil menyimpan isi file .conf tanpa `PrivateKey`; private key disimpan di tabel rahasia.
 //! Hanya key yang dikenal yang diterima: `PreUp`/`PostUp`/`PreDown`/`PostDown` dijalankan
 //! wg-quick sebagai root, jadi ditolak.
 

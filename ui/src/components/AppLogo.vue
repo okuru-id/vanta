@@ -1,10 +1,7 @@
 <template>
-  <!-- Gembok yang sama dengan icon aplikasi (src-tauri/icons/icon.png). -->
-  <svg viewBox="126 64 260 366" fill="currentColor" aria-hidden="true">
-    <path d="M158.5 186V170a97.5 97.5 0 0 1 195 0v16h-35v-16a62.5 62.5 0 0 0-125 0v16Z" />
-    <path
-      fill-rule="evenodd"
-      d="M156 220h200a20 20 0 0 1 20 20v160a20 20 0 0 1-20 20H156a20 20 0 0 1-20-20V240a20 20 0 0 1 20-20ZM256 274a31 31 0 0 0-11 60v37h22v-37a31 31 0 0 0-11-60Z"
-    />
+  <!-- Logo V yang sama dengan icon aplikasi (src-tauri/icons/icon.png). -->
+  <svg viewBox="0 0 100 100" fill="currentColor" aria-hidden="true">
+    <rect x="17" y="6" width="34" height="88" rx="13" opacity="0.72" transform="translate(34 50) skewX(24) translate(-34 -50)" />
+    <rect x="49" y="6" width="34" height="88" rx="13" transform="translate(66 50) skewX(-24) translate(-66 -50)" />
   </svg>
 </template>

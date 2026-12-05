@@ -1,3 +1,4 @@
+import { dbGet, dbSet } from "@/lib/db";
 import { ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -7,7 +8,7 @@ const KEY = "vanta-lang";
 
 function initial(): Lang {
   try {
-    const s = localStorage.getItem(KEY);
+    const s = dbGet(KEY);
     if (s === "id" || s === "en") return s;
   } catch {
     // Penyimpanan tidak tersedia: pakai bahasa sistem.
@@ -25,7 +26,7 @@ export function setLang(l: Lang) {
   lang.value = l;
   document.documentElement.lang = l;
   try {
-    localStorage.setItem(KEY, l);
+    dbSet(KEY, l);
   } catch {
     // Tetap berlaku untuk sesi ini.
   }

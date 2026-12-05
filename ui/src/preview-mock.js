@@ -214,7 +214,9 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       acp[id] = value;
       return acpOptions(acp);
     },
-    agent_upload: async (_bytes, options) => `/tmp/vanta-uploads/${options?.headers?.["x-name"] || "paste.bin"}`,
+    kv_load: async ({ prefix }) => Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith("mockdb:" + prefix)).map((k) => [k.slice(7), localStorage.getItem(k)])),
+    kv_set: async ({ key, value }) => (value == null ? localStorage.removeItem("mockdb:" + key) : localStorage.setItem("mockdb:" + key, value)),
+    agent_upload: async (_bytes, options) => `/tmp/vanta-uploads/${next++}-${options?.headers?.["x-name"] || "paste.bin"}`,
     acp_prompt: async ({ run: runId, text }) => {
       const acp = agents.get(runId);
       const me = acp, n = ++me.turn;
@@ -275,7 +277,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
     transformCallback: (cb) => { const id = next++; callbacks[id] = cb; return id; },
     unregisterCallback: (id) => delete callbacks[id],
-    invoke: async (cmd, args = {}) => commands[cmd]?.(args) ?? null,
+    invoke: async (cmd, args = {}, options) => commands[cmd]?.(args, options) ?? null,
   };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
 }

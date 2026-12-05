@@ -1,10 +1,10 @@
 <script setup lang="ts">
+import { useDb } from "@/lib/db";
 import { ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { homeDir, join } from "@tauri-apps/api/path";
 import { toast } from "vue-sonner";
-import { useStorage } from "@vueuse/core";
 import { t } from "@/lib/i18n";
 import { confirm } from "@/lib/confirm";
 import { ChevronDown, Copy, Download, FileUp, KeyRound, Plus, Server, Upload } from "@lucide/vue";
@@ -24,8 +24,8 @@ interface PublicKey {
   public: string;
 }
 const card = "rounded-[15px] border bg-card";
-const keys = useStorage<PublicKey[]>("vanta-public-keys", []);
-const preferred = useStorage("vanta-default-key", "");
+const keys = useDb<PublicKey[]>("vanta-public-keys", []);
+const preferred = useDb("vanta-default-key", "");
 const name = ref(""),
   server = ref(""),
   message = ref(""),

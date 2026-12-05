@@ -1,7 +1,7 @@
 //! Terminal dalam aplikasi (ssh, scp, atau shell lokal di PTY), dan pembacaan private key.
 //!
 //! Password/passphrase tidak pernah masuk argumen, env, atau file: ssh memanggil vanta
-//! sebagai SSH_ASKPASS, lalu vanta membacanya dari keyring.
+//! sebagai SSH_ASKPASS, lalu vanta membacanya dari tabel rahasia.
 
 use crate::i18n::tr;
 use crate::platform;
@@ -560,7 +560,7 @@ mod tests {
     }
 }
 
-/// Noninteractive OpenSSH client for a saved server. Authentication uses the same keyring as the terminal.
+/// Noninteractive OpenSSH client for a saved server. Authentication uses the same saved secret as the terminal.
 /// Upload/download scp tanpa terminal, untuk halaman File. Login sama seperti SFTP-nya:
 /// rahasia tersimpan, key, atau ssh-agent; tidak pernah bertanya.
 #[tauri::command(async)]

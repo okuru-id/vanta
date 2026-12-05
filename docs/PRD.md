@@ -166,7 +166,7 @@ Timeout Connecting: 30 detik (usulan, TBD).
 - **Keyring**: Secret Service API (GNOME Keyring / KWallet) melalui crate Rust.
 - **Polkit**: aksi `connect`/`disconnect` didaftarkan dengan policy yang meminta autentikasi admin sekali per sesi (TBD: apakah cukup `auth_admin_keep`).
 - **Notifikasi**: notifikasi desktop Freedesktop.
-- **Penyimpanan konfigurasi**: `~/.config/vanta/profiles.json` (tanpa password).
+- **Penyimpanan konfigurasi**: tabel `profiles` di `~/.config/vanta/vanta.db` (tanpa password).
 - **Format config openfortivpn** (referensi impor, US-10):
 
 | Key | Tipe | Perilaku di Vanta |

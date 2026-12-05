@@ -65,8 +65,8 @@ fn spec(p: &profile::Profile, secret: Option<String>) -> Result<Spec, String> {
         Config::Fortigate(f) => {
             let password = secret.ok_or_else(|| {
                 tr(
-                    "Password kosong. Isi password, atau simpan password di keyring lalu klik Simpan",
-                    "Password is empty. Enter a password, or store it in the keyring and click Save",
+                    "Password kosong. Isi password, atau isi password di form koneksi lalu klik Simpan",
+                    "Password is empty. Enter a password, or enter it in the connection form and click Save",
                 )
             })?;
             Ok(Spec {
@@ -116,8 +116,8 @@ fn spec(p: &profile::Profile, secret: Option<String>) -> Result<Spec, String> {
         Config::Openvpn(o) => {
             if o.needs_auth() && secret.is_none() {
                 return Err(tr(
-                    "Password kosong. Isi password, atau simpan password di keyring lalu klik Simpan",
-                    "Password is empty. Enter a password, or store it in the keyring and click Save",
+                    "Password kosong. Isi password, atau isi password di form koneksi lalu klik Simpan",
+                    "Password is empty. Enter a password, or enter it in the connection form and click Save",
                 )
                 .into());
             }

@@ -4,14 +4,14 @@ const PAGE_SIZES = [5, 10, 25, 50];
 const KEY = "vanta-page-size";
 const pageSize = ref(PAGE_SIZES[0]);
 try {
-  const saved = Number(localStorage.getItem(KEY));
+  const saved = Number(dbGet(KEY));
   if (PAGE_SIZES.includes(saved)) pageSize.value = saved;
 } catch {
   // Penyimpanan tidak tersedia: pakai bawaan.
 }
 watch(pageSize, (n) => {
   try {
-    localStorage.setItem(KEY, String(n));
+    dbSet(KEY, String(n));
   } catch {
     // Tetap berlaku untuk sesi ini.
   }
@@ -21,13 +21,13 @@ watch(pageSize, (n) => {
 const FOLD_KEY = "vanta-folded-groups";
 const folded = ref<string[]>([]);
 try {
-  folded.value = JSON.parse(localStorage.getItem(FOLD_KEY) ?? "[]");
+  folded.value = JSON.parse(dbGet(FOLD_KEY) ?? "[]");
 } catch {
   // Penyimpanan tidak tersedia: semua terbuka.
 }
 watch(folded, (v) => {
   try {
-    localStorage.setItem(FOLD_KEY, JSON.stringify(v));
+    dbSet(FOLD_KEY, JSON.stringify(v));
   } catch {
     // Tetap berlaku untuk sesi ini.
   }
@@ -35,8 +35,8 @@ watch(folded, (v) => {
 </script>
 
 <script setup lang="ts">
+import { dbGet, dbSet, useDb } from "@/lib/db";
 import { computed, ref, watch } from "vue";
-import { useStorage } from "@vueuse/core";
 import { toast } from "vue-sonner";
 import { ArrowUpDown, ChevronLeft, ChevronRight, Copy, Eye, EyeOff, Folder, Pencil, Plug, SquareTerminal, Star, Trash2, Unplug } from "@lucide/vue";
 import ContextActions from "@/components/ContextActions.vue";
@@ -122,7 +122,7 @@ function running(p: Profile) {
 
 /** Sama dengan tombol di kolom aksi, ditambah Hapus. */
 /** Sensor endpoint/IP dan login (mis. saat berbagi layar); berlaku untuk semua tabel dan diingat. */
-const hideEndpoints = useStorage("vanta-hide-endpoints", false);
+const hideEndpoints = useDb("vanta-hide-endpoints", false);
 const MASK = "••••••••••";
 async function copyConfig(p: Profile) {
   try {

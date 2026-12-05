@@ -1,0 +1,159 @@
+<script setup lang="ts">
+import { computed, onUnmounted, ref, watch } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen, GitBranch, RotateCw, X } from "@lucide/vue";
+import { Button } from "@/components/ui/button";
+import { t } from "@/lib/i18n";
+
+/** Perubahan git di folder thread: branch, file berubah, dan diff file yang dipilih. */
+const props = defineProps<{ cwd: string }>();
+defineEmits<{ close: [] }>();
+
+const status = ref("");
+const error = ref("");
+const loading = ref(false);
+const picked = ref("");
+const diff = ref("");
+
+const branch = computed(() => status.value.split("\n")[0]?.replace(/^## /, "").replace(/^No commits yet on /, "") ?? "");
+const files = computed(() =>
+  status.value
+    .split("\n")
+    .slice(1)
+    .filter(Boolean)
+    .map((line) => ({ code: line.slice(0, 2).trim(), path: line.slice(3).split(" -> ").pop()!.replace(/^"|"$/g, "") })),
+);
+/** Pohon folder dari daftar file; folder dengan satu anak folder digabung (a/b). */
+interface Node { name: string; key: string; dirs: Map<string, Node>; files: { name: string; path: string; code: string }[] }
+const closed = ref(new Set<string>());
+const rows = computed(() => {
+  const root: Node = { name: "", key: "", dirs: new Map(), files: [] };
+  for (const f of files.value) {
+    const parts = f.path.split("/");
+    let node = root;
+    for (const part of parts.slice(0, -1)) {
+      const key = node.key ? `${node.key}/${part}` : part;
+      if (!node.dirs.has(part)) node.dirs.set(part, { name: part, key, dirs: new Map(), files: [] });
+      node = node.dirs.get(part)!;
+    }
+    node.files.push({ name: parts.at(-1)!, path: f.path, code: f.code });
+  }
+  const out: ({ depth: number } & ({ dir: Node } | { file: Node["files"][number] }))[] = [];
+  const walk = (node: Node, depth: number) => {
+    for (let dir of [...node.dirs.values()].sort((a, b) => a.name.localeCompare(b.name))) {
+      let name = dir.name;
+      while (dir.dirs.size === 1 && !dir.files.length) {
+        dir = [...dir.dirs.values()][0];
+        name += "/" + dir.name;
+      }
+      out.push({ depth, dir: { ...dir, name } });
+      if (!closed.value.has(dir.key)) walk(dir, depth + 1);
+    }
+    for (const file of node.files.sort((a, b) => a.name.localeCompare(b.name))) out.push({ depth, file });
+  };
+  walk(root, 0);
+  return out;
+});
+function toggle(key: string) {
+  const next = new Set(closed.value);
+  if (!next.delete(key)) next.add(key);
+  closed.value = next;
+}
+/** Semua folder (tiap prefix path), untuk ciutkan/bentangkan semua. */
+const dirKeys = computed(() => [...new Set(files.value.flatMap((f) => f.path.split("/").slice(0, -1).map((_, i, a) => a.slice(0, i + 1).join("/"))))]);
+const allClosed = computed(() => dirKeys.value.length > 0 && dirKeys.value.every((k) => closed.value.has(k)));
+const toggleAll = () => (closed.value = new Set(allClosed.value ? [] : dirKeys.value));
+const tone = (code: string) =>
+  code.includes("D") ? "text-destructive" : code === "??" || code.includes("A") ? "text-success" : "text-warning";
+
+async function refresh() {
+  loading.value = true;
+  try {
+    status.value = await invoke<string>("agent_git", { cwd: props.cwd });
+    error.value = "";
+    if (picked.value) await show(picked.value);
+  } catch (e) {
+    status.value = "";
+    error.value = String(e);
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function show(path: string) {
+  picked.value = path;
+  try {
+    diff.value = await invoke<string>("agent_git", { cwd: props.cwd, path });
+  } catch (e) {
+    diff.value = String(e);
+  }
+}
+
+watch(() => props.cwd, () => { picked.value = ""; refresh(); }, { immediate: true });
+// Agent bisa mengubah file kapan saja.
+const timer = setInterval(() => !loading.value && refresh(), 5000);
+onUnmounted(() => clearInterval(timer));
+
+const lineClass = (line: string) =>
+  line.startsWith("+++") || line.startsWith("---") ? "text-muted-foreground"
+  : line.startsWith("+") ? "bg-success/10 text-success"
+  : line.startsWith("-") ? "bg-destructive/10 text-destructive"
+  : line.startsWith("@@") ? "text-primary"
+  : "";
+</script>
+
+<template>
+  <section class="flex min-h-0 flex-col border-l bg-background">
+    <header class="flex h-10 shrink-0 items-center gap-1.5 border-b px-2.5 text-xs">
+      <GitBranch class="size-4 shrink-0 text-accent-foreground" />
+      <span class="min-w-0 flex-1 truncate font-semibold" :title="branch">{{ branch || "Git" }}</span>
+      <Button
+        v-if="dirKeys.length"
+        size="icon-xs"
+        variant="ghost"
+        :aria-label="allClosed ? t('Bentangkan semua', 'Expand all') : t('Ciutkan semua', 'Collapse all')"
+        :title="allClosed ? t('Bentangkan semua', 'Expand all') : t('Ciutkan semua', 'Collapse all')"
+        @click="toggleAll"
+      >
+        <component :is="allClosed ? ChevronsUpDown : ChevronsDownUp" />
+      </Button>
+      <Button size="icon-xs" variant="ghost" :aria-label="t('Muat ulang', 'Refresh')" :title="t('Muat ulang', 'Refresh')" @click="refresh">
+        <RotateCw :class="loading && 'animate-spin'" />
+      </Button>
+      <Button size="icon-xs" variant="ghost" :aria-label="t('Tutup', 'Close')" :title="t('Tutup', 'Close')" @click="$emit('close')"><X /></Button>
+    </header>
+    <p v-if="error" class="p-3 text-xs text-muted-foreground">{{ error }}</p>
+    <p v-else-if="!files.length" class="p-3 text-xs text-muted-foreground">{{ t("Tidak ada perubahan.", "No changes.") }}</p>
+    <div v-else class="max-h-[40%] shrink-0 overflow-y-auto border-b p-1">
+      <template v-for="row in rows" :key="'dir' in row ? 'd:' + row.dir.key : row.file.path">
+        <Button
+          v-if="'dir' in row"
+          variant="ghost"
+          size="sm"
+          class="h-6 w-full justify-start gap-1 pr-2 text-xs text-foreground/80"
+          :style="{ paddingLeft: `${0.5 + row.depth * 0.75}rem` }"
+          :title="row.dir.key"
+          @click="toggle(row.dir.key)"
+        >
+          <ChevronRight class="size-3 text-muted-foreground transition-transform" :class="!closed.has(row.dir.key) && 'rotate-90'" />
+          <component :is="closed.has(row.dir.key) ? Folder : FolderOpen" class="size-3.5 text-accent-foreground" />
+          <span class="min-w-0 truncate">{{ row.dir.name }}</span>
+        </Button>
+        <Button
+          v-else
+          variant="ghost"
+          size="sm"
+          class="h-6 w-full justify-start gap-1.5 pr-2 text-xs"
+          :class="picked === row.file.path && 'bg-accent text-accent-foreground'"
+          :style="{ paddingLeft: `${1.25 + row.depth * 0.75}rem` }"
+          :title="row.file.path"
+          @click="show(row.file.path)"
+        >
+          <span class="min-w-0 flex-1 truncate text-left">{{ row.file.name }}</span>
+          <span class="w-3 shrink-0 text-center font-mono font-bold" :class="tone(row.file.code)">{{ row.file.code === "??" ? "U" : row.file.code[0] }}</span>
+        </Button>
+      </template>
+    </div>
+    <pre v-if="picked" class="min-h-0 flex-1 overflow-auto py-1 font-mono text-[11px] leading-[1.6]"><div v-for="(line, i) in diff.split('\n')" :key="i" class="min-w-max px-3" :class="lineClass(line)">{{ line || " " }}</div></pre>
+  </section>
+</template>

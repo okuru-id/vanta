@@ -1,4 +1,5 @@
-//! Koneksi tersimpan (profiles.json v2) dan rahasianya di keyring.
+//! Koneksi tersimpan (tabel `profiles` di vanta.db) dan rahasianya (tabel `secrets`).
+//! `profiles.json` lama dimigrasi sekali ke tabel lalu diganti nama jadi `profiles.json.migrated`.
 //!
 //! Satu profil = satu koneksi dengan `kind`. Field khusus tipe disimpan rata di objek
 //! yang sama: `{"id":..,"name":..,"kind":"fortigate","host":..}`.
@@ -88,7 +89,7 @@ impl Default for Forti {
     }
 }
 
-/// Cara login SSH. Rahasia di keyring = password, atau passphrase bila memakai key.
+/// Cara login SSH. Rahasia tersimpan = password, atau passphrase bila memakai key.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Default, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum SshAuth {
@@ -210,38 +211,53 @@ fn store_path() -> PathBuf {
     config_dir().join("profiles.json")
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Deserialize)]
 struct Store {
-    version: u32,
     profiles: Vec<Profile>,
 }
 
 pub fn load() -> Vec<Profile> {
+    if let Some(profiles) = load_file() {
+        if store(&profiles).is_ok() {
+            crate::tailscale::remove_legacy();
+            let _ = fs::rename(store_path(), config_dir().join("profiles.json.migrated"));
+        }
+        return profiles;
+    }
+    crate::db::profiles_load()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|d| serde_json::from_str(d).ok())
+        .collect()
+}
+
+/// Profil dari file lama (profiles.json v2, atau v1 + tailscale.json) yang belum masuk tabel.
+fn load_file() -> Option<Vec<Profile>> {
     let text = fs::read_to_string(store_path()).ok();
     if let Some(store) = text.as_deref().and_then(|t| serde_json::from_str::<Store>(t).ok()) {
-        return store.profiles;
+        return Some(store.profiles);
     }
-    // Format lama (v1): array profil FortiGate + tailscale.json terpisah.
     let v1: Vec<V1Profile> = text.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_default();
     let ts = crate::tailscale::load_legacy();
     if v1.is_empty() && ts.is_none() {
-        return Vec::new();
+        return None;
     }
     if let Some(t) = &text {
         let _ = fs::write(config_dir().join("profiles.v1.json"), t);
     }
-    let profiles = migrate(v1, ts);
-    if store(&profiles).is_ok() {
-        crate::tailscale::remove_legacy();
-    }
-    profiles
+    Some(migrate(v1, ts))
 }
 
 fn store(profiles: &[Profile]) -> Result<(), String> {
-    let path = store_path();
-    fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    let json = serde_json::to_string_pretty(&Store { version: 2, profiles: profiles.to_vec() }).map_err(|e| e.to_string())?;
-    crate::platform::write_private(&path, &json).map_err(|e| trf!("Gagal menyimpan profil: {e}", "Failed to save profiles: {e}"))
+    let rows = profiles
+        .iter()
+        .map(|p| {
+            let v = serde_json::to_value(p).map_err(|e| e.to_string())?;
+            let kind = v["kind"].as_str().unwrap_or_default().to_string();
+            Ok((p.id.clone(), kind, v.to_string()))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    crate::db::profiles_store(&rows).map_err(|e| trf!("Gagal menyimpan profil: {e}", "Failed to save profiles: {e}"))
 }
 
 pub fn find(id: &str) -> Result<Profile, String> {
@@ -280,7 +296,7 @@ impl Default for V1Profile {
     }
 }
 
-/// Setting SSH dipecah jadi koneksi sendiri; rahasia keyring dipindah ke id barunya.
+/// Setting SSH dipecah jadi koneksi sendiri; rahasianya dipindah ke id barunya.
 fn migrate(v1: Vec<V1Profile>, ts: Option<TsConfig>) -> Vec<Profile> {
     let mut out = Vec::new();
     for p in v1 {
@@ -324,35 +340,36 @@ fn new_id() -> String {
     format!("p{nanos}")
 }
 
-// ---------------------------------------------------------------- keyring
+// ---------------------------------------------------------------- rahasia
 
-/// Satu rahasia per koneksi: password VPN, password SSH, atau auth key Tailscale.
-fn entry(id: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, id).map_err(|e| e.to_string())
-}
-
+/// Satu rahasia per koneksi (password VPN/SSH, passphrase, private key, auth key), di tabel
+/// `secrets` vanta.db. Rahasia lama di keyring dipindah ke tabel saat pertama dibaca.
 pub fn get_secret(id: &str) -> Option<String> {
-    if let Some(s) = entry(id).ok()?.get_password().ok() {
+    if let Some(s) = crate::db::secret_get(id) {
         return Some(s);
     }
-    // Rahasia dari nama lama (OpenFortie): pindahkan ke nama baru saat pertama dibaca.
-    let old = keyring::Entry::new("openfortie", id).ok()?;
-    let s = old.get_password().ok()?;
-    if set_secret(id, &s).is_ok() {
-        let _ = old.delete_credential();
+    for service in [KEYRING_SERVICE, "openfortie"] {
+        let Ok(old) = keyring::Entry::new(service, id) else { continue };
+        if let Ok(s) = old.get_password() {
+            if set_secret(id, &s).is_ok() {
+                let _ = old.delete_credential();
+            }
+            return Some(s);
+        }
     }
-    Some(s)
+    None
 }
 
 pub fn set_secret(id: &str, secret: &str) -> Result<(), String> {
-    entry(id)?
-        .set_password(secret)
-        .map_err(|e| trf!("Rahasia gagal disimpan ke keyring: {e}", "Failed to store secret in keyring: {e}"))
+    crate::db::secret_set(id, secret).map_err(|e| trf!("Rahasia gagal disimpan: {e}", "Failed to store secret: {e}"))
 }
 
 pub fn delete_secret(id: &str) {
-    if let Ok(e) = entry(id) {
-        let _ = e.delete_credential();
+    crate::db::secret_delete(id);
+    for service in [KEYRING_SERVICE, "openfortie"] {
+        if let Ok(e) = keyring::Entry::new(service, id) {
+            let _ = e.delete_credential();
+        }
     }
 }
 
@@ -394,7 +411,7 @@ pub fn save_profile(mut profile: Profile, mut secret: Option<String>) -> Result<
         }
         Config::Openvpn(o) => o.username = o.username.trim().into(),
         Config::Wireguard(w) => {
-            // Config lengkap yang ditempel: PrivateKey dipindah ke keyring.
+            // Config lengkap yang ditempel: PrivateKey dipindah ke tabel rahasia.
             let (conf, key) = wireguard::take_private_key(&w.config);
             w.config = conf;
             if secret.as_deref().is_none_or(|s| s.trim().is_empty()) {
@@ -543,8 +560,8 @@ pub fn import_config(path: String, kind: String) -> Result<Imported, String> {
     if password.is_some() {
         warnings.push(
             tr(
-                "File ini menyimpan password dalam teks biasa. Simpan password ke keyring, lalu hapus baris password dari file tersebut.",
-                "This file stores the password in plain text. Save the password to the keyring, then remove the password line from the file.",
+                "File ini menyimpan password dalam teks biasa. Simpan password di form koneksi, lalu hapus baris password dari file tersebut.",
+                "This file stores the password in plain text. Save the password in the connection form, then remove the password line from the file.",
             )
             .into(),
         );
@@ -646,6 +663,6 @@ mod real_data {
     fn real_migration() {
         let ps = super::load();
         println!("{}", serde_json::to_string_pretty(&ps).unwrap());
-        assert_eq!(super::load().len(), ps.len(), "load kedua harus membaca v2 tanpa migrasi ulang");
+        assert_eq!(super::load().len(), ps.len(), "load kedua harus membaca tabel tanpa migrasi ulang");
     }
 }

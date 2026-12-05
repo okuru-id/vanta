@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { dbGet, dbSet, useDb } from "@/lib/db";
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, toRef, watch } from "vue";
 import { getVersion } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
@@ -75,7 +76,7 @@ import TransferForm from "@/components/TransferForm.vue";
 import WireguardForm from "@/components/WireguardForm.vue";
 import OpenvpnForm from "@/components/OpenvpnForm.vue";
 import NetbirdForm from "@/components/NetbirdForm.vue";
-import { useElementSize, useEventListener, useStorage, useTimeoutFn } from "@vueuse/core";
+import { useElementSize, useEventListener, useTimeoutFn } from "@vueuse/core";
 import WindowControls from "@/components/WindowControls.vue";
 import TailscaleForm from "@/components/TailscaleForm.vue";
 import { confirm } from "@/lib/confirm";
@@ -142,22 +143,22 @@ const NAV: { view: View; icon: typeof LayoutGrid }[] = [
   { view: "connections", icon: Network },
   { view: "vpn", icon: ShieldCheck },
   { view: "ssh", icon: SquareTerminal },
-  { view: "agent", icon: Sparkles },
-  { view: "local", icon: Terminal },
   { view: "files", icon: Folder },
   { view: "snippets", icon: Braces },
   { view: "logs", icon: ScrollText },
 ];
+/** Menu di topbar, bukan di sidebar. */
+const TOP_NAV = [{ view: "agent", icon: Sparkles }, { view: "local", icon: Terminal }] as const;
 const settingsNav = [{view:"vault",icon:LockKeyhole},{view:"keys",icon:KeyRound},{view:"preferences",icon:Settings2}] as const;
 const preferenceTab = ref("general");
-const startPage = useStorage<"connections" | "overview" | "vpn" | "ssh" | "agent" | "local">("vanta-start-page", "connections");
-const vpnReconnect = useStorage("vanta-vpn-default-reconnect", true);
-const vaultTimeout = useStorage("vanta-vault-hide-seconds", 30);
+const startPage = useDb<"connections" | "overview" | "vpn" | "ssh" | "agent" | "local">("vanta-start-page", "agent");
+const vpnReconnect = useDb("vanta-vpn-default-reconnect", true);
+const vaultTimeout = useDb("vanta-vault-hide-seconds", 30);
 const preferencePages = computed(() => ({
   general:t("Umum","General"), terminal:"Terminal", vpn:"VPN", agent:"Agent", appearance:t("Tampilan","Appearance"),
   security:t("Keamanan","Security"), shortcuts:t("Pintasan","Shortcuts"), about:t("Tentang","About")
 }));
-const defaultKey = useStorage("vanta-default-key", "");
+const defaultKey = useDb("vanta-default-key", "");
 function title(v: View) {
   if (v === "detail") v = listView.value;
   return {
@@ -180,8 +181,8 @@ const searchBox = ref<HTMLInputElement | null>(null);
 const group = ref<"all" | "ssh" | "vpn" | "favorites">("all");
 /** Filter grup buatan pengguna: "all", "none" (tanpa grup), atau "g:<nama>". */
 const folder = ref("all");
-const lastUsed = useStorage<Record<string, number>>("vanta-last-used", {});
-const favorites = useStorage<string[]>("vanta-favorites", []);
+const lastUsed = useDb<Record<string, number>>("vanta-last-used", {});
+const favorites = useDb<string[]>("vanta-favorites", []);
 function toggleFavorite(id: string) {
   favorites.value = favorites.value.includes(id) ? favorites.value.filter(x => x !== id) : [...favorites.value, id];
 }
@@ -586,7 +587,7 @@ async function removeProfile(p: Profile) {
     description:
       p.kind === "tailscale" || p.kind === "netbird"
         ? t(`Pengaturannya dihapus. Akun ${KINDS[p.kind].label} tidak ikut terhapus.`, `Its settings will be deleted. The ${KINDS[p.kind].label} account itself is kept.`)
-        : t("Koneksi ini dan rahasianya di keyring akan dihapus.", "This connection and its keyring secret will be deleted."),
+        : t("Koneksi ini dan rahasianya akan dihapus.", "This connection and its saved secret will be deleted."),
     action: t("Hapus", "Delete"),
     destructive: true,
   });
@@ -660,7 +661,7 @@ async function onConnect() {
   }
 }
 
-/** Connect dari tabel/kartu: rahasia diambil dari keyring. */
+/** Connect dari tabel/kartu: rahasia diambil dari database. */
 async function quickConnect(p: Profile) {
   if (!(await confirmConflict(p))) return;
   try {
@@ -858,13 +859,13 @@ watch(view, () => (peek.value = false));
 const mini = computed(() => collapsed.value && !floating.value);
 const collapsed = ref(false);
 try {
-  collapsed.value = localStorage.getItem("vanta-sidebar") === "collapsed";
+  collapsed.value = dbGet("vanta-sidebar") === "collapsed";
 } catch {
   // Penyimpanan tidak tersedia: mulai terbuka.
 }
 watch(collapsed, (v) => {
   try {
-    localStorage.setItem("vanta-sidebar", v ? "collapsed" : "open");
+    dbSet("vanta-sidebar", v ? "collapsed" : "open");
   } catch {
     // Tetap berlaku untuk sesi ini.
   }
@@ -1098,6 +1099,20 @@ const navItem = computed(
           <input ref="searchBox" v-model="search" type="search" :aria-label="t('Cari', 'Search')" :placeholder="searchHint" @input="searchPage" />
           <kbd>{{ isMac ? '⌘' : 'Ctrl' }} K</kbd>
         </label>
+        <Button
+          v-for="n in TOP_NAV"
+          :key="n.view"
+          variant="outline"
+          size="icon"
+          class="size-10 shrink-0 rounded-[.85rem] bg-card shadow-none"
+          :class="menu === n.view ? 'border-primary/50 text-primary' : 'text-muted-foreground hover:text-foreground'"
+          :aria-pressed="menu === n.view"
+          :aria-label="title(n.view)"
+          :title="title(n.view)"
+          @click="openMenu(n.view)"
+        >
+          <component :is="n.icon" class="size-4" />
+        </Button>
         <Button v-if="newVersion" size="xs" class="ml-auto h-7 px-2.5" :disabled="updating !== null" @click="installUpdate">
           <LoaderCircle v-if="updating !== null" class="animate-spin" />
           <Download v-else />

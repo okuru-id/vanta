@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { reactive, ref } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
+import { useEventListener } from "@vueuse/core";
 import { toast } from "vue-sonner";
-import { ChevronDown, CircleUser, FolderOpen, KeyRound, LoaderCircle, LogIn, Pencil, ShieldOff, Plus, Sparkles, Trash2, X } from "@lucide/vue";
+import { ChevronDown, CircleUser, FolderOpen, KeyRound, LoaderCircle, LogIn, Pencil, ShieldAlert, ShieldOff, Plus, Sparkles, Trash2, X } from "@lucide/vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import AgentQuota from "@/components/AgentQuota.vue";
 import SwitchField from "@/components/SwitchField.vue";
@@ -13,7 +14,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { agentProfiles as profiles, agyLoginCommand, catalog, isAgy, readAgentEnv, writeAgentEnv, type AgentProfile } from "@/lib/agentThreads";
+import { agentProfiles as profiles, agyLoginCommand, catalog, isAgy, readAgentEnv, verifyAgyAccount, writeAgentEnv, type AgentProfile } from "@/lib/agentThreads";
 import { confirm } from "@/lib/confirm";
 import { t } from "@/lib/i18n";
 
@@ -31,6 +32,22 @@ interface Draft {
 const draft = ref<Draft | null>(null);
 const isNew = ref(false);
 const busy = ref(false);
+const verifying = ref("");
+const verifyUrls = reactive<Record<string, string>>({});
+const refreshKey = reactive<Record<string, number>>({});
+const pendingRefresh = new Set<string>();
+
+function setVerify(id: string, url: string) {
+  if (url) verifyUrls[id] = url;
+  else delete verifyUrls[id];
+}
+
+// Setelah user menyelesaikan login atau verifikasi di browser/terminal, cek ulang saat kembali ke Vanta.
+useEventListener(window, "focus", () => {
+  if (!pendingRefresh.size) return;
+  for (const id of pendingRefresh) refreshKey[id] = (refreshKey[id] ?? 0) + 1;
+  pendingRefresh.clear();
+});
 
 async function edit(p?: AgentProfile, preset?: (typeof catalog)[number], account = "") {
   isNew.value = !p;
@@ -79,12 +96,36 @@ function addAgyAccount() {
   if (draft.value) draft.value.name = `Antigravity (akun-${n})`;
 }
 async function login(p: AgentProfile) {
+  pendingRefresh.add(p.id);
   emit("run", await agyLoginCommand(p.account || ""));
   toast.info(t("Login Google di terminal; agy keluar sendiri setelah selesai.", "Sign in with Google in the terminal; agy exits by itself when done."));
 }
 
+async function verify(p: AgentProfile) {
+  verifying.value = p.id;
+  try {
+    const res = await verifyAgyAccount(p, verifyUrls[p.id]);
+    if (res.verified) {
+      delete verifyUrls[p.id];
+      refreshKey[p.id] = (refreshKey[p.id] ?? 0) + 1;
+      toast.success(t(`Akun ${p.name} sudah terverifikasi`, `Account ${p.name} is verified`));
+    } else {
+      verifyUrls[p.id] = res.url;
+      pendingRefresh.add(p.id);
+      toast.info(t("Selesaikan verifikasi di browser, lalu kembali ke Vanta.", "Complete verification in your browser, then return to Vanta."));
+    }
+  } catch (e) {
+    toast.error(String(e));
+  } finally {
+    verifying.value = "";
+  }
+}
+
 async function remove(p: AgentProfile) {
   if (!(await confirm({ title: t("Hapus profil agent?", "Delete agent profile?"), description: p.name, action: t("Hapus", "Delete"), destructive: true }))) return;
+  delete verifyUrls[p.id];
+  delete refreshKey[p.id];
+  pendingRefresh.delete(p.id);
   profiles.value = profiles.value.filter((x) => x.id !== p.id);
   await writeAgentEnv(p.id, {}).catch(() => {});
 }
@@ -146,9 +187,22 @@ async function remove(p: AgentProfile) {
             </span>
           </TableCell>
           <TableCell class="max-w-64 truncate font-mono text-xs text-muted-foreground" :title="p.command">{{ p.command }}</TableCell>
-          <TableCell><AgentQuota :profile="p" dash /></TableCell>
+          <TableCell><AgentQuota :profile="p" :refresh="refreshKey[p.id]" dash @verify="(url) => setVerify(p.id, url)" /></TableCell>
           <TableCell class="pr-4">
             <div class="flex justify-end gap-1">
+              <Button
+                v-if="verifyUrls[p.id]"
+                variant="outline"
+                size="sm"
+                class="border-amber-500/40 text-amber-600 hover:text-amber-700 dark:text-amber-400"
+                :disabled="verifying === p.id"
+                :title="t('Buka tautan verifikasi akun Google di browser', 'Open Google account verification link in browser')"
+                @click="verify(p)"
+              >
+                <LoaderCircle v-if="verifying === p.id" class="animate-spin" />
+                <ShieldAlert v-else />
+                {{ t("Verifikasi", "Verify") }}
+              </Button>
               <Button v-if="p.account && isAgy(p.command)" variant="outline" size="sm" @click="login(p)"><LogIn />Login</Button>
               <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${p.name}`" @click="edit(p)"><Pencil /></Button>
               <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${p.name}`, `Delete ${p.name}`)" @click="remove(p)"><Trash2 /></Button>

@@ -1,7 +1,7 @@
 //! OpenVPN lewat `openvpn`, dijalankan helper root.
 //!
 //! Profil menyimpan isi file .ovpn dengan sertifikat/key inline (`<ca>…</ca>`), username,
-//! dan password di keyring. openvpn berjalan sebagai root, jadi hanya direktif yang dikenal
+//! dan password di tabel rahasia. openvpn berjalan sebagai root, jadi hanya direktif yang dikenal
 //! aman yang diterima: semua yang menjalankan program (`up`, `script-security`, `plugin`, …)
 //! atau membaca file di luar config ditolak.
 
@@ -46,7 +46,7 @@ const SETENV_NAMES: &[&str] = &["CLIENT_CERT", "FORWARD_COMPATIBLE"];
 pub struct Ovpn {
     /// Isi file .ovpn; sertifikat dan key inline.
     pub config: String,
-    /// Username untuk `auth-user-pass`. Password di keyring.
+    /// Username untuk `auth-user-pass`. Password di tabel rahasia.
     pub username: String,
 }
 

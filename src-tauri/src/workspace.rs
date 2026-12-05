@@ -1,4 +1,4 @@
-//! Native workspace operations. Vault values are stored by the system credential manager.
+//! Native workspace operations. Vault values are stored in the `secrets` table of vanta.db.
 use serde::Serialize;
 use std::{
     fs,
@@ -11,22 +11,41 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// Nilai vault di tabel `secrets` vanta.db (kunci `vault:<id>`). Nilai lama di keyring
+/// sistem dipindah ke tabel saat pertama dibaca.
 #[tauri::command(async)]
 pub fn vault_value(id: String, action: String, value: Option<String>) -> Result<String, String> {
     if id.is_empty() || id.len() > 80 {
         return Err("Invalid vault entry".into());
     }
-    let entry = keyring::Entry::new("vanta-vault", &id).map_err(err)?;
+    let key = format!("vault:{id}");
+    let old = keyring::Entry::new("vanta-vault", &id).ok();
     match action.as_str() {
-        "read" => entry.get_password().map_err(err),
-        "write" => entry
-            .set_password(&value.ok_or("Missing value")?)
-            .map(|_| String::new())
-            .map_err(err),
-        "delete" => match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(String::new()),
-            Err(e) => Err(err(e)),
-        },
+        "read" => {
+            if let Some(v) = crate::db::secret_get(&key) {
+                return Ok(v);
+            }
+            let old = old.ok_or("Vault entry not found")?;
+            let v = old.get_password().map_err(err)?;
+            if crate::db::secret_set(&key, &v).is_ok() {
+                let _ = old.delete_credential();
+            }
+            Ok(v)
+        }
+        "write" => {
+            crate::db::secret_set(&key, &value.ok_or("Missing value")?)?;
+            if let Some(old) = old {
+                let _ = old.delete_credential();
+            }
+            Ok(String::new())
+        }
+        "delete" => {
+            crate::db::secret_delete(&key);
+            if let Some(old) = old {
+                let _ = old.delete_credential();
+            }
+            Ok(String::new())
+        }
         _ => Err("Unknown vault action".into()),
     }
 }

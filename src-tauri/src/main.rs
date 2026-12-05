@@ -10,6 +10,7 @@ mod browser;
 #[cfg_attr(windows, path = "daemon_windows.rs")]
 #[cfg_attr(not(any(target_os = "linux", windows)), path = "daemon_stub.rs")]
 mod daemon;
+mod db;
 mod helper;
 mod install;
 mod netbird;
@@ -123,6 +124,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             i18n::set_locale,
+            db::kv_load,
+            db::kv_set,
             autostart_enabled,
             set_autostart,
             profile::list_profiles,
@@ -165,6 +168,7 @@ fn main() {
             acp::acp_stop,
             acp::agent_quota,
             acp::agent_files,
+            acp::agent_git,
             acp::agent_upload,
             acp::agent_read_file,
             browser::browser_proxy,

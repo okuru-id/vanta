@@ -288,7 +288,7 @@ export function subtitle(p: Profile): string {
 }
 
 /** Konfigurasi lengkap untuk disalin. Rahasia (password, private key WireGuard) disimpan di
- *  keyring, bukan di profil, jadi tidak ikut tersalin. */
+ *  tabel rahasia, bukan di profil, jadi tidak ikut tersalin. */
 export function profileConfig(p: Profile): string {
   const lines = (...l: (string | false | undefined)[]) => l.filter(Boolean).join("\n");
   switch (p.kind) {

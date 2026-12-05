@@ -323,6 +323,40 @@ impl Acp {
     }
 }
 
+/// Panel Git: tanpa `path` hasil `git status` (porcelain, dengan baris branch);
+/// dengan `path` diff file itu terhadap HEAD (file baru dibandingkan dengan file kosong).
+#[tauri::command]
+pub async fn agent_git(cwd: String, path: Option<String>) -> Result<String, String> {
+    let dir = workdir(&cwd)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let git = |args: &[&str]| {
+            platform::command("git").arg("-C").arg(&dir).args(args).stdin(Stdio::null()).output().map_err(|e| e.to_string())
+        };
+        let out = match &path {
+            None => git(&["status", "--porcelain=v1", "-b", "-uall"])?,
+            Some(p) => {
+                let out = git(&["diff", "--no-color", "HEAD", "--", p])?;
+                if !out.stdout.is_empty() {
+                    return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+                }
+                // Belum dilacak (atau repo belum punya commit): diff --no-index keluar dengan kode 1 bila ada beda.
+                let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+                let new = git(&["diff", "--no-color", "--no-index", "--", null, p])?;
+                if !new.stdout.is_empty() || out.status.success() {
+                    return Ok(String::from_utf8_lossy(&new.stdout).into_owned());
+                }
+                out
+            }
+        };
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// File di folder kerja untuk menu `@` (path relatif). Repo git: `git ls-files` (ikut .gitignore);
 /// selain itu ditelusuri tanpa folder tersembunyi dan folder build. Maksimal 20.000.
 #[tauri::command]
@@ -497,7 +531,7 @@ pub fn agent_upload(request: tauri::ipc::Request) -> Result<String, String> {
     };
     let name = request.headers().get("x-name").and_then(|v| v.to_str().ok()).unwrap_or("file");
     let name = Path::new(name).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or("file".into());
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let dir = std::env::temp_dir().join("vanta-uploads").join(stamp.to_string());
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(name);
@@ -546,8 +580,21 @@ pub async fn agent_quota(kind: String, command: Option<String>) -> Result<Value,
 
 /// `command` = `agy usage --json`, bisa dibungkus keyring akun agy (lihat agentThreads.ts).
 fn agy_quota(command: &str) -> Result<Value, String> {
-    let out = shell(command).stdin(Stdio::null()).stderr(Stdio::null()).output().map_err(|e| e.to_string())?;
-    let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| tr("Kuota agy tidak terbaca. Sudah login?", "Could not read agy quota. Signed in?"))?;
+    let out = shell(command).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+    parse_agy_quota(&out.stdout, &out.stderr)
+}
+
+fn parse_agy_quota(stdout: &[u8], stderr: &[u8]) -> Result<Value, String> {
+    let Ok(v) = serde_json::from_slice::<Value>(stdout) else {
+        let err = String::from_utf8_lossy(stderr).trim().to_string();
+        let out = String::from_utf8_lossy(stdout).trim().to_string();
+        let detail = if !err.is_empty() { err } else { out };
+        return Err(if detail.is_empty() {
+            tr("Kuota agy tidak terbaca. Sudah login?", "Could not read agy quota. Signed in?").into()
+        } else {
+            detail
+        });
+    };
     let mut list = vec![];
     for group in v["command"]["data"]["groups"].as_array().into_iter().flatten() {
         for bucket in group["buckets"].as_array().into_iter().flatten() {
@@ -802,5 +849,19 @@ done
     fn kesalahan_agent_memuat_rincian() {
         assert_eq!(error_text(&json!({ "message": "Internal error", "data": { "details": "kuota habis" } })), "Internal error: kuota habis");
         assert!(error_text(&json!({ "code": -32000, "message": "Authentication required" })).contains('\n'));
+    }
+
+    #[test]
+    fn kuota_agy_mengembalikan_stderr_saat_perlu_verifikasi() {
+        let stderr = b"Error: Eligibility check failed.\nhttps://accounts.google.com/v3/signin/continue?plt=abc\n";
+        let err = parse_agy_quota(b"", stderr).unwrap_err();
+        assert!(err.contains("Eligibility check failed"));
+        assert!(err.contains("https://accounts.google.com/v3/signin/continue?plt=abc"));
+        let ok = parse_agy_quota(
+            br#"{"command":{"data":{"groups":[{"name":"Gemini","buckets":[{"window":"weekly","remaining_fraction":0.5,"reset_time":"2026-12-12T00:00:00Z"}]}]}}}"#,
+            b"",
+        )
+        .unwrap();
+        assert_eq!(ok[0]["label"], "Gemini · weekly");
     }
 }

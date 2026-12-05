@@ -1,3 +1,4 @@
+import { dbGet, dbSet } from "@/lib/db";
 import { reactive, watch } from "vue";
 import type { ITerminalOptions, ITheme } from "@xterm/xterm";
 
@@ -72,7 +73,7 @@ const DEFAULTS = {
 function load(): typeof DEFAULTS {
   const cfg: Record<string, unknown> = { ...DEFAULTS };
   try {
-    const saved = JSON.parse(localStorage.getItem(KEY) ?? "{}");
+    const saved = JSON.parse(dbGet(KEY) ?? "{}");
     for (const k in cfg) if (typeof saved[k] === typeof cfg[k]) cfg[k] = saved[k];
   } catch {
     // Tidak ada atau rusak: pakai bawaan.
@@ -85,7 +86,7 @@ export const termConfig = reactive(load());
 
 watch(termConfig, (cfg) => {
   try {
-    localStorage.setItem(KEY, JSON.stringify(cfg));
+    dbSet(KEY, JSON.stringify(cfg));
   } catch {
     // Tetap berlaku untuk sesi ini.
   }

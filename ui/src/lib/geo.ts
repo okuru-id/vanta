@@ -1,5 +1,5 @@
+import { useDb } from "@/lib/db";
 import { invoke } from "@tauri-apps/api/core";
-import { useStorage } from "@vueuse/core";
 import { endpoint, type Profile } from "@/types";
 
 /** Lokasi di peta. */
@@ -13,9 +13,9 @@ export interface Place {
 type Found = Place | null;
 
 const WEEK = 7 * 24 * 3600 * 1000;
-const cache = useStorage<Record<string, { at: number; place: Found }>>("vanta-geo-cache", {});
+const cache = useDb<Record<string, { at: number; place: Found }>>("vanta-geo-cache", {});
 /** Lokasi yang diisi sendiri per profil (nama kota), menimpa hasil GeoIP. */
-export const manualPlaces = useStorage<Record<string, string>>("vanta-locations", {});
+export const manualPlaces = useDb<Record<string, string>>("vanta-locations", {});
 const pending = new Map<string, Promise<Found>>();
 
 /** Hasil disimpan seminggu. Gagal jaringan tidak disimpan, supaya dicoba lagi nanti. */

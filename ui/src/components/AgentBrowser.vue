@@ -1,7 +1,7 @@
 <script setup lang="ts">
+import { useDb } from "@/lib/db";
 import { onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { useStorage } from "@vueuse/core";
 import { ArrowRight, Crosshair, Globe, Maximize2, Minimize2, RotateCw, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,7 +19,7 @@ export interface BrowserPick {
 defineProps<{ full?: boolean }>();
 const emit = defineEmits<{ pick: [pick: BrowserPick]; close: []; toggleFull: [] }>();
 
-const address = useStorage("vanta-browser-url", "http://localhost:5173/");
+const address = useDb("vanta-browser-url", "http://localhost:5173/");
 const typed = ref(address.value);
 const origin = ref("");
 const src = ref("");

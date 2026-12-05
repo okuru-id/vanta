@@ -1,6 +1,6 @@
 <script setup lang="ts">
+import { useDb } from "@/lib/db";
 import { computed, ref, watch } from "vue";
-import { useStorage } from "@vueuse/core";
 import { invoke } from "@tauri-apps/api/core";
 import { Eye, EyeOff, LockKeyhole, Pencil, Plus, Trash2 } from "@lucide/vue";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -19,7 +19,7 @@ interface RecordInfo {
   kind: string;
   updated: number;
 }
-const entries = useStorage<RecordInfo[]>("vanta-vault-index", []);
+const entries = useDb<RecordInfo[]>("vanta-vault-index", []);
 const name = ref(""),
   kind = ref("Password"),
   value = ref(""),
@@ -95,7 +95,7 @@ async function action(mode: "write" | "read" | "delete", row?: RecordInfo) {
               {{
                 edit
                   ? t("Isi nilai baru untuk menggantikan nilai lama.", "Enter a new value to replace the old one.")
-                  : t("Nilai disimpan di keyring sistem, bukan di file aplikasi.", "Values are stored in the system keyring, not in app files.")
+                  : t("Nilai disimpan di database aplikasi (vanta.db, hanya bisa dibaca akun Anda).", "Values are stored in the app database (vanta.db, readable only by your account).")
               }}
             </DialogDescription>
           </DialogHeader>

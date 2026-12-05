@@ -63,7 +63,7 @@ Yang sudah lintas platform: Tauri, Vue UI, crate `keyring` (Secret Service / Cre
 
 - **Protokol**: JSON per baris (sama dengan helper sekarang), versi di pesan pertama.
 - **Otorisasi**: daemon hanya menerima user lokal yang sedang login. Linux/macOS memakai `SO_PEERCRED`/`getpeereid`, Windows memakai ACL named pipe. Socket hanya bisa dibuka user dalam grup `vanta` (Linux/macOS) atau user interaktif (Windows).
-- **Rahasia** (password, auth key) dikirim per Connect lewat IPC dan tidak pernah disimpan daemon. Keyring tetap di sisi app (milik user).
+- **Rahasia** (password, auth key) dikirim per Connect lewat IPC dan tidak pernah disimpan daemon. Rahasia tetap disimpan di sisi app (vanta.db milik user).
 - **Validasi input** tetap di daemon (seperti `Profile::validate` sekarang). Daemon tidak pernah menjalankan string shell.
 - Daemon hidup terus, jadi state status dan reconnect pindah ke daemon. App hanya menampilkan. Menutup app tidak memutus VPN.
 
@@ -102,7 +102,7 @@ trait Provider {
 
 - Field umum di atas, field khusus tipe di objek bernama sesuai `kind`.
 - **Migrasi**: file versi 1 (tanpa `version`) dibaca sebagai profil FortiGate; field `ssh_*` dipecah menjadi profil `ssh_exit` terpisah; `tailscale.json` menjadi satu profil `tailscale`.
-- Rahasia di keyring dengan kunci `<id>` / `<id>:<nama>`, seperti sekarang.
+- Rahasia di tabel `secrets` (vanta.db, mode 600) dengan kunci `<id>`; rahasia lama di keyring dipindah ke tabel saat pertama dibaca.
 
 ## 4. Mesin VPN per Tipe
 
