@@ -163,6 +163,8 @@ fn main() {
             ssh::scp_run,
             ssh::ssh_read,
             ssh::ssh_write,
+            ssh::ssh_sudo_password,
+            ssh::ssh_has_password,
             ssh::ssh_resize,
             ssh::ssh_wait,
             ssh::ssh_close,

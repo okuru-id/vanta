@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import ContextActions from "@/components/ContextActions.vue";
 import type { MenuEntry } from "@/lib/context-menu";
 import VimHelp from "@/components/VimHelp.vue";
+import SudoPasswordDialog from "@/components/SudoPasswordDialog.vue";
 import { atPrompt, startedApp } from "@/lib/app-name";
 import { t } from "@/lib/i18n";
 import { useDb } from "@/lib/db";
@@ -48,6 +49,12 @@ let session = 0;
 let disposed = false;
 /** Input dikirim satu per satu supaya urutannya terjaga. */
 let writes: Promise<unknown> = Promise.resolve();
+/** Profil SSH dengan password tersimpan: prompt sudo bisa diisi otomatis. */
+let hasPassword = false;
+/** Sesi yang prompt sudo-nya sedang ditanyakan; 0 = tidak ada. */
+const sudoSession = ref(0);
+/** Baris prompt sudo yang terakhir ditanyakan, supaya tidak ditanyakan berulang. */
+let sudoLine = -1;
 
 async function start() {
   ended.value = false;
@@ -64,6 +71,8 @@ async function start() {
       : await invoke<number>("shell_open", { ...size, cwd: props.pane ? paneDirs.get(props.pane) : undefined });
     if (disposed) return void invoke("ssh_close", { session: s });
     session = s;
+    sudoLine = -1;
+    hasPassword = !!props.id && !props.transfer && (await invoke<boolean>("ssh_has_password", { id: props.id }).catch(() => false));
     if (props.pane) paneSessions.set(props.pane, s);
     resize(); // ukuran bisa berubah selama sesi dibuka
     writes = Promise.resolve();
@@ -182,8 +191,20 @@ watch(() => props.snippet, (request, _, cleanup) => {
   }, 5000);
   cleanup(() => clearTimeout(timer));
 }, {immediate:true, flush:"post"});
+/** Prompt sudo, mis. "[sudo] password for user:" atau "[sudo: authenticate] Password:" (sudo-rs). */
+function checkSudo() {
+  if (!hasPassword || !session || sudoSession.value) return;
+  const b = term.buffer.active;
+  const y = b.baseY + b.cursorY;
+  if (y === sudoLine) return;
+  const text = b.getLine(y)?.translateToString(true) ?? "";
+  if (!/^\[sudo[^\]]*\].*password.*:\s*$/i.test(text)) return;
+  sudoLine = y;
+  sudoSession.value = session;
+}
 term.onWriteParsed(() => {
   deliverSnippet();
+  checkSudo();
   if (app.value && term.buffer.active.type === "normal" && atPrompt(term.buffer.active)) app.value = "";
   // Hanya di awal, supaya teks di dalam app lain tidak dikira Vim. Lewat SSH bisa agak lama.
   if (!vim.value && fullScreenAt && Date.now() - fullScreenAt < 3000) vim.value = showsVim(term.buffer.active, term.rows);
@@ -276,6 +297,7 @@ watch(
     <ContextActions :items="menu" :disabled="termConfig.rightClickPaste">
       <div ref="el" class="min-h-0 flex-1 overflow-hidden" @contextmenu="onContextMenu" />
     </ContextActions>
+    <SudoPasswordDialog v-model="sudoSession" :id="id" @done="term.focus()" />
     <VimHelp v-if="vim && !ended && termConfig.vimHelp" />
     <div v-if="ended" class="flex flex-wrap items-center gap-2 pt-3">
       <span class="mr-auto text-sm" :style="{ color: THEMES[termConfig.theme].colors.foreground }">{{

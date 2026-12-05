@@ -285,6 +285,12 @@ pub fn master_unlock(password: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Cek master password tanpa mengubah status kunci. Tanpa master password: selalu lolos.
+pub fn master_verify(password: &str) -> Result<(), String> {
+    let master = read_master(&db()?.lock().unwrap())?;
+    master.map_or(Ok(()), |m| unwrap_dek(&m, password).map(drop))
+}
+
 #[tauri::command]
 pub fn master_lock() {
     if ENABLED.load(Ordering::SeqCst) {

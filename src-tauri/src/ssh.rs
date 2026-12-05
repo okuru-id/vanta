@@ -265,6 +265,29 @@ pub async fn ssh_write(terminals: State<'_, Terminals>, session: u32, data: Stri
         .map_err(|e| e.to_string())
 }
 
+/// Profil SSH ini memakai password yang tersimpan, jadi prompt sudo bisa diisi otomatis.
+#[tauri::command(async)]
+pub fn ssh_has_password(id: String) -> bool {
+    profile::find(&id).is_ok_and(|p| ssh_config(&p.config).is_ok_and(|s| s.auth == SshAuth::Password)) && profile::get_secret(&id).is_some()
+}
+
+/// Isi prompt sudo di sesi SSH dengan password profil, setelah master password dicek.
+/// Password tidak pernah dikirim ke UI.
+#[tauri::command]
+pub async fn ssh_sudo_password(terminals: State<'_, Terminals>, session: u32, id: String, master: String) -> Result<(), String> {
+    crate::db::master_verify(&master)?;
+    let p = profile::find(&id)?;
+    if ssh_config(&p.config)?.auth != SshAuth::Password {
+        return Err(tr("Profil ini tidak memakai password", "This profile does not use a password").into());
+    }
+    let secret = profile::get_secret(&id).ok_or_else(|| tr("Password belum disimpan di profil ini", "No password is saved in this profile"))?;
+    let Some(writer) = terminals.writer(session) else { return Ok(()) };
+    spawn_blocking(move || writer.write(format!("{secret}\r").as_bytes()))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub fn ssh_resize(terminals: State<'_, Terminals>, session: u32, cols: u16, rows: u16) -> Result<(), String> {
     let all = terminals.0.lock().unwrap();
