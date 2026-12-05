@@ -218,6 +218,13 @@ function searchPage() {
 }
 // Menu bawaan WebKit (Back, Reload, dll) tidak dipakai, juga di luar area yang punya menu sendiri.
 useEventListener(window, "contextmenu", (e) => e.preventDefault());
+/** Ctrl+` bolak-balik Agent ↔ terminal terakhir; capture supaya juga jalan dari dalam terminal. */
+useEventListener(window, "keydown", (event: KeyboardEvent) => {
+  if (event.code !== "Backquote" || !event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || locked.value) return;
+  event.preventDefault();
+  event.stopPropagation();
+  openMenu(view.value === "agent" ? lastTermView : "agent");
+}, { capture: true });
 useEventListener(window, "keydown", (event: KeyboardEvent) => {
   if (event.target instanceof HTMLElement && event.target.closest(".xterm")) return;
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -259,6 +266,17 @@ const termKey = computed({
   },
 });
 const shownTerm = computed(() => terms.value.find((x) => x.key === termKey.value));
+/** Menu terminal terakhir, tujuan Ctrl+` dari Agent. */
+let lastTermView: "ssh" | "local" = "ssh";
+const agentWorkspace = ref<{ $el: HTMLElement } | null>(null);
+watch(view, async (v) => {
+  if (v === "ssh" || v === "local") lastTermView = v;
+  if (v !== "agent") return;
+  await nextTick();
+  // Kotak chat thread yang tampil; thread lain tersembunyi dengan v-show.
+  const box = [...(agentWorkspace.value?.$el.querySelectorAll<HTMLElement>("textarea[role=combobox]") ?? [])].find((x) => x.offsetParent);
+  box?.focus();
+});
 const harnessApps = new Set(["codex", "claude", "gemini", "opencode", "aider", "agy", "copilot", "cursor-agent", "pi"]);
 /** Keadaan menu Agent. */
 const agent = reactive({ running: false, busy: false, count: 0, waiting: false });
@@ -1221,7 +1239,7 @@ const navItem = computed(
           :class="menu === n.view ? 'border-primary/50 text-primary' : 'text-muted-foreground hover:text-foreground'"
           :aria-pressed="menu === n.view"
           :aria-label="title(n.view)"
-          :title="title(n.view)"
+          :title="`${title(n.view)} (Ctrl+\`)`"
           @click="openMenu(n.view)"
         >
           <component :is="n.icon" class="size-3.5" />
@@ -1387,6 +1405,7 @@ const navItem = computed(
 
       <!-- v-show, bukan v-if: agent tetap hidup saat pindah menu. -->
       <AgentWorkspace
+        ref="agentWorkspace"
         v-show="view === 'agent'"
         :query="search"
         @state="(running, busy, count, waiting) => Object.assign(agent, { running, busy, count, waiting })"
