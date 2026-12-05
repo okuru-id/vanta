@@ -1001,7 +1001,7 @@ onUnmounted(() => {
 
     <!-- Ruang scrollbar di kedua sisi: percakapan tetap sejajar dengan kotak tulis. -->
     <div ref="body" class="min-h-0 flex-1 overflow-auto" :class="compact ? '[scrollbar-gutter:stable]' : '[scrollbar-gutter:stable_both-edges]'" @scroll.passive="onScroll">
-      <div ref="content" class="mx-auto flex min-h-full w-full max-w-3xl flex-col" :class="[compact ? 'gap-2.5 px-3 py-3 text-[13px]' : 'gap-4 px-5 py-6', marks.length > 1 && '!pr-10']">
+      <div ref="content" class="mx-auto flex min-h-full w-full max-w-3xl flex-col" :class="[compact ? 'gap-2.5 px-3 py-3 text-[13px]' : 'gap-4 px-3 py-6', marks.length > 1 && '!pr-10']">
           <p v-if="thread.pendingTask && !running" class="rounded-lg bg-secondary/50 p-3 text-sm whitespace-pre-wrap">{{ thread.pendingTask }}</p>
           <div v-if="!entries.length && !thread.pendingTask" class="my-auto text-center">
             <h2 class="font-bold" :class="compact ? 'text-base' : 'text-xl'">{{ connecting ? t("Menghubungkan agent…", "Connecting to agent…") : t("Apa yang mau dikerjakan?", "What would you like to do?") }}</h2>
@@ -1122,7 +1122,7 @@ onUnmounted(() => {
     </div>
 
     <!-- Izin dan kotak tulis: selalu terlihat, di mana pun posisi scroll. -->
-    <div class="relative mx-auto flex w-full max-w-3xl shrink-0 flex-col" :class="compact ? 'gap-2 px-2 pb-2' : 'gap-3 px-6 pb-4'">
+    <div class="relative mx-auto flex w-full max-w-3xl shrink-0 flex-col" :class="compact ? 'gap-2 px-2 pb-2' : 'gap-3 px-3 pb-4'">
       <Button
         v-if="!stick"
         variant="outline"

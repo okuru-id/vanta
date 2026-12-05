@@ -908,8 +908,8 @@ function withKey(label: string, key: string) {
 }
 
 // Sidebar diciutkan: diingat per perangkat.
-/** Halaman Agent: sidebar app disembunyikan jadi logo V di header; diklik baru tampil di layout. */
-const floating = computed(() => view.value === "agent");
+/** Halaman Agent dan terminal: sidebar app disembunyikan jadi logo V bulat di header; diklik baru tampil. */
+const floating = computed(() => view.value === "agent" || view.value === "local" || showTerm.value);
 const peek = ref(false);
 watch(view, () => (peek.value = false));
 /** Sidebar mode ikon; tidak berlaku saat sidebar melayang. */
@@ -1318,7 +1318,7 @@ const navItem = computed(
       <!-- v-show, bukan v-if: terminal tetap hidup saat tidak tampil. -->
       <div
         v-show="showTerm"
-        class="mx-4 mb-4 min-h-0 flex-1 rounded-xl border p-2 shadow-sm"
+        class="mx-2 mb-2 min-h-0 flex-1 rounded-xl border p-2 shadow-sm"
         :style="{ background: THEMES[termConfig.theme].colors.background }"
       >
         <SplitTerminal

@@ -577,7 +577,7 @@ function stateDot(id: string) {
 </script>
 
 <template>
-  <div class="mx-4 mb-4 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card shadow-sm">
+  <div class="mx-2 mb-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card shadow-sm">
     <DefineThreadButton v-slot="{ thread, child }">
       <Button
         variant="ghost"
