@@ -10,7 +10,9 @@ export interface MenuItem {
   shortcut?: string;
   disabled?: boolean;
   destructive?: boolean;
-  action: () => unknown;
+  action?: () => unknown;
+  /** Isi submenu; kalau ada, item ini membuka submenu. */
+  children?: MenuEntry[];
 }
 /** "-" = garis pemisah. */
 export type MenuEntry = MenuItem | "-";

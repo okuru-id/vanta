@@ -3,10 +3,10 @@ import { useDb } from "@/lib/db";
 import { computed, nextTick, onUnmounted, reactive, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { createReusableTemplate, useElementBounding, useElementSize, useWindowSize } from "@vueuse/core";
+import { createReusableTemplate, useElementSize } from "@vueuse/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
-import { ChevronRight, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, GitBranch, GitCompareArrows, Globe, GripHorizontal, Layers3, Minus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, ShieldAlert } from "@lucide/vue";
+import { ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, GitBranch, GitCompareArrows, Globe, GripHorizontal, Layers3, Minus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, ShieldAlert } from "@lucide/vue";
 import AgentChat from "./AgentChat.vue";
 import AgentLogo from "./AgentLogo.vue";
 import AgentBrowser, { type BrowserPick } from "./AgentBrowser.vue";
@@ -20,7 +20,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { agentProfiles, type AgentProfile, type AgentThread, type ThreadState } from "@/lib/agentThreads";
 import { t } from "@/lib/i18n";
-import { petChat } from "@/lib/pet";
 
 const props = defineProps<{ query: string }>();
 const emit = defineEmits<{ state: [running: boolean, busy: boolean, count: number] }>();
@@ -67,84 +66,33 @@ onUnmounted(() => void unlistenTool.then((f) => f()));
 /** Browser selebar halaman; chat melayang di atasnya. */
 const browserFull = useDb("vanta-agent-browser-full", false);
 const fullBrowser = computed(() => browserOpen.value && browserFull.value);
-watch(fullBrowser, (on) => Object.assign(petChat, { floating: on, hidden: false }), { immediate: true });
-/** Balon pet mengikuti thread aktif: bekerja, minta izin, atau cuplikan jawaban saat selesai. */
-watch(
-  () => {
-    const s = states[selected.value];
-    return s?.permission ? "ask" : s?.busy ? "work" : "idle";
-  },
-  (now, before) => {
-    if (now === "ask") Object.assign(petChat, { tone: "ask", say: t("Butuh izinmu — klik aku.", "I need your approval — click me.") });
-    else if (now === "work") Object.assign(petChat, { tone: "work", say: t("Sedang mengerjakan…", "Working on it…") });
-    else if (before !== "idle" && petChat.hidden) {
-      const reply = (chats.get(selected.value)?.lastReply() ?? "").replace(/[#*`_>|]/g, "").replace(/\s+/g, " ").trim();
-      Object.assign(petChat, { tone: "done", say: reply ? (reply.length > 140 ? reply.slice(0, 140) + "…" : reply) : t("Selesai!", "Done!") });
-    } else Object.assign(petChat, { tone: "", say: "" });
-  },
-);
+/** Chat melayang diciutkan jadi tombol sendiri. */
+const chatHidden = ref(false);
+watch(fullBrowser, () => (chatHidden.value = false));
+/** Status thread aktif untuk titik di tombol chat: bekerja atau minta izin. */
+const chatStatus = computed(() => {
+  const s = states[selected.value];
+  return s?.permission ? "ask" : s?.busy ? "work" : "";
+});
 
-/** Chat melayang: ukurannya disimpan, posisinya menempel di samping pet (kiri, atau kanan bila tak muat). */
+/** Chat melayang: posisi & ukuran (px dari kiri-atas area kerja); x/y < 0 = pojok kanan bawah. */
 const floatBox = useDb("vanta-agent-float", { x: -1, y: -1, w: 440, h: 560 });
 const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), Math.max(lo, hi));
-const { left: workspaceLeft, top: workspaceTop } = useElementBounding(workspace);
-const viewport = useWindowSize();
-/** Posisi pet di layar, sama seperti yang digambar App. */
-const petScreen = computed(() => {
-  const s = petChat.size;
-  const p = petChat.pos ?? { x: viewport.width.value - s - 16, y: viewport.height.value - s - 16 };
-  return { x: clamp(p.x, 0, viewport.width.value - s), y: clamp(p.y, 0, viewport.height.value - s), s };
-});
-/** Jarak awan ke kepala pet; diisi dua gelembung kecil seperti awan pikiran. */
-const PET_GAP = 40;
 const floatRect = computed(() => {
   const W = workspaceWidth.value;
   const H = workspaceHeight.value;
   const w = clamp(floatBox.value.w, 300, W - 32);
   const h = clamp(floatBox.value.h, 240, H - 32);
-  const pet = { ...petScreen.value, x: petScreen.value.x - workspaceLeft.value, y: petScreen.value.y - workspaceTop.value };
-  const cx = pet.x + pet.s / 2;
-  // Awan di atas pet (di bawahnya bila tak muat), memanjang ke sisi yang lebih lega.
-  const above = pet.y - PET_GAP - h >= 0 || pet.y > H - pet.y - pet.s;
-  const toLeft = cx - w >= 0 || cx > W - cx;
-  const x = clamp(toLeft ? cx - w : cx, 0, W - w);
-  const y = clamp(above ? pet.y - PET_GAP - h : pet.y + pet.s + PET_GAP, 0, H - h);
-  // Gelembung: besar dekat awan, kecil dekat kepala pet.
-  const dir = toLeft ? -1 : 1;
-  const edge = above ? y + h : y;
-  const v = above ? 1 : -1;
-  const dots = [
-    { d: 16, x: cx + dir * 34 - 8, y: edge + v * 8 - (above ? 0 : 16) },
-    { d: 9, x: cx + dir * 14 - 4.5, y: edge + v * 26 - (above ? 0 : 9) },
-  ];
-  return { x, y, w, h, dots, puffs: cloudPuffs(w, h) };
+  const x = floatBox.value.x < 0 ? W - w - 16 : clamp(floatBox.value.x, 0, W - w);
+  const y = floatBox.value.y < 0 ? H - h - 16 : clamp(floatBox.value.y, 0, H - h);
+  return { x, y, w, h };
 });
-/** Tonjolan awan di sepanjang tepi (relatif ke kotak chat); ukurannya berselang supaya tidak kaku. */
-function cloudPuffs(w: number, h: number) {
-  const puffs: { x: number; y: number; d: number }[] = [];
-  const along = (len: number, sizes: number[], gap: number, at: (pos: number, d: number) => { x: number; y: number }) => {
-    const n = Math.max(1, Math.round((len - 60) / gap));
-    for (let i = 0; i <= n; i++) {
-      const d = sizes[i % sizes.length];
-      puffs.push({ ...at(30 + ((len - 60) * i) / n, d), d });
-    }
-  };
-  // Gumpalan saling tumpang tindih (jarak < diameter) supaya tepinya bergelombang tanpa celah lurus.
-  along(w, [80, 96, 86, 102], 64, (p, d) => ({ x: p - d / 2, y: -d * 0.2 }));
-  along(w, [90, 78, 98, 84], 66, (p, d) => ({ x: p - d / 2, y: h - d * 0.8 }));
-  along(h, [64, 74, 68], 54, (p, d) => ({ x: -d * 0.18, y: p - d / 2 }));
-  along(h, [70, 62, 76], 54, (p, d) => ({ x: w - d * 0.82, y: p - d / 2 }));
-  return puffs;
-}
-/** Garis tepi 1px dan bayangan mengikuti bentuk awan (gabungan kotak + tonjolan). */
-const CLOUD_FILTER = ["1px 0", "-1px 0", "0 1px", "0 -1px"].map((o) => `drop-shadow(${o} 0 var(--border))`).join(" ")
-  + " drop-shadow(0 14px 28px rgb(0 0 0 / 0.35))";
 /** "move" atau arah tepi yang ditarik untuk ubah ukuran: kombinasi n/s/e/w. */
 const floatDrag = ref<string | null>(null);
-let floatStart = { px: 0, py: 0, x: 0, y: 0, w: 0, h: 0, petX: 0, petY: 0 };
+let floatStart = { px: 0, py: 0, x: 0, y: 0, w: 0, h: 0 };
 function grabFloat(mode: string, e: PointerEvent) {
   (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-  floatStart = { px: e.clientX, py: e.clientY, ...floatRect.value, petX: petScreen.value.x, petY: petScreen.value.y };
+  floatStart = { px: e.clientX, py: e.clientY, ...floatRect.value };
   floatDrag.value = mode;
 }
 function dragFloat(e: PointerEvent) {
@@ -156,12 +104,7 @@ function dragFloat(e: PointerEvent) {
   const H = workspaceHeight.value;
   const mode = floatDrag.value;
   if (mode === "move") {
-    // Chat menempel di pet: yang dipindah petnya, chat mengikuti.
-    const s = petScreen.value.s;
-    petChat.pos = {
-      x: clamp(floatStart.petX + dx, 0, viewport.width.value - s),
-      y: clamp(floatStart.petY + dy, 0, viewport.height.value - s),
-    };
+    floatBox.value = { x: clamp(x + dx, 0, W - w), y: clamp(y + dy, 0, H - h), w, h };
     return;
   }
   // Tepi lawan tetap di tempat; ukuran minimal 300×240.
@@ -235,13 +178,17 @@ function onSeparatorKey(e: KeyboardEvent) {
 /** Lebar panel Git (px), bisa digeser lewat garis pemisah. */
 const gitWidth = useDb("vanta-agent-git-width", 420);
 const draggingGit = ref(false);
-const clampGit = (w: number) => Math.round(Math.max(260, Math.min(Math.max(260, workspaceWidth.value - 640), w)));
+/** Ruang untuk browser + Git setelah sidebar dan lebar minimal chat (320px). */
+const panelRoom = () => workspaceWidth.value - (projectsHidden.value ? 0 : clampedSidebarWidth.value) - 320;
+const clampGit = (w: number) => Math.round(Math.max(260, Math.min(panelRoom() - (browserOpen.value ? 320 : 0), w)));
+const clampedGitWidth = computed(() => clampGit(Number(gitWidth.value) || 420));
+const gitShown = computed(() => gitOpen.value && !!current.value && !fullBrowser.value);
 let gitStartX = 0;
 let gitStartWidth = 420;
 function grabGit(e: PointerEvent) {
   (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   gitStartX = e.clientX;
-  gitStartWidth = clampGit(Number(gitWidth.value) || 420);
+  gitStartWidth = clampedGitWidth.value;
   draggingGit.value = true;
 }
 function dragGit(e: PointerEvent) {
@@ -252,8 +199,8 @@ function dragGit(e: PointerEvent) {
 const browserWidth = useDb("vanta-agent-browser-width", 520);
 const draggingBrowser = ref(false);
 function clampBrowserWidth(width: number) {
-  const room = workspaceWidth.value - (projectsHidden.value ? 0 : clampedSidebarWidth.value) - 320;
-  return Math.round(Math.max(320, Math.min(room > 320 ? room : 320, width)));
+  const room = panelRoom() - (gitShown.value ? clampedGitWidth.value : 0);
+  return Math.round(Math.max(320, Math.min(room, width)));
 }
 const clampedBrowserWidth = computed(() => clampBrowserWidth(Number(browserWidth.value) || 520));
 let browserStartX = 0;
@@ -500,7 +447,7 @@ function stateDot(id: string) {
       </Button>
     </header>
     <p v-if="storageError" role="alert" class="px-4 py-2 text-sm text-destructive">{{ t("Penyimpanan lokal penuh atau tidak tersedia.", "Local storage is full or unavailable.") }}</p>
-    <div ref="workspace" class="relative flex min-h-0 flex-1 flex-col md:flex-row">
+    <div ref="workspace" class="relative flex min-h-0 min-w-0 flex-1 flex-col md:flex-row md:overflow-hidden">
       <aside
         v-show="!projectsHidden && !fullBrowser"
         class="max-h-48 overflow-y-auto border-b bg-secondary/15 p-2.5 md:max-h-none md:w-[var(--agent-sidebar-w)] md:shrink-0 md:border-b-0"
@@ -607,49 +554,49 @@ function stateDot(id: string) {
         @dblclick="sidebarWidth = DEFAULT_SIDEBAR_WIDTH"
         @keydown="onSeparatorKey"
       />
-      <template v-if="fullBrowser">
-        <span
-          v-for="(dot, i) in floatRect.dots"
-          v-show="!petChat.hidden"
-          :key="i"
-          aria-hidden="true"
-          class="pointer-events-none absolute z-20 rounded-full bg-card"
-          :style="{ left: `${dot.x}px`, top: `${dot.y}px`, width: `${dot.d}px`, height: `${dot.d}px`, filter: CLOUD_FILTER }"
-        />
-      </template>
-      <section
-        v-show="!(fullBrowser && petChat.hidden)"
-        class="flex min-h-0 min-w-0 flex-col"
-        :class="fullBrowser ? 'absolute z-20 rounded-[2rem] bg-card' : 'flex-1'"
-        :style="fullBrowser ? { left: `${floatRect.x}px`, top: `${floatRect.y}px`, width: `${floatRect.w}px`, height: `${floatRect.h}px`, filter: CLOUD_FILTER } : undefined"
+      <Button
+        v-if="fullBrowser && chatHidden"
+        variant="outline"
+        class="absolute right-4 bottom-4 z-20 h-11 gap-2 rounded-full border bg-card pr-4 pl-1.5 text-card-foreground shadow-xl transition-transform hover:-translate-y-0.5 hover:bg-accent hover:text-accent-foreground active:translate-y-0 dark:bg-card dark:hover:bg-accent"
+        :aria-label="t('Buka chat agent', 'Open the agent chat')"
+        :title="t('Buka chat agent', 'Open the agent chat')"
+        @click="chatHidden = false"
       >
-        <span
-          v-for="(puff, i) in fullBrowser ? floatRect.puffs : []"
-          :key="`puff-${i}`"
-          aria-hidden="true"
-          class="pointer-events-none absolute -z-10 rounded-full bg-card"
-          :style="{ left: `${puff.x}px`, top: `${puff.y}px`, width: `${puff.d}px`, height: `${puff.d}px` }"
-        />
+        <span class="relative grid size-8 place-items-center rounded-full bg-primary text-primary-foreground">
+          <MessageSquare class="size-4" />
+          <span v-if="chatStatus" class="absolute -top-0.5 -right-0.5 flex size-2.5">
+            <span class="absolute inline-flex size-full animate-ping rounded-full opacity-75" :class="chatStatus === 'ask' ? 'bg-warning' : 'bg-primary'" />
+            <span class="relative inline-flex size-2.5 rounded-full ring-2 ring-card" :class="chatStatus === 'ask' ? 'bg-warning' : 'bg-primary'" />
+          </span>
+        </span>
+        {{ chatStatus === "ask" ? t("Butuh izin", "Needs approval") : chatStatus === "work" ? t("Bekerja…", "Working…") : "Chat" }}
+      </Button>
+      <section
+        v-show="!(fullBrowser && chatHidden)"
+        class="flex min-h-0 min-w-0 flex-col"
+        :class="fullBrowser ? 'absolute z-20 overflow-hidden rounded-xl border bg-card shadow-2xl' : 'flex-1'"
+        :style="fullBrowser ? { left: `${floatRect.x}px`, top: `${floatRect.y}px`, width: `${floatRect.w}px`, height: `${floatRect.h}px` } : undefined"
+      >
         <div
           v-if="fullBrowser"
-          class="relative flex h-5 shrink-0 cursor-grab touch-none items-center justify-center rounded-t-[2rem] text-muted-foreground select-none active:cursor-grabbing"
+          class="relative flex h-5 shrink-0 cursor-grab touch-none items-center justify-center border-b bg-secondary/50 text-muted-foreground select-none active:cursor-grabbing"
           :title="t('Geser untuk memindah · Klik 2x ke pojok kanan bawah', 'Drag to move · Double-click to dock bottom-right')"
           @pointerdown="grabFloat('move', $event)"
           @pointermove="dragFloat"
           @pointerup="floatDrag = null"
           @pointercancel="floatDrag = null"
-          @dblclick="petChat.pos = null"
+          @dblclick="floatBox = { ...floatBox, x: -1, y: -1 }"
         >
           <GripHorizontal class="size-4" />
           <Button
             size="icon-xs"
             variant="ghost"
             class="absolute top-0 right-1 size-5"
-            :aria-label="t('Sembunyikan ke pet', 'Hide into the pet')"
-            :title="t('Sembunyikan ke pet — klik pet untuk membuka lagi', 'Hide into the pet — click the pet to reopen')"
+            :aria-label="t('Ciutkan chat', 'Minimize chat')"
+            :title="t('Ciutkan chat', 'Minimize chat')"
             @pointerdown.stop
             @dblclick.stop
-            @click="petChat.hidden = true"
+            @click="chatHidden = true"
           ><Minus class="size-3.5" /></Button>
         </div>
         <div
@@ -665,7 +612,6 @@ function stateDot(id: string) {
         <AgentChat v-for="item in mountedThreads" v-show="selected === item.id" :key="item.id"
           :ref="el => { if (el) chats.set(item.id, el as InstanceType<typeof AgentChat>); else chats.delete(item.id); }"
           :thread="item" :profiles="profiles" :visible="selected === item.id" :compact="fullBrowser"
-          :class="fullBrowser && 'overflow-hidden rounded-b-[2rem]'"
           @start-session="startThread(item)" @title="item.title = $event" @state="states[item.id] = $event" @stop-tree="stopTree(item)"
           @delegate="(id, brief) => delegate(item, id, brief)">
           <template #title>
@@ -743,7 +689,7 @@ function stateDot(id: string) {
         v-if="gitOpen && current && !fullBrowser"
         :cwd="current.cwd"
         class="h-[50vh] border-t md:h-auto md:w-[var(--agent-git-w)] md:shrink-0 md:border-t-0 md:border-l-0"
-        :style="{ '--agent-git-w': `${clampGit(Number(gitWidth) || 420)}px` }"
+        :style="{ '--agent-git-w': `${clampedGitWidth}px` }"
         @close="gitOpen = false"
       />
     </div>

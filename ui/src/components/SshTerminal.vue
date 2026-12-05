@@ -5,13 +5,14 @@ import { toast } from "vue-sonner";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { ClipboardPaste, Columns2, Copy, Eraser, Rows2, TextSelect } from "@lucide/vue";
+import { Braces, ClipboardPaste, Columns2, Copy, Eraser, Rows2, Star, TextSelect } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import ContextActions from "@/components/ContextActions.vue";
 import type { MenuEntry } from "@/lib/context-menu";
 import VimHelp from "@/components/VimHelp.vue";
 import { atPrompt, startedApp } from "@/lib/app-name";
 import { t } from "@/lib/i18n";
+import { useDb } from "@/lib/db";
 import { THEMES, combo, termConfig, termOptions } from "@/lib/terminal";
 import { paneDirs, paneSessions } from "@/lib/split";
 import { runsVim, showsVim } from "@/lib/vim";
@@ -195,11 +196,25 @@ function onContextMenu(e: MouseEvent) {
   e.preventDefault();
   paste();
 }
+/** Snippet dari halaman Snippets (ref yang sama), favorit di atas. */
+const snippets = useDb<{ name: string; command: string; favorite: boolean }[]>("vanta-snippets", []);
+function snippetMenu(): MenuEntry[] {
+  const list = [...snippets.value].sort((a, b) => Number(b.favorite) - Number(a.favorite));
+  if (!list.length) return [{ label: t("Belum ada snippet", "No snippets yet"), disabled: true }];
+  return list.map((s) => ({
+    label: s.name || s.command,
+    icon: s.favorite ? Star : undefined,
+    shortcut: s.command,
+    disabled: ended.value,
+    action: () => term.input(s.command.replace(/\r?\n/g, "\r") + "\r", true),
+  }));
+}
 const menu = (): MenuEntry[] => [
   { label: t("Salin", "Copy"), icon: Copy, shortcut: termConfig.copyKey, disabled: !term.hasSelection(), action: copy },
   { label: t("Tempel", "Paste"), icon: ClipboardPaste, shortcut: termConfig.pasteKey, disabled: ended.value, action: paste },
   { label: t("Pilih semua", "Select all"), icon: TextSelect, action: () => term.selectAll() },
   { label: t("Bersihkan layar", "Clear screen"), icon: Eraser, action: () => term.clear() },
+  { label: "Snippets", icon: Braces, children: snippetMenu() },
   "-",
   { label: t("Bagi ke kanan", "Split right"), icon: Columns2, shortcut: termConfig.splitRightKey, disabled: !!props.transfer, action: () => emit("split", true) },
   { label: t("Bagi ke bawah", "Split down"), icon: Rows2, shortcut: termConfig.splitDownKey, disabled: !!props.transfer, action: () => emit("split", false) },

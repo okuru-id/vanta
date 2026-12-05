@@ -672,7 +672,7 @@ function acceptProposal() {
   proposal.value = null;
 }
 
-defineExpose({ start, stop, send, deliver, note, getError: () => error.value, attach, lastReply: () => entries.value.flatMap(e => e.role === "agent" && e.text.trim() ? [e.text] : []).pop() ?? "" });
+defineExpose({ start, stop, send, deliver, note, getError: () => error.value, attach });
 async function cancel() {
   reports.length = 0;
   interrupt();

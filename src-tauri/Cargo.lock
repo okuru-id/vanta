@@ -5397,7 +5397,7 @@ dependencies = [
 
 [[package]]
 name = "vanta"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "arboard",
  "dirs 6.0.0",

@@ -7,6 +7,9 @@ import {
   ContextMenuItem,
   ContextMenuSeparator,
   ContextMenuShortcut,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import type { MenuEntry, MenuItem } from "@/lib/context-menu";
@@ -31,7 +34,7 @@ function toggle(v: boolean) {
 function pick(x: MenuItem) {
   picked = true;
   back?.focus();
-  x.action();
+  x.action?.();
 }
 function closed(e: Event) {
   // Fokus sudah diatur aksinya (mis. Ganti nama memfokuskan kolomnya sendiri).
@@ -47,6 +50,21 @@ function closed(e: Event) {
     <ContextMenuContent class="min-w-52" @close-auto-focus="closed">
       <template v-for="(x, i) in list" :key="i">
         <ContextMenuSeparator v-if="x === '-'" />
+        <ContextMenuSub v-else-if="x.children">
+          <ContextMenuSubTrigger :disabled="x.disabled">
+            <component :is="x.icon" v-if="x.icon" />
+            {{ x.label }}
+          </ContextMenuSubTrigger>
+          <ContextMenuSubContent class="max-h-80 max-w-72 overflow-y-auto">
+            <template v-for="(y, j) in x.children" :key="j">
+              <ContextMenuSeparator v-if="y === '-'" />
+              <ContextMenuItem v-else :disabled="y.disabled" :title="y.shortcut" @select="pick(y)">
+                <component :is="y.icon" v-if="y.icon" />
+                <span class="truncate">{{ y.label }}</span>
+              </ContextMenuItem>
+            </template>
+          </ContextMenuSubContent>
+        </ContextMenuSub>
         <ContextMenuItem v-else :disabled="x.disabled" :variant="x.destructive ? 'destructive' : 'default'" @select="pick(x)">
           <component :is="x.icon" v-if="x.icon" />
           {{ x.label }}

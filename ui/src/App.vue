@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { dbGet, dbSet, useDb } from "@/lib/db";
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, toRef, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { getVersion } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -64,7 +64,6 @@ import WorkspaceFiles from "@/components/WorkspaceFiles.vue";
 import WorkspaceVault from "@/components/WorkspaceVault.vue";
 import WorkspaceKeys from "@/components/WorkspaceKeys.vue";
 import WorkspaceSnippets from "@/components/WorkspaceSnippets.vue";
-import { petChat } from "@/lib/pet";
 import AgentWorkspace from "@/components/AgentWorkspace.vue";
 import FortiForm from "@/components/FortiForm.vue";
 import KindIcon from "@/components/KindIcon.vue";
@@ -76,7 +75,7 @@ import TransferForm from "@/components/TransferForm.vue";
 import WireguardForm from "@/components/WireguardForm.vue";
 import OpenvpnForm from "@/components/OpenvpnForm.vue";
 import NetbirdForm from "@/components/NetbirdForm.vue";
-import { useElementSize, useEventListener, useTimeoutFn } from "@vueuse/core";
+import { useEventListener, useTimeoutFn } from "@vueuse/core";
 import WindowControls from "@/components/WindowControls.vue";
 import TailscaleForm from "@/components/TailscaleForm.vue";
 import { confirm } from "@/lib/confirm";
@@ -267,10 +266,7 @@ const meshBusy = ref("");
 const authUrl = ref("");
 
 const logs = ref<LogEntry[]>([]);
-const petPosition = toRef(petChat, "pos");
-const petButton = ref<HTMLElement | null>(null);
-const { width: petWidth } = useElementSize(petButton, undefined, { box: "border-box" });
-watch(petWidth, (w) => { if (w) petChat.size = w; });
+const petPosition = ref<{ x: number; y: number } | null>(null);
 let petDrag: { id: number; startX: number; startY: number; offsetX: number; offsetY: number } | null = null;
 let petMoved = false;
 
@@ -295,21 +291,6 @@ function movePet(event: PointerEvent) {
     x: Math.max(0, Math.min(window.innerWidth - button.offsetWidth, event.clientX - petDrag.offsetX)),
     y: Math.max(0, Math.min(window.innerHeight - button.offsetHeight, event.clientY - petDrag.offsetY)),
   };
-}
-
-/** Di halaman Agent dengan chat melayang, pet jadi tombol buka/tutup chat. */
-const petChatMode = computed(() => view.value === "agent" && petChat.floating);
-const petBubble = computed(() => (petChatMode.value && petChat.hidden ? petChat.say : ""));
-
-function clickPet(event: MouseEvent) {
-  if (event.detail && petMoved) return;
-  if (petChatMode.value) {
-    petChat.hidden = !petChat.hidden;
-    if (!petChat.hidden && petChat.tone === "done") petChat.say = "";
-    return;
-  }
-  onlyThis.value = false;
-  openMenu("logs");
 }
 
 const editAction = ref<"typing" | "deleting">("typing");
@@ -1758,7 +1739,6 @@ const navItem = computed(
 
     <button
       type="button"
-      ref="petButton"
       class="pet-button fixed z-40 flex touch-none select-none items-center justify-center rounded-lg bg-transparent"
       :style="petPosition ? {
         left: `clamp(0px, ${petPosition.x}px, calc(100vw - var(--pet-size)))`,
@@ -1768,17 +1748,11 @@ const navItem = computed(
       @pointermove="movePet"
       @lostpointercapture="petDrag = null"
       :data-pet="petState"
-      :title="petChatMode ? (petChat.hidden ? t('Buka chat agent', 'Open the agent chat') : t('Sembunyikan chat agent', 'Hide the agent chat')) : t('Lihat log', 'View logs')"
-      :aria-label="petChatMode ? (petChat.hidden ? t('Buka chat agent', 'Open the agent chat') : t('Sembunyikan chat agent', 'Hide the agent chat')) : t('Lihat log', 'View logs')"
-      @click="clickPet"
+      :title="t('Geser untuk memindah', 'Drag to move')"
+      aria-hidden="true"
+      tabindex="-1"
     >
       <span aria-hidden="true" class="pet-sprite size-full" :class="{ 'robot-sprite': robotPet }" />
-      <span
-        v-if="petBubble"
-        role="status"
-        class="pet-bubble absolute right-1 w-max max-w-64 rounded-2xl border bg-popover px-3 py-2 text-left text-xs leading-snug text-popover-foreground shadow-lg"
-        :class="[petPosition && petPosition.y < 140 ? 'top-full mt-1' : 'bottom-full mb-1', petChat.tone === 'ask' && 'border-warning', petChat.tone === 'done' && 'border-primary/60']"
-      >{{ petBubble }}</span>
     </button>
   </div>
   </ContextActions>
@@ -1794,8 +1768,6 @@ const navItem = computed(
   cursor: grab;
 }
 .pet-button:active { cursor: grabbing; }
-.pet-bubble { animation: pet-pop .18s ease-out; }
-@keyframes pet-pop { from { opacity: 0; transform: translateY(4px) scale(.96); } }
 .pet-sprite {
   --pet-frames: url("./assets/terminal-cat-frames.png");
   --pet-nod: url("./assets/terminal-cat-nod.png");
