@@ -1129,24 +1129,24 @@ const navItem = computed(
 
     <main class="col-start-2 bg-background flex min-h-0 min-w-0 flex-col">
       <!-- Jendela tanpa frame bawaan: header ini jadi area geser + tombol jendela. -->
-      <header data-tauri-drag-region class="flex h-16 shrink-0 items-center gap-3 pl-9" :class="isMac ? 'pr-4' : 'pr-2'">
+      <header data-tauri-drag-region class="flex h-11 shrink-0 items-center gap-2 pl-9" :class="isMac ? 'pr-4' : 'pr-2'">
         <button
           v-if="floating"
           type="button"
           class="-ml-5 grid shrink-0 place-items-center transition-colors hover:bg-accent"
-          :class="peek ? 'size-8 rounded-md text-muted-foreground hover:text-foreground' : 'size-9 rounded-full border bg-card shadow-sm'"
+          :class="peek ? 'size-7 rounded-md text-muted-foreground hover:text-foreground' : 'size-7 rounded-full border bg-card shadow-sm'"
           :aria-label="peek ? t('Sembunyikan menu', 'Hide menu') : t('Tampilkan menu', 'Show menu')"
           :title="peek ? t('Sembunyikan menu', 'Hide menu') : t('Tampilkan menu', 'Show menu')"
           :aria-expanded="peek"
           @click="peek = !peek"
         >
           <PanelLeftClose v-if="peek" class="size-[18px]" />
-          <span v-else aria-hidden="true" class="vanta-mark" style="width: 1.3rem; height: 1.25rem" />
+          <span v-else aria-hidden="true" class="vanta-mark" style="width: 1.05rem; height: 1rem" />
         </button>
         <button
           v-else
           type="button"
-          class="-ml-5 grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          class="-ml-5 grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           :aria-label="collapsed ? t('Buka menu', 'Expand menu') : t('Ciutkan menu', 'Collapse menu')"
           :title="collapsed ? t('Buka menu', 'Expand menu') : t('Ciutkan menu', 'Collapse menu')"
           @click="collapsed = !collapsed"
@@ -1154,7 +1154,7 @@ const navItem = computed(
           <component :is="collapsed ? PanelLeftOpen : PanelLeftClose" class="size-[18px]" />
         </button>
         <label class="workspace-search">
-          <Search class="size-4 shrink-0" />
+          <Search class="size-3.5 shrink-0" />
           <input ref="searchBox" v-model="search" type="search" :aria-label="t('Cari', 'Search')" :placeholder="searchHint" @input="searchPage" />
           <kbd>{{ isMac ? '⌘' : 'Ctrl' }} K</kbd>
         </label>
@@ -1163,14 +1163,14 @@ const navItem = computed(
           :key="n.view"
           variant="outline"
           size="icon"
-          class="size-10 shrink-0 rounded-[.85rem] bg-card shadow-none"
+          class="size-7 shrink-0 rounded-md bg-card shadow-none"
           :class="menu === n.view ? 'border-primary/50 text-primary' : 'text-muted-foreground hover:text-foreground'"
           :aria-pressed="menu === n.view"
           :aria-label="title(n.view)"
           :title="title(n.view)"
           @click="openMenu(n.view)"
         >
-          <component :is="n.icon" class="size-4" />
+          <component :is="n.icon" class="size-3.5" />
         </Button>
         <Button v-if="newVersion" size="xs" class="ml-auto h-7 px-2.5" :disabled="updating !== null" @click="installUpdate">
           <LoaderCircle v-if="updating !== null" class="animate-spin" />
@@ -1209,7 +1209,7 @@ const navItem = computed(
           <component :is="isDark ? Sun : Moon" class="size-3.5" />
         </button>
         <!-- macOS: tetap di pojok jendela, juga saat sidebar diciutkan (lebih sempit dari ketiga tombol). -->
-        <WindowControls :mac="isMac" :class="isMac && 'fixed top-0 left-1 h-12'" />
+        <WindowControls :mac="isMac" :class="isMac && 'fixed top-0 left-1 h-11'" />
       </header>
 
       <!-- Tab terminal yang terbuka; di menu SSH ditambah daftar server -->

@@ -445,6 +445,8 @@ export type AcpEvent = { run: number } & (
 export interface AcpInfo {
   agent?: { name?: string; title?: string | null; version?: string } | null;
   cwd: string;
+  /** Scope task manager thread ini (`cwd#threadId`). */
+  taskScope?: string;
   configOptions?: AcpOption[] | null;
   /** Cara lama memilih model, hanya dipakai bila `configOptions` kosong (mis. Gemini CLI). */
   /** Agent menerima blok gambar (promptCapabilities.image). */

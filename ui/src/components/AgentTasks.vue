@@ -1,19 +1,17 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from "vue";
+import { computed, onUnmounted, ref, useId, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ArrowUp, ChevronDown, Circle, CircleCheck, CircleSlash, CircleX, ListChecks, LoaderCircle, Pencil, Square, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useDb } from "@/lib/db";
 import { createReusableTemplate } from "@vueuse/core";
 import { t } from "@/lib/i18n";
 import type { AgentTask, AgentTaskStatus } from "@/types";
 
-/** Task manager per folder kerja (tabel `tasks`, juga diakses agent lewat MCP `vanta-tasks`).
- *  Dalam panel sempit, daftar dibuka lewat popover. */
-const props = defineProps<{ scope: string; narrow: boolean; /** Antrean chat ini: id task → teks pesan. */ queued?: Record<number, string>; /** Task giliran yang berjalan di chat ini. */ running?: number; canSend?: boolean }>();
+/** Task manager per thread (tabel `tasks`, juga diakses agent lewat MCP `vanta-tasks`). */
+const props = defineProps<{ scope: string; docked: boolean; /** Antrean chat ini: id task → teks pesan. */ queued?: Record<number, string>; /** Task giliran yang berjalan di chat ini. */ running?: number; canSend?: boolean }>();
 const emit = defineEmits<{ loaded: [tasks: AgentTask[], queuedAtLoad: Record<number, string>]; send: [id: number]; rename: [id: number, text: string]; remove: [id: number]; stop: [] }>();
 const isQueued = (id: number) => !!props.queued && id in props.queued;
 /** Edit pesan antrean langsung di panel. */
@@ -33,9 +31,16 @@ function onEditKey(e: KeyboardEvent) {
 }
 
 const tasks = ref<AgentTask[]>([]);
-const [DefineList, ReuseList] = createReusableTemplate();
 const [DefineTask, TaskRow] = createReusableTemplate<{ task: AgentTask; hasChildren?: boolean }>();
-const open = useDb("vanta-agent-tasks-open", true);
+const dockedOpen = useDb("vanta-agent-tasks-open", true);
+const inlineOpen = ref(false);
+const expanded = computed(() => props.docked ? dockedOpen.value : inlineOpen.value);
+const collapsedDock = computed(() => props.docked && !expanded.value);
+const taskListId = useId();
+function toggleTasks() {
+  const open = props.docked ? dockedOpen : inlineOpen;
+  open.value = !open.value;
+}
 
 let loadSequence = 0;
 async function load() {
@@ -94,41 +99,39 @@ const remove = (id?: number) => invoke("task_delete", { scope: props.scope, id: 
     </div>
   </DefineTask>
 
-  <DefineList>
-    <ul class="max-h-72 overflow-auto p-1">
-      <li v-for="group in groups" :key="group.task.id">
-        <TaskRow :task="group.task" :has-children="group.children.length > 0" />
-        <ul v-if="group.children.length" class="mb-1 ml-3 border-l border-border pl-1.5" :aria-label="t('Subtugas', 'Subtasks')">
-          <li v-for="child in group.children" :key="child.id"><TaskRow :task="child" /></li>
-        </ul>
-      </li>
-    </ul>
-    <div v-if="canClear" class="border-t p-1">
-      <Button variant="ghost" size="sm" class="h-7 w-full text-xs" @click="remove()">{{ t("Bersihkan yang selesai", "Clear finished") }}</Button>
+  <aside
+    v-if="tasks.length"
+    :aria-label="t('Task', 'Tasks')"
+    class="flex min-h-0 flex-col overflow-hidden rounded-lg border bg-popover text-xs shadow-md"
+    :class="docked ? (expanded ? 'w-64' : 'w-10') : ['max-h-72', expanded ? 'w-72' : 'w-auto']"
+  >
+    <Button
+      type="button" variant="ghost"
+      class="h-8 w-full shrink-0 gap-2 rounded-none text-xs font-semibold hover:bg-accent/60"
+      :class="collapsedDock ? 'justify-center px-0' : 'justify-start px-3'"
+      :aria-expanded="expanded"
+      :aria-controls="expanded ? taskListId : undefined"
+      :title="collapsedDock ? t('Task', 'Tasks') : undefined"
+      @click="toggleTasks"
+    >
+      <LoaderCircle v-if="active" class="size-3.5 animate-spin text-primary" />
+      <ListChecks v-else class="size-3.5 text-muted-foreground" />
+      <span :class="collapsedDock ? 'sr-only' : 'flex-1 text-left'">{{ t("Task", "Tasks") }}</span>
+      <span :class="collapsedDock ? 'sr-only' : 'font-normal text-muted-foreground tabular-nums'">{{ doneCount }}/{{ tasks.length }}</span>
+      <ChevronDown v-if="!collapsedDock" class="size-3.5 text-muted-foreground" :class="!expanded && '-rotate-90'" />
+    </Button>
+    <div v-if="expanded" :id="taskListId" class="min-h-0 overflow-y-auto overscroll-contain border-t">
+      <ul class="p-1">
+        <li v-for="group in groups" :key="group.task.id">
+          <TaskRow :task="group.task" :has-children="group.children.length > 0" />
+          <ul v-if="group.children.length" class="mb-1 ml-3 border-l border-border pl-1.5" :aria-label="t('Subtugas', 'Subtasks')">
+            <li v-for="child in group.children" :key="child.id"><TaskRow :task="child" /></li>
+          </ul>
+        </li>
+      </ul>
+      <div v-if="canClear" class="border-t p-1">
+        <Button variant="ghost" size="sm" class="h-7 w-full text-xs" @click="remove()">{{ t("Bersihkan yang selesai", "Clear finished") }}</Button>
+      </div>
     </div>
-  </DefineList>
-
-  <template v-if="tasks.length">
-    <Popover v-if="narrow">
-      <PopoverTrigger as-child>
-        <Button variant="outline" size="icon-sm" class="relative rounded-full bg-card/90 shadow-sm backdrop-blur" :aria-label="t('Task', 'Tasks')" :title="t('Task', 'Tasks')">
-          <LoaderCircle v-if="active" class="animate-spin text-primary" />
-          <ListChecks v-else />
-          <span v-if="tasks.length > doneCount" class="absolute -top-1 -right-1 min-w-4 rounded-full bg-primary px-1 text-[10px] leading-4 font-semibold text-primary-foreground tabular-nums">{{ tasks.length - doneCount }}</span>
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="start" class="w-72 p-0"><ReuseList /></PopoverContent>
-    </Popover>
-
-    <div v-else class="w-64 overflow-hidden rounded-xl border bg-card/95 text-xs shadow-md backdrop-blur">
-      <Button type="button" variant="ghost" class="h-auto w-full justify-start gap-2 rounded-none px-3 py-2 text-xs font-semibold hover:bg-accent/60" :aria-expanded="open" @click="open = !open">
-        <LoaderCircle v-if="active" class="size-3.5 animate-spin text-primary" />
-        <ListChecks v-else class="size-3.5 text-muted-foreground" />
-        <span class="flex-1 text-left">{{ t("Task", "Tasks") }}</span>
-        <span class="font-normal text-muted-foreground tabular-nums">{{ doneCount }}/{{ tasks.length }}</span>
-        <ChevronDown class="size-3.5 text-muted-foreground transition-transform" :class="!open && '-rotate-90'" />
-      </Button>
-      <div v-if="open" class="border-t"><ReuseList /></div>
-    </div>
-  </template>
+  </aside>
 </template>

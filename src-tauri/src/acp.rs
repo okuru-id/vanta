@@ -9,7 +9,7 @@ use crate::i18n::tr;
 use crate::platform;
 use serde_json::{json, Value};
 use std::collections::{hash_map::Entry, HashMap};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -415,8 +415,9 @@ fn workdir(cwd: &str) -> Result<String, String> {
     Ok(dir.components().collect::<PathBuf>().to_string_lossy().into_owned())
 }
 
-/// `initialize`, lalu buat sesi baru. Hasilnya `{agent, cwd, configOptions, models}` untuk UI.
-fn handshake(agent: &Agent, dir: &str) -> Result<Value, String> {
+/// `initialize`, lalu buat sesi baru. Hasilnya `{agent, cwd, taskScope, configOptions, models}` untuk UI.
+/// `scope` = scope task manager thread ini (lihat `acp_start`).
+fn handshake(agent: &Agent, dir: &str, scope: &str) -> Result<Value, String> {
     let init = agent.request(
         "initialize",
         json!({
@@ -429,7 +430,7 @@ fn handshake(agent: &Agent, dir: &str) -> Result<Value, String> {
         }),
         INIT_TIMEOUT,
     )?;
-    let session = agent.request("session/new", json!({ "cwd": dir, "mcpServers": crate::browser::mcp_servers(dir) }), SETUP_TIMEOUT)?;
+    let session = agent.request("session/new", json!({ "cwd": dir, "mcpServers": crate::browser::mcp_servers(scope) }), SETUP_TIMEOUT)?;
     let id = session["sessionId"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -438,6 +439,7 @@ fn handshake(agent: &Agent, dir: &str) -> Result<Value, String> {
     Ok(json!({
         "agent": init["agentInfo"],
         "cwd": dir,
+        "taskScope": scope,
         "configOptions": session["configOptions"],
         "models": session["models"],
         "image": init["agentCapabilities"]["promptCapabilities"]["image"],
@@ -472,11 +474,14 @@ pub async fn acp_start(
     command: String,
     cwd: String,
     env: Option<HashMap<String, String>>,
+    thread: Option<String>,
 ) -> Result<Value, String> {
     let dir = workdir(&cwd)?;
+    // Task dipisah per thread: thread lain di folder yang sama punya daftar sendiri.
+    let scope = thread.map_or_else(|| dir.clone(), |t| format!("{dir}#{t}"));
     let agent = state.start(run, Ui { app, run }, &command, &dir, &env.unwrap_or_default())?;
     let connecting = agent.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || handshake(&connecting, &dir))
+    let result = tauri::async_runtime::spawn_blocking(move || handshake(&connecting, &dir, &scope))
         .await
         .map_err(|e| e.to_string())
         .and_then(|v| v);
@@ -627,12 +632,7 @@ fn codex_quota() -> Value {
     }
     files.sort_by(|a, b| b.0.cmp(&a.0));
     for (_, path) in files.into_iter().take(20) {
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        let latest = text.lines().rev().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find_map(|m| {
-            let limits = &m["payload"]["rate_limits"];
-            (m["payload"]["type"] == "token_count" && limits["limit_id"] == "codex" && !limits["primary"].is_null()).then(|| limits.clone())
-        });
-        let Some(limits) = latest else { continue };
+        let Ok(Some(limits)) = std::fs::File::open(&path).and_then(read_codex_rate_limits) else { continue };
         let list: Vec<Value> = ["primary", "secondary"]
             .iter()
             .filter_map(|k| {
@@ -649,6 +649,40 @@ fn codex_quota() -> Value {
         return Value::Array(list);
     }
     json!([])
+}
+
+const CODEX_LOG_TAIL: usize = 64 * 1024;
+
+fn read_codex_rate_limits(mut log: impl Read + Seek) -> io::Result<Option<Value>> {
+    let size = log.seek(SeekFrom::End(0))?;
+    if size > CODEX_LOG_TAIL as u64 {
+        log.seek(SeekFrom::Start(size - CODEX_LOG_TAIL as u64))?;
+        let mut tail = vec![0; CODEX_LOG_TAIL];
+        log.read_exact(&mut tail)?;
+        // Posisi awal bisa jatuh di tengah baris JSON atau karakter UTF-8.
+        if let Some(start) = tail.iter().position(|&byte| byte == b'\n') {
+            if let Ok(text) = std::str::from_utf8(&tail[start + 1..]) {
+                if let Some(limits) = latest_codex_rate_limits(text) {
+                    return Ok(Some(limits));
+                }
+            }
+        }
+    }
+    // Event kuota lama atau baris besar tetap bisa ditemukan.
+    log.rewind()?;
+    let mut text = String::new();
+    log.read_to_string(&mut text)?;
+    Ok(latest_codex_rate_limits(&text))
+}
+
+fn latest_codex_rate_limits(text: &str) -> Option<Value> {
+    text.lines().rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|event| {
+            let payload = &event["payload"];
+            let limits = &payload["rate_limits"];
+            (payload["type"] == "token_count" && limits["limit_id"] == "codex" && !limits["primary"].is_null()).then(|| limits.clone())
+        })
 }
 
 /// Jawab `session/request_permission`. `option_id` kosong = tolak/batalkan.
@@ -822,7 +856,7 @@ done
             std::fs::write(cwd.join("fake.sh"), FAKE).unwrap();
             let path = cwd.to_str().unwrap();
             let agent = registry.start(run, Collector::default(), "bash fake.sh", path, &HashMap::new()).unwrap();
-            handshake(&agent, path).unwrap();
+            handshake(&agent, path, path).unwrap();
             clients.push(agent);
         }
         assert!(registry.start(2, Collector::default(), "bash fake.sh", "/", &HashMap::new()).is_err());
@@ -849,6 +883,24 @@ done
     fn kesalahan_agent_memuat_rincian() {
         assert_eq!(error_text(&json!({ "message": "Internal error", "data": { "details": "kuota habis" } })), "Internal error: kuota habis");
         assert!(error_text(&json!({ "code": -32000, "message": "Authentication required" })).contains('\n'));
+    }
+
+    #[test]
+    fn codex_quota_reads_recent_and_older_events() {
+        let event = |used_percent| json!({ "payload": {
+            "type": "token_count",
+            "rate_limits": { "limit_id": "codex", "primary": { "used_percent": used_percent } },
+        } });
+        let older = event(12);
+        let newer = event(23);
+        let large_line = json!({ "payload": { "type": "output", "text": "é".repeat(CODEX_LOG_TAIL) } });
+        let log = format!("{older}\n{large_line}\n{newer}\n{{incomplete");
+        let limits = read_codex_rate_limits(io::Cursor::new(log)).unwrap().unwrap();
+        assert_eq!(limits["primary"]["used_percent"], 23);
+
+        let log = format!("{older}\n{large_line}\n");
+        let limits = read_codex_rate_limits(io::Cursor::new(log)).unwrap().unwrap();
+        assert_eq!(limits["primary"]["used_percent"], 12);
     }
 
     #[test]

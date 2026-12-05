@@ -166,6 +166,12 @@ const awaiting = computed(() => commands.value.find((c) => c.input?.hint && draf
 const composer = ref<InstanceType<typeof Textarea> | null>(null);
 const body = ref<HTMLElement | null>(null);
 const content = ref<HTMLElement | null>(null);
+const expandedEntries = ref(new Set<number>());
+function toggleEntry(index: number, event: Event) {
+  const details = event.currentTarget as HTMLDetailsElement;
+  if (details.open) expandedEntries.value.add(index);
+  else expandedEntries.value.delete(index);
+}
 /** Ikuti isi terbaru, kecuali user sedang membaca bagian atas. */
 const stick = ref(true);
 /** Nomor agent yang sedang dipakai; kejadian dan jawaban milik nomor lain diabaikan. */
@@ -428,6 +434,7 @@ async function start() {
       command: await launchCommand(live.value),
       cwd: props.thread.cwd,
       env: await readAgentEnv(props.thread.profile.id),
+      thread: String(props.thread.id),
     });
     if (mine !== run) {
       await invoke("acp_stop", { run: mine });
@@ -581,7 +588,7 @@ function flushReports() {
 /** Task di task manager (lihat AgentTasks.vue); scope = folder kerja sesi. */
 type TaskRef = Promise<{ scope: string; id: number } | null>;
 interface ChatTurn { task?: TaskRef; writes: Promise<void>; submitted: boolean; cancelled: boolean }
-const taskScope = computed(() => info.value?.cwd ?? "");
+const taskScope = computed(() => info.value?.taskScope ?? "");
 function addTask(text: string, status: AgentTaskStatus): TaskRef {
   const scope = taskScope.value;
   const title = splitPicks(text).text.split("\n")[0].slice(0, 160) || text.slice(0, 160);
@@ -596,6 +603,12 @@ async function finishTask(task: TaskRef | undefined, status: AgentTaskStatus | n
 }
 const root = ref<HTMLElement>();
 const { width: rootWidth } = useElementSize(root);
+const dockTasks = computed(() => !props.compact && rootWidth.value >= 900);
+/** Card task melayang; kolom chat diberi ruang selebar (lebar) atau setinggi (sempit) card. */
+const taskBox = ref<HTMLElement>();
+const { width: taskW, height: taskH } = useElementSize(taskBox, undefined, { box: "border-box" });
+const taskSpace = computed(() => !taskW.value ? undefined
+  : dockTasks.value ? { paddingLeft: `${taskW.value + 8}px` } : { paddingTop: `${taskH.value + 8}px` });
 
 /** Pesan yang ditulis selagi agent bekerja; dikirim satu per satu setelah giliran selesai. */
 const queue = ref<{ text: string; files: Attachment[]; task?: TaskRef; id?: number }[]>([]);
@@ -912,9 +925,9 @@ onUnmounted(() => {
 
 <template>
   <div ref="root" class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card">
-    <div v-if="taskScope" class="absolute top-2 left-3 z-20"><AgentTasks
+    <div v-if="taskScope" ref="taskBox" class="absolute top-2 left-2 z-20 flex max-h-[calc(100%-1rem)]"><AgentTasks
       :scope="taskScope"
-      :narrow="compact || rootWidth < 640"
+      :docked="dockTasks"
       :queued="queueTexts"
       :running="runningTask"
       :can-send="!queueing"
@@ -924,6 +937,7 @@ onUnmounted(() => {
       @stop="cancel"
       @remove="removeQueued"
     /></div>
+  <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" :style="taskSpace">
     <!-- Header thread dipindah ke header halaman Agent (#agent-thread-header); hanya thread yang tampil. -->
     <Teleport v-if="visible" defer to="#agent-thread-header">
     <div class="flex min-w-0 flex-1 items-center gap-2">
@@ -1024,17 +1038,17 @@ onUnmounted(() => {
               </Button>
             </div>
 
-            <details v-else-if="entry.role === 'thought'" class="group text-sm text-muted-foreground">
+            <details v-else-if="entry.role === 'thought'" class="group text-sm text-muted-foreground" @toggle="toggleEntry(i, $event)">
               <summary class="flex w-fit cursor-pointer list-none items-center gap-2 hover:text-foreground [&::-webkit-details-marker]:hidden">
                 <Brain class="size-4" :class="busy && i === entries.length - 1 && 'animate-pulse'" />
-                <span v-if="busy && i === entries.length - 1" class="shimmer-text">{{ t("Sedang berpikir…", "Thinking…") }}</span>
+                <span v-if="busy && i === entries.length - 1">{{ t("Sedang berpikir…", "Thinking…") }}</span>
                 <template v-else>{{ t("Pikiran agent", "Agent's thoughts") }}</template>
                 <ChevronRight class="size-3.5 transition-transform group-open:rotate-90" />
               </summary>
-              <AgentMarkdown :text="entry.text" class="mt-2 ml-2 border-l-2 pl-4" />
+              <AgentMarkdown v-if="expandedEntries.has(i)" :text="entry.text" class="mt-2 ml-2 border-l-2 pl-4" />
             </details>
 
-            <details v-else-if="entry.role === 'tool'" class="group rounded-lg border bg-card">
+            <details v-else-if="entry.role === 'tool'" class="group rounded-lg border bg-card" @toggle="toggleEntry(i, $event)">
               <summary class="flex cursor-pointer list-none items-center gap-2.5 px-3 py-2 [&::-webkit-details-marker]:hidden">
                 <component :is="TOOL_ICONS[entry.tool.kind ?? ''] ?? Wrench" class="size-4 shrink-0 text-muted-foreground" />
                 <span class="min-w-0 flex-1 truncate font-mono text-xs">{{ entry.tool.title || entry.tool.name || t("Alat", "Tool") }}</span>
@@ -1047,7 +1061,7 @@ onUnmounted(() => {
                 </span>
                 <ChevronRight class="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
               </summary>
-              <AgentToolDetail :tool="entry.tool" class="border-t p-3" />
+              <AgentToolDetail v-if="expandedEntries.has(i)" :tool="entry.tool" class="border-t p-3" />
             </details>
 
             <div v-else-if="entry.role === 'plan'" v-show="entry.plan.length" class="rounded-lg border bg-card p-3.5">
@@ -1286,5 +1300,6 @@ onUnmounted(() => {
         </div>
       </DialogContent>
     </Dialog>
+  </div>
   </div>
 </template>

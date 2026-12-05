@@ -304,13 +304,13 @@ pub fn task_delete(app: AppHandle, scope: String, id: Option<i64>) -> Result<(),
 
 // --- MCP `vanta-tasks` ---------------------------------------------------------------------
 
-pub const INSTRUCTIONS: &str = "Task manager Vanta untuk folder kerja ini. Vanta membuat task induk untuk setiap permintaan user dan menyinkronkan rencana ACP sebagai subtugas. Jika tidak memakai rencana ACP, buat subtugas dengan task_add dan parentId dari prompt, lalu ubah status lewat task_update. Sesuaikan subtugas saat pekerjaan berubah.";
+pub const INSTRUCTIONS: &str = "Task manager Vanta untuk thread ini. Vanta membuat task induk untuk setiap permintaan user dan menyinkronkan rencana ACP sebagai subtugas. Jika tidak memakai rencana ACP, buat subtugas dengan task_add dan parentId dari prompt, lalu ubah status lewat task_update. Sesuaikan subtugas saat pekerjaan berubah.";
 
 pub fn tools() -> Value {
     let obj = |props: Value, required: &[&str]| json!({ "type": "object", "properties": props, "required": required });
     let status = json!({ "type": "string", "enum": STATUSES });
     json!([
-        { "name": "task_list", "description": "Semua task di folder kerja ini (id, title, status, note).", "inputSchema": obj(json!({}), &[]) },
+        { "name": "task_list", "description": "Semua task di thread ini (id, title, status, note).", "inputSchema": obj(json!({}), &[]) },
         { "name": "task_add", "description": "Tambah task atau subtugas. status default queued.",
           "inputSchema": obj(json!({ "title": { "type": "string" }, "status": status,
             "parentId": { "type": "integer", "description": "ID task induk aktif untuk menambahkan subtugas." } }), &["title"]) },

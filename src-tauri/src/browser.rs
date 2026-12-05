@@ -213,12 +213,13 @@ pub fn start_mcp(app: AppHandle) {
 }
 
 /// Daftar `mcpServers` untuk `session/new` ACP; kosong bila socket gagal dibuka.
-pub fn mcp_servers(dir: &str) -> Value {
+/// `scope` = scope task manager untuk server `vanta-tasks`.
+pub fn mcp_servers(scope: &str) -> Value {
     let (Some((port, secret)), Ok(exe)) = (MCP.get(), std::env::current_exe()) else { return json!([]) };
     let exe = exe.to_string_lossy();
     json!([
         { "name": "vanta-browser", "command": exe, "args": ["--mcp-browser", port.to_string(), secret], "env": [] },
-        { "name": "vanta-tasks", "command": exe, "args": ["--mcp-browser", port.to_string(), secret, dir], "env": [] },
+        { "name": "vanta-tasks", "command": exe, "args": ["--mcp-browser", port.to_string(), secret, scope], "env": [] },
         { "name": "vanta-orchestrator", "command": exe, "args": ["--mcp-orchestrator", port.to_string(), secret], "env": [] },
     ])
 }

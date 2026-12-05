@@ -149,31 +149,17 @@ html[data-window-border="on"]:not(.maximized) body::after {
   border: 1px solid var(--border); border-radius: inherit;
 }
 
-/* Teks berkilau untuk status yang sedang berjalan (agent bekerja/berpikir). */
-.shimmer-text {
-  background: linear-gradient(90deg, var(--muted-foreground) 0%, var(--muted-foreground) 35%, var(--foreground) 50%, var(--muted-foreground) 65%, var(--muted-foreground) 100%);
-  background-size: 250% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: shimmer-text 2.2s linear infinite;
-}
-@keyframes shimmer-text { from { background-position: 100% 0; } to { background-position: -150% 0; } }
-@media (prefers-reduced-motion: reduce) {
-  .shimmer-text { animation: none; color: var(--muted-foreground); }
-}
-
 /* Bawaan vue-sonner #3f3f3f, hampir tak terbaca di tema gelap. */
 [data-sonner-toast] [data-description] { color: var(--muted-foreground) !important; }
 
 .workspace-search {
-  display: flex; align-items: center; gap: .7rem; width: min(37vw, 34rem);
-  min-width: 0; padding: .55rem .8rem; color: var(--muted-foreground);
-  background: var(--card); border: 1px solid var(--border); border-radius: .85rem;
+  display: flex; align-items: center; gap: .5rem; width: min(37vw, 34rem);
+  min-width: 0; height: 1.75rem; padding: 0 .6rem; color: var(--muted-foreground);
+  background: var(--card); border: 1px solid var(--border); border-radius: .375rem;
 }
 .workspace-search:focus-within { outline: 2px solid var(--ring); }
-.workspace-search input { width: 100%; min-width: 0; outline: none; font-size: .85rem; color: var(--foreground); }
-.workspace-search kbd { white-space: nowrap; background: var(--secondary); border-radius: .3rem; padding: .15rem .4rem; font-size: .68rem; }
+.workspace-search input { width: 100%; min-width: 0; outline: none; font-size: .8rem; color: var(--foreground); }
+.workspace-search kbd { white-space: nowrap; background: var(--secondary); border-radius: .25rem; padding: 0 .35rem; font-size: .68rem; }
 .workspace-banner {
   display: flex; align-items: center; justify-content: space-between; gap: 1rem;
   container-type: inline-size; min-height: 8.5rem; padding: 1.25rem;
