@@ -88,7 +88,7 @@ Koneksi disimpan di tabel `profiles` dalam `~/.config/vanta/vanta.db` (SQLite, m
 - **Kunci SSH:** buat key Ed25519 atau impor `.pub`, atur key bawaan, salin atau unduh, dan pasang public key ke `~/.ssh/authorized_keys` di server.
 - **Preferensi:** halaman awal, terminal, bawaan VPN, agent, tampilan (mode terang/gelap/sistem, tema, latar, font, sudut jendela), keamanan, dan pintasan.
 
-Kucing di pojok bawah hanya hiasan: geser ke mana saja.
+**Pet:** kucing di pojok bawah ikut mengetik bersamamu, berpikir saat VPN atau agent bekerja, dan tidur saat diam. Geser ke mana saja; posisinya diingat. Klik kanan untuk mengganti ukuran, mematikan animasi, mengembalikannya ke pojok, atau menyembunyikannya. **Preferensi > Tampilan** juga mengatur berapa lama ia menunggu sebelum tidur (atau tidak pernah) dan apakah ia jadi robot saat agent berjalan. Bila disembunyikan, munculkan lagi dari halaman yang sama.
 
 **System tray:** ikon menunjukkan status gabungan (abu-abu = terputus, kuning = proses, hijau = ada koneksi aktif). Menu: Connect (koneksi terakhir), Disconnect semua, Tampilkan jendela, Keluar. Menutup jendela hanya menyembunyikannya ke tray.
 

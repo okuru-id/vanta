@@ -42,6 +42,8 @@ import {
   PanelLeftOpen,
   Trash2,
   X,
+  EyeOff,
+  RotateCcw,
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -252,7 +254,19 @@ const shownTerm = computed(() => terms.value.find((x) => x.key === termKey.value
 const harnessApps = new Set(["codex", "claude", "gemini", "opencode", "aider", "agy", "copilot", "cursor-agent", "pi"]);
 /** Keadaan menu Agent. */
 const agent = reactive({ running: false, busy: false, count: 0 });
+/** Pengaturan pet (Preferensi > Tampilan). */
+const PET_SIZES = { small: { rem: 4.5, label: ["Kecil", "Small"] }, medium: { rem: 6, label: ["Sedang", "Medium"] }, large: { rem: 7.5, label: ["Besar", "Large"] } } as const;
+type PetSize = keyof typeof PET_SIZES;
+/** Detik diam sebelum pet tidur; 0 = tidak pernah. */
+const PET_NAPS = [30, 60, 300, 0] as const;
+const petShown = useDb("vanta-pet", true);
+const petSize = useDb<PetSize>("vanta-pet-size", "medium");
+const petRobot = useDb("vanta-pet-robot", true);
+const petNap = useDb<number>("vanta-pet-nap", 60);
+const petAnimate = useDb("vanta-pet-animate", true);
+const napLabel = (n: number) => n === 0 ? t("Tidak pernah", "Never") : n < 60 ? t(`${n} detik`, `${n} seconds`) : n === 60 ? t("1 menit", "1 minute") : t(`${n / 60} menit`, `${n / 60} minutes`);
 const robotPet = computed(() => {
+  if (!petRobot.value) return false;
   if (view.value === "agent") return agent.running;
   const tab = shownTerm.value;
   return !!tab && harnessApps.has(tab.apps[tab.pane]?.toLowerCase());
@@ -271,7 +285,8 @@ const meshBusy = ref("");
 const authUrl = ref("");
 
 const logs = ref<LogEntry[]>([]);
-const petPosition = ref<{ x: number; y: number } | null>(null);
+/** Posisi setelah digeser (px dari kiri-atas); null = pojok kanan bawah. */
+const petPosition = useDb<{ x: number; y: number } | null>("vanta-pet-position", null);
 let petDrag: { id: number; startX: number; startY: number; offsetX: number; offsetY: number } | null = null;
 let petMoved = false;
 
@@ -309,17 +324,46 @@ const petActivity = computed(() => {
   return meshBusy.value || agent.busy || transitioning || logPulse.isPending.value ? "processing" : "idle";
 });
 
-const napDelay = useTimeoutFn(() => {}, 60_000, { immediate: false });
+const napDelay = useTimeoutFn(() => {}, () => Math.max(1, petNap.value) * 1000, { immediate: false });
 
 function resetPetStandby() {
   if (petActivity.value === "idle") napDelay.start();
   else napDelay.stop();
 }
 
-watch(petActivity, resetPetStandby, { immediate: true });
+watch([petActivity, petNap], resetPetStandby, { immediate: true });
 const petState = computed(() =>
-  petActivity.value === "idle" && !napDelay.isPending.value ? "napping" : petActivity.value,
+  petActivity.value === "idle" && petNap.value > 0 && !napDelay.isPending.value ? "napping" : petActivity.value,
 );
+
+function openPetSettings() {
+  view.value = "preferences";
+  preferenceTab.value = "appearance";
+}
+
+function hidePet() {
+  petShown.value = false;
+  toast(t("Pet disembunyikan", "Pet hidden"), {
+    description: t("Tampilkan lagi di Preferensi > Tampilan.", "Show it again in Preferences > Appearance."),
+    action: { label: t("Batalkan", "Undo"), onClick: () => (petShown.value = true) },
+  });
+}
+
+function petMenu(): MenuEntry[] {
+  return [
+    {
+      label: t("Ukuran", "Size"),
+      children: (Object.keys(PET_SIZES) as PetSize[]).map((key) => ({
+        label: t(PET_SIZES[key].label[0], PET_SIZES[key].label[1]), icon: petSize.value === key ? Check : undefined, action: () => (petSize.value = key),
+      })),
+    },
+    { label: t("Animasi", "Animation"), icon: petAnimate.value ? Check : undefined, action: () => (petAnimate.value = !petAnimate.value) },
+    { label: t("Kembalikan ke pojok", "Back to the corner"), icon: RotateCcw, disabled: !petPosition.value, action: () => (petPosition.value = null) },
+    "-",
+    { label: t("Pengaturan pet…", "Pet settings…"), icon: Settings2, action: openPetSettings },
+    { label: t("Sembunyikan pet", "Hide pet"), icon: EyeOff, action: hidePet },
+  ];
+}
 
 function onPetInput(event: Event) {
   if (!(event instanceof InputEvent)) return;
@@ -1560,6 +1604,35 @@ const navItem = computed(
                   </Tabs>
                 </SettingRow>
                 <SwitchField id="pref-border" :model-value="windowBorder" :label="t('Garis tepi jendela', 'Window border')" :description="t('Garis tipis di sekeliling jendela aplikasi.', 'A thin line around the app window.')" @update:model-value="setWindowBorder" />
+                <FieldSeparator />
+                <SwitchField
+                  id="pref-pet"
+                  v-model="petShown"
+                  :label="t('Pet', 'Pet')"
+                  :description="t('Kucing di pojok jendela yang mengetik bersamamu, berpikir saat VPN atau agent bekerja, dan tidur saat diam. Klik kanan pet untuk pengaturan cepat.', 'A cat in the window corner that types along with you, thinks while a VPN or agent works, and naps when idle. Right-click it for quick settings.')"
+                />
+                <template v-if="petShown">
+                  <SettingRow id="pref-pet-size" :label="t('Ukuran pet', 'Pet size')">
+                    <Tabs v-model="petSize">
+                      <TabsList id="pref-pet-size" class="w-full">
+                        <TabsTrigger v-for="(s, key) in PET_SIZES" :key="key" :value="key">{{ t(s.label[0], s.label[1]) }}</TabsTrigger>
+                      </TabsList>
+                    </Tabs>
+                  </SettingRow>
+                  <SettingRow id="pref-pet-nap" :label="t('Tidur setelah diam', 'Nap when idle for')">
+                    <Select v-model="petNap">
+                      <SelectTrigger id="pref-pet-nap" class="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent><SelectItem v-for="n in PET_NAPS" :key="n" :value="n">{{ napLabel(n) }}</SelectItem></SelectContent>
+                    </Select>
+                  </SettingRow>
+                  <SwitchField id="pref-pet-robot" v-model="petRobot" :label="t('Jadi robot saat agent berjalan', 'Turn into a robot while an agent runs')" :description="t('Di menu Agent, atau saat agent CLI (Claude, Codex, …) terbuka di terminal.', 'In the Agent menu, or when an agent CLI (Claude, Codex, …) is open in a terminal.')" />
+                  <SwitchField id="pref-pet-animate" v-model="petAnimate" :label="t('Animasi pet', 'Pet animation')" :description="t('Mati: pose tetap berganti, tapi tidak bergerak. Animasi juga berhenti bila sistem meminta gerakan dikurangi.', 'Off: poses still change, but nothing moves. Animation also stops when the system asks for reduced motion.')" />
+                  <SettingRow id="pref-pet-position" :label="t('Posisi pet', 'Pet position')" :description="t('Geser pet ke mana saja; posisinya diingat.', 'Drag the pet anywhere; its position is remembered.')">
+                    <Button id="pref-pet-position" variant="outline" class="justify-self-start" :disabled="!petPosition" @click="petPosition = null">
+                      <RotateCcw />{{ t("Kembalikan ke pojok", "Back to the corner") }}
+                    </Button>
+                  </SettingRow>
+                </template>
               </template>
               <SwitchField
                 v-else-if="preferenceTab === 'vpn'"
@@ -1747,23 +1820,29 @@ const navItem = computed(
       </div>
     </main>
 
+    <ContextActions v-if="petShown" :items="petMenu">
     <button
       type="button"
       class="pet-button fixed z-40 flex touch-none select-none items-center justify-center rounded-lg bg-transparent"
-      :style="petPosition ? {
-        left: `clamp(0px, ${petPosition.x}px, calc(100vw - var(--pet-size)))`,
-        top: `clamp(0px, ${petPosition.y}px, calc(100vh - var(--pet-size)))`,
-      } : { right: '1rem', bottom: '1rem' }"
+      :class="{ 'pet-still': !petAnimate }"
+      :style="{
+        '--pet-size': `${PET_SIZES[petSize]?.rem ?? 6}rem`,
+        ...(petPosition ? {
+          left: `clamp(0px, ${petPosition.x}px, calc(100vw - var(--pet-size)))`,
+          top: `clamp(0px, ${petPosition.y}px, calc(100vh - var(--pet-size)))`,
+        } : { right: '1rem', bottom: '1rem' }),
+      }"
       @pointerdown="startPetDrag"
       @pointermove="movePet"
       @lostpointercapture="petDrag = null"
       :data-pet="petState"
-      :title="t('Geser untuk memindah', 'Drag to move')"
+      :title="t('Geser untuk memindah; klik kanan untuk pengaturan', 'Drag to move; right-click for settings')"
       aria-hidden="true"
       tabindex="-1"
     >
       <span aria-hidden="true" class="pet-sprite size-full" :class="{ 'robot-sprite': robotPet }" />
     </button>
+    </ContextActions>
   </div>
   </ContextActions>
 </template>
@@ -1778,6 +1857,8 @@ const navItem = computed(
   cursor: grab;
 }
 .pet-button:active { cursor: grabbing; }
+/* Animasi dimatikan: pose tetap berganti, tapi tidak bergerak. */
+.pet-still .pet-sprite, .pet-still .pet-sprite::before, .pet-still .pet-sprite::after { animation: none !important; }
 .pet-sprite {
   --pet-frames: url("./assets/terminal-cat-frames.png");
   --pet-nod: url("./assets/terminal-cat-nod.png");

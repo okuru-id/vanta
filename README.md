@@ -88,7 +88,7 @@ Connections are stored in the `profiles` table of `~/.config/vanta/vanta.db` (SQ
 - **SSH keys:** generate an Ed25519 key or import a `.pub`, set the default key, copy or download it, and deploy the public key to a server's `~/.ssh/authorized_keys`.
 - **Preferences:** start page, terminal, VPN defaults, agents, appearance (light/dark/system mode, theme, background, font, window corners), security and shortcuts.
 
-The cat in the bottom corner is decoration: drag it anywhere.
+**Pet:** the cat in the bottom corner types along with you, thinks while a VPN or agent works, and naps when idle. Drag it anywhere; its position is remembered. Right-click it to change its size, turn its animation off, send it back to the corner or hide it. **Preferences > Appearance** also sets how long it waits before napping (or never) and whether it turns into a robot while an agent runs. Hidden, it comes back from the same page.
 
 **System tray:** the icon shows the combined status (grey = disconnected, yellow = in progress, green = at least one active connection). Menu: Connect (last connection), Disconnect all, Show window, Quit. Closing the window only hides it to the tray.
 
