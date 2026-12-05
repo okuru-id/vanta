@@ -14,21 +14,26 @@ fn field<'a>(data: &mut &'a [u8]) -> Result<&'a [u8], String> {
     *data = rest;
     Ok(value)
 }
-fn attributes(data: &mut &[u8]) -> Result<u32, String> {
+/// Atribut SFTP v3 yang dipakai: (mode, ukuran, waktu ubah dalam detik Unix).
+fn attributes(data: &mut &[u8]) -> Result<(u32, u64, u64), String> {
     let flags = number(data)?;
     if flags & !(0x8000000f) != 0 {
         return Err("Unknown SFTP attributes".into());
     }
-    for bit in [1, 2] {
-        if flags & bit != 0 {
-            number(data)?;
-            number(data)?;
-        }
+    let size = if flags & 1 != 0 {
+        (number(data)? as u64) << 32 | number(data)? as u64
+    } else {
+        0
+    };
+    if flags & 2 != 0 {
+        number(data)?;
+        number(data)?;
     }
     let mode = if flags & 4 != 0 { number(data)? } else { 0 };
+    let mut modified = 0;
     if flags & 8 != 0 {
         number(data)?;
-        number(data)?;
+        modified = number(data)? as u64;
     }
     if flags & 0x80000000 != 0 {
         for _ in 0..number(data)? {
@@ -36,7 +41,7 @@ fn attributes(data: &mut &[u8]) -> Result<u32, String> {
             field(data)?;
         }
     }
-    Ok(mode)
+    Ok((mode, size, modified))
 }
 
 struct Client<W, R> {
@@ -91,11 +96,14 @@ impl<W: Write, R: Read> Client<W, R> {
         }
         Ok(Some(data.to_vec()))
     }
-    fn list(&mut self, path: &str) -> Result<Listing, String> {
+    fn init(&mut self) -> Result<(), String> {
         let version = self.packet(&[1, 0, 0, 0, 3])?;
         if version[..5] != [2, 0, 0, 0, 3] {
             return Err("SFTP v3 required".into());
         }
+        Ok(())
+    }
+    fn realpath(&mut self, path: &str) -> Result<String, String> {
         let resolved = self
             .request(16, path.as_bytes(), 104)?
             .ok_or("Missing SFTP path")?;
@@ -103,15 +111,17 @@ impl<W: Write, R: Read> Client<W, R> {
         if number(&mut data)? != 1 {
             return Err("Invalid canonical path".into());
         }
-        let folder = std::str::from_utf8(field(&mut data)?)
+        Ok(std::str::from_utf8(field(&mut data)?)
             .map_err(|e| e.to_string())?
-            .to_owned();
+            .to_owned())
+    }
+    fn read_dir(&mut self, folder: &str) -> Result<Vec<FileItem>, String> {
         let opened = self
             .request(11, folder.as_bytes(), 102)?
             .ok_or("Missing directory handle")?;
-        let handle = field(&mut opened.as_slice())?;
+        let handle = field(&mut opened.as_slice())?.to_vec();
         let mut items = Vec::new();
-        while let Some(chunk) = self.request(12, handle, 104)? {
+        while let Some(chunk) = self.request(12, &handle, 104)? {
             let mut data = chunk.as_slice();
             let count = number(&mut data)?;
             if count == 0 {
@@ -120,7 +130,7 @@ impl<W: Write, R: Read> Client<W, R> {
             for _ in 0..count {
                 let name = field(&mut data)?;
                 field(&mut data)?; // display string is server-defined
-                let mode = attributes(&mut data)?;
+                let (mode, size, modified) = attributes(&mut data)?;
                 let Ok(name) = std::str::from_utf8(name) else {
                     continue;
                 };
@@ -135,9 +145,18 @@ impl<W: Write, R: Read> Client<W, R> {
                     name: name.into(),
                     directory: mode & 0o170000 == 0o040000,
                     path: format!("{}/{}", folder.trim_end_matches('/'), name),
+                    size,
+                    modified,
                 });
             }
         }
+        // Tutup handle; server membatasi jumlah handle terbuka (penting saat mencari).
+        let _ = self.request(4, &handle, 101);
+        Ok(items)
+    }
+    fn list(&mut self, path: &str) -> Result<Listing, String> {
+        let folder = self.realpath(path)?;
+        let items = self.read_dir(&folder)?;
         let parent = folder.trim_end_matches('/').rsplit_once('/').map(|(p, _)| {
             if p.is_empty() {
                 "/".into()
@@ -151,8 +170,16 @@ impl<W: Write, R: Read> Client<W, R> {
             items,
         })
     }
+    fn search(&mut self, path: &str, query: &str) -> Result<Vec<FileItem>, String> {
+        let root = self.realpath(path)?;
+        crate::workspace::walk(root, query, |dir| self.read_dir(dir))
+    }
 }
-pub fn browse(mut cmd: Command, path: &str) -> Result<Listing, String> {
+
+type Session = Client<std::process::ChildStdin, std::process::ChildStdout>;
+
+/// Buka satu sesi SFTP, jalankan `f`, lalu tutup; pesan stderr ssh ikut di error.
+fn session<T>(mut cmd: Command, f: impl FnOnce(&mut Session) -> Result<T, String>) -> Result<T, String> {
     let mut child = cmd
         .arg("sftp")
         .stdin(Stdio::piped())
@@ -166,12 +193,13 @@ pub fn browse(mut cmd: Command, path: &str) -> Result<Listing, String> {
         let _ = stderr.by_ref().take(16384).read_to_end(&mut s);
         s
     });
-    let result = Client {
+    let mut client = Client {
         input: child.stdin.take().unwrap(),
         output: child.stdout.take().unwrap(),
         sequence: 0,
-    }
-    .list(if path.is_empty() { "." } else { path });
+    };
+    let result = client.init().and_then(|_| f(&mut client));
+    drop(client);
     if result.is_err() {
         let _ = child.kill();
     }
@@ -184,4 +212,10 @@ pub fn browse(mut cmd: Command, path: &str) -> Result<Listing, String> {
             format!("{e}: {}", String::from_utf8_lossy(&msg).trim())
         }
     })
+}
+pub fn browse(cmd: Command, path: &str) -> Result<Listing, String> {
+    session(cmd, |c| c.list(if path.is_empty() { "." } else { path }))
+}
+pub fn search(cmd: Command, path: &str, query: &str) -> Result<Vec<FileItem>, String> {
+    session(cmd, |c| c.search(if path.is_empty() { "." } else { path }, query))
 }

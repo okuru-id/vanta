@@ -170,7 +170,7 @@ fn main() {
             ssh::ssh_close,
             ssh::paste,
             ssh::mono_fonts,
-            workspace::vault_value, workspace::browse_folder, workspace::inspect_key, workspace::generate_key, workspace::deploy_key, workspace::key_text, workspace::export_key, workspace::tunnel_stats, workspace::resolve_host,
+            workspace::vault_value, workspace::browse_folder, workspace::search_files, workspace::inspect_key, workspace::generate_key, workspace::deploy_key, workspace::key_text, workspace::export_key, workspace::tunnel_stats, workspace::resolve_host,
             netbird::nb_status,
             netbird::nb_profiles,
             netbird::nb_up,

@@ -1125,7 +1125,7 @@ const navItem = computed(
       <div v-if="isMac" data-tauri-drag-region class="h-6 shrink-0" />
       <!-- Area geser jendela: padding atas ikut di sini, dan isinya tidak menangkap klik
            (drag region Tauri hanya berlaku untuk elemen yang diklik langsung, bukan anaknya). -->
-      <div data-tauri-drag-region title="VPN, Agent and Terminal" class="mb-8 flex shrink-0 items-center gap-3 pt-6 *:pointer-events-none" :class="mini ? 'px-2.5 justify-center' : 'px-6'">
+      <div data-tauri-drag-region title="VPN, Agent and Terminal" class="mb-8 flex shrink-0 items-center gap-3 pt-3 *:pointer-events-none" :class="mini ? 'px-2.5 justify-center' : 'px-6'">
         <span aria-hidden="true" class="vanta-mark" />
         <span v-if="!mini" class="grid">
           <span class="font-display text-[22px] leading-6 font-bold">Vanta</span>
@@ -1167,7 +1167,7 @@ const navItem = computed(
       </div>
       <div
         class="mt-auto flex items-center rounded-xl border"
-        :class="[connectedCount ? 'bg-accent' : 'bg-card', mini ? 'justify-center py-3' : 'gap-3 px-3 py-2.5']"
+        :class="[connectedCount ? 'bg-accent' : 'bg-card', mini ? 'justify-center py-2.5' : 'gap-3 px-3 py-2.5']"
         :title="mini ? (connectedCount ? t('Terlindungi', 'Protected') : t('Tidak terhubung', 'Not connected')) : undefined"
       >
         <component

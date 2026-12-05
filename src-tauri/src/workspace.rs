@@ -71,6 +71,9 @@ pub struct FileItem {
     pub(crate) name: String,
     pub(crate) path: String,
     pub(crate) directory: bool,
+    pub(crate) size: u64,
+    /// Waktu ubah terakhir, detik Unix (0 = tidak diketahui).
+    pub(crate) modified: u64,
 }
 #[derive(Serialize)]
 pub struct Listing {
@@ -93,12 +96,7 @@ pub fn browse_folder(server: Option<String>, path: String) -> Result<Listing, St
         .map_err(err)?;
         let mut items = Vec::new();
         for entry in fs::read_dir(&folder).map_err(err)? {
-            let entry = entry.map_err(err)?;
-            items.push(FileItem {
-                name: entry.file_name().to_string_lossy().into(),
-                path: entry.path().display().to_string(),
-                directory: entry.path().is_dir(),
-            });
+            items.push(local_item(&entry.map_err(err)?.path()));
         }
         Listing {
             path: folder.display().to_string(),
@@ -112,6 +110,87 @@ pub fn browse_folder(server: Option<String>, path: String) -> Result<Listing, St
             .then_with(|| a.name.cmp(&b.name))
     });
     Ok(listing)
+}
+
+fn local_item(path: &std::path::Path) -> FileItem {
+    let meta = fs::metadata(path).ok();
+    FileItem {
+        name: path
+            .file_name()
+            .map(|n| n.to_string_lossy().into())
+            .unwrap_or_default(),
+        path: path.display().to_string(),
+        directory: meta.as_ref().is_some_and(|m| m.is_dir()),
+        size: meta.as_ref().map_or(0, |m| m.len()),
+        modified: meta
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs()),
+    }
+}
+
+/// Cari nama yang memuat `query` (tanpa beda huruf besar/kecil) di `root` dan semua subfolder.
+/// Melebar per tingkat; `.git` dan `node_modules` dilewati; dibatasi agar tetap cepat.
+pub(crate) fn walk(
+    root: String,
+    query: &str,
+    mut read_dir: impl FnMut(&str) -> Result<Vec<FileItem>, String>,
+) -> Result<Vec<FileItem>, String> {
+    const MAX_RESULTS: usize = 300;
+    const MAX_DIRS: usize = 3000;
+    let query = query.to_lowercase();
+    let mut queue = std::collections::VecDeque::from([root]);
+    let (mut found, mut seen) = (Vec::new(), 0);
+    while let Some(dir) = queue.pop_front() {
+        seen += 1;
+        // Folder yang tidak bisa dibaca (izin) dilewati, kecuali folder awal.
+        let items = match read_dir(&dir) {
+            Ok(items) => items,
+            Err(e) if seen == 1 => return Err(e),
+            Err(_) => continue,
+        };
+        for item in items {
+            if item.directory
+                && seen + queue.len() < MAX_DIRS
+                && !matches!(item.name.as_str(), ".git" | "node_modules")
+            {
+                queue.push_back(item.path.clone());
+            }
+            if item.name.to_lowercase().contains(&query) {
+                found.push(item);
+                if found.len() >= MAX_RESULTS {
+                    return Ok(found);
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+#[tauri::command(async)]
+pub fn search_files(
+    server: Option<String>,
+    path: String,
+    query: String,
+) -> Result<Vec<FileItem>, String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(Vec::new());
+    }
+    if let Some(id) = server {
+        return crate::sftp::search(crate::ssh::profile_client(&id, true)?, &path, query);
+    }
+    walk(path, query, |dir| {
+        let mut items = Vec::new();
+        for entry in fs::read_dir(dir).map_err(err)?.flatten() {
+            // Symlink ke folder tidak dimasuki, supaya tidak berputar.
+            let link = entry.file_type().is_ok_and(|t| t.is_symlink());
+            let mut item = local_item(&entry.path());
+            item.directory &= !link;
+            items.push(item);
+        }
+        Ok(items)
+    })
 }
 
 #[derive(Serialize)]

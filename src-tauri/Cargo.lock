@@ -5593,7 +5593,7 @@ dependencies = [
 
 [[package]]
 name = "vanta"
-version = "0.1.19"
+version = "0.1.20"
 dependencies = [
  "arboard",
  "argon2",

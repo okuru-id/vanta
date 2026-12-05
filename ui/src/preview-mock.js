@@ -132,7 +132,16 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     browse_folder: ({path,server}) => {
       const base = path || (server ? "/srv" : "/home/demo");
       const parent = base === "/" ? null : base.slice(0,base.lastIndexOf("/")) || "/";
-      return {path:base,parent,items:[{name:"docs",directory:true,path:base.replace(/\/$/,"")+"/docs"},{name:"sample.txt",directory:false,path:base.replace(/\/$/,"")+"/sample.txt"}]};
+      const now = Math.floor(Date.now() / 1000);
+      const item = (name, directory, size = 0, age = 0) => ({ name, directory, size, modified: now - age, path: base.replace(/\/$/,"") + "/" + name });
+      return {path:base,parent,items:[item("docs",true,0,3600),item("src",true,0,86400),item(".config",true,0,9e5),item("sample.txt",false,1830,120),item("photo.jpg",false,2480000,7200),item("backup.tar.gz",false,734003200,4e7),item("main.rs",false,15400,600),item(".env",false,210,8e4)]};
+    },
+    search_files: async ({path,query}) => {
+      await new Promise((r) => setTimeout(r, 600));
+      const now = Math.floor(Date.now() / 1000);
+      return ["docs/notes.md","src/app/main.rs","src/lib/util.ts","docs/old/report.pdf","sample.txt"]
+        .filter((f) => f.split("/").pop().toLowerCase().includes(query.toLowerCase()))
+        .map((f) => ({ name: f.split("/").pop(), directory: false, size: 4096, modified: now - 5000, path: path.replace(/\/$/,"") + "/" + f }));
     },
     list_profiles: () => structuredClone(profiles),
     saved_secret: () => null,
