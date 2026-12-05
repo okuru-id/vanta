@@ -1,11 +1,9 @@
 name: Build
 
+# Hanya tag rilis (mis. v0.1.0): build lalu terbitkan GitHub Release. Bisa juga dijalankan manual.
 on:
   push:
-    branches: [main]
-    # Tag versi (mis. v0.1.0) sekaligus menerbitkan GitHub Release.
     tags: ['v*']
-  pull_request:
   workflow_dispatch:
 
 permissions:
