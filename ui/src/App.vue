@@ -51,6 +51,9 @@ import { Badge } from "@/components/ui/badge";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSeparator } from "@/components/ui/field";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import SettingRow from "@/components/SettingRow.vue";
+import CodexPetSprite from "@/components/CodexPetSprite.vue";
+import PetChooser from "@/components/PetChooser.vue";
+import { petSheet, type CodexPose } from "@/lib/pets";
 import AgentSettings from "@/components/AgentSettings.vue";
 import SwitchField from "@/components/SwitchField.vue";
 import { Switch } from "@/components/ui/switch";
@@ -264,6 +267,18 @@ const petSize = useDb<PetSize>("vanta-pet-size", "medium");
 const petRobot = useDb("vanta-pet-robot", true);
 const petNap = useDb<number>("vanta-pet-nap", 60);
 const petAnimate = useDb("vanta-pet-animate", true);
+/** Pet Codex yang dipakai ("" = kucing Vanta) dan spritesheet-nya. */
+const petSkin = useDb<string>("vanta-pet-skin", "");
+const petSheetUrl = ref("");
+watch(petSkin, (id) => {
+  if (!id) return void (petSheetUrl.value = "");
+  petSheet(id).then((url) => { if (petSkin.value === id) petSheetUrl.value = url; }).catch((e) => {
+    console.warn("pet", e);
+    if (petSkin.value === id) petSheetUrl.value = "";
+  });
+}, { immediate: true });
+/** Pet Codex melambai saat diklik. */
+const petWave = useTimeoutFn(() => {}, 1600, { immediate: false });
 const napLabel = (n: number) => n === 0 ? t("Tidak pernah", "Never") : n < 60 ? t(`${n} detik`, `${n} seconds`) : n === 60 ? t("1 menit", "1 minute") : t(`${n / 60} menit`, `${n / 60} minutes`);
 const robotPet = computed(() => {
   if (!petRobot.value) return false;
@@ -335,6 +350,18 @@ watch([petActivity, petNap], resetPetStandby, { immediate: true });
 const petState = computed(() =>
   petActivity.value === "idle" && petNap.value > 0 && !napDelay.isPending.value ? "napping" : petActivity.value,
 );
+/** Pose pet Codex: agent berjalan = review, ganti robot pada kucing Vanta. */
+const codexPose = computed<CodexPose>(() => {
+  if (petWave.isPending.value) return "waving";
+  if (petState.value === "idle" && robotPet.value) return "review";
+  return petState.value;
+});
+function petClick() {
+  if (!petMoved && petSheetUrl.value) {
+    resetPetStandby();
+    petWave.start();
+  }
+}
 
 function openPetSettings() {
   view.value = "preferences";
@@ -1609,9 +1636,10 @@ const navItem = computed(
                   id="pref-pet"
                   v-model="petShown"
                   :label="t('Pet', 'Pet')"
-                  :description="t('Kucing di pojok jendela yang mengetik bersamamu, berpikir saat VPN atau agent bekerja, dan tidur saat diam. Klik kanan pet untuk pengaturan cepat.', 'A cat in the window corner that types along with you, thinks while a VPN or agent works, and naps when idle. Right-click it for quick settings.')"
+                  :description="t('Teman di pojok jendela yang mengetik bersamamu, berpikir saat VPN atau agent bekerja, dan tidur saat diam. Klik kanan pet untuk pengaturan cepat.', 'A companion in the window corner that types along with you, thinks while a VPN or agent works, and naps when idle. Right-click it for quick settings.')"
                 />
                 <template v-if="petShown">
+                  <PetChooser v-model="petSkin" />
                   <SettingRow id="pref-pet-size" :label="t('Ukuran pet', 'Pet size')">
                     <Tabs v-model="petSize">
                       <TabsList id="pref-pet-size" class="w-full">
@@ -1625,7 +1653,7 @@ const navItem = computed(
                       <SelectContent><SelectItem v-for="n in PET_NAPS" :key="n" :value="n">{{ napLabel(n) }}</SelectItem></SelectContent>
                     </Select>
                   </SettingRow>
-                  <SwitchField id="pref-pet-robot" v-model="petRobot" :label="t('Jadi robot saat agent berjalan', 'Turn into a robot while an agent runs')" :description="t('Di menu Agent, atau saat agent CLI (Claude, Codex, …) terbuka di terminal.', 'In the Agent menu, or when an agent CLI (Claude, Codex, …) is open in a terminal.')" />
+                  <SwitchField id="pref-pet-robot" v-model="petRobot" :label="t('Jadi robot saat agent berjalan', 'Turn into a robot while an agent runs')" :description="t('Di menu Agent, atau saat agent CLI (Claude, Codex, …) terbuka di terminal. Pet Codex memakai pose review.', 'In the Agent menu, or when an agent CLI (Claude, Codex, …) is open in a terminal. Codex pets use their review pose.')" />
                   <SwitchField id="pref-pet-animate" v-model="petAnimate" :label="t('Animasi pet', 'Pet animation')" :description="t('Mati: pose tetap berganti, tapi tidak bergerak. Animasi juga berhenti bila sistem meminta gerakan dikurangi.', 'Off: poses still change, but nothing moves. Animation also stops when the system asks for reduced motion.')" />
                   <SettingRow id="pref-pet-position" :label="t('Posisi pet', 'Pet position')" :description="t('Geser pet ke mana saja; posisinya diingat.', 'Drag the pet anywhere; its position is remembered.')">
                     <Button id="pref-pet-position" variant="outline" class="justify-self-start" :disabled="!petPosition" @click="petPosition = null">
@@ -1835,12 +1863,14 @@ const navItem = computed(
       @pointerdown="startPetDrag"
       @pointermove="movePet"
       @lostpointercapture="petDrag = null"
+      @click="petClick"
       :data-pet="petState"
       :title="t('Geser untuk memindah; klik kanan untuk pengaturan', 'Drag to move; right-click for settings')"
       aria-hidden="true"
       tabindex="-1"
     >
-      <span aria-hidden="true" class="pet-sprite size-full" :class="{ 'robot-sprite': robotPet }" />
+      <CodexPetSprite v-if="petSheetUrl" :sheet="petSheetUrl" :pose="codexPose" :animate="petAnimate" />
+      <span v-else aria-hidden="true" class="pet-sprite size-full" :class="{ 'robot-sprite': robotPet }" />
     </button>
     </ContextActions>
   </div>

@@ -17,6 +17,7 @@ mod netbird;
 mod openvpn;
 
 mod profile;
+mod pets;
 mod platform;
 #[cfg_attr(not(target_os = "linux"), path = "pty_portable.rs")]
 mod pty;
@@ -125,6 +126,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             i18n::set_locale,
             db::kv_load,
+            pets::pets_list,
+            pets::pet_sheet,
+            pets::pet_import,
+            pets::pet_remove,
             db::kv_set,
             db::master_status,
             db::master_unlock,

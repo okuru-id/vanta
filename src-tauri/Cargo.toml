@@ -25,6 +25,8 @@ chacha20poly1305 = "0.10"
 base64 = "0.22"
 zeroize = "1"
 getrandom = "0.2"
+# Impor pet Codex dari zip (codex-pets.net).
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }

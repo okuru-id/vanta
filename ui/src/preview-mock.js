@@ -188,6 +188,10 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     "plugin:dialog|open": ({ options: o }) =>
       o.directory ? (o.multiple ? ["/home/contoh/situs"] : "/home/contoh/Dokumen") : o.multiple ? ["/home/contoh/laporan.pdf", "/home/contoh/foto.jpg"] : null,
     import_config: () => { throw "Impor tidak tersedia di preview"; },
+    // Pet Codex: tidak ada folder ~/.codex/pets di preview.
+    pets_list: () => [],
+    pet_sheet: () => { throw "Tidak ada pet di preview"; },
+    pet_import: () => { throw "Impor pet tidak tersedia di preview"; },
     // Agent ACP tiruan: pikiran, rencana, tool call dengan izin, lalu jawaban bertahap.
     acp_start: async ({ run, command, cwd }) => {
       const acp = { run, turn: 0 };
