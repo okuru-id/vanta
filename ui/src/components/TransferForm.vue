@@ -6,7 +6,8 @@ import { Download, Upload } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { FieldGroup } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent, TabsTrigger } from "@/components/ui/tabs";
+import AnimatedTabsList from "@/components/AnimatedTabsList.vue";
 import SettingRow from "@/components/SettingRow.vue";
 import { t } from "@/lib/i18n";
 import type { Transfer } from "@/types";
@@ -51,10 +52,10 @@ function start() {
 <template>
   <form class="rounded-[15px] border bg-card p-6" @submit.prevent="start">
     <Tabs v-model="mode">
-      <TabsList>
+      <AnimatedTabsList>
         <TabsTrigger value="upload"><Upload /> Upload</TabsTrigger>
         <TabsTrigger value="download"><Download /> Download</TabsTrigger>
-      </TabsList>
+      </AnimatedTabsList>
 
       <TabsContent value="upload" class="mt-5">
         <FieldGroup class="gap-5">

@@ -50,7 +50,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSeparator } from "@/components/ui/field";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsTrigger } from "@/components/ui/tabs";
+import AnimatedTabsList from "@/components/AnimatedTabsList.vue";
 import SettingRow from "@/components/SettingRow.vue";
 import CodexPetSprite from "@/components/CodexPetSprite.vue";
 import PetChooser from "@/components/PetChooser.vue";
@@ -1440,9 +1441,9 @@ const navItem = computed(
         <div v-if="view !== 'detail' && view !== 'overview'" class="flex flex-wrap items-end justify-between gap-4">
           <div v-if="view === 'connections'" class="flex flex-wrap items-center gap-3">
             <Tabs v-model="group">
-              <TabsList>
+              <AnimatedTabsList>
                 <TabsTrigger v-for="f in connectionFilters" :key="f.key" :value="f.key"><component :is="f.icon" />{{ f.label }}</TabsTrigger>
-              </TabsList>
+              </AnimatedTabsList>
             </Tabs>
             <Select v-if="groups.length" v-model="folder">
               <SelectTrigger class="min-w-40" :aria-label="t('Filter grup', 'Filter group')"><Folder class="size-4" /><SelectValue /></SelectTrigger>
@@ -1616,13 +1617,15 @@ const navItem = computed(
         <WorkspaceSnippets v-if="view === 'snippets'" :tabs="terms" :query="search" @run="runSnippet" />
         <section v-if="view === 'preferences'" class="grid gap-5">
           <Tabs v-model="preferenceTab">
-            <TabsList class="h-auto flex-wrap justify-start">
+            <AnimatedTabsList class="h-auto flex-wrap justify-start">
               <TabsTrigger v-for="(label, key) in preferencePages" :key="key" :value="key">{{ label }}</TabsTrigger>
-            </TabsList>
+            </AnimatedTabsList>
           </Tabs>
-          <TerminalSettings v-if="preferenceTab === 'terminal' || preferenceTab === 'shortcuts'" :shortcuts-only="preferenceTab === 'shortcuts'" />
-          <AgentSettings v-else-if="preferenceTab === 'agent'" @open="openMenu('agent')" @run="(command) => runSnippet(0, command)" />
-          <div v-else class="rounded-[15px] border bg-card p-6">
+          <!-- Panel preferensi: tiap panel punya key, jadi transisi berjalan saat tab berganti. -->
+          <Transition name="tab-panel" mode="out-in">
+            <TerminalSettings v-if="preferenceTab === 'terminal' || preferenceTab === 'shortcuts'" :key="preferenceTab" :shortcuts-only="preferenceTab === 'shortcuts'" />
+            <AgentSettings v-else-if="preferenceTab === 'agent'" key="agent" @open="openMenu('agent')" @run="(command) => runSnippet(0, command)" />
+            <div v-else :key="preferenceTab" class="rounded-[15px] border bg-card p-6">
             <FieldGroup class="gap-6">
               <template v-if="preferenceTab === 'general'">
                 <SettingRow id="pref-lang" :label="t('Bahasa', 'Language')">
@@ -1643,11 +1646,11 @@ const navItem = computed(
               <template v-else-if="preferenceTab === 'appearance'">
                 <SettingRow id="pref-mode" :label="t('Mode', 'Mode')" :description="t('Sistem mengikuti pengaturan terang/gelap komputer.', 'System follows the computer light/dark setting.')">
                   <Tabs :model-value="mode" @update:model-value="(v) => setMode(v as Mode)">
-                    <TabsList id="pref-mode" class="w-full">
+                    <AnimatedTabsList id="pref-mode" class="w-full">
                       <TabsTrigger value="light"><Sun />{{ t("Terang", "Light") }}</TabsTrigger>
                       <TabsTrigger value="dark"><Moon />{{ t("Gelap", "Dark") }}</TabsTrigger>
                       <TabsTrigger value="system"><Monitor />{{ t("Sistem", "System") }}</TabsTrigger>
-                    </TabsList>
+                    </AnimatedTabsList>
                   </Tabs>
                 </SettingRow>
                 <SettingRow id="pref-accent" :label="t('Tema', 'Theme')" :description="t('Warna aksen untuk tombol, menu aktif, dan sorotan.', 'Accent color for buttons, active menu, and highlights.')">
@@ -1695,17 +1698,17 @@ const navItem = computed(
                 </SettingRow>
                 <SettingRow id="pref-font-size" :label="t('Ukuran teks', 'Text size')">
                   <Tabs :model-value="fontSize" @update:model-value="(v) => setFontSize(v as FontSize)">
-                    <TabsList id="pref-font-size" class="w-full">
+                    <AnimatedTabsList id="pref-font-size" class="w-full">
                       <TabsTrigger v-for="(f, key) in FONT_SIZES" :key="key" :value="key">{{ t(f.label[0], f.label[1]) }}</TabsTrigger>
-                    </TabsList>
+                    </AnimatedTabsList>
                   </Tabs>
                 </SettingRow>
                 <FieldSeparator />
                 <SettingRow id="pref-radius" :label="t('Sudut jendela', 'Window corners')" :description="t('Kembali kotak saat jendela dimaksimalkan.', 'Square again when the window is maximized.')">
                   <Tabs :model-value="windowRadius" @update:model-value="(v) => setWindowRadius(v as WindowRadius)">
-                    <TabsList id="pref-radius" class="w-full">
+                    <AnimatedTabsList id="pref-radius" class="w-full">
                       <TabsTrigger v-for="(r, key) in WINDOW_RADII" :key="key" :value="key">{{ t(r.label[0], r.label[1]) }}</TabsTrigger>
-                    </TabsList>
+                    </AnimatedTabsList>
                   </Tabs>
                 </SettingRow>
                 <SwitchField id="pref-border" :model-value="windowBorder" :label="t('Garis tepi jendela', 'Window border')" :description="t('Garis tipis di sekeliling jendela aplikasi.', 'A thin line around the app window.')" @update:model-value="setWindowBorder" />
@@ -1720,9 +1723,9 @@ const navItem = computed(
                   <PetChooser v-model="petSkin" />
                   <SettingRow id="pref-pet-size" :label="t('Ukuran pet', 'Pet size')">
                     <Tabs v-model="petSize">
-                      <TabsList id="pref-pet-size" class="w-full">
+                      <AnimatedTabsList id="pref-pet-size" class="w-full">
                         <TabsTrigger v-for="(s, key) in PET_SIZES" :key="key" :value="key">{{ t(s.label[0], s.label[1]) }}</TabsTrigger>
-                      </TabsList>
+                      </AnimatedTabsList>
                     </Tabs>
                   </SettingRow>
                   <SettingRow id="pref-pet-nap" :label="t('Tidur setelah diam', 'Nap when idle for')">
@@ -1791,7 +1794,8 @@ const navItem = computed(
                 </Button>
               </SettingRow>
             </FieldGroup>
-          </div>
+            </div>
+          </Transition>
         </section>
         <TerminalSettings v-if="view === 'terminal'" />
         <TransferForm v-if="view === 'transfer' && transferHost" @start="(x) => openTerm(transferHost!, x)" />

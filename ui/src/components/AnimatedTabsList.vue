@@ -1,0 +1,71 @@
+<script setup lang="ts">
+/**
+ * Pembungkus TabsList: menambahkan "pil" yang bergeser ke tab aktif.
+ * Posisi pil diukur dari tab aktif, jadi daftar tab yang membungkus (flex-wrap) tetap benar.
+ * File di components/ui/ tidak diubah.
+ */
+import type { HTMLAttributes } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
+import { useMutationObserver, useResizeObserver } from "@vueuse/core";
+import { cn } from "cn";
+import { TabsList } from "@/components/ui/tabs";
+
+const props = defineProps<{ class?: HTMLAttributes["class"] }>();
+
+const list = ref<{ $el?: HTMLElement } | HTMLElement | null>(null);
+const root = computed<HTMLElement | undefined>(() => (list.value as { $el?: HTMLElement } | null)?.$el ?? (list.value as HTMLElement | null) ?? undefined);
+/** Ukuran dan posisi tab aktif relatif terhadap TabsList; w = 0 berarti belum ada tab aktif. */
+const box = ref({ x: 0, y: 0, w: 0, h: 0 });
+
+function measure() {
+  const active = root.value?.querySelector<HTMLElement>('[role="tab"][data-state="active"]');
+  if (!root.value || !active) {
+    box.value.w = 0;
+    return;
+  }
+  box.value = { x: active.offsetLeft, y: active.offsetTop, w: active.offsetWidth, h: active.offsetHeight };
+}
+
+onMounted(() => nextTick(measure));
+// Tab berubah status, tab baru muncul, atau ukuran daftar berubah.
+useMutationObserver(root, measure, { attributes: true, attributeFilter: ["data-state"], childList: true, characterData: true, subtree: true });
+useResizeObserver(root, measure);
+</script>
+
+<template>
+  <TabsList ref="list" :class="cn('relative', props.class)">
+    <!-- v-if: pil dibuat langsung di posisi yang benar, jadi tidak ada gerak dari 0 saat halaman dibuka. -->
+    <span
+      v-if="box.w"
+      aria-hidden="true"
+      class="tabs-pill pointer-events-none absolute top-0 left-0 rounded-md"
+      :style="{ width: `${box.w}px`, height: `${box.h}px`, transform: `translate(${box.x}px, ${box.y}px)` }"
+    />
+    <slot />
+  </TabsList>
+</template>
+
+<style scoped>
+.tabs-pill {
+  background: var(--tabs-pill);
+  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.06);
+  transition:
+    transform 0.24s cubic-bezier(0.32, 0.72, 0, 1),
+    width 0.24s cubic-bezier(0.32, 0.72, 0, 1),
+    height 0.24s cubic-bezier(0.32, 0.72, 0, 1);
+}
+/* Tab berada di atas pil; tab aktif tidak mengecat latar sendiri. */
+:deep([data-slot="tabs-trigger"]) {
+  position: relative;
+  z-index: 1;
+}
+:deep([data-slot="tabs-trigger"][data-state="active"]) {
+  background: transparent;
+  box-shadow: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tabs-pill {
+    transition: none;
+  }
+}
+</style>

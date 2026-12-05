@@ -40,6 +40,8 @@
   --label: #7a8aa0;
   --hero-from: #daf3c5;
   --hero-to: #f4f4f4;
+  /* Latar tab aktif (pil yang bergeser di AnimatedTabsList). */
+  --tabs-pill: var(--background);
 }
 
 .dark {
@@ -68,6 +70,7 @@
   --label: #91a2c2;
   --hero-from: #23437c;
   --hero-to: #1e2642;
+  --tabs-pill: color-mix(in oklab, var(--input) 50%, transparent);
 }
 
 /* Warna tema (Preferensi → Tampilan); biru = palet bawaan di atas. */
@@ -213,6 +216,19 @@ html[data-window-border="on"]:not(.maximized) body::after {
 .topology-flow { stroke-dasharray: 6 6; animation: topology-flow 1.2s linear infinite; }
 @keyframes topology-flow { to { stroke-dashoffset: -12; } }
 @media (prefers-reduced-motion: reduce) { .topology-flow { animation: none; } }
+
+/* Transisi panel tab: panel baru memudar masuk dari bawah, panel lama memudar keluar. */
+.tab-panel-enter-active { transition: opacity .2s ease, transform .2s ease; }
+.tab-panel-leave-active { transition: opacity .12s ease; }
+.tab-panel-enter-from { opacity: 0; transform: translateY(6px); }
+.tab-panel-leave-to { opacity: 0; }
+/* TabsContent dari reka-ui hanya dirender saat aktif, jadi animasi cukup dipasang pada elemennya. */
+[data-slot="tabs-content"] { animation: tab-panel-in .2s ease-out; }
+@keyframes tab-panel-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .tab-panel-enter-active, .tab-panel-leave-active { transition: none; }
+  [data-slot="tabs-content"] { animation: none; }
+}
 
 /* Modal: kartu bersudut lebih bulat, latar diburamkan, footer terpisah. */
 [data-slot="dialog-overlay"] { background: rgb(0 0 0 / .45); backdrop-filter: blur(3px); }
