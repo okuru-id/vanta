@@ -1,7 +1,8 @@
 //! Terminal dalam aplikasi (ssh, scp, atau shell lokal di PTY), dan pembacaan private key.
 //!
 //! Password/passphrase tidak pernah masuk argumen, env, atau file: ssh memanggil vanta
-//! sebagai SSH_ASKPASS, lalu vanta membacanya dari tabel rahasia.
+//! sebagai SSH_ASKPASS, lalu proses askpass itu memintanya dari aplikasi lewat socket lokal
+//! (lihat `askpass_env`), karena hanya aplikasi yang memegang kunci master password.
 
 use crate::i18n::tr;
 use crate::platform;
@@ -188,7 +189,7 @@ pub fn ssh_open(
     let mut cmd = Command::new(program);
     cmd.args(args);
     if askpass {
-        cmd.env("SSH_ASKPASS", platform::self_exe()?).env("SSH_ASKPASS_REQUIRE", "force").env(ASKPASS_ENV, &id);
+        askpass_env(&mut cmd, &id)?;
     }
     terminals.open(cmd, cols, rows)
 }
@@ -376,21 +377,95 @@ fn scp_args(s: &Ssh, askpass: bool, t: &Transfer) -> Result<Vec<String>, String>
 }
 
 /// Dipanggil ssh dengan teks prompt sebagai argumen; jawabannya ditulis ke stdout.
-pub fn run_askpass(id: &str) -> i32 {
-    let prompt = std::env::args().nth(1).unwrap_or_default();
-    let Ok(p) = profile::find(id) else { return 1 };
-    let Ok(s) = ssh_config(&p.config) else { return 1 };
+/// Berisi "port:token" perantara askpass di aplikasi.
+const BROKER_ENV: &str = "VANTA_ASKPASS_BROKER";
+
+/// Perantara askpass: socket 127.0.0.1 di aplikasi yang menjawab rahasia profil untuk token
+/// yang dibuat saat ssh dijalankan. Token acak 256-bit hanya ada di env proses ssh itu (yang
+/// hanya bisa dibaca user yang sama), jadi user lain di komputer ini tidak bisa memakainya.
+struct Broker {
+    port: u16,
+    tokens: Mutex<HashMap<String, String>>,
+}
+
+fn broker() -> Option<&'static Broker> {
+    static BROKER: std::sync::OnceLock<Option<Broker>> = std::sync::OnceLock::new();
+    BROKER
+        .get_or_init(|| {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).ok()?;
+            let port = listener.local_addr().ok()?.port();
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    std::thread::spawn(move || serve_askpass(stream));
+                }
+            });
+            Some(Broker { port, tokens: Mutex::new(HashMap::new()) })
+        })
+        .as_ref()
+}
+
+fn serve_askpass(mut stream: std::net::TcpStream) {
+    use std::io::{BufRead, BufReader, Read};
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let Ok(clone) = stream.try_clone() else { return };
+    let mut lines = BufReader::new(clone.take(8192)).lines();
+    let (Some(Ok(token)), Some(Ok(prompt))) = (lines.next(), lines.next()) else { return };
+    let Some(b) = broker() else { return };
+    let id = b.tokens.lock().unwrap().get(&token).cloned();
+    if let Some(secret) = id.and_then(|id| askpass_answer(&id, &prompt)) {
+        let _ = writeln!(stream, "{secret}");
+    }
+}
+
+/// Env agar ssh/scp memakai vanta sebagai askpass untuk profil `id`.
+fn askpass_env(cmd: &mut Command, id: &str) -> Result<(), String> {
+    cmd.env("SSH_ASKPASS", platform::self_exe()?).env("SSH_ASKPASS_REQUIRE", "force").env(ASKPASS_ENV, id);
+    if let Some(b) = broker() {
+        // Token berlaku selama aplikasi berjalan: ssh bisa bertanya lagi kapan saja.
+        let token = crate::db::random_token();
+        b.tokens.lock().unwrap().insert(token.clone(), id.into());
+        cmd.env(BROKER_ENV, format!("{}:{token}", b.port));
+    }
+    Ok(())
+}
+
+/// Rahasia untuk menjawab prompt ssh; None = jangan dijawab.
+fn askpass_answer(id: &str, prompt: &str) -> Option<String> {
+    let p = profile::find(id).ok()?;
+    let s = ssh_config(&p.config).ok()?;
     // Mode key: rahasianya passphrase, jangan dipakai menjawab prompt lain (mis. PIN FIDO).
     if s.auth == SshAuth::Key && !prompt.contains("passphrase") {
-        return 1;
+        return None;
     }
-    match profile::get_secret(id) {
+    profile::get_secret(id)
+}
+
+pub fn run_askpass(id: &str) -> i32 {
+    let prompt = std::env::args().nth(1).unwrap_or_default().replace(['\r', '\n'], " ");
+    let answer = match std::env::var(BROKER_ENV).ok().and_then(|v| v.split_once(':').map(|(p, t)| (p.to_string(), t.to_string()))) {
+        Some((port, token)) => ask_broker(&port, &token, &prompt),
+        // Tanpa perantara (tidak bisa dibuat): baca langsung, hanya bisa bila data tidak terkunci.
+        None => askpass_answer(id, &prompt),
+    };
+    match answer {
         Some(secret) => {
             println!("{secret}");
             0
         }
         None => 1,
     }
+}
+
+fn ask_broker(port: &str, token: &str, prompt: &str) -> Option<String> {
+    use std::io::Read;
+    let port: u16 = port.parse().ok()?;
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(10))).ok()?;
+    write!(stream, "{token}\n{prompt}\n").ok()?;
+    let mut out = String::new();
+    stream.read_to_string(&mut out).ok()?;
+    let secret = out.strip_suffix('\n')?;
+    Some(secret.to_string())
 }
 
 #[cfg(test)]
@@ -535,6 +610,18 @@ mod tests {
 
     /// Server yang sudah dikenal tidak boleh dihubungi lagi untuk mengambil key barunya.
     #[test]
+    fn askpass_broker_needs_a_known_token() {
+        let mut cmd = Command::new("ssh");
+        askpass_env(&mut cmd, "tidak-ada").unwrap();
+        let env: HashMap<_, _> = cmd.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))).collect();
+        let (port, token) = env[BROKER_ENV].as_deref().unwrap().split_once(':').unwrap();
+        assert_eq!(token.len(), 64);
+        // Token benar tapi profilnya tidak ada, atau token salah: tidak ada jawaban.
+        assert_eq!(ask_broker(port, token, "Password:"), None);
+        assert_eq!(ask_broker(port, &"0".repeat(64), "Password:"), None);
+    }
+
+    #[test]
     #[cfg(unix)]
     fn host_keys_come_from_known_hosts() {
         let dir = std::env::temp_dir().join(format!("vanta-known-{}", std::process::id()));
@@ -574,7 +661,7 @@ pub fn scp_run(id: String, transfer: Transfer) -> Result<(), String> {
         .args(scp_args(server, saved, &transfer)?)
         .stdin(std::process::Stdio::null());
     if saved {
-        cmd.env("SSH_ASKPASS", platform::self_exe()?).env("SSH_ASKPASS_REQUIRE", "force").env(ASKPASS_ENV, &id);
+        askpass_env(&mut cmd, &id)?;
     }
     let out = cmd.output().map_err(|e| trf!("Gagal menjalankan scp: {e}", "Failed to run scp: {e}"))?;
     if out.status.success() {
@@ -593,7 +680,7 @@ pub(crate) fn profile_client(id: &str, subsystem: bool) -> Result<Command, Strin
     cmd.args(ssh_options(server, saved)).args(["-o", "ConnectTimeout=10", "-o",
         if saved { "BatchMode=no" } else { "BatchMode=yes" }]);
     if saved {
-        cmd.env("SSH_ASKPASS", platform::self_exe()?).env("SSH_ASKPASS_REQUIRE", "force").env(ASKPASS_ENV, id);
+        askpass_env(&mut cmd, id)?;
     }
     let port = server.port.to_string();
     cmd.args(["-T", "-p", &port]);

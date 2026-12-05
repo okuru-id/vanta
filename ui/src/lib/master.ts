@@ -1,0 +1,37 @@
+// Master password: data di vanta.db dienkripsi, dan Vanta bisa dikunci.
+import { createApp, ref } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import LockScreen from "@/components/LockScreen.vue";
+import { flushDb } from "./db";
+
+export interface MasterStatus { enabled: boolean; unlocked: boolean }
+
+/** Master password dipakai; null = belum dibaca. */
+export const masterEnabled = ref<boolean | null>(null);
+/** Layar kunci tampil di atas aplikasi (setelah "Kunci sekarang"). */
+export const locked = ref(false);
+
+export async function masterStatus(): Promise<MasterStatus> {
+  // Di preview browser perintahnya tidak ada: anggap tanpa master password.
+  const s = (await invoke<MasterStatus | null>("master_status").catch(() => null)) ?? { enabled: false, unlocked: true };
+  masterEnabled.value = s.enabled;
+  return s;
+}
+
+/** Sebelum aplikasi dimuat: tampilkan layar kunci sampai dibuka (atau datanya dihapus). */
+export function waitForUnlock(): Promise<void> {
+  return new Promise((resolve) => {
+    const el = document.createElement("div");
+    document.body.append(el);
+    const done = () => { app.unmount(); el.remove(); resolve(); };
+    const app = createApp(LockScreen, { onUnlocked: done, onReset: done });
+    app.mount(el);
+  });
+}
+
+/** Kunci sekarang: simpan perubahan yang tertunda, lalu buang kunci data dari memori. */
+export async function lockNow() {
+  await flushDb();
+  await invoke("master_lock");
+  locked.value = true;
+}

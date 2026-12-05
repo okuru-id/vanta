@@ -55,6 +55,9 @@ import { Switch } from "@/components/ui/switch";
 import { Toaster } from "@/components/ui/sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
+import LockScreen from "@/components/LockScreen.vue";
+import MasterPasswordSettings from "@/components/MasterPasswordSettings.vue";
+import { locked } from "@/lib/master";
 import ContextActions from "@/components/ContextActions.vue";
 import ConnectionTable from "@/components/ConnectionTable.vue";
 import GroupPicker from "@/components/GroupPicker.vue";
@@ -150,6 +153,8 @@ const NAV: { view: View; icon: typeof LayoutGrid }[] = [
 const TOP_NAV = [{ view: "agent", icon: Sparkles }, { view: "local", icon: Terminal }] as const;
 const settingsNav = [{view:"vault",icon:LockKeyhole},{view:"keys",icon:KeyRound},{view:"preferences",icon:Settings2}] as const;
 const preferenceTab = ref("general");
+/** Data terenkripsi dihapus dari layar kunci: muat ulang supaya daftar di memori ikut kosong. */
+const reloadPage = () => location.reload();
 const startPage = useDb<"connections" | "overview" | "vpn" | "ssh" | "agent" | "local">("vanta-start-page", "agent");
 const vpnReconnect = useDb("vanta-vpn-default-reconnect", true);
 const vaultTimeout = useDb("vanta-vault-hide-seconds", 30);
@@ -936,6 +941,8 @@ const navItem = computed(
 <template>
   <Toaster />
   <ConfirmDialog />
+  <!-- Kunci sekarang: tombol pintas aplikasi di belakangnya tidak ikut menerima tombol. -->
+  <LockScreen v-if="locked" @keydown.stop @unlocked="locked = false" @reset="reloadPage" />
   <!-- Bukan toast: toast yang dibuat saat jendela masih di tray salah mengukur tingginya. -->
   <div
     v-if="newVersion && newVersion !== seenVersion && updating === null"
@@ -1561,12 +1568,15 @@ const navItem = computed(
                 :label="t('Sambung ulang otomatis untuk VPN baru', 'Auto-reconnect for new VPN profiles')"
                 :description="t('Nilai awal opsi sambung ulang saat menambah koneksi VPN.', 'Default for the reconnect option when adding a VPN connection.')"
               />
-              <SettingRow v-else-if="preferenceTab === 'security'" id="pref-vault" :label="t('Sembunyikan isi Vault setelah', 'Hide revealed secrets after')">
-                <Select v-model="vaultTimeout">
-                  <SelectTrigger id="pref-vault" class="w-full"><SelectValue /></SelectTrigger>
-                  <SelectContent><SelectItem v-for="n in [15, 30, 60]" :key="n" :value="n">{{ n }} {{ t("detik", "seconds") }}</SelectItem></SelectContent>
-                </Select>
-              </SettingRow>
+              <template v-else-if="preferenceTab === 'security'">
+                <MasterPasswordSettings />
+                <SettingRow id="pref-vault" :label="t('Sembunyikan isi Vault setelah', 'Hide revealed secrets after')">
+                  <Select v-model="vaultTimeout">
+                    <SelectTrigger id="pref-vault" class="w-full"><SelectValue /></SelectTrigger>
+                    <SelectContent><SelectItem v-for="n in [15, 30, 60]" :key="n" :value="n">{{ n }} {{ t("detik", "seconds") }}</SelectItem></SelectContent>
+                  </Select>
+                </SettingRow>
+              </template>
               <SettingRow v-else id="pref-update" :label="`Vanta ${appVersion}`" :description="t('Periksa versi terbaru di GitHub Releases.', 'Check GitHub Releases for a newer version.')">
                 <Button id="pref-update" variant="outline" class="justify-self-start" :disabled="checking || updating !== null" @click="manualCheck">
                   <RefreshCw :class="checking && 'animate-spin'" />{{ t("Cek pembaruan", "Check for updates") }}

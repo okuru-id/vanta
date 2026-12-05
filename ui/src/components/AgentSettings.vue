@@ -245,7 +245,7 @@ async function remove(p: AgentProfile) {
           <Field class="gap-1.5">
             <FieldLabel>{{ t("Variabel lingkungan", "Environment variables") }}</FieldLabel>
             <FieldDescription class="text-xs">
-              {{ t("Mis. API key atau base URL. Nilai disimpan di keyring sistem, bukan di file aplikasi.", "E.g. API keys or base URLs. Values are stored in the system keyring, not in app files.") }}
+              {{ t("Mis. API key atau base URL. Nilai disimpan di tabel rahasia vanta.db, terenkripsi bila master password dipasang.", "E.g. API keys or base URLs. Values are stored in the secrets table of vanta.db, encrypted when a master password is set.") }}
             </FieldDescription>
             <div v-for="(e, i) in draft.env" :key="i" class="flex gap-2">
               <Input v-model="e.key" class="w-2/5 font-mono" spellcheck="false" placeholder="API_KEY" :aria-label="t('Nama variabel', 'Variable name')" />

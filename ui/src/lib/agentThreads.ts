@@ -76,7 +76,7 @@ if (fresh.length) {
   offered.value = [...offered.value, ...fresh.map((p) => p.id)];
 }
 
-// Nilai variabel lingkungan (sering berisi API key) disimpan di keyring sistem, bukan localStorage.
+// Nilai variabel lingkungan (sering berisi API key) disimpan di tabel rahasia vanta.db (lewat vault_value), bukan di kv.
 const envId = (id: string) => `agent-env:${id}`.slice(0, 80);
 export async function readAgentEnv(id: string): Promise<Record<string, string>> {
   try {

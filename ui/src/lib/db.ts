@@ -5,7 +5,7 @@ import { effectScope, ref, watch, type Ref } from "vue";
 
 const PREFIX = "vanta-";
 const cache = new Map<string, string>();
-const pending = new Map<string, () => void>();
+const pending = new Map<string, () => unknown>();
 /** Satu ref per key, supaya komponen yang memakai key yang sama tetap sinkron. */
 const refs = new Map<string, Ref<any>>();
 
@@ -36,6 +36,13 @@ export function dbSet(key: string, value: string | null) {
 
 addEventListener("beforeunload", () => pending.forEach((f) => f()));
 
+/** Simpan sekarang semua perubahan yang masih menunggu (mis. sebelum dikunci). */
+export async function flushDb() {
+  const writes: Promise<unknown>[] = [];
+  for (const f of [...pending.values()]) writes.push(Promise.resolve(f()));
+  await Promise.allSettled(writes);
+}
+
 export function useDb<T>(key: string, initial: T, onError?: (e: unknown) => void): Ref<T> {
   const known = refs.get(key);
   if (known) return known;
@@ -53,7 +60,7 @@ export function useDb<T>(key: string, initial: T, onError?: (e: unknown) => void
     pending.delete(key);
     const v = state.value == null ? null : JSON.stringify(state.value);
     if (v == null) cache.delete(key); else cache.set(key, v);
-    invoke("kv_set", { key, value: v }).catch((e) => onError?.(e));
+    return invoke("kv_set", { key, value: v }).catch((e) => onError?.(e));
   };
   // Scope terpisah: tetap menyimpan walau komponen pertama yang memakainya sudah dilepas.
   effectScope(true).run(() => watch(state, () => {
