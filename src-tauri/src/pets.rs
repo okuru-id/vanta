@@ -238,7 +238,8 @@ fn import_into(source: &Path, vanta: &Path) -> Result<PetInfo, String> {
     })
 }
 
-/// Nama pet dari slug (`holo`), tautan codex-pets.net, atau perintah `npx codex-pets add holo`.
+/// Nama pet dari slug (`holo`), tautan codex-pets.net / petscodex.com, atau perintah
+/// `npx codex-pets add holo` / `npx petscodex install holo`.
 fn pet_slug(input: &str) -> Option<String> {
     let s = input.trim();
     let candidate = if let Some(at) = s.find("/api/pets/").or_else(|| s.find("/pets/")) {
@@ -246,6 +247,8 @@ fn pet_slug(input: &str) -> Option<String> {
         rest.trim_start_matches("/api/pets/").trim_start_matches("/pets/").split(['/', '?', '#', '"', '\'', ' ']).next()?
     } else if let Some(at) = s.find("codex-pets add ") {
         s[at + "codex-pets add ".len()..].split_whitespace().next()?
+    } else if let Some(at) = s.find("petscodex install ") {
+        s[at + "petscodex install ".len()..].split_whitespace().find(|w| !w.starts_with('-'))?
     } else {
         s
     };
@@ -270,6 +273,11 @@ fn install_codex_zip(bytes: &[u8], slug: &str, codex: &Path) -> Result<PetInfo, 
     };
     let json = take("pet.json", MAX_JSON)?;
     let sheet = take("spritesheet.webp", MAX_SHEET)?;
+    save_codex_pet(json, sheet, slug, codex)
+}
+
+/// Simpan pet.json (id harus sama) dan spritesheet.webp ke `<codex>/pets/<slug>`.
+fn save_codex_pet(json: Vec<u8>, sheet: Vec<u8>, slug: &str, codex: &Path) -> Result<PetInfo, String> {
     let meta: Value = serde_json::from_slice(&json).map_err(|_| tr("pet.json tidak valid", "pet.json is invalid").to_string())?;
     if text(&meta, &["id"]).as_deref() != Some(slug) {
         return Err(tr("Id di pet.json tidak sama dengan pet yang diminta", "The id in pet.json does not match the requested pet").into());
@@ -289,10 +297,32 @@ fn install_codex_zip(bytes: &[u8], slug: &str, codex: &Path) -> Result<PetInfo, 
     })
 }
 
-/// Pasang pet dari codex-pets.net berdasarkan nama, ke folder pet Codex (Codex juga melihatnya).
+/// Ambil isi URL; `None` jika 404. Ukuran dibatasi `max`.
+async fn fetch(client: &reqwest::Client, url: &str, site: &str, max: u64) -> Result<Option<Vec<u8>>, String> {
+    let res = client.get(url).send().await.map_err(|e| trf!("Tidak bisa menghubungi {site}: {e}", "Could not reach {site}: {e}"))?;
+    match res.status().as_u16() {
+        200 => {}
+        404 => return Ok(None),
+        code => return Err(trf!("{site} menjawab HTTP {code}", "{site} answered HTTP {code}")),
+    }
+    if res.content_length().is_some_and(|n| n > max) {
+        return Err(tr("Unduhan terlalu besar", "The download is too large").into());
+    }
+    let bytes = res.bytes().await.map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > max {
+        return Err(tr("Unduhan terlalu besar", "The download is too large").into());
+    }
+    Ok(Some(bytes.to_vec()))
+}
+
+/// Repo GitHub di balik petscodex.com (sama dengan CLI `petscodex`).
+const PETSCODEX_RAW: &str = "https://raw.githubusercontent.com/mn8821236/petscodex/main";
+
+/// Pasang pet berdasarkan nama ke folder pet Codex (Codex juga melihatnya).
+/// Dicari di codex-pets.net, lalu petscodex.com; tautan petscodex.com langsung ke sana.
 #[tauri::command]
 pub async fn pet_install(name: String) -> Result<PetInfo, String> {
-    let slug = pet_slug(&name).ok_or_else(|| tr("Nama pet tidak valid. Contoh: holo, atau tautan halaman pet di codex-pets.net", "Invalid pet name. For example: holo, or the link to a pet's page on codex-pets.net").to_string())?;
+    let slug = pet_slug(&name).ok_or_else(|| tr("Nama pet tidak valid. Contoh: holo, atau tautan halaman pet di codex-pets.net / petscodex.com", "Invalid pet name. For example: holo, or the link to a pet's page on codex-pets.net / petscodex.com").to_string())?;
     let codex = codex_dir().ok_or_else(|| tr("Folder home tidak ditemukan", "The home folder was not found").to_string())?;
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -302,24 +332,18 @@ pub async fn pet_install(name: String) -> Result<PetInfo, String> {
         .timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|e| e.to_string())?;
-    let res = client
-        .get(format!("https://codex-pets.net/api/pets/{slug}/download"))
-        .send()
-        .await
-        .map_err(|e| trf!("Tidak bisa menghubungi codex-pets.net: {e}", "Could not reach codex-pets.net: {e}"))?;
-    match res.status().as_u16() {
-        200 => {}
-        404 => return Err(trf!("Pet \"{slug}\" tidak ada di codex-pets.net", "There is no pet \"{slug}\" on codex-pets.net")),
-        code => return Err(trf!("codex-pets.net menjawab HTTP {code}", "codex-pets.net answered HTTP {code}")),
+    if !name.contains("petscodex") {
+        let url = format!("https://codex-pets.net/api/pets/{slug}/download");
+        if let Some(bytes) = fetch(&client, &url, "codex-pets.net", MAX_SHEET + MAX_JSON).await? {
+            return tauri::async_runtime::spawn_blocking(move || install_codex_zip(&bytes, &slug, &codex))
+                .await
+                .map_err(|e| e.to_string())?;
+        }
     }
-    if res.content_length().is_some_and(|n| n > MAX_SHEET + MAX_JSON) {
-        return Err(tr("Unduhan terlalu besar", "The download is too large").into());
-    }
-    let bytes = res.bytes().await.map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > MAX_SHEET + MAX_JSON {
-        return Err(tr("Unduhan terlalu besar", "The download is too large").into());
-    }
-    tauri::async_runtime::spawn_blocking(move || install_codex_zip(&bytes, &slug, &codex))
+    let missing = || trf!("Pet \"{slug}\" tidak ada di codex-pets.net maupun petscodex.com", "There is no pet \"{slug}\" on codex-pets.net or petscodex.com");
+    let json = fetch(&client, &format!("{PETSCODEX_RAW}/{slug}/pet.json"), "petscodex.com", MAX_JSON).await?.ok_or_else(missing)?;
+    let sheet = fetch(&client, &format!("{PETSCODEX_RAW}/{slug}/spritesheet.webp"), "petscodex.com", MAX_SHEET).await?.ok_or_else(missing)?;
+    tauri::async_runtime::spawn_blocking(move || save_codex_pet(json, sheet, &slug, &codex))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -379,6 +403,8 @@ mod tests {
         assert_eq!(pet_slug("npx codex-pets add holo").as_deref(), Some("holo"));
         assert_eq!(pet_slug("https://codex-pets.net/pets/holo").as_deref(), Some("holo"));
         assert_eq!(pet_slug("curl -L \"https://codex-pets.net/api/pets/holo/download?v=1\" -o x").as_deref(), Some("holo"));
+        assert_eq!(pet_slug("https://petscodex.com/pets/cozy-turbo-granny").as_deref(), Some("cozy-turbo-granny"));
+        assert_eq!(pet_slug("npx petscodex install --force tiga").as_deref(), Some("tiga"));
         assert_eq!(pet_slug("../etc"), None);
         assert_eq!(pet_slug("Holo"), None);
         assert_eq!(pet_slug(""), None);

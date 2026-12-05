@@ -15,7 +15,7 @@ import { CODEX_PETS_URL, forgetSheet, loadPets, pets, type PetInfo } from "@/lib
 const model = defineModel<string>({ required: true });
 const CAT = "cat";
 const busy = ref(false);
-/** Nama pet codex-pets.net, tautannya, atau perintah `npx codex-pets add …`. */
+/** Nama pet codex-pets.net / petscodex.com, tautannya, atau perintah npx-nya. */
 const name = ref("");
 const installing = ref(false);
 const selected = computed(() => pets.value.find((p) => p.id === model.value));
@@ -78,7 +78,7 @@ async function removePet(pet: PetInfo) {
   <SettingRow
     id="pref-pet-skin"
     :label="t('Karakter pet', 'Pet character')"
-    :description="t('Kucing bawaan Vanta, atau pet Codex dari codex-pets.net: ketik namanya (atau tempel tautan / perintah npx codex-pets add), atau impor zip yang diunduh. Pet di ~/.codex/pets muncul otomatis.', 'The built-in Vanta cat, or a Codex pet from codex-pets.net: type its name (or paste its link or the npx codex-pets add command), or import a downloaded zip. Pets in ~/.codex/pets show up automatically.')"
+    :description="t('Kucing bawaan Vanta, atau pet Codex dari codex-pets.net / petscodex.com: ketik namanya (atau tempel tautan / perintah npx), atau impor zip yang diunduh. Pet di ~/.codex/pets muncul otomatis.', 'The built-in Vanta cat, or a Codex pet from codex-pets.net / petscodex.com: type its name (or paste its link or npx command), or import a downloaded zip. Pets in ~/.codex/pets show up automatically.')"
   >
     <div class="grid gap-2">
       <Select :model-value="model || CAT" @update:model-value="(v) => (model = v === CAT ? '' : String(v))" @update:open="(o) => o && loadPets()">
@@ -103,8 +103,8 @@ async function removePet(pet: PetInfo) {
           v-model="name"
           class="h-8 min-w-0 flex-1"
           spellcheck="false"
-          :placeholder="t('Nama pet di codex-pets.net, mis. holo', 'Pet name on codex-pets.net, e.g. holo')"
-          :aria-label="t('Nama pet di codex-pets.net', 'Pet name on codex-pets.net')"
+          :placeholder="t('Nama pet atau tautan petscodex.com, mis. holo', 'Pet name or petscodex.com link, e.g. holo')"
+          :aria-label="t('Nama pet', 'Pet name')"
         />
         <Button type="submit" size="sm" :disabled="!name.trim() || installing">
           <LoaderCircle v-if="installing" class="animate-spin" /><Download v-else />{{ t("Pasang", "Install") }}
