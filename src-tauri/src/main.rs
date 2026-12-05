@@ -129,6 +129,7 @@ fn main() {
             pets::pets_list,
             pets::pet_sheet,
             pets::pet_import,
+            pets::pet_install,
             pets::pet_remove,
             db::kv_set,
             db::master_status,

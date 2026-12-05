@@ -192,6 +192,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     pets_list: () => [],
     pet_sheet: () => { throw "Tidak ada pet di preview"; },
     pet_import: () => { throw "Impor pet tidak tersedia di preview"; },
+    pet_install: async () => { await sleep(600); throw "Tidak bisa menghubungi codex-pets.net dari preview"; },
     // Agent ACP tiruan: pikiran, rencana, tool call dengan izin, lalu jawaban bertahap.
     acp_start: async ({ run, command, cwd }) => {
       const acp = { run, turn: 0 };
