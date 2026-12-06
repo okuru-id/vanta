@@ -1214,7 +1214,7 @@ const navItem = computed(
           @click="peek = !peek"
         >
           <PanelLeftClose v-if="peek" class="size-[18px]" />
-          <span v-else aria-hidden="true" class="vanta-mark" style="width: 1.05rem; height: 1rem" />
+          <span v-else aria-hidden="true" class="vanta-mark relative top-px" style="width: 1.05rem; height: 1rem" />
         </button>
         <button
           v-else
