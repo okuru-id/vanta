@@ -1207,7 +1207,7 @@ const navItem = computed(
           v-if="floating"
           type="button"
           class="-ml-5 grid shrink-0 place-items-center transition-colors hover:bg-accent"
-          :class="peek ? 'size-7 rounded-md text-muted-foreground hover:text-foreground' : 'size-7 rounded-full border bg-card shadow-sm'"
+          :class="peek ? 'size-8 rounded-md text-muted-foreground hover:text-foreground' : 'size-8 rounded-full border bg-card shadow-sm'"
           :aria-label="peek ? t('Sembunyikan menu', 'Hide menu') : t('Tampilkan menu', 'Show menu')"
           :title="peek ? t('Sembunyikan menu', 'Hide menu') : t('Tampilkan menu', 'Show menu')"
           :aria-expanded="peek"
@@ -1219,7 +1219,7 @@ const navItem = computed(
         <button
           v-else
           type="button"
-          class="-ml-5 grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          class="-ml-5 grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           :aria-label="collapsed ? t('Buka menu', 'Expand menu') : t('Ciutkan menu', 'Collapse menu')"
           :title="collapsed ? t('Buka menu', 'Expand menu') : t('Ciutkan menu', 'Collapse menu')"
           @click="collapsed = !collapsed"
@@ -1236,7 +1236,7 @@ const navItem = computed(
           :key="n.view"
           variant="outline"
           size="icon"
-          class="size-7 shrink-0 rounded-md bg-card shadow-none"
+          class="size-8 shrink-0 rounded-md bg-card shadow-none"
           :class="menu === n.view || (n.view === 'local' && menu === 'ssh') ? 'border-primary/50 text-primary' : 'text-muted-foreground hover:text-foreground'"
           :aria-pressed="menu === n.view || (n.view === 'local' && menu === 'ssh')"
           :aria-label="title(n.view)"
@@ -1245,7 +1245,7 @@ const navItem = computed(
         >
           <component :is="n.icon" class="size-3.5" />
         </Button>
-        <Button v-if="newVersion" size="xs" class="ml-auto h-7 px-2.5" :disabled="updating !== null" @click="installUpdate">
+        <Button v-if="newVersion" size="xs" class="ml-auto h-8 px-2.5" :disabled="updating !== null" @click="installUpdate">
           <LoaderCircle v-if="updating !== null" class="animate-spin" />
           <Download v-else />
           <template v-if="updating === null">{{ t("Perbarui ke", "Update to") }} {{ newVersion }}</template>
@@ -1253,7 +1253,7 @@ const navItem = computed(
           <template v-else>{{ t("Memasang…", "Installing…") }}</template>
         </Button>
         <Select :model-value="lang" @update:model-value="(v) => setLang(v as Lang)">
-          <SelectTrigger size="sm" class="data-[size=sm]:h-7 gap-1 px-2 text-xs uppercase [&>svg:last-child]:hidden" :class="newVersion ? 'ml-1' : 'ml-auto'" :aria-label="t('Bahasa', 'Language')" :title="t('Bahasa', 'Language')">
+          <SelectTrigger size="sm" class="data-[size=sm]:h-8 gap-1 px-2 text-xs uppercase [&>svg:last-child]:hidden" :class="newVersion ? 'ml-1' : 'ml-auto'" :aria-label="t('Bahasa', 'Language')" :title="t('Bahasa', 'Language')">
             <Languages class="size-3.5" />{{ lang }}
           </SelectTrigger>
           <SelectContent>
@@ -1263,7 +1263,7 @@ const navItem = computed(
         </Select>
         <button
           type="button"
-          class="grid size-7 shrink-0 place-items-center rounded-md border transition-colors hover:bg-accent"
+          class="grid size-8 shrink-0 place-items-center rounded-md border transition-colors hover:bg-accent"
           :class="autostart ? 'border-primary/50 text-primary' : 'text-muted-foreground hover:text-foreground'"
           :aria-pressed="autostart"
           :aria-label="t('Jalankan saat login', 'Launch at login')"
@@ -1274,7 +1274,7 @@ const navItem = computed(
         </button>
         <button
           type="button"
-          class="grid size-7 shrink-0 place-items-center rounded-md border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          class="grid size-8 shrink-0 place-items-center rounded-md border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           :aria-label="isDark ? t('Mode terang', 'Light mode') : t('Mode gelap', 'Dark mode')"
           :title="isDark ? t('Mode terang', 'Light mode') : t('Mode gelap', 'Dark mode')"
           @click="setDark(!isDark)"
