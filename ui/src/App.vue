@@ -1202,7 +1202,7 @@ const navItem = computed(
 
     <main class="col-start-2 bg-background flex min-h-0 min-w-0 flex-col">
       <!-- Jendela tanpa frame bawaan: header ini jadi area geser + tombol jendela. -->
-      <header data-tauri-drag-region class="flex h-11 shrink-0 items-center gap-2 pl-9" :class="isMac ? 'pr-4' : 'pr-2'">
+      <header data-tauri-drag-region class="flex h-[calc(2.75rem+2px)] shrink-0 items-center gap-2 pl-9" :class="isMac ? 'pr-4' : 'pr-2'">
         <button
           v-if="floating"
           type="button"
@@ -1282,7 +1282,7 @@ const navItem = computed(
           <component :is="isDark ? Sun : Moon" class="size-3.5" />
         </button>
         <!-- macOS: tetap di pojok jendela, juga saat sidebar diciutkan (lebih sempit dari ketiga tombol). -->
-        <WindowControls :mac="isMac" :class="isMac && 'fixed top-0 left-1 h-11'" />
+        <WindowControls :mac="isMac" :class="isMac && 'fixed top-0 left-1 h-[calc(2.75rem+2px)]'" />
       </header>
 
       <!-- Tab terminal yang terbuka; di menu SSH ditambah daftar server -->

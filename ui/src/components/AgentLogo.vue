@@ -13,11 +13,13 @@ import opencode from "@lobehub/icons-static-svg/icons/opencode.svg?raw";
 import pi from "@lobehub/icons-static-svg/icons/pi.svg?raw";
 import qoder from "@lobehub/icons-static-svg/icons/qoder-color.svg?raw";
 import qwen from "@lobehub/icons-static-svg/icons/qwen-color.svg?raw";
+import jcode from "@/assets/jcode.svg?url"; // https://jcode.sh/favicon.svg
 
 const props = defineProps<{ name: string; command: string }>();
 
 // Dicocokkan dengan perintah dulu (lebih pasti), lalu nama profil.
 const LOGOS: [RegExp, string][] = [
+  [/(?:^|[\s/\\"'])jcode(?:\.exe)?(?=$|[\s"'])/i, jcode],
   [/claude/i, claude],
   [/codex/i, codex],
   [/gemini/i, gemini],
@@ -35,13 +37,13 @@ const logo = computed(() => {
   const name = props.name.trim();
   const asset = LOGOS.find(([re]) => re.test(command))?.[1] ?? LOGOS.find(([re]) => re.test(name))?.[1];
   // <title> bawaan SVG ikut terbaca sebagai teks (mis. di SelectValue jadi "AntigravityAntigravity").
-  return asset === codex ? asset : asset?.replace(/<title>[\s\S]*?<\/title>/, "");
+  return asset === codex || asset === jcode ? asset : asset?.replace(/<title>[\s\S]*?<\/title>/, "");
 });
 </script>
 
 <template>
   <!-- Gambar terpisah mengisolasi ID gradasi saat beberapa logo Codex tampil bersamaan. -->
-  <img v-if="logo === codex" :src="logo" alt="" class="shrink-0" aria-hidden="true" />
+  <img v-if="logo === codex || logo === jcode" :src="logo" alt="" class="shrink-0" aria-hidden="true" />
   <!-- Logo satu warna memakai currentColor, jadi ikut warna teks di mode terang/gelap. -->
   <span v-else-if="logo" class="agent-logo grid place-items-center" aria-hidden="true" v-html="logo" />
   <Sparkles v-else aria-hidden="true" />

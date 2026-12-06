@@ -68,6 +68,7 @@ export const presets: AgentProfile[] = [
   ["MiniMax Code", "mcode acp"],
   ["Qoder", "qodercli --acp"],
   ["Copilot", "copilot --acp"],
+  ["Jcode", "jcode acp --quiet"],
 ].map(([name, command]) => ({ id: name, name, command, cwd: "" }));
 
 /** Agent ACP yang dikenal, untuk "Tambah dari preset". `env` = variabel yang biasanya diperlukan. */
@@ -79,6 +80,7 @@ export const catalog = [
   { name: "MiniMax Code", command: "mcode acp", env: [] },
   { name: "Qoder", command: "qodercli --acp", env: [] },
   { name: "Copilot", command: "copilot --acp", env: [] },
+  { name: "Jcode", command: "jcode acp --quiet", env: [] },
   { name: "Qwen Code", command: "qwen --experimental-acp", env: ["OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL"] },
   { name: "OpenCode", command: "opencode acp", env: [] },
   { name: "Goose", command: "goose acp", env: [] },
