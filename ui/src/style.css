@@ -157,7 +157,7 @@ html[data-window-border="on"]:not(.maximized) body::after {
 
 .workspace-search {
   display: flex; align-items: center; gap: .5rem; width: min(37vw, 34rem);
-  min-width: 0; height: 1.75rem; padding: 0 .6rem; color: var(--muted-foreground);
+  min-width: 0; height: 2rem; padding: 0 .6rem; color: var(--muted-foreground);
   background: var(--card); border: 1px solid var(--border); border-radius: .375rem;
 }
 .workspace-search:focus-within { outline: 2px solid var(--ring); }
