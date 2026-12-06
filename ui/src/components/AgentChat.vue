@@ -779,6 +779,9 @@ function renameQueued(id: number, body: string) {
 /** Task thread ini; yang belum berjalan tampil di atas input bila panel task disembunyikan. */
 const threadTasks = ref<AgentTask[]>([]);
 const pendingTasks = computed(() => threadTasks.value.filter((x) => x.status === "queued"));
+/** Hanya dua task tampil kecuali user membuka semuanya. */
+const allTasks = ref(false);
+const shownTasks = computed(() => (allTasks.value ? pendingTasks.value : pendingTasks.value.slice(0, 2)));
 /** Task giliran yang sedang berjalan di chat ini; bisa dihentikan dari panel task. */
 const runningTask = ref<number>();
 let activeTurn: ChatTurn | undefined;
@@ -1377,14 +1380,24 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <ul v-if="tasksHidden && pendingTasks.length" :aria-label="t('Task belum berjalan', 'Pending tasks')" class="max-h-40 overflow-auto rounded-xl border bg-card p-1 text-xs [scrollbar-width:thin]">
-        <li v-for="x in pendingTasks" :key="x.id" class="group/t flex items-center gap-2 rounded-md px-2 py-1 hover:bg-accent" :title="x.note || x.title">
+      <ul
+        v-if="tasksHidden && pendingTasks.length"
+        :aria-label="t('Task belum berjalan', 'Pending tasks')"
+        class="mx-3 max-h-40 overflow-auto rounded-t-xl border border-b-0 bg-muted/40 p-1 text-xs [scrollbar-width:thin]"
+        :class="compact ? '-mb-2' : '-mb-3'"
+      >
+        <li v-for="x in shownTasks" :key="x.id" class="group/t flex items-center gap-2 rounded-md px-2 py-1 hover:bg-accent" :title="x.note || x.title">
           <Circle class="size-3.5 shrink-0 text-muted-foreground" />
           <span class="min-w-0 flex-1 truncate">{{ x.title }}</span>
           <template v-if="x.id in queueTexts">
             <Button v-if="!queueing" size="icon-xs" variant="ghost" :aria-label="t('Kirim sekarang', 'Send now')" :title="t('Kirim sekarang', 'Send now')" @click="sendQueued(queueIndex(x.id))"><ArrowUp /></Button>
             <Button size="icon-xs" variant="ghost" class="opacity-0 group-hover/t:opacity-100 focus-visible:opacity-100" :aria-label="t('Hapus task', 'Delete task')" @click="removeQueued(x.id)"><X /></Button>
           </template>
+        </li>
+        <li v-if="pendingTasks.length > 2">
+          <Button size="xs" variant="link" class="h-6 px-2 text-muted-foreground" @click="allTasks = !allTasks">
+            {{ allTasks ? t("Tampilkan lebih sedikit", "Show less") : t(`Tampilkan ${pendingTasks.length - 2} lagi`, `Show ${pendingTasks.length - 2} more`) }}
+          </Button>
         </li>
       </ul>
 
