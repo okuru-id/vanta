@@ -32,7 +32,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { agentProfiles as profiles, agyLoginCommand, catalog, isAgy, readAgentEnv, verifyAgyAccount, writeAgentEnv, type AgentProfile } from "@/lib/agentThreads";
+import { agentProfiles as profiles, agyLoginCommand, catalog, codexLoginCommand, isAgy, isCodex, readAgentEnv, verifyAgyAccount, writeAgentEnv, type AgentProfile } from "@/lib/agentThreads";
 import { confirm } from "@/lib/confirm";
 import { t } from "@/lib/i18n";
 
@@ -142,7 +142,7 @@ async function save() {
   busy.value = true;
   try {
     await writeAgentEnv(d.id, env);
-    const account = isAgy(d.command) ? d.account.trim() : "";
+    const account = hasAccount(d.command) ? d.account.trim() : "";
     const profile: AgentProfile = {
       id: d.id,
       name: d.name.trim(),
@@ -165,14 +165,21 @@ async function save() {
   }
 }
 
-/** Akun agy baru: profil Antigravity dengan folder login sendiri. */
-function addAgyAccount() {
-  const n = profiles.value.filter((p) => isAgy(p.command)).length + 1;
-  edit(undefined, catalog.find((c) => c.command === "agy acp"), `akun-${n}`);
-  if (draft.value) draft.value.name = `Antigravity (akun-${n})`;
+const hasAccount = (command: string) => isAgy(command) || isCodex(command);
+
+/** Akun baru (Antigravity atau Codex): profil dengan folder login sendiri. */
+async function addAccount(name: string, is: (command: string) => boolean) {
+  const n = profiles.value.filter((p) => is(p.command)).length + 1;
+  await edit(undefined, catalog.find((c) => c.name === name), `akun-${n}`);
+  if (draft.value) draft.value.name = `${name} (akun-${n})`;
 }
 async function login(p: AgentProfile) {
   pendingRefresh.add(p.id);
+  if (isCodex(p.command)) {
+    emit("run", await codexLoginCommand(p.account || ""));
+    toast.info(t("Login ChatGPT di terminal; Codex keluar sendiri setelah selesai.", "Sign in with ChatGPT in the terminal; Codex exits by itself when done."));
+    return;
+  }
   emit("run", await agyLoginCommand(p.account || ""));
   toast.info(t("Login Google di terminal; agy keluar sendiri setelah selesai.", "Sign in with Google in the terminal; agy exits by itself when done."));
 }
@@ -238,8 +245,11 @@ async function remove(p: AgentProfile) {
             <AgentLogo :name="c.name" :command="c.command" class="size-4" /><span class="font-medium">{{ c.name }}</span>
             <span class="ml-auto max-w-40 truncate font-mono text-xs text-muted-foreground">{{ c.command }}</span>
           </DropdownMenuItem>
-          <DropdownMenuItem @select="addAgyAccount">
+          <DropdownMenuItem @select="addAccount('Antigravity', isAgy)">
             <CircleUser /><span class="font-medium">{{ t("Antigravity — akun lain", "Antigravity — another account") }}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem @select="addAccount('Codex', isCodex)">
+            <CircleUser /><span class="font-medium">{{ t("Codex — akun lain", "Codex — another account") }}</span>
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -268,8 +278,8 @@ async function remove(p: AgentProfile) {
                 <span v-if="p.defaultModel" class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground" :title="t('Model default', 'Default model') + ': ' + p.defaultModel">
                   <Star class="size-3.5 shrink-0" /><span class="truncate font-mono">{{ p.defaultModel }}</span>
                 </span>
-                <span v-if="(p.account && isAgy(p.command)) || p.bypass || p.envKeys?.length" class="flex flex-wrap gap-1">
-                  <Badge v-if="p.account && isAgy(p.command)" variant="outline"><CircleUser />{{ p.account }}</Badge>
+                <span v-if="(p.account && hasAccount(p.command)) || p.bypass || p.envKeys?.length" class="flex flex-wrap gap-1">
+                  <Badge v-if="p.account && hasAccount(p.command)" variant="outline"><CircleUser />{{ p.account }}</Badge>
                   <Badge v-if="p.envKeys?.length" variant="outline" :title="t('Variabel lingkungan', 'Environment variables') + ': ' + p.envKeys.join(', ')"><KeyRound />{{ p.envKeys.length }} env</Badge>
                   <Badge v-if="p.bypass" variant="outline" class="border-amber-500/40 text-amber-600 dark:text-amber-400" :title="t('Semua aksi diizinkan otomatis', 'All actions auto-approved')"><ShieldOff />Bypass</Badge>
                 </span>
@@ -313,7 +323,7 @@ async function remove(p: AgentProfile) {
                 <ShieldAlert v-else />
                 {{ t("Verifikasi", "Verify") }}
               </Button>
-              <Button v-if="p.account && isAgy(p.command)" variant="outline" size="sm" @click="login(p)"><LogIn />Login</Button>
+              <Button v-if="p.account && hasAccount(p.command)" variant="outline" size="sm" @click="login(p)"><LogIn />Login</Button>
               <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${p.name}`" @click="edit(p)"><Pencil /></Button>
               <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${p.name}`, `Delete ${p.name}`)" @click="remove(p)"><Trash2 /></Button>
             </div>
@@ -338,11 +348,13 @@ async function remove(p: AgentProfile) {
             <FieldLabel for="agent-command">{{ t("Perintah", "Command") }}</FieldLabel>
             <Input id="agent-command" v-model="draft.command" required class="font-mono" spellcheck="false" placeholder="npx -y @agentclientprotocol/claude-agent-acp" />
           </Field>
-          <Field v-if="isAgy(draft.command)" class="gap-1.5">
-            <FieldLabel for="agent-account">{{ t("Akun Antigravity", "Antigravity account") }}</FieldLabel>
-            <Input id="agent-account" v-model="draft.account" spellcheck="false" :placeholder="t('Kosong = akun bawaan agy', 'Empty = agy default account')" />
+          <Field v-if="hasAccount(draft.command)" class="gap-1.5">
+            <FieldLabel for="agent-account">{{ isCodex(draft.command) ? t("Akun Codex", "Codex account") : t("Akun Antigravity", "Antigravity account") }}</FieldLabel>
+            <Input id="agent-account" v-model="draft.account" spellcheck="false" :placeholder="isCodex(draft.command) ? t('Kosong = akun bawaan (~/.codex)', 'Empty = default account (~/.codex)') : t('Kosong = akun bawaan agy', 'Empty = agy default account')" />
             <FieldDescription class="text-xs">
-              {{ t("Tiap nama akun punya login Google sendiri. Setelah disimpan, klik Login di tabel untuk masuk.", "Each account name has its own Google sign-in. After saving, click Login in the table to sign in.") }}
+              {{ isCodex(draft.command)
+                ? t("Tiap nama akun punya login ChatGPT sendiri (CODEX_HOME terpisah, config.toml ikut ~/.codex). Setelah disimpan, klik Login di tabel untuk masuk.", "Each account name has its own ChatGPT sign-in (separate CODEX_HOME, config.toml follows ~/.codex). After saving, click Login in the table to sign in.")
+                : t("Tiap nama akun punya login Google sendiri. Setelah disimpan, klik Login di tabel untuk masuk.", "Each account name has its own Google sign-in. After saving, click Login in the table to sign in.") }}
             </FieldDescription>
           </Field>
           <Field class="gap-1.5">

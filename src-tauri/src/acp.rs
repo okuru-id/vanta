@@ -778,13 +778,13 @@ pub fn acp_cancel(state: State<'_, Acp>, run: u64) -> Result<(), String> {
 }
 
 /// Sisa kuota akun agent: `[{label, remaining (0..1), resets}]`. `resets` = waktu reset (ISO
-/// atau detik unix). Hanya agy (`agy usage --json`) dan Codex (log sesi ~/.codex) yang
+/// atau detik unix). Hanya agy (`agy usage --json`) dan Codex (log sesi `home`, bawaan ~/.codex) yang
 /// menyediakannya; agent lain menghasilkan daftar kosong.
 #[tauri::command]
-pub async fn agent_quota(kind: String, command: Option<String>) -> Result<Value, String> {
+pub async fn agent_quota(kind: String, command: Option<String>, home: Option<String>) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || match kind.as_str() {
         "agy" => agy_quota(command.as_deref().unwrap_or("agy usage --json")),
-        "codex" => Ok(codex_quota()),
+        "codex" => Ok(codex_quota(home)),
         _ => Ok(json!([])),
     })
     .await
@@ -823,8 +823,8 @@ fn parse_agy_quota(stdout: &[u8], stderr: &[u8]) -> Result<Value, String> {
 }
 
 /// Codex menulis `rate_limits` di event `token_count` log sesinya; ambil yang terbaru.
-fn codex_quota() -> Value {
-    let Some(root) = dirs::home_dir().map(|h| h.join(".codex/sessions")) else { return json!([]) };
+fn codex_quota(home: Option<String>) -> Value {
+    let Some(root) = home.map(std::path::PathBuf::from).or_else(|| dirs::home_dir().map(|h| h.join(".codex"))).map(|h| h.join("sessions")) else { return json!([]) };
     let mut files = vec![];
     let mut stack = vec![root];
     while let Some(dir) = stack.pop() {

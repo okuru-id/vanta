@@ -14,7 +14,7 @@ export interface AgentProfile {
   defaultModel?: string;
   /** Nama variabel lingkungan; nilainya disimpan di keyring (lihat `readAgentEnv`). */
   envKeys?: string[];
-  /** Akun Antigravity (agy); kosong = akun bawaan. Lihat `agyAccountDir`. */
+  /** Akun Antigravity (agy) atau Codex; kosong = akun bawaan. Lihat `agyAccountDir`/`codexAccountDir`. */
   account?: string;
   /** Semua permintaan izin tool disetujui otomatis (agy juga dijalankan dengan --dangerously-skip-permissions). */
   bypass?: boolean;
@@ -194,6 +194,23 @@ const slug = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").r
 export async function agyAccountDir(account: string) {
   return join(await appDataDir(), "agy-accounts", slug(account));
 }
+// Multi akun Codex: Codex menyimpan login (auth.json) dan log sesi di CODEX_HOME (bawaan ~/.codex).
+// Tiap akun mendapat CODEX_HOME sendiri; config.toml (MCP, model, …) ditautkan ke ~/.codex agar sama.
+export const isCodex = (command: string) => /\bcodex\b/.test(command);
+export async function codexAccountDir(account: string) {
+  return join(await appDataDir(), "codex-accounts", slug(account));
+}
+/** Jalankan `command` dengan CODEX_HOME akun di `dir`. Diawali `CODEX_HOME=… sh -c` karena agent
+ *  dijalankan dengan `exec env <perintah>` (lihat `shell` di acp.rs): perintah yang diawali `mkdir`
+ *  akan menggantikan shell dan agent tidak pernah berjalan. */
+function inCodexAccount(dir: string, command: string) {
+  const inner = `mkdir -p "$CODEX_HOME" && { [ -e "$CODEX_HOME/config.toml" ] || [ ! -e "$HOME/.codex/config.toml" ] || ln -s "$HOME/.codex/config.toml" "$CODEX_HOME/config.toml"; }; exec ${command}`;
+  return `CODEX_HOME=${quote(dir)} sh -c ${quote(inner)}`;
+}
+/** Perintah terminal untuk login akun Codex (ChatGPT) di CODEX_HOME akunnya. */
+export async function codexLoginCommand(account: string) {
+  return inCodexAccount(await codexAccountDir(account), `$(command -v codex >/dev/null && echo codex || echo "npx -y @openai/codex") login`);
+}
 const quote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 /** Jalankan `command` dengan keyring akun agy di `dir`. Keyring berpassword kosong agar bisa dibuka
  *  tanpa interaksi; isinya hanya login agy akun itu. */
@@ -216,6 +233,7 @@ export async function launchCommand(p: AgentProfile) {
   if (/claude-(agent|code)-acp/.test(command) && !command.includes("CLAUDE_CODE_EXECUTABLE=")) {
     return `CLAUDE_CODE_EXECUTABLE="\${CLAUDE_CODE_EXECUTABLE:-$(command -v claude)}" ${command}`;
   }
+  if (isCodex(command) && p.account?.trim()) return inCodexAccount(await codexAccountDir(p.account), command);
   if (!isAgy(command)) return command;
   if (p.bypass && !command.includes("--dangerously-skip-permissions")) command += " --dangerously-skip-permissions";
   if (!p.account?.trim()) return command;
@@ -260,7 +278,10 @@ export function agentQuotaSource(p: AgentProfile) {
     const account = p.account?.trim();
     return { kind: "agy", key: account ? `agy:${slug(account)}` : "agy" };
   }
-  if (/\bcodex\b/.test(p.command)) return { kind: "codex", key: "codex" };
+  if (isCodex(p.command)) {
+    const account = p.account?.trim();
+    return { kind: "codex", key: account ? `codex:${slug(account)}` : "codex" };
+  }
 }
 
 /** Sisa kuota akun: agy dan Codex dibaca langsung (lihat `agent_quota` di acp.rs), Claude dari
@@ -271,7 +292,8 @@ export async function agentQuota(p: AgentProfile): Promise<AgentQuota[]> {
   if (!source) return [];
   const { kind } = source;
   const command = kind === "agy" && p.account?.trim() ? await agyUsageCommand(p.account) : null;
-  return invoke<AgentQuota[]>("agent_quota", { kind, command });
+  const home = kind === "codex" && p.account?.trim() ? await codexAccountDir(p.account) : null;
+  return invoke<AgentQuota[]>("agent_quota", { kind, command, home });
 }
 /** Perintah terminal untuk login akun agy (Google) di folder akunnya. */
 export async function agyLoginCommand(account: string) {
