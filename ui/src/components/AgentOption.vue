@@ -6,17 +6,22 @@ import {
   ComboboxList, ComboboxTrigger, ComboboxViewport,
 } from "@/components/ui/combobox";
 import { t } from "@/lib/i18n";
-import type { AcpOption } from "@/types";
+import type { AcpInfo, AcpOption } from "@/types";
 
 // Satu pengaturan sesi dari agent (model, effort, mode, …). Bisa dicari: daftar model bisa puluhan.
-const props = defineProps<{ option: AcpOption; disabled: boolean }>();
+const props = defineProps<{ option: AcpOption; disabled: boolean; modelProviders?: AcpInfo["modelProviders"] }>();
 const emit = defineEmits<{ change: [value: string] }>();
 
 /** Daftar dari agent bisa rata atau berkelompok. */
 const groups = computed(() => {
   const list = props.option.options ?? [];
   const flat = list.flatMap((x) => ("options" in x ? [] : [x]));
-  return [...(flat.length ? [{ name: "", options: flat }] : []), ...list.flatMap((x) => ("options" in x ? [x] : []))];
+  const groups = [...(flat.length ? [{ name: "", options: flat }] : []), ...list.flatMap((x) => ("options" in x ? [x] : []))];
+  const providers = new Map(Object.entries(props.modelProviders ?? {}));
+  return groups.map((group) => ({
+    ...group,
+    options: group.options.map((option) => ({ ...option, providerLabel: providers.get(option.value)?.join(", ") })),
+  }));
 });
 const values = computed(() => groups.value.flatMap((g) => g.options));
 const current = computed(() => values.value.find((x) => x.value === props.option.currentValue)?.name ?? props.option.currentValue);
@@ -58,11 +63,14 @@ function pick(value: unknown) {
             v-for="x in g.options"
             :key="x.value"
             :value="x.value"
-            :text-value="`${x.name} ${x.value}`"
-            :title="x.description || x.value"
+            :text-value="`${x.name} ${x.value} ${x.providerLabel ?? ''}`"
+            :title="[x.description || x.value, x.providerLabel].filter(Boolean).join('\n')"
             class="cursor-pointer"
           >
-            <span class="min-w-0 flex-1 truncate">{{ x.name }}</span>
+            <span class="min-w-0 flex-1">
+              <span class="block truncate">{{ x.name }}</span>
+              <span v-if="x.providerLabel" class="block truncate text-xs text-muted-foreground">{{ x.providerLabel }}</span>
+            </span>
             <ComboboxItemIndicator><Check class="text-success" /></ComboboxItemIndicator>
           </ComboboxItem>
         </ComboboxGroup>

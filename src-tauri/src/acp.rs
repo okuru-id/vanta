@@ -607,6 +607,37 @@ pub async fn acp_set_option(state: State<'_, Acp>, run: u64, id: String, value: 
         .map_err(|e| e.to_string())?
 }
 
+fn jcode_model_providers(catalog: &Value) -> HashMap<String, Vec<String>> {
+    let mut providers: HashMap<String, Vec<String>> = HashMap::new();
+    for route in catalog["routes"].as_array().into_iter().flatten() {
+        let (Some(model), Some(provider)) = (route["model"].as_str(), route["provider"].as_str()) else {
+            continue;
+        };
+        if route["available"].as_bool() != Some(true) || model.is_empty() || provider.trim().is_empty() {
+            continue;
+        }
+        let names = providers.entry(model.to_owned()).or_default();
+        if !names.iter().any(|name| name == provider) {
+            names.push(provider.to_owned());
+        }
+    }
+    providers
+}
+
+// ACP Jcode memberi ID model. Katalog CLI juga memberi nama provider untuk setiap rute.
+async fn read_jcode_model_providers(dir: &str, env: &HashMap<String, String>) -> Option<HashMap<String, Vec<String>>> {
+    let mut command = shell("jcode --quiet --no-update --no-selfdev model list --json");
+    command.current_dir(dir).envs(env).stdin(Stdio::null()).stderr(Stdio::null());
+    let mut command = tokio::process::Command::from(command);
+    let output = tokio::time::timeout(Duration::from_secs(4), command.kill_on_drop(true).output())
+        .await.ok()?.ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let catalog = serde_json::from_slice(&output.stdout).ok()?;
+    Some(jcode_model_providers(&catalog))
+}
+
 /// Setiap run memiliki proses dan sesi sendiri.
 #[tauri::command]
 pub async fn acp_start(
@@ -621,21 +652,36 @@ pub async fn acp_start(
     let dir = workdir(&cwd)?;
     // Task dipisah per thread: thread lain di folder yang sama punya daftar sendiri.
     let scope = thread.map_or_else(|| dir.clone(), |t| format!("{dir}#{t}"));
-    let agent = state.start(run, Ui { app, run }, &command, &dir, &env.unwrap_or_default())?;
+    let env = env.unwrap_or_default();
+    let agent = state.start(run, Ui { app, run }, &command, &dir, &env)?;
     let connecting = agent.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || handshake(&connecting, &dir, &scope))
+    let session_dir = dir.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || handshake(&connecting, &session_dir, &scope))
         .await
         .map_err(|e| e.to_string())
         .and_then(|v| v);
-    if result.is_err() {
-        let mut runs = state.0.lock().unwrap();
-        if runs.get(&run).is_some_and(|live| Arc::ptr_eq(live, &agent)) {
-            runs.remove(&run);
+    match result {
+        Ok(mut info) => {
+            let mut words = command.split_ascii_whitespace();
+            if info["agent"]["name"].as_str() == Some("jcode")
+                && words.next() == Some("jcode") && words.next() == Some("acp")
+            {
+                if let Some(providers) = read_jcode_model_providers(&dir, &env).await {
+                    info["modelProviders"] = json!(providers);
+                }
+            }
+            Ok(info)
         }
-        drop(runs);
-        agent.stop();
+        Err(error) => {
+            let mut runs = state.0.lock().unwrap();
+            if runs.get(&run).is_some_and(|live| Arc::ptr_eq(live, &agent)) {
+                runs.remove(&run);
+            }
+            drop(runs);
+            agent.stop();
+            Err(error)
+        }
     }
-    result
 }
 
 /// Kirim satu giliran percakapan; selesai saat agent mengembalikan `stopReason`.
@@ -867,6 +913,23 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::sync::Mutex as StdMutex;
+
+    #[test]
+    fn label_provider_jcode_memakai_rute_tersedia() {
+        let catalog = json!({ "routes": [
+            { "model": "shared/model", "provider": "Provider A", "available": true },
+            { "model": "shared/model", "provider": "Provider A", "available": true },
+            { "model": "shared/model", "provider": "Provider B", "available": true },
+            { "model": "shared/model", "provider": "Provider C", "available": false },
+            { "model": "offline", "provider": "Provider C", "available": false },
+            { "model": "unknown", "available": true }
+        ] });
+
+        assert_eq!(jcode_model_providers(&catalog), HashMap::from([
+            ("shared/model".into(), vec!["Provider A".into(), "Provider B".into()]),
+        ]));
+        assert!(jcode_model_providers(&json!({ "models": ["legacy"] })).is_empty());
+    }
 
     /// Agent palsu: menjawab initialize/session, mengalirkan satu chunk, lalu minta izin
     /// sebelum menyelesaikan giliran. Cukup untuk menguji framing dan dispatch klien.

@@ -1494,7 +1494,12 @@ onUnmounted(() => {
           <!-- Satu baris; bila sempit digeser ke samping, tidak turun ke baris baru. -->
           <div class="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
             <template v-for="o in selects" :key="o.id">
-              <AgentOption :option="o" :disabled="!running || changing" @change="changeOption(o, $event)" />
+              <AgentOption
+                :option="o"
+                :model-providers="isModelOption(o) ? info?.modelProviders : undefined"
+                :disabled="!running || changing"
+                @change="changeOption(o, $event)"
+              />
               <Button
                 v-if="savedProfile && isModelOption(o) && o.currentValue"
                 type="button"

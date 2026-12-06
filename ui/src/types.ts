@@ -464,6 +464,7 @@ export interface AcpInfo {
   /** Scope task manager thread ini (`cwd#threadId`). */
   taskScope?: string;
   configOptions?: AcpOption[] | null;
+  modelProviders?: Record<string, string[]>;
   /** Cara lama memilih model, hanya dipakai bila `configOptions` kosong (mis. Gemini CLI). */
   /** Agent menerima blok gambar (promptCapabilities.image). */
   image?: boolean | null;
