@@ -47,7 +47,7 @@ export interface AgentThread {
 }
 
 export type AgentEntry =
-  | { role: "user" | "agent" | "thought" | "system" | "report"; text: string; id?: string; /** Path lampiran pesan user. */ files?: string[]; /** Id profil asal dan tujuan saat ganti agent. */ switch?: [string, string] }
+  | { role: "user" | "agent" | "thought" | "system" | "report"; text: string; id?: string; /** Path lampiran pesan user. */ files?: string[]; /** Pratinjau elemen browser per chip pesan user ("" = tanpa gambar). */ picks?: string[]; /** Id profil asal dan tujuan saat ganti agent. */ switch?: [string, string] }
   | { role: "tool"; tool: AcpToolCall }
   | { role: "plan"; plan: AcpPlanEntry[] };
 

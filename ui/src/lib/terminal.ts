@@ -65,7 +65,7 @@ const DEFAULTS = {
   nextPaneKey: "Ctrl+Shift+N",
   copyOnSelect: false,
   rightClickPaste: false,
-  scrollback: 5000,
+  scrollback: 1000,
   closeOnExit: true,
   vimHelp: true,
 };

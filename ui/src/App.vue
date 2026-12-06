@@ -93,7 +93,7 @@ import TailscaleForm from "@/components/TailscaleForm.vue";
 import { confirm } from "@/lib/confirm";
 import { textMenu, type MenuEntry } from "@/lib/context-menu";
 import { isLinux, isMac } from "@/lib/os";
-import { closePane, newTab, tabTitle, splitPane, type TermTab } from "@/lib/split";
+import { closePane, newTab, restoreTab, saveLocalTabs, tabTitle, splitPane, type SavedTab, type TermTab } from "@/lib/split";
 import { ACCENTS, BACKGROUNDS, backgroundLabel, FONTS, FONT_SIZES, WINDOW_RADII, accent, background, font, fontSize, setFont, setFontSize, type Font, type FontSize, isDark, mode, setAccent, setBackground, setDark, setMode, setWindowBorder, setWindowRadius, windowBorder, windowRadius, type Accent, type Background, type Mode, type WindowRadius } from "@/lib/theme";
 import { THEMES, termConfig } from "@/lib/terminal";
 import { lang, setLang, t, type Lang } from "@/lib/i18n";
@@ -866,6 +866,23 @@ function openLocal() {
   if (!terms.value.some((x) => !x.id)) localCount = 0;
   showTab(newTab("", `Terminal ${++localCount}`));
 }
+/** Tab shell lokal dibuka lagi saat app mulai, di folder kerja terakhirnya. */
+const savedLocal = useDb<SavedTab[]>("vanta-local-terms", []);
+terms.value.push(...savedLocal.value.map(restoreTab));
+localCount = terms.value.length;
+picked.local = terms.value[0]?.key ?? 0;
+// Folder kerja berubah karena `cd` di shell, jadi dibaca ulang secara berkala.
+let savingLocal = false;
+setInterval(async () => {
+  if (savingLocal) return;
+  savingLocal = true;
+  try {
+    const next = await saveLocalTabs(terms.value);
+    if (JSON.stringify(next) !== JSON.stringify(savedLocal.value)) savedLocal.value = next;
+  } finally {
+    savingLocal = false;
+  }
+}, 2000);
 function runSnippet(key: number, command: string) {
   if (!key) openLocal();
   const tab = key ? terms.value.find(x => x.key === key) : shownTerm.value;

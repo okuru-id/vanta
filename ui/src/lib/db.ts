@@ -1,7 +1,7 @@
 // Semua pengaturan dan data UI disimpan di SQLite lewat Rust, bukan localStorage.
 // Semua isi dimuat sekali sebelum app di-mount, jadi pembacaan tetap sinkron seperti useStorage.
 import { invoke } from "@tauri-apps/api/core";
-import { effectScope, ref, watch, type Ref } from "vue";
+import { effectScope, ref, watch, type EffectScope, type Ref } from "vue";
 
 const PREFIX = "vanta-";
 const cache = new Map<string, string>();
@@ -9,6 +9,7 @@ const pending = new Map<string, () => Promise<void>>();
 const writing = new Map<string, Promise<void>>();
 /** Satu ref per key, supaya komponen yang memakai key yang sama tetap sinkron. */
 const refs = new Map<string, Ref<any>>();
+const scopes = new Map<string, EffectScope>();
 
 export async function initDb() {
   const rows = (await invoke<Record<string, string> | null>("kv_load", { prefix: PREFIX }).catch(() => null)) ?? {};
@@ -36,6 +37,15 @@ export function dbSet(key: string, value: string | null) {
 }
 
 addEventListener("beforeunload", () => pending.forEach((f) => f()));
+
+/** Hapus key dari database dan dari memori (ref, watcher, cache), contoh riwayat thread yang dihapus. */
+export async function dbDelete(key: string) {
+  await flushDb(key);
+  scopes.get(key)?.stop();
+  scopes.delete(key);
+  refs.delete(key);
+  dbSet(key, null);
+}
 
 /** Simpan perubahan untuk satu key, atau tunggu seluruh penulisan sebelum aplikasi dikunci. */
 export async function flushDb(key?: string) {
@@ -73,11 +83,13 @@ export function useDb<T>(key: string, initial: T, onError?: (e: unknown) => void
     return write;
   };
   // Scope terpisah: tetap menyimpan walau komponen pertama yang memakainya sudah dilepas.
-  effectScope(true).run(() => watch(state, () => {
+  const scope = effectScope(true);
+  scope.run(() => watch(state, () => {
     clearTimeout(timer);
     pending.set(key, flush);
     timer = setTimeout(flush, 300);
   }, { deep: true }));
+  scopes.set(key, scope);
   refs.set(key, state);
   return state;
 }

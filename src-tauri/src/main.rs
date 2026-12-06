@@ -114,6 +114,17 @@ fn main() {
                     gtk::main_do_event(e);
                 }
             }));
+            // Cache model bawaan WebKitGTK menyimpan banyak halaman dan resource di memori.
+            // Vanta hanya memuat satu halaman lokal, jadi pakai model paling hemat.
+            #[cfg(target_os = "linux")]
+            if let Some(w) = app.get_webview_window("main") {
+                use webkit2gtk::{CacheModel, WebContextExt, WebViewExt};
+                let _ = w.with_webview(|v| {
+                    if let Some(ctx) = v.inner().context() {
+                        ctx.set_cache_model(CacheModel::DocumentViewer);
+                    }
+                });
+            }
             tray::init(app.handle())?;
             // Jendela dibuat tersembunyi (lihat tauri.conf.json) supaya tidak berkedip saat autostart.
             let updated = update::just_updated();
@@ -194,6 +205,7 @@ fn main() {
             acp::agent_skills,
             acp::agent_git,
             acp::agent_worktree,
+            acp::agent_worktree_remove,
             acp::agent_upload,
             acp::agent_read_file,
             browser::browser_proxy,

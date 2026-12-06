@@ -84,7 +84,21 @@
     if (!r.width || !r.height || !window.__vantaShot) return "";
     try {
       const cs = getComputedStyle(el);
-      const url = await window.__vantaShot.domToSvg(el, { timeout: 3000, backgroundColor: backdrop(el), style: { colorScheme: cs.colorScheme } });
+      const ctx = await window.__vantaShot.createContext(el, { timeout: 3000, backgroundColor: backdrop(el), style: { colorScheme: cs.colorScheme } });
+      // modern-screenshot mencatat glyph ::before/::after di bawah font elemen, bukan font
+      // pseudo-elemen, jadi font ikon (keenicons, Font Awesome, …) tidak ikut di-embed.
+      for (const n of [el, ...el.querySelectorAll("*")]) {
+        for (const p of ["::before", "::after"]) {
+          const ps = getComputedStyle(n, p);
+          const text = ps.content.replace(/^["']|["']$/g, "");
+          if (!text || ps.content === "none") continue;
+          for (const f of ps.fontFamily.split(",").map((f) => f.trim().replace(/["']/g, "").toLowerCase()).filter(Boolean)) {
+            if (!ctx.fontFamilies.has(f)) ctx.fontFamilies.set(f, new Set());
+            for (const ch of text) ctx.fontFamilies.get(f).add(ch);
+          }
+        }
+      }
+      const url = await window.__vantaShot.domToSvg(ctx);
       return url.length > 3_000_000 ? "" : url;
     } catch {
       return "";

@@ -5,40 +5,55 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
 const PICKER: &str = include_str!("browser_picker.js");
 /// Library pratinjau elemen (DOM → SVG), dipakai picker lewat `window.__vantaShot`.
 const SHOT: &str = include_str!("modern_screenshot.js");
+/// fetch/XHR ke alamat lokal lain (mis. API di localhost:8000) lewat `/__vanta/fwd/` di proxy ini.
+/// Tanpa ini origin halaman (`localhost:<port proxy>`) ditolak CORS oleh backend.
+const FETCH: &str = r#"(()=>{const H=['localhost','127.0.0.1','0.0.0.0','[::1]'];const fix=u=>{try{const x=new URL(u,location.href);if(x.protocol==='http:'&&H.includes(x.hostname)&&x.origin!==location.origin&&H.includes(location.hostname))return location.origin+'/__vanta/fwd/'+x.hostname+':'+(x.port||80)+x.pathname+x.search+x.hash}catch{}return u};const f=window.fetch;window.fetch=function(i,o){if(i instanceof Request){const u=fix(i.url);if(u!==i.url)i=new Request(u,i)}else if(i!=null)i=fix(String(i));return f.call(this,i,o)};const op=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u,...r){return op.call(this,m,fix(String(u)),...r)}})();"#;
 
-/// Satu proxy untuk seluruh aplikasi; tujuannya bisa diganti tanpa membuka port baru.
-static PROXY: OnceLock<(u16, Arc<Mutex<String>>)> = OnceLock::new();
+/// Satu proxy (port) per origin tujuan, jadi tiap tab browser bisa membuka situs yang berbeda.
+static PROXIES: OnceLock<Mutex<HashMap<String, u16>>> = OnceLock::new();
 
-/// Arahkan proxy ke `target` (`host:port`), hasilnya port proxy di 127.0.0.1.
+const LOCAL_HOSTS: [&str; 4] = ["localhost", "127.0.0.1", "0.0.0.0", "[::1]"];
+
+/// Buka (atau pakai lagi) proxy untuk `target`: origin `http(s)://host[:port]`, atau `host:port`
+/// (= http). Hasilnya port proxy di 127.0.0.1. UI membukanya lewat `localhost:<port>` supaya
+/// cookie `Domain=localhost` tetap berlaku. Alamat lokal http diteruskan apa adanya (termasuk
+/// WebSocket HMR); alamat lain diambil lewat HTTP client (`serve_remote`).
 #[tauri::command]
 pub fn browser_proxy(target: String) -> Result<u16, String> {
-    let host = target.split(':').next().unwrap_or("");
-    if !matches!(host, "localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]") {
-        return Err("Hanya alamat lokal (localhost/127.0.0.1) yang didukung.".into());
+    let target = target.trim().trim_end_matches('/');
+    let origin = if target.contains("://") { target.to_string() } else { format!("http://{target}") };
+    let (scheme, auth) = origin.split_once("://").ok_or("Alamat tidak valid.")?;
+    if !matches!(scheme, "http" | "https") || auth.is_empty() || auth.contains(['/', '?', '#', '@']) {
+        return Err("Alamat tidak valid.".into());
     }
-    if let Some((port, current)) = PROXY.get() {
-        *current.lock().unwrap() = target;
+    let host = auth.rsplit_once(':').filter(|(_, p)| !p.ends_with(']')).map_or(auth, |(h, _)| h);
+    // Alamat lokal http: `host:port` untuk koneksi TCP langsung.
+    let local = (scheme == "http" && LOCAL_HOSTS.contains(&host))
+        .then(|| if auth == host { format!("{host}:80") } else { auth.to_string() });
+    let key = local.clone().unwrap_or_else(|| origin.clone());
+    let mut proxies = PROXIES.get_or_init(Default::default).lock().unwrap();
+    if let Some(port) = proxies.get(&key) {
         return Ok(*port);
     }
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
-    let current = Arc::new(Mutex::new(target));
-    let shared = current.clone();
+    let target = Arc::new(key.clone());
     thread::spawn(move || {
         for client in listener.incoming().flatten() {
-            let target = shared.lock().unwrap().clone();
+            let (target, remote) = (target.clone(), local.is_none());
             thread::spawn(move || {
-                let _ = serve(client, &target);
+                let _ = if remote { serve_remote(client, &target) } else { serve(client, &target) };
             });
         }
     });
-    let _ = PROXY.set((port, current));
+    proxies.insert(key, port);
     Ok(port)
 }
 
@@ -113,47 +128,98 @@ fn dechunk(body: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Path dari URL http ke alamat lokal (`port` = harus port ini), mis. `http://localhost:3000/a?b`
+/// → `/a?b`. `None` bila bukan alamat lokal atau port-nya lain.
+fn local_path(url: &str, port: Option<&str>) -> Option<String> {
+    let rest = url.strip_prefix("http://")?;
+    let (auth, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let (host, p) = auth.rsplit_once(':').filter(|(_, p)| !p.ends_with(']')).unwrap_or((auth, "80"));
+    if !matches!(host, "localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]") || port.is_some_and(|x| x != p) {
+        return None;
+    }
+    Some(if path.starts_with('/') { path.into() } else { format!("/{path}") })
+}
+
+/// Permintaan `/__vanta/fwd/host:port/path` → (`host:port`, permintaan yang sama ke `/path`).
+/// Skrip halaman (`FETCH`) mengirim panggilan ke port lokal lain (mis. API backend di :8000) lewat
+/// sini, supaya tetap satu origin dengan halaman dan tidak ditolak CORS.
+fn forwarded(head: &str) -> Option<(String, String)> {
+    let (line, rest) = head.split_once("\r\n")?;
+    let mut parts = line.splitn(3, ' ');
+    let (method, path, version) = (parts.next()?, parts.next()?, parts.next()?);
+    let path = path.strip_prefix("/__vanta/fwd/")?;
+    let (auth, path) = path.split_at(path.find(['/', '?']).unwrap_or(path.len()));
+    if !LOCAL_HOSTS.contains(&auth.rsplit_once(':')?.0) {
+        return None;
+    }
+    let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
+    Some((auth.to_string(), format!("{method} {path} {version}\r\n{rest}")))
+}
+
 fn serve(mut client: TcpStream, target: &str) -> std::io::Result<()> {
     let (head, early) = read_head(&mut client)?;
+    // Origin/Referer tetap origin halaman (`target`), walau permintaan diteruskan ke port lain.
+    let (upstream_target, head, prefix) = match forwarded(&head) {
+        Some((up, head)) => (up.clone(), head, format!("/__vanta/fwd/{up}")),
+        None => (target.to_string(), head, String::new()),
+    };
     let upgrade = header(&head, "upgrade").is_some();
     let get = head.starts_with("GET ");
+    // Server dev (Next.js: resource /_next, HMR, server actions) hanya menerima Origin/Referer dari
+    // dirinya sendiri, jadi keduanya ditulis seolah halaman dibuka langsung di `target`.
+    let origin = format!("http://{target}");
+    let mut extra = vec![format!("Host: {upstream_target}")];
+    if header(&head, "origin").is_some() {
+        extra.push(format!("Origin: {origin}"));
+    }
+    if let Some(r) = header(&head, "referer") {
+        extra.push(match local_path(r, None) {
+            Some(path) => format!("Referer: {origin}{path}"),
+            None => format!("Referer: {r}"),
+        });
+    }
     // Satu permintaan per koneksi (tanpa keep-alive) dan tanpa kompresi, supaya HTML bisa diubah.
     let request = if upgrade {
-        rewrite(&head, &["host"], &[format!("Host: {target}")])
+        rewrite(&head, &["host", "origin", "referer"], &extra)
     } else {
-        rewrite(&head, &["host", "accept-encoding", "connection"], &[format!("Host: {target}"), "Connection: close".into()])
+        extra.push("Connection: close".into());
+        rewrite(&head, &["host", "origin", "referer", "accept-encoding", "connection"], &extra)
     };
-    let mut upstream = TcpStream::connect(target.replace("localhost", "127.0.0.1"))?;
+    let mut upstream = TcpStream::connect(upstream_target.replace("localhost", "127.0.0.1"))?;
     upstream.write_all(request.as_bytes())?;
     upstream.write_all(&early)?;
-    if upgrade || !get {
+    if upgrade {
         pipe(client, upstream);
         return Ok(());
     }
+    // Body permintaan (POST, dll.) dikirim terus selagi header jawaban dibaca.
+    if !get {
+        if let (Ok(mut c), Ok(mut u)) = (client.try_clone(), upstream.try_clone()) {
+            thread::spawn(move || {
+                let _ = std::io::copy(&mut c, &mut u);
+            });
+        }
+    }
 
-    let (resp, mut body) = read_head(&mut upstream)?;
-    let html = header(&resp, "content-type").is_some_and(|t| t.contains("text/html"));
+    let (mut resp, mut body) = read_head(&mut upstream)?;
+    // Redirect ke `target` tetap di dalam proxy.
+    let port = upstream_target.rsplit_once(':').map_or("80", |(_, p)| p);
+    if let Some(path) = header(&resp, "location").and_then(|l| local_path(l, Some(port))) {
+        resp = rewrite(&resp, &["location"], &[format!("Location: {prefix}{path}")]);
+    }
+    let html = get && header(&resp, "content-type").is_some_and(|t| t.contains("text/html"));
     if !html {
         client.write_all(resp.as_bytes())?;
         client.write_all(&body)?;
-        pipe(client, upstream);
+        let _ = std::io::copy(&mut upstream, &mut client);
+        let _ = client.shutdown(std::net::Shutdown::Both);
         return Ok(());
     }
     upstream.read_to_end(&mut body)?;
     if header(&resp, "transfer-encoding").is_some_and(|t| t.contains("chunked")) {
         body = dechunk(&body);
     }
-    let script = format!(
-        "<script>(()=>{{var module={{exports:{{}}}},exports=module.exports;{SHOT}\nwindow.__vantaShot=module.exports}})();\n{PICKER}</script>"
-    );
-    let text = String::from_utf8_lossy(&body);
-    let page = match text.find("<head>").or_else(|| text.find("<head ")) {
-        Some(i) => {
-            let at = text[i..].find('>').map_or(0, |j| i + j + 1);
-            format!("{}{script}{}", &text[..at], &text[at..])
-        }
-        None => format!("{script}{text}"),
-    };
+    let page = inject(&String::from_utf8_lossy(&body));
     // Header yang melarang tampil di iframe atau tidak cocok lagi setelah HTML diubah, dibuang.
     let resp = rewrite(
         &resp,
@@ -165,6 +231,143 @@ fn serve(mut client: TcpStream, target: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Sisipkan skrip pemilih elemen (dan library pratinjaunya) di awal `<head>`.
+fn inject(text: &str) -> String {
+    let script = format!(
+        "<script>{FETCH}\n(()=>{{var module={{exports:{{}}}},exports=module.exports;{SHOT}\nwindow.__vantaShot=module.exports}})();\n{PICKER}</script>"
+    );
+    match text.find("<head>").or_else(|| text.find("<head ")) {
+        Some(i) => {
+            let at = text[i..].find('>').map_or(0, |j| i + j + 1);
+            format!("{}{script}{}", &text[..at], &text[at..])
+        }
+        None => format!("{script}{text}"),
+    }
+}
+
+fn http() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            // Redirect tidak diikuti: browser yang mengikutinya, supaya URL dan cookie tetap benar.
+            reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// Cookie situs internet disimpan untuk `localhost`: tanpa `Domain`/`Secure` (halaman proxy http).
+fn local_cookie(cookie: &str) -> String {
+    cookie
+        .split(';')
+        .map(str::trim)
+        .filter(|a| {
+            let a = a.to_ascii_lowercase();
+            !(a.starts_with("domain=") || a == "secure" || a == "partitioned")
+        })
+        .map(|a| if a.eq_ignore_ascii_case("samesite=none") { "SameSite=Lax" } else { a })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Path dari URL absolut ke `origin`, mis. `https://a.com/x` → `/x`.
+fn same_site_path(url: &str, origin: &str) -> Option<String> {
+    let rest = url.strip_prefix(origin)?;
+    match rest.chars().next() {
+        None => Some("/".into()),
+        Some('/') => Some(rest.into()),
+        Some('?' | '#') => Some(format!("/{rest}")),
+        _ => None,
+    }
+}
+
+/// Redirect tetap di dalam proxy: ke situs yang sama menjadi path, ke situs lain (mis.
+/// google.com → www.google.com) lewat proxy untuk situs itu. Kalau tidak, iframe membuka situs
+/// aslinya dan biasanya diblokir (X-Frame-Options).
+fn proxied_location(url: &str, origin: &str) -> String {
+    if let Some(path) = same_site_path(url, origin) {
+        return path;
+    }
+    let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else { return url.into() };
+    let other = &url[..url.len() - rest.len() + rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    match (browser_proxy(other.into()), same_site_path(url, other)) {
+        (Ok(port), Some(path)) => format!("http://localhost:{port}{path}"),
+        _ => url.into(),
+    }
+}
+
+/// Situs internet (http/https) lewat HTTP client: satu permintaan per koneksi, tanpa WebSocket.
+/// URL absolut ke situs itu (redirect dan tautan di HTML) diubah ke path di proxy.
+fn serve_remote(mut client: TcpStream, origin: &str) -> std::io::Result<()> {
+    let (head, mut body) = read_head(&mut client)?;
+    let len = header(&head, "content-length").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let mut chunk = [0u8; 8192];
+    while body.len() < len {
+        let n = client.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    let mut first = head.lines().next().unwrap_or("").split(' ');
+    let (method, path) = (first.next().unwrap_or("GET"), first.next().unwrap_or("/"));
+    let get = method == "GET";
+    let result = (|| -> Result<reqwest::Response, String> {
+        let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| e.to_string())?;
+        let mut req = http()?.request(method, format!("{origin}{path}")).body(body);
+        for line in head.lines().skip(1) {
+            let Some((k, v)) = line.split_once(':') else { continue };
+            let (k, v) = (k.trim(), v.trim());
+            match k.to_ascii_lowercase().as_str() {
+                "host" | "connection" | "keep-alive" | "proxy-connection" | "upgrade" | "te" | "transfer-encoding"
+                | "content-length" | "accept-encoding" => {}
+                "origin" => req = req.header(k, origin),
+                "referer" => req = req.header(k, local_path(v, None).map_or(v.to_string(), |p| format!("{origin}{p}"))),
+                _ => req = req.header(k, v),
+            }
+        }
+        tauri::async_runtime::block_on(req.send()).map_err(|e| e.to_string())
+    })();
+    let mut resp = match result {
+        Ok(r) => r,
+        Err(e) => {
+            let msg = format!("Vanta tidak bisa membuka {origin}{path}: {e}");
+            let out = format!("HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{msg}", msg.len());
+            return client.write_all(out.as_bytes());
+        }
+    };
+    let status = resp.status();
+    let html = get && resp.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.contains("text/html"));
+    let mut out = format!("HTTP/1.1 {} {}\r\n", status.as_u16(), status.canonical_reason().unwrap_or(""));
+    for (k, v) in resp.headers() {
+        let Ok(v) = v.to_str() else { continue };
+        match k.as_str() {
+            "connection" | "keep-alive" | "transfer-encoding" | "x-frame-options" | "content-security-policy"
+            | "strict-transport-security" | "alt-svc" => continue,
+            "content-length" if html => continue,
+            "location" => out += &format!("location: {}\r\n", proxied_location(v, origin)),
+            "set-cookie" => out += &format!("set-cookie: {}\r\n", local_cookie(v)),
+            _ => out += &format!("{k}: {v}\r\n"),
+        }
+    }
+    out += "connection: close\r\n";
+    if html {
+        let bytes = tauri::async_runtime::block_on(resp.bytes()).unwrap_or_default();
+        // Tautan absolut ke situs yang sama dijadikan path, supaya tetap terbuka di proxy.
+        let text = String::from_utf8_lossy(&bytes).replace(&format!("{origin}/"), "/");
+        let page = inject(&text);
+        out += &format!("content-length: {}\r\n\r\n", page.len());
+        client.write_all(out.as_bytes())?;
+        return client.write_all(page.as_bytes());
+    }
+    client.write_all(format!("{out}\r\n").as_bytes())?;
+    while let Ok(Some(bytes)) = tauri::async_runtime::block_on(resp.chunk()) {
+        client.write_all(&bytes)?;
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------------------------
 // MCP "vanta-browser": agent bisa membuka dan memakai browser ini lewat tool MCP. Setiap sesi ACP
 // mendapat server stdio `vanta --mcp-browser <port> <token>` (lihat `mcp_servers`); proses itu
@@ -172,7 +375,6 @@ fn serve(mut client: TcpStream, target: &str) -> std::io::Result<()> {
 // di UI (event `browser-tool`, dijawab lewat `browser_tool_result`).
 
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -373,5 +575,116 @@ fn call_tool(app: &AppHandle, name: &str, args: Value) -> Value {
 pub fn browser_tool_result(id: u64, ok: bool, result: Value) {
     if let Some(tx) = pending().lock().unwrap().remove(&id) {
         let _ = tx.send(if ok { Ok(result) } else { Err(result.as_str().unwrap_or("Gagal").to_string()) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{browser_proxy, local_cookie, local_path, same_site_path};
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn local_path_only_for_local_urls() {
+        assert_eq!(local_path("http://localhost:3000/dashboard?a=1", Some("3000")).as_deref(), Some("/dashboard?a=1"));
+        assert_eq!(local_path("http://127.0.0.1:3000", Some("3000")).as_deref(), Some("/"));
+        assert_eq!(local_path("http://[::1]:3000/x", Some("3000")).as_deref(), Some("/x"));
+        assert_eq!(local_path("http://localhost:4000/x", Some("3000")), None);
+        assert_eq!(local_path("http://localhost:41234/auth", None).as_deref(), Some("/auth"));
+        assert_eq!(local_path("https://example.com/x", None), None);
+        assert_eq!(local_path("/relative", None), None);
+    }
+
+    /// POST lewat proxy: Origin/Referer jadi origin target, body sampai, Location jadi relatif.
+    #[test]
+    fn proxy_rewrites_origin_and_location() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = format!("localhost:{}", server.local_addr().unwrap().port());
+        let port = browser_proxy(target.clone()).unwrap();
+        let seen = std::thread::spawn(move || {
+            let (mut s, _) = server.accept().unwrap();
+            let mut req = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !String::from_utf8_lossy(&req).ends_with("user=a") {
+                let n = s.read(&mut buf).unwrap();
+                req.extend_from_slice(&buf[..n]);
+            }
+            let reply = format!("HTTP/1.1 303 See Other\r\nLocation: http://{}/dashboard\r\nSet-Cookie: authjs.session-token=x; Path=/; HttpOnly; SameSite=Lax\r\nContent-Length: 0\r\n\r\n", s.local_addr().unwrap());
+            s.write_all(reply.replace("127.0.0.1", "localhost").as_bytes()).unwrap();
+            String::from_utf8(req).unwrap()
+        });
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(c, "POST /auth HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: http://localhost:{port}\r\nReferer: http://localhost:{port}/auth\r\nContent-Length: 6\r\n\r\nuser=a").unwrap();
+        let mut resp = String::new();
+        c.read_to_string(&mut resp).unwrap();
+        let req = seen.join().unwrap();
+        assert!(req.contains(&format!("Host: {target}\r\n")), "{req}");
+        assert!(req.contains(&format!("Origin: http://{target}\r\n")), "{req}");
+        assert!(req.contains(&format!("Referer: http://{target}/auth\r\n")), "{req}");
+        assert!(resp.contains("Location: /dashboard\r\n"), "{resp}");
+        assert!(resp.contains("Set-Cookie: authjs.session-token=x; Path=/; HttpOnly; SameSite=Lax"), "{resp}");
+    }
+
+    /// `/__vanta/fwd/` meneruskan ke port lokal lain (API backend) dengan Origin halaman.
+    #[test]
+    fn proxy_forwards_to_other_local_port() {
+        let page = TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = format!("localhost:{}", page.local_addr().unwrap().port());
+        let api_addr = api.local_addr().unwrap();
+        let port = browser_proxy(target.clone()).unwrap();
+        let seen = std::thread::spawn(move || {
+            let (mut s, _) = api.accept().unwrap();
+            let mut req = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !String::from_utf8_lossy(&req).contains("\r\n\r\n") {
+                let n = s.read(&mut buf).unwrap();
+                req.extend_from_slice(&buf[..n]);
+            }
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n[]").unwrap();
+            String::from_utf8(req).unwrap()
+        });
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(c, "GET /__vanta/fwd/{api_addr}/api/users?page=1 HTTP/1.1\r\nHost: localhost:{port}\r\nOrigin: http://localhost:{port}\r\n\r\n").unwrap();
+        let mut resp = String::new();
+        c.read_to_string(&mut resp).unwrap();
+        let req = seen.join().unwrap();
+        assert!(req.starts_with("GET /api/users?page=1 HTTP/1.1\r\n"), "{req}");
+        assert!(req.contains(&format!("Host: {api_addr}\r\n")), "{req}");
+        assert!(req.contains(&format!("Origin: http://{target}\r\n")), "{req}");
+        assert!(resp.ends_with("[]"), "{resp}");
+    }
+
+    #[test]
+    fn remote_helpers() {
+        assert_eq!(same_site_path("https://a.com/x?y", "https://a.com").as_deref(), Some("/x?y"));
+        assert_eq!(same_site_path("https://a.com", "https://a.com").as_deref(), Some("/"));
+        assert_eq!(same_site_path("https://a.com.evil/x", "https://a.com"), None);
+        assert_eq!(local_cookie("sid=1; Domain=.a.com; Path=/; Secure; HttpOnly; SameSite=None"), "sid=1; Path=/; HttpOnly; SameSite=Lax");
+    }
+
+    /// Situs internet lewat proxy: HTML disisipi skrip picker. Butuh internet, jadi tidak otomatis.
+    #[test]
+    #[ignore]
+    fn proxy_opens_internet_site() {
+        let port = browser_proxy("https://example.com".into()).unwrap();
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(c, "GET / HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n").unwrap();
+        let mut resp = String::new();
+        c.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+        assert!(resp.contains("__vantaPicker") && resp.contains("Example Domain"), "{resp}");
+    }
+
+    /// Redirect ke situs lain (google.com → www.google.com) tetap lewat proxy. Butuh internet.
+    #[test]
+    #[ignore]
+    fn proxy_keeps_cross_site_redirect() {
+        let port = browser_proxy("https://google.com".into()).unwrap();
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(c, "GET / HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n").unwrap();
+        let mut resp = String::new();
+        c.read_to_string(&mut resp).unwrap();
+        assert!(resp.contains("location: http://localhost:"), "{}", &resp[..resp.len().min(600)]);
     }
 }

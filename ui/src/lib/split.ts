@@ -130,3 +130,36 @@ export function place(
   const b = place(node.b, node.row ? { x: x + w * r, y, w: w * (1 - r), h } : { x, y: y + h * r, w, h: h * (1 - r) });
   return { panes: [...a.panes, ...b.panes], bars: [{ split: node, box }, ...a.bars, ...b.bars] };
 }
+
+/** Tab shell lokal yang disimpan: susunan panel dan folder kerja tiap panel. */
+export interface SavedTab {
+  name: string;
+  root: Layout;
+  pane: number;
+  dirs: Record<number, string>;
+}
+
+/** Keadaan tab shell lokal sekarang, dengan folder kerja terbaru tiap panel. */
+export async function saveLocalTabs(tabs: TermTab[]): Promise<SavedTab[]> {
+  return Promise.all(
+    tabs.filter((t) => !t.id && !t.transfer).map(async (t) => {
+      const dirs: Record<number, string> = {};
+      for (const p of panes(t.root)) {
+        const session = paneSessions.get(p);
+        const dir = (session && (await invoke<string | null>("shell_cwd", { session }).catch(() => null))) || paneDirs.get(p);
+        if (dir) dirs[p] = dir;
+      }
+      return { name: t.name, root: t.root, pane: t.pane, dirs };
+    }),
+  );
+}
+
+/** Buka lagi tab yang disimpan. Nomor panel diganti baru, supaya tidak bentrok. */
+export function restoreTab(saved: SavedTab): TermTab {
+  const map = new Map<number, number>();
+  const renumber = (node: Layout): Layout =>
+    typeof node === "number" ? (map.set(node, ++last), last) : { ...node, a: renumber(node.a), b: renumber(node.b) };
+  const root = renumber(saved.root);
+  for (const [from, to] of map) if (saved.dirs[from]) paneDirs.set(to, saved.dirs[from]);
+  return { key: ++last, id: "", name: saved.name, root, pane: map.get(saved.pane) ?? map.values().next().value!, apps: {} };
+}

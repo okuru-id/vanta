@@ -382,6 +382,26 @@ pub async fn agent_worktree(cwd: String, name: String) -> Result<String, String>
     .map_err(|e| e.to_string())?
 }
 
+/// Hapus worktree thread (`git worktree remove`) dan branch `vanta/<name>`-nya. Git menolak bila
+/// worktree masih berisi perubahan yang belum di-commit; branch yang belum di-merge tetap disimpan.
+#[tauri::command]
+pub async fn agent_worktree_remove(repo: String, path: String) -> Result<(), String> {
+    let dir = workdir(&repo)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let git = |args: &[&str]| platform::command("git").arg("-C").arg(&dir).args(args).stdin(Stdio::null()).output();
+        let out = git(&["worktree", "remove", &path]).map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        if let Some(name) = std::path::Path::new(&path).file_name() {
+            let _ = git(&["branch", "-d", &format!("vanta/{}", name.to_string_lossy())]);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// File di folder kerja untuk menu `@` (path relatif). Repo git: `git ls-files` (ikut .gitignore);
 /// selain itu ditelusuri tanpa folder tersembunyi dan folder build. Maksimal 20.000.
 #[tauri::command]

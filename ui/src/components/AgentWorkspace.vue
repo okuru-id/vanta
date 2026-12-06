@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { useDb } from "@/lib/db";
+import { dbDelete, useDb } from "@/lib/db";
+import { confirm } from "@/lib/confirm";
 import { computed, nextTick, onUnmounted, reactive, ref, shallowReactive, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createReusableTemplate, useElementSize } from "@vueuse/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
-import { ArrowDown, ArrowUp, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, GitCompareArrows, Globe, GripHorizontal, GripVertical, Layers3, Minus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Network, ShieldAlert, Square, X } from "@lucide/vue";
+import { ArrowDown, ArrowUp, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, GitCompareArrows, Globe, GripHorizontal, GripVertical, Layers3, Minus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
 import AgentChat from "./AgentChat.vue";
 import ContextActions from "./ContextActions.vue";
 import AgentLogo from "./AgentLogo.vue";
@@ -462,7 +463,8 @@ const busy = computed(() => Object.values(states).some(s => s.busy));
 watch([activeCount, busy, chatStatus],
   ([count, working, status]) => emit("state", count > 0, working, count, status === "ask"), { immediate: true });
 
-function compose(dir?: string) {
+function compose(dir?: string, separate?: boolean) {
+  if (separate !== undefined) worktree.value = separate;
   const currentTeam = teamOptions.value.find(option => option.orchestrator.id === current.value?.orchestrator?.id);
   profileId.value = currentTeam?.value ?? profiles.value[0]?.id ?? "";
   folder.value = dir || current.value?.cwd || profiles.value[0]?.cwd || "";
@@ -473,8 +475,56 @@ function compose(dir?: string) {
 /** Menu klik kanan pada header project: thread baru langsung di folder itu. */
 function projectMenu(path: string): MenuEntry[] {
   return [
-    { label: t("Thread baru di folder ini", "New thread in this folder"), icon: FolderPlus, action: () => compose(path) },
+    { label: t("Thread baru di folder ini", "New thread in this folder"), icon: FolderPlus, action: () => compose(path, false) },
+    { label: t("Thread baru di git worktree", "New thread in a git worktree"), icon: GitBranch, action: () => compose(path, true) },
   ];
+}
+
+/** Menu klik kanan pada thread. */
+function threadMenu(thread: AgentThread): MenuEntry[] {
+  return [
+    { label: t("Hapus thread", "Delete thread"), icon: Trash2, destructive: true, action: () => deleteThread(thread) },
+    ...(thread.repo ? [{ label: t("Hapus thread dan worktree", "Delete thread and worktree"), icon: Trash2, destructive: true, action: () => deleteThread(thread, true) }] : []),
+  ];
+}
+
+/** Hapus thread, thread worker-nya, dan riwayat chatnya. Agent yang berjalan dihentikan saat
+ *  chat-nya dilepas. Folder git worktree hanya dihapus bila `withWorktree` (lihat
+ *  `agent_worktree_remove`: ditolak git bila masih ada perubahan yang belum di-commit). */
+async function deleteThread(thread: AgentThread, withWorktree = false) {
+  const ids = new Set([thread.id, ...threads.value.filter(x => x.parentId === thread.id).map(x => x.id)]);
+  const workers = ids.size - 1;
+  if (!(await confirm({
+    title: t("Hapus thread?", "Delete thread?"),
+    description: [
+      workers ? t(`${thread.title} dan ${workers} thread worker`, `${thread.title} and ${workers} worker threads`) : thread.title,
+      withWorktree ? t(`Worktree ${thread.cwd} dan branch-nya juga dihapus.`, `The worktree ${thread.cwd} and its branch are also deleted.`) : "",
+    ].filter(Boolean).join(". "),
+    action: t("Hapus", "Delete"),
+    destructive: true,
+  }))) return;
+  if (withWorktree && thread.repo) {
+    try {
+      await invoke("agent_worktree_remove", { repo: thread.repo, path: thread.cwd });
+    } catch (e) {
+      return toast.error(t("Gagal menghapus worktree", "Could not delete the worktree"), { description: String(e) });
+    }
+  }
+  threads.value = threads.value.filter(x => !ids.has(x.id));
+  for (const id of ids) {
+    opened.delete(id);
+    delete states[id];
+  }
+  if (ids.has(selected.value)) {
+    if (threads.value[0]) selectThread(threads.value[0]);
+    else selected.value = "";
+  }
+  await nextTick();
+  for (const id of ids) {
+    for (const key of [`vanta-agent-history-${id}`, `vanta-agent-proposal-${id}`]) {
+      await dbDelete(key);
+    }
+  }
 }
 
 async function browse() {
@@ -690,36 +740,38 @@ function stateDot(id: string) {
 <template>
   <div class="mx-2 mb-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card shadow-sm">
     <DefineThreadButton v-slot="{ thread, child }">
-      <Button
-        variant="ghost"
-        class="h-auto w-full min-w-0 flex-1 justify-start gap-2 rounded-md px-2 py-1.5 text-left"
-        :aria-current="thread.id === selected ? 'page' : undefined"
-        :class="thread.id === selected ? 'bg-accent text-accent-foreground hover:bg-accent' : 'hover:bg-accent/50'"
-        @click="selectThread(thread)"
-      >
-        <span class="min-w-0 flex-1">
-          <span class="block truncate text-[13px] leading-snug font-medium" :title="thread.title">{{ thread.title }}</span>
-          <span
-            class="flex items-center gap-1.5 text-[11px] leading-snug font-normal"
-            :class="thread.id === selected ? 'text-accent-foreground/75' : 'text-muted-foreground'"
-          >
-            <span class="size-1.5 shrink-0 rounded-full" :class="stateDot(thread.id)" />
-            <span class="truncate">{{ agentLabel(thread) }} · {{ stateText(thread.id) }}</span>
+      <ContextActions :items="() => threadMenu(thread)">
+        <Button
+          variant="ghost"
+          class="h-auto w-full min-w-0 flex-1 justify-start gap-2 rounded-md px-2 py-1.5 text-left"
+          :aria-current="thread.id === selected ? 'page' : undefined"
+          :class="thread.id === selected ? 'bg-accent text-accent-foreground hover:bg-accent' : 'hover:bg-accent/50'"
+          @click="selectThread(thread)"
+        >
+          <span class="min-w-0 flex-1">
+            <span class="block truncate text-[13px] leading-snug font-medium" :title="thread.title">{{ thread.title }}</span>
+            <span
+              class="flex items-center gap-1.5 text-[11px] leading-snug font-normal"
+              :class="thread.id === selected ? 'text-accent-foreground/75' : 'text-muted-foreground'"
+            >
+              <span class="size-1.5 shrink-0 rounded-full" :class="stateDot(thread.id)" />
+              <span class="truncate">{{ agentLabel(thread) }} · {{ stateText(thread.id) }}</span>
+            </span>
           </span>
-        </span>
-        <ShieldAlert v-if="states[thread.id]?.permission" class="size-3.5 shrink-0 text-warning" />
-        <span class="flex shrink-0 -space-x-1.5">
-          <span
-            v-for="(a, i) in stack(thread)"
-            :key="a.id"
-            class="grid size-5 place-items-center rounded-full bg-card ring-2 ring-card"
-            :style="{ zIndex: i }"
-            :title="a.name"
-          >
-            <AgentLogo :name="a.name" :command="a.command" class="size-3" />
+          <ShieldAlert v-if="states[thread.id]?.permission" class="size-3.5 shrink-0 text-warning" />
+          <span class="flex shrink-0 -space-x-1.5">
+            <span
+              v-for="(a, i) in stack(thread)"
+              :key="a.id"
+              class="grid size-5 place-items-center rounded-full bg-card ring-2 ring-card"
+              :style="{ zIndex: i }"
+              :title="a.name"
+            >
+              <AgentLogo :name="a.name" :command="a.command" class="size-3" />
+            </span>
           </span>
-        </span>
-      </Button>
+        </Button>
+      </ContextActions>
     </DefineThreadButton>
     <header class="flex h-11 shrink-0 items-center gap-2 border-b px-3">
       <Button
@@ -978,7 +1030,7 @@ function stateDot(id: string) {
         />
         <AgentChat v-for="item in mountedThreads" v-show="selected === item.id" :key="item.id"
           :ref="el => { if (el) chats.set(item.id, el as InstanceType<typeof AgentChat>); else chats.delete(item.id); }"
-          :thread="item" :profiles="profiles" :visible="selected === item.id" :compact="fullBrowser"
+          :thread="item" :profiles="profiles" :visible="selected === item.id" :compact="fullBrowser" :tasks-hidden="projectsHidden || fullBrowser"
           :workers="teamWorkers(item.orchestrator)" :delegating="batches.has(item.id)"
           @start-session="startThread(item)" @title="item.title = $event" @state="states[item.id] = $event" @failure="emit('failure')"
           @delegate="(tasks, cwd) => delegate(item, tasks, cwd)">

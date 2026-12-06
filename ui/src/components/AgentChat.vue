@@ -23,7 +23,7 @@ import { t } from "@/lib/i18n";
 import type { AcpCommand, AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, AcpPlanEntry, AcpToolCall, AgentSkill, AgentTask, AgentTaskStatus } from "@/types";
 
 /** `compact`: tampilan rapat untuk chat yang melayang di atas browser. */
-const props = defineProps<{ thread: AgentThread; profiles: AgentProfile[]; workers?: AgentProfile[]; delegating?: boolean; visible: boolean; compact?: boolean }>();
+const props = defineProps<{ thread: AgentThread; profiles: AgentProfile[]; workers?: AgentProfile[]; delegating?: boolean; visible: boolean; compact?: boolean; /** Panel proyek dan task disembunyikan: task antrean tampil di atas input. */ tasksHidden?: boolean }>();
 const emit = defineEmits<{
   state: [state: ThreadState];
   failure: [];
@@ -658,7 +658,8 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
   let taskNote = "";
   if (!report) {
     if (!entries.value.some(e => e.role === "user")) emit("title", text.split("\n")[0].slice(0, 72));
-    entries.value.push(files.length ? { role: "user", text, files: files.map(f => f.path) } : { role: "user", text });
+    const shots = splitPicks(text).chips.map((c) => c.image ?? "");
+    entries.value.push({ role: "user", text, ...(files.length && { files: files.map(f => f.path) }), ...(shots.some(Boolean) && { picks: shots }) });
     setDraft("");
   }
   turnStart = entries.value.length;
@@ -775,11 +776,15 @@ function renameQueued(id: number, body: string) {
   const title = body.trim().split("\n")[0].slice(0, 160);
   void invoke("task_update", { scope: taskScope.value, id, title }).catch(() => {});
 }
+/** Task thread ini; yang belum berjalan tampil di atas input bila panel task disembunyikan. */
+const threadTasks = ref<AgentTask[]>([]);
+const pendingTasks = computed(() => threadTasks.value.filter((x) => x.status === "queued"));
 /** Task giliran yang sedang berjalan di chat ini; bisa dihentikan dari panel task. */
 const runningTask = ref<number>();
 let activeTurn: ChatTurn | undefined;
 /** Antrean tampil di panel task; task yang dihapus/diubah di sana (atau oleh agent lewat MCP) keluar dari antrean. */
 function syncQueue(tasks: AgentTask[], queuedAtLoad: Record<number, string>) {
+  threadTasks.value = tasks;
   // Hanya periksa pesan yang sudah memiliki ID ketika permintaan daftar dimulai.
   const queued = new Set(tasks.filter((x) => x.status === "queued").map((x) => x.id));
   queue.value = queue.value.filter((q) => q.id == null || !(q.id in queuedAtLoad) || queued.has(q.id));
@@ -903,9 +908,14 @@ async function onPaste(e: ClipboardEvent) {
 /** Elemen yang ditunjuk di browser: tampil sebagai chip; detailnya ditempel ke pesan saat dikirim. */
 const PICKS = "\n\n<browser-elements>";
 const picks = ref<BrowserPick[]>([]);
+/** Pratinjau elemen yang akan dikirim, per baris `label @ url`; `send` menyimpannya di riwayat (`picks`). */
+const pickImages = new Map<string, string>();
+/** Batas ukuran satu pratinjau di riwayat, supaya riwayat thread tidak terlalu besar. */
+const PICK_IMAGE_MAX = 1_000_000;
 const pickLabel = (p: BrowserPick) => p.selector.split(" > ").pop()!.replace(/:nth-of-type\(\d+\)/, "");
 function withPicks(text: string) {
   if (!picks.value.length) return text;
+  for (const p of picks.value) if (p.image && p.image.length <= PICK_IMAGE_MAX) pickImages.set(`${pickLabel(p)} @ ${p.url}`, p.image);
   const block = picks.value.map((p) => [
     `- ${pickLabel(p)} @ ${p.url}`,
     `  selector: ${p.selector}`,
@@ -919,8 +929,8 @@ function withPicks(text: string) {
 /** Pisahkan teks pesan dari blok elemen; chip = baris `- label @ url`. */
 function splitPicks(text: string) {
   const at = text.indexOf(PICKS);
-  if (at < 0) return { text, chips: [] as string[] };
-  const chips = text.slice(at).split("\n").filter((l) => l.startsWith("- ")).map((l) => l.slice(2).split(" @ ")[0]);
+  if (at < 0) return { text, chips: [] as { label: string; image?: string }[] };
+  const chips = text.slice(at).split("\n").filter((l) => l.startsWith("- ")).map((l) => ({ label: l.slice(2).split(" @ ")[0], image: pickImages.get(l.slice(2)) }));
   return { text: text.slice(0, at), chips };
 }
 function attach(pick: BrowserPick) {
@@ -1201,7 +1211,20 @@ onUnmounted(() => {
             <div v-if="entry.role === 'user'" :data-entry="i" class="max-w-[85%] scroll-mt-4 self-end rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-sm break-words text-accent-foreground">
               <div v-if="splitPicks(entry.text).chips.length || entry.files?.some(Boolean)" class="mb-1.5 flex flex-wrap gap-1">
                 <span v-for="f in entry.files?.filter(Boolean)" :key="f" class="inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 text-[11px]" :title="f"><component :is="isImage(f) ? ImageIcon : FileText" class="size-3 shrink-0 text-muted-foreground" /><span class="truncate">{{ baseName(f) }}</span></span>
-                <span v-for="(c, j) in splitPicks(entry.text).chips" :key="j" class="inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 font-mono text-[11px]"><Crosshair class="size-3 shrink-0 text-primary" /><span class="truncate">{{ c }}</span></span>
+                <template v-for="(c, j) in splitPicks(entry.text).chips.map((c, k) => ({ ...c, image: entry.picks?.[k] || c.image }))" :key="j">
+                  <Button
+                    v-if="c.image"
+                    type="button"
+                    variant="ghost"
+                    class="h-auto max-w-full flex-col items-start gap-1 rounded-md bg-background/60 p-1 hover:bg-background"
+                    :aria-label="t('Pratinjau elemen: ', 'Preview element: ') + c.label"
+                    @click="previewImage = { name: c.label, path: '', url: c.image }"
+                  >
+                    <img :src="c.image" :alt="c.label" class="block max-h-32 max-w-full rounded-sm bg-background object-contain" />
+                    <span class="inline-flex max-w-full items-center gap-1 px-0.5 font-mono text-[11px]"><Crosshair class="size-3 shrink-0 text-primary" /><span class="truncate">{{ c.label }}</span></span>
+                  </Button>
+                  <span v-else class="inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 font-mono text-[11px]"><Crosshair class="size-3 shrink-0 text-primary" /><span class="truncate">{{ c.label }}</span></span>
+                </template>
               </div><AgentMarkdown :text="splitPicks(entry.text).text" /></div>
 
             <div v-else-if="entry.role === 'agent'" v-show="entry.text" :data-entry="i" class="group scroll-mt-4">
@@ -1353,6 +1376,17 @@ onUnmounted(() => {
           </Button>
         </div>
       </div>
+
+      <ul v-if="tasksHidden && pendingTasks.length" :aria-label="t('Task belum berjalan', 'Pending tasks')" class="max-h-40 overflow-auto rounded-xl border bg-card p-1 text-xs [scrollbar-width:thin]">
+        <li v-for="x in pendingTasks" :key="x.id" class="group/t flex items-center gap-2 rounded-md px-2 py-1 hover:bg-accent" :title="x.note || x.title">
+          <Circle class="size-3.5 shrink-0 text-muted-foreground" />
+          <span class="min-w-0 flex-1 truncate">{{ x.title }}</span>
+          <template v-if="x.id in queueTexts">
+            <Button v-if="!queueing" size="icon-xs" variant="ghost" :aria-label="t('Kirim sekarang', 'Send now')" :title="t('Kirim sekarang', 'Send now')" @click="sendQueued(queueIndex(x.id))"><ArrowUp /></Button>
+            <Button size="icon-xs" variant="ghost" class="opacity-0 group-hover/t:opacity-100 focus-visible:opacity-100" :aria-label="t('Hapus task', 'Delete task')" @click="removeQueued(x.id)"><X /></Button>
+          </template>
+        </li>
+      </ul>
 
       <div
         class="relative border border-border bg-background/50 shadow-xs transition-[border-color,box-shadow] focus-within:border-ring focus-within:shadow-sm dark:bg-secondary/25"
