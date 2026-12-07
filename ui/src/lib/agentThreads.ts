@@ -213,6 +213,22 @@ function inCodexAccount(dir: string, command: string) {
 export async function codexLoginCommand(account: string) {
   return inCodexAccount(await codexAccountDir(account), `$(command -v codex >/dev/null && echo codex || echo "npx -y @openai/codex") login`);
 }
+// Multi akun Vibe: config dan login ada di VIBE_HOME (bawaan ~/.vibe), tetapi API key di keyring
+// sistem dipakai bersama semua VIBE_HOME. Keyring dimatikan untuk akun lain, jadi key disimpan di
+// `.env` folder akun; config.toml ditautkan ke ~/.vibe agar model dan MCP sama.
+export const isVibe = (command: string) => /\bvibe-acp\b/.test(command);
+export async function vibeAccountDir(account: string) {
+  return join(await appDataDir(), "vibe-accounts", slug(account));
+}
+function inVibeAccount(dir: string, command: string) {
+  const inner = `mkdir -p "$VIBE_HOME" && { [ -e "$VIBE_HOME/config.toml" ] || [ ! -e "$HOME/.vibe/config.toml" ] || ln -s "$HOME/.vibe/config.toml" "$VIBE_HOME/config.toml"; }; exec ${command}`;
+  return `VIBE_HOME=${quote(dir)} VIBE_TEST_DISABLE_KEYRING=1 sh -c ${quote(inner)}`;
+}
+/** Perintah terminal untuk login akun Vibe (Mistral) di VIBE_HOME akunnya. */
+export async function vibeLoginCommand(account: string) {
+  if (!account.trim()) return "vibe --setup";
+  return inVibeAccount(await vibeAccountDir(account), "vibe --setup");
+}
 const quote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
 /** Jalankan `command` dengan keyring akun agy di `dir`. Keyring berpassword kosong agar bisa dibuka
  *  tanpa interaksi; isinya hanya login agy akun itu. */
@@ -236,6 +252,7 @@ export async function launchCommand(p: AgentProfile) {
     return `CLAUDE_CODE_EXECUTABLE="\${CLAUDE_CODE_EXECUTABLE:-$(command -v claude)}" ${command}`;
   }
   if (isCodex(command) && p.account?.trim()) return inCodexAccount(await codexAccountDir(p.account), command);
+  if (isVibe(command) && p.account?.trim()) return inVibeAccount(await vibeAccountDir(p.account), command);
   if (!isAgy(command)) return command;
   if (p.bypass && !command.includes("--dangerously-skip-permissions")) command += " --dangerously-skip-permissions";
   if (!p.account?.trim()) return command;

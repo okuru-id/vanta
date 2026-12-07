@@ -33,7 +33,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { agentProfiles as profiles, agyLoginCommand, catalog, codexLoginCommand, isAgy, isCodex, readAgentEnv, verifyAgyAccount, writeAgentEnv, type AgentProfile } from "@/lib/agentThreads";
+import { agentProfiles as profiles, agyLoginCommand, catalog, codexLoginCommand, isAgy, isCodex, isVibe, readAgentEnv, vibeLoginCommand, verifyAgyAccount, writeAgentEnv, type AgentProfile } from "@/lib/agentThreads";
 import { confirm } from "@/lib/confirm";
 import { t } from "@/lib/i18n";
 
@@ -167,7 +167,7 @@ async function save() {
   }
 }
 
-const hasAccount = (command: string) => isAgy(command) || isCodex(command);
+const hasAccount = (command: string) => isAgy(command) || isCodex(command) || isVibe(command);
 
 /** Akun baru (Antigravity atau Codex): profil dengan folder login sendiri. */
 async function addAccount(name: string, is: (command: string) => boolean) {
@@ -180,6 +180,11 @@ async function login(p: AgentProfile) {
   if (isCodex(p.command)) {
     emit("run", await codexLoginCommand(p.account || ""));
     toast.info(t("Login ChatGPT di terminal; Codex keluar sendiri setelah selesai.", "Sign in with ChatGPT in the terminal; Codex exits by itself when done."));
+    return;
+  }
+  if (isVibe(p.command)) {
+    emit("run", await vibeLoginCommand(p.account || ""));
+    toast.info(t("Pilih login lewat browser di terminal; Vibe keluar sendiri setelah selesai.", "Choose browser sign-in in the terminal; Vibe exits by itself when done."));
     return;
   }
   emit("run", await agyLoginCommand(p.account || ""));
@@ -252,6 +257,9 @@ async function remove(p: AgentProfile) {
           </DropdownMenuItem>
           <DropdownMenuItem @select="addAccount('Codex', isCodex)">
             <CircleUser /><span class="font-medium">{{ t("Codex — akun lain", "Codex — another account") }}</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem @select="addAccount('Vibe', isVibe)">
+            <CircleUser /><span class="font-medium">{{ t("Vibe — akun lain", "Vibe — another account") }}</span>
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -332,7 +340,7 @@ async function remove(p: AgentProfile) {
                 <ShieldAlert v-else />
                 {{ t("Verifikasi", "Verify") }}
               </Button>
-              <Button v-if="p.account && hasAccount(p.command)" variant="outline" size="sm" @click="login(p)"><LogIn />Login</Button>
+              <Button v-if="(p.account && hasAccount(p.command)) || isVibe(p.command)" variant="outline" size="sm" @click="login(p)"><LogIn />Login</Button>
               <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${p.name}`" @click="edit(p)"><Pencil /></Button>
               <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${p.name}`, `Delete ${p.name}`)" @click="remove(p)"><Trash2 /></Button>
             </div>
@@ -358,11 +366,13 @@ async function remove(p: AgentProfile) {
             <Input id="agent-command" v-model="draft.command" required class="font-mono" spellcheck="false" placeholder="npx -y @agentclientprotocol/claude-agent-acp" />
           </Field>
           <Field v-if="hasAccount(draft.command)" class="gap-1.5">
-            <FieldLabel for="agent-account">{{ isCodex(draft.command) ? t("Akun Codex", "Codex account") : t("Akun Antigravity", "Antigravity account") }}</FieldLabel>
-            <Input id="agent-account" v-model="draft.account" spellcheck="false" :placeholder="isCodex(draft.command) ? t('Kosong = akun bawaan (~/.codex)', 'Empty = default account (~/.codex)') : t('Kosong = akun bawaan agy', 'Empty = agy default account')" />
+            <FieldLabel for="agent-account">{{ isCodex(draft.command) ? t("Akun Codex", "Codex account") : isVibe(draft.command) ? t("Akun Vibe", "Vibe account") : t("Akun Antigravity", "Antigravity account") }}</FieldLabel>
+            <Input id="agent-account" v-model="draft.account" spellcheck="false" :placeholder="isCodex(draft.command) ? t('Kosong = akun bawaan (~/.codex)', 'Empty = default account (~/.codex)') : isVibe(draft.command) ? t('Kosong = akun bawaan (~/.vibe)', 'Empty = default account (~/.vibe)') : t('Kosong = akun bawaan agy', 'Empty = agy default account')" />
             <FieldDescription class="text-xs">
               {{ isCodex(draft.command)
                 ? t("Tiap nama akun punya login ChatGPT sendiri (CODEX_HOME terpisah, config.toml ikut ~/.codex). Setelah disimpan, klik Login di tabel untuk masuk.", "Each account name has its own ChatGPT sign-in (separate CODEX_HOME, config.toml follows ~/.codex). After saving, click Login in the table to sign in.")
+                : isVibe(draft.command)
+                ? t("Tiap nama akun punya login Mistral sendiri (VIBE_HOME terpisah, config.toml ikut ~/.vibe). Setelah disimpan, klik Login di tabel untuk masuk.", "Each account name has its own Mistral sign-in (separate VIBE_HOME, config.toml follows ~/.vibe). After saving, click Login in the table to sign in.")
                 : t("Tiap nama akun punya login Google sendiri. Setelah disimpan, klik Login di tabel untuk masuk.", "Each account name has its own Google sign-in. After saving, click Login in the table to sign in.") }}
             </FieldDescription>
           </Field>
