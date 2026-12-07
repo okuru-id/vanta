@@ -6,6 +6,7 @@ interface VersionInfo {
   latest: string | null;
   updateAvailable: boolean;
   checkFailed: boolean;
+  installable: boolean;
 }
 
 // Pembaruan tetap berjalan saat pengguna berpindah tab Preferences.
@@ -20,7 +21,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEventListener } from "@vueuse/core";
 import { toast } from "vue-sonner";
-import { ArrowUp, ChevronDown, CircleUser, FolderOpen, KeyRound, LoaderCircle, LogIn, Pencil, RefreshCw, ShieldAlert, ShieldOff, Plus, Sparkles, Star, Trash2, X } from "@lucide/vue";
+import { ArrowUp, ChevronDown, Download, CircleUser, FolderOpen, KeyRound, LoaderCircle, LogIn, Pencil, RefreshCw, ShieldAlert, ShieldOff, Plus, Sparkles, Star, Trash2, X } from "@lucide/vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import AgentOrchestratorSettings from "@/components/AgentOrchestratorSettings.vue";
 import AgentQuota from "@/components/AgentQuota.vue";
@@ -86,7 +87,8 @@ function refreshVersions() {
 }
 
 async function updateAgent(profile: AgentProfile, command: string) {
-  if (updating.value || checkingVersions.has(command) || !versions.get(command)?.updateAvailable) return;
+  const version = versions.get(command);
+  if (updating.value || checkingVersions.has(command) || !(version?.updateAvailable || version?.installable)) return;
   updating.value = command;
   let failed = false;
   try {
@@ -95,7 +97,7 @@ async function updateAgent(profile: AgentProfile, command: string) {
     toast.success(t(`${profile.name} sekarang di versi ${result.installed}`, `${profile.name} is now at version ${result.installed}`));
   } catch (error) {
     failed = true;
-    toast.error(t(`Gagal memperbarui ${profile.name}`, `Could not update ${profile.name}`), { description: String(error) });
+    toast.error(version?.installable ? t(`Gagal memasang ${profile.name}`, `Could not install ${profile.name}`) : t(`Gagal memperbarui ${profile.name}`, `Could not update ${profile.name}`), { description: String(error) });
   } finally {
     updating.value = "";
     if (failed) void checkVersion(command);
@@ -269,7 +271,7 @@ async function remove(p: AgentProfile) {
         <TableRow v-for="{ p, command, version } in rows" :key="p.id">
           <TableCell class="pl-4 whitespace-normal">
             <span class="flex items-center gap-3">
-              <span class="grid size-8 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><AgentLogo :name="p.name" :command="p.command" class="size-[18px]" /></span>
+              <span class="grid size-8 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground" :class="{ 'opacity-50 grayscale': version && !version.installed }" :title="version && !version.installed ? t('Belum terpasang', 'Not installed') : undefined"><AgentLogo :name="p.name" :command="p.command" class="size-[18px]" /></span>
               <span class="grid min-w-0 gap-1">
                 <strong class="truncate">{{ p.name }}</strong>
                 <span v-if="p.cwd" class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground" :title="t('Folder kerja', 'Working folder') + ': ' + p.cwd">
@@ -291,7 +293,7 @@ async function remove(p: AgentProfile) {
             <div class="grid justify-items-start gap-1 text-xs" aria-live="polite">
               <span v-if="version?.installed" class="font-mono tabular-nums">{{ version.installed }}</span>
               <span v-else-if="checkingVersions.has(command)" class="flex items-center gap-1.5 text-muted-foreground"><LoaderCircle class="size-3 animate-spin" />{{ t("Memeriksa…", "Checking…") }}</span>
-              <span v-else class="text-muted-foreground">{{ version ? t("Belum terdeteksi", "Not detected") : t("Tidak tersedia", "Unavailable") }}</span>
+              <span v-else class="text-muted-foreground">{{ version ? t("Belum terpasang", "Not installed") : t("Tidak tersedia", "Unavailable") }}</span>
               <Button
                 v-if="version?.updateAvailable || updating === command"
                 variant="outline"
@@ -302,8 +304,15 @@ async function remove(p: AgentProfile) {
               >
                 <LoaderCircle v-if="updating === command" class="animate-spin" />
                 <ArrowUp v-else />
-                {{ updating === command ? t("Memperbarui…", "Updating…") : t(`Perbarui ke ${version?.latest}`, `Update to ${version?.latest}`) }}
+                {{ updating === command ? (version?.installed ? t("Memperbarui…", "Updating…") : t("Memasang…", "Installing…")) : t(`Perbarui ke ${version?.latest}`, `Update to ${version?.latest}`) }}
               </Button>
+              <Button
+                v-else-if="version?.installable"
+                variant="outline"
+                size="xs"
+                :disabled="!!updating || checkingVersions.has(command)"
+                @click="updateAgent(p, command)"
+              ><Download />{{ t("Pasang", "Install") }}</Button>
               <span v-else-if="version?.checkFailed" class="text-muted-foreground">{{ t("Cek pembaruan gagal", "Update check failed") }}</span>
             </div>
           </TableCell>

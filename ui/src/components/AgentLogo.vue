@@ -12,6 +12,7 @@ import minimax from "@lobehub/icons-static-svg/icons/minimax-color.svg?raw";
 import opencode from "@lobehub/icons-static-svg/icons/opencode.svg?raw";
 import pi from "@lobehub/icons-static-svg/icons/pi.svg?raw";
 import qoder from "@lobehub/icons-static-svg/icons/qoder-color.svg?raw";
+import mistral from "@lobehub/icons-static-svg/icons/mistral-color.svg?raw";
 import qwen from "@lobehub/icons-static-svg/icons/qwen-color.svg?raw";
 import jcode from "@/assets/jcode.svg?url"; // https://jcode.sh/favicon.svg
 
@@ -31,6 +32,7 @@ const LOGOS: [RegExp, string][] = [
   [/^pi$|\bpi-acp\b/i, pi],
   [/qoder/i, qoder],
   [/copilot/i, copilot],
+  [/^vibe(?:-acp)?$|mistral/i, mistral],
 ];
 const logo = computed(() => {
   const command = props.command.trim();

@@ -40,6 +40,7 @@ enum Agent {
         package: &'static str,
     },
     Goose,
+    Vibe,
 }
 
 impl Agent {
@@ -72,6 +73,7 @@ impl Agent {
                 package: "@augmentcode/auggie",
             },
             "goose acp" => Self::Goose,
+            "vibe-acp" => Self::Vibe,
             _ => return None,
         })
     }
@@ -79,6 +81,15 @@ impl Agent {
     async fn installed(self) -> Option<Installation> {
         let (bin, updater) = match self {
             Self::Adapter(package) => return adapter_installation(package).await,
+            // `vibe` tidak punya --version; uv mencatat versi paketnya.
+            Self::Vibe => {
+                let output = run("uv tool list", PROBE_TIMEOUT).await.ok()?;
+                let line = output.lines().find(|l| l.starts_with("mistral-vibe "))?;
+                return Some(Installation {
+                    version: read_version(line)?,
+                    updater: Update::ManagedCli("uv tool upgrade mistral-vibe"),
+                });
+            }
             Self::Copilot => ("copilot", Update::ManagedCli("copilot update")),
             Self::Gemini => ("gemini", Update::Manual),
             Self::OpenCode => ("opencode", Update::ManagedCli("opencode upgrade")),
@@ -115,7 +126,7 @@ impl Agent {
     async fn latest(self, installed: &Version) -> Result<Version, String> {
         if let Some(package) = self.npm_package() {
             let package = package.replace('/', "%2f");
-            return remote_version(&format!("{NPM_REGISTRY}/{package}/latest"), "version").await;
+            return remote_version(&format!("{NPM_REGISTRY}/{package}/latest"), "/version").await;
         }
         match self {
             Self::Qoder(bin) => {
@@ -140,17 +151,44 @@ impl Agent {
                     ""
                 };
                 let manifest = format!("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{os}_{arch}{libc}.json");
-                remote_version(&manifest, "version").await
+                remote_version(&manifest, "/version").await
             }
             Self::Goose => {
                 remote_version(
                     "https://api.github.com/repos/aaif-goose/goose/releases/latest",
-                    "tag_name",
+                    "/tag_name",
                 )
                 .await
             }
+            Self::Vibe => {
+                remote_version("https://pypi.org/pypi/mistral-vibe/json", "/info/version").await
+            }
             _ => Err(unavailable()),
         }
+    }
+
+    /// Perintah pemasangan pertama; None = pengguna memasang sendiri.
+    fn install_command(self) -> Option<String> {
+        let npm = format!("npm --registry={NPM_REGISTRY}/ --fetch-retries=1 --fetch-timeout=15000");
+        let global = |package: &str| format!("{npm} install --global --no-audit --no-fund {package}");
+        Some(match self {
+            Self::Adapter(package) => Update::NpxCache(package).command(&Version::new(0, 0, 0))?,
+            Self::Copilot => global("@github/copilot"),
+            Self::Gemini => global("@google/gemini-cli"),
+            Self::OpenCode => global("opencode-ai"),
+            Self::MiniMax => global("@minimax-ai/code"),
+            Self::Qoder(_) => global("@qoder-ai/qodercli"),
+            Self::NpmCli { package, .. } => global(package),
+            // Installer resmi juga memasang uv jika belum ada (docs.mistral.ai/vibe/code/cli).
+            Self::Vibe if cfg!(unix) => {
+                "curl -LsSf https://mistral.ai/vibe/install.sh | bash".into()
+            }
+            Self::Vibe => "uv tool install --python 3.14 mistral-vibe".into(),
+            Self::Antigravity if cfg!(unix) => {
+                "curl -fsSL https://antigravity.google/cli/install.sh | bash".into()
+            }
+            _ => return None,
+        })
     }
 }
 
@@ -194,6 +232,7 @@ pub struct VersionInfo {
     latest: Option<String>,
     update_available: bool,
     check_failed: bool,
+    installable: bool,
 }
 
 impl VersionInfo {
@@ -210,6 +249,7 @@ impl VersionInfo {
             installed: installed.map(|i| i.version.to_string()),
             latest: latest.map(|v| v.to_string()),
             update_available,
+            installable: false,
         }
     }
 }
@@ -258,7 +298,7 @@ async fn remote_version(url: &str, field: &str) -> Result<Version, String> {
         .and_then(reqwest::Response::error_for_status)
         .map_err(|e| e.to_string())?;
     let data: serde_json::Value = response.json().await.map_err(|e| e.to_string())?;
-    data.get(field)
+    data.pointer(field)
         .and_then(|v| v.as_str())
         .and_then(read_version)
         .ok_or_else(unavailable)
@@ -401,7 +441,11 @@ pub async fn agent_version(command: String) -> Option<VersionInfo> {
         Some(installation) => agent.latest(&installation.version).await.ok(),
         None => None,
     };
-    Some(VersionInfo::from_versions(installed, latest))
+    let installable = installed.is_none() && agent.install_command().is_some();
+    Some(VersionInfo {
+        installable,
+        ..VersionInfo::from_versions(installed, latest)
+    })
 }
 
 #[tauri::command]
@@ -413,7 +457,18 @@ pub async fn agent_install_update(command: String) -> Result<VersionInfo, String
         )
     })?;
     let agent = Agent::from_command(&command).ok_or_else(unavailable)?;
-    let installation = agent.installed().await.ok_or_else(unavailable)?;
+    let Some(installation) = agent.installed().await else {
+        run(&agent.install_command().ok_or_else(unavailable)?, INSTALL_TIMEOUT).await?;
+        let installed = agent.installed().await.ok_or_else(|| {
+            tr(
+                "Agent belum terdeteksi setelah dipasang.",
+                "The agent was not detected after installing.",
+            )
+            .to_string()
+        })?;
+        let latest = agent.latest(&installed.version).await.ok();
+        return Ok(VersionInfo::from_versions(Some(installed), latest));
+    };
     let latest = agent.latest(&installation.version).await?;
     if !latest.cmp_precedence(&installation.version).is_gt() {
         return Ok(VersionInfo::from_versions(Some(installation), Some(latest)));
