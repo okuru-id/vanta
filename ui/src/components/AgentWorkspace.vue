@@ -65,6 +65,17 @@ const MAX_SIDEBAR_WIDTH = 420;
 const workspace = ref<HTMLElement | null>(null);
 const { width: workspaceWidth, height: workspaceHeight } = useElementSize(workspace);
 const projectsHidden = useDb("vanta-agent-projects-hidden", false);
+// Saat daftar proyek disembunyikan, hover tombol menampilkannya sementara.
+const peek = ref(false);
+let peekTimer: ReturnType<typeof setTimeout> | undefined;
+function peekOn() {
+  clearTimeout(peekTimer);
+  if (projectsHidden.value) peek.value = true;
+}
+function peekOff() {
+  clearTimeout(peekTimer);
+  peekTimer = setTimeout(() => (peek.value = false), 200);
+}
 interface BrowserSession {
   open: boolean;
   tabs: BrowserTabs;
@@ -814,7 +825,9 @@ function stateDot(id: string) {
         :aria-pressed="!projectsHidden"
         :aria-label="projectsHidden ? t('Tampilkan daftar proyek', 'Show projects') : t('Sembunyikan daftar proyek', 'Hide projects')"
         :title="projectsHidden ? t('Tampilkan daftar proyek', 'Show projects') : t('Sembunyikan daftar proyek', 'Hide projects')"
-        @click="projectsHidden = !projectsHidden"
+        @click="projectsHidden = !projectsHidden; peek = false"
+        @mouseenter="peekOn"
+        @mouseleave="peekOff"
       >
         <PanelLeftOpen v-if="projectsHidden" /><PanelLeftClose v-else />
       </Button>
@@ -851,8 +864,11 @@ function stateDot(id: string) {
     <p v-if="storageError" role="alert" class="px-4 py-2 text-sm text-destructive">{{ t("Penyimpanan lokal penuh atau tidak tersedia.", "Local storage is full or unavailable.") }}</p>
     <div ref="workspace" class="relative flex min-h-0 min-w-0 flex-1 flex-col md:flex-row md:overflow-hidden">
       <aside
-        v-show="!projectsHidden && !fullBrowser"
-        class="flex max-h-48 flex-col overflow-hidden border-b bg-secondary/15 p-2.5 md:max-h-none md:w-[var(--agent-sidebar-w)] md:shrink-0 md:border-b-0"
+        v-show="(!projectsHidden || peek) && !fullBrowser"
+        :class="projectsHidden && peek && 'absolute inset-y-0 left-0 z-30 shadow-xl bg-background md:border-r' || 'bg-secondary/15'"
+        @mouseenter="peekOn"
+        @mouseleave="peekOff"
+        class="flex max-h-48 flex-col overflow-hidden border-b p-2.5 md:max-h-none md:w-[var(--agent-sidebar-w)] md:shrink-0 md:border-b-0"
         :style="{ '--agent-sidebar-w': `${clampedSidebarWidth}px` }"
       >
         <div class="flex shrink-0 items-center gap-0.5 pb-1 pl-2">
