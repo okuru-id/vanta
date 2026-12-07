@@ -1,6 +1,6 @@
 [package]
 name = "vanta"
-version = "0.1.28"
+version = "0.1.29"
 description = "GUI client for FortiGate SSL VPN (openfortivpn)"
 edition = "2021"
 
