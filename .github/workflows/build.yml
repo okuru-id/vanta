@@ -10,152 +10,58 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: ${{ matrix.name }}
-    strategy:
-      # Satu OS yang gagal tidak membatalkan paket OS lain.
-      fail-fast: false
-      matrix:
-        include:
-          # Bukan ubuntu-latest: glibc yang lebih lama membuat paket bisa dipasang di lebih banyak distro.
-          - name: deb
-            os: ubuntu-24.04
-            cli: x86_64-unknown-linux-gnu.tgz
-            script: build:linux
-            bundle: release/bundle/deb/*.deb
-          # Universal: satu paket untuk Apple Silicon dan Intel.
-          - name: macos
-            os: macos-latest
-            cli: aarch64-apple-darwin.zip
-            script: build:mac
-            bundle: universal-apple-darwin/release/bundle/dmg/*.dmg
-          - name: windows
-            os: windows-latest
-            cli: x86_64-pc-windows-msvc.zip
-            script: build:windows
-            bundle: release/bundle/nsis/*.exe
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
+  # Bukan ubuntu-latest: glibc yang lebih lama membuat paket bisa dipasang di lebih banyak distro.
+  deb:
+    uses: ./.github/workflows/build-one.yml
+    with:
+      name: deb
+      os: ubuntu-24.04
+      cli: x86_64-unknown-linux-gnu.tgz
+      script: build:linux
+      bundle: release/bundle/deb/*.deb
+  # Universal: satu paket untuk Apple Silicon dan Intel.
+  macos:
+    uses: ./.github/workflows/build-one.yml
+    with:
+      name: macos
+      os: macos-latest
+      cli: aarch64-apple-darwin.zip
+      script: build:mac
+      bundle: universal-apple-darwin/release/bundle/dmg/*.dmg
+  windows:
+    uses: ./.github/workflows/build-one.yml
+    with:
+      name: windows
+      os: windows-latest
+      cli: x86_64-pc-windows-msvc.zip
+      script: build:windows
+      bundle: release/bundle/nsis/*.exe
 
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: ui/package-lock.json
-
-      # Nama paket memakai versi dari tauri.conf.json, jadi harus sama dengan tag-nya.
-      - name: Cocokkan tag dengan versi aplikasi
-        if: github.ref_type == 'tag'
-        run: |
-          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME tidak cocok dengan versi $VERSION di src-tauri/tauri.conf.json"
-            exit 1
-          fi
-
-      - name: Pasang dependensi sistem
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libayatana-appindicator3-dev
-
-      - name: Tambah target macOS
-        if: runner.os == 'macOS'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-
-      - name: Pasang tauri-cli
-        env:
-          FILE: cargo-tauri-${{ matrix.cli }}
-        run: |
-          mkdir -p ~/.cargo/bin # belum ada di runner macOS: rustup-nya dari Homebrew
-          cd "$RUNNER_TEMP"
-          curl -fsSLO "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.12.3/$FILE"
-          case "$FILE" in
-            *.zip) unzip -o "$FILE" -d ~/.cargo/bin ;;
-            *) tar xzf "$FILE" -C ~/.cargo/bin ;;
-          esac
-
-      - run: npm ci
-        working-directory: ui
-
-      - run: cargo test --locked
-        working-directory: src-tauri
-
-      - run: npm run ${{ matrix.script }}
-
-      - uses: actions/upload-artifact@v7
-        with:
-          path: src-tauri/target/${{ matrix.bundle }}
-          archive: false
-          if-no-files-found: error
-
-      # Pembaruan di dalam aplikasi macOS memakai .app, bukan .dmg.
-      - name: Buat paket pembaruan macOS
-        if: runner.os == 'macOS'
-        run: |
-          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          COPYFILE_DISABLE=1 tar czf "vanta_${VERSION}_universal.app.tar.gz" \
-            -C src-tauri/target/universal-apple-darwin/release/bundle/macos vanta.app
-
-      - uses: actions/upload-artifact@v7
-        if: runner.os == 'macOS'
-        with:
-          path: vanta_*_universal.app.tar.gz
-          archive: false
-          if-no-files-found: error
-
-  # Hanya jalan bila paket ketiga OS berhasil dibuat.
-  release:
+  # Setiap OS terbit segera sesudah build-nya selesai; OS yang gagal tidak menahan OS lain.
+  release-deb:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    # Private key hanya ada di environment ini, jadi tidak terlihat oleh job build.
-    environment: release
+    needs: deb
+    uses: ./.github/workflows/release-one.yml
+    secrets: inherit
     permissions:
       contents: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      # Program ini menerima private key, jadi isinya dipastikan dulu.
-      - name: Pasang tauri-cli
-        env:
-          FILE: cargo-tauri-x86_64-unknown-linux-gnu.tgz
-          SHA256: 2f635874cbb0103878cd04794aab9f1fec9adf3950ca7c4b1be7f1d845244501
-        run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSLO "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.12.3/$FILE"
-          echo "$SHA256  $FILE" | sha256sum -c
-          tar xzf "$FILE" -C ~/.cargo/bin
-
-      - uses: actions/download-artifact@v8
-        with:
-          path: paket
-          merge-multiple: true
-
-      - name: Tanda tangani paket
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
-        run: |
-          node scripts/sign-release.mjs paket
-          rm paket/*.sig # isinya sudah ada di latest.json
-
-      - name: Terbitkan release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: gh release create "$GITHUB_REF_NAME" paket/* --verify-tag --title "Vanta $GITHUB_REF_NAME" --generate-notes
+    with:
+      pattern: '*.deb'
+  release-macos:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: macos
+    uses: ./.github/workflows/release-one.yml
+    secrets: inherit
+    permissions:
+      contents: write
+    with:
+      pattern: '*universal*'
+  release-windows:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: windows
+    uses: ./.github/workflows/release-one.yml
+    secrets: inherit
+    permissions:
+      contents: write
+    with:
+      pattern: '*.exe'

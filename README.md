@@ -153,7 +153,7 @@ VERSION=x.y.z # use the version you just set
 git tag "v$VERSION" && git push origin "v$VERSION"
 ```
 
-Once the packages for all three OSes are built, the same workflow publishes them on [Releases](https://github.com/okuru-id/vanta/releases) with generated release notes. The build stops if the tag does not match the version in `tauri.conf.json`. If one OS fails, no release is created; if the cause was temporary, use **Re-run failed jobs**.
+Each OS is published on [Releases](https://github.com/okuru-id/vanta/releases) as soon as its own package is built. The first OS that finishes creates the release with generated release notes, and the other OSes add their packages to it later. The build stops if the tag does not match the version in `tauri.conf.json`. If one OS fails, the other OSes are still published; if the cause was temporary, use **Re-run failed jobs**.
 
 **Update key:** before a release is published, `scripts/sign-release.mjs` signs the packages and creates the `latest.json` the app reads. The public key is in `tauri.conf.json`. The private key is stored as the `TAURI_SIGNING_PRIVATE_KEY` secret in the `release` GitHub environment, which should only be available to `v*` tags. **Keep a backup.** If it is lost or replaced, installed apps reject every update and must be reinstalled manually. Anyone who has it can create updates that the app accepts.
 

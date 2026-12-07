@@ -153,7 +153,7 @@ VERSION=x.y.z # sesuaikan dengan versi yang baru diisi
 git tag "v$VERSION" && git push origin "v$VERSION"
 ```
 
-Setelah paket ketiga OS berhasil dibuat, workflow yang sama menerbitkannya di [Releases](https://github.com/okuru-id/vanta/releases) beserta catatan perubahan otomatis. Build berhenti bila tag tidak cocok dengan versi di `tauri.conf.json`. Bila satu OS gagal, rilis tidak dibuat; jika penyebabnya sementara, pakai **Re-run failed jobs**.
+Setiap OS terbit di [Releases](https://github.com/okuru-id/vanta/releases) segera sesudah paketnya selesai dibuat. OS pertama yang selesai membuat rilis beserta catatan perubahan otomatis, dan OS lain menambah paketnya kemudian. Build berhenti bila tag tidak cocok dengan versi di `tauri.conf.json`. Bila satu OS gagal, OS lain tetap terbit; jika penyebabnya sementara, pakai **Re-run failed jobs**.
 
 **Kunci pembaruan:** sebelum rilis terbit, `scripts/sign-release.mjs` menandatangani paketnya dan membuat `latest.json` yang dibaca aplikasi. Public key-nya ada di `tauri.conf.json`. Private key-nya disimpan sebagai secret `TAURI_SIGNING_PRIVATE_KEY` di environment GitHub `release`, yang sebaiknya hanya bisa dipakai tag `v*`. **Simpan cadangannya.** Bila hilang atau diganti, aplikasi yang sudah terpasang menolak semua pembaruan dan harus dipasang ulang secara manual. Siapa pun yang memegangnya bisa membuat pembaruan yang diterima aplikasi.
 

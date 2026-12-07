@@ -1,7 +1,8 @@
 // Tanda tangani paket rilis dan buat latest.json untuk pembaruan di dalam aplikasi.
 // Pakai: TAURI_SIGNING_PRIVATE_KEY=… node scripts/sign-release.mjs <folder paket>
+// Hanya paket yang ada di folder yang ditandatangani: setiap OS dirilis sendiri (lihat release-one.yml).
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const { version, plugins } = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
@@ -19,7 +20,9 @@ const keyId = (encoded) =>
   Buffer.from(Buffer.from(encoded, "base64").toString().split("\n")[1], "base64").subarray(2, 10).toString("hex");
 
 const signatures = {};
-for (const name of new Set(Object.values(PACKAGES))) {
+const present = Object.entries(PACKAGES).filter(([, name]) => existsSync(join(dir, name)));
+if (!present.length) throw new Error(`Tidak ada paket ${version} di ${dir}`);
+for (const name of new Set(present.map(([, name]) => name))) {
   const file = join(dir, name);
   execFileSync("cargo", ["tauri", "signer", "sign", "--app-version", version, file], { stdio: ["ignore", "ignore", "inherit"] });
   signatures[name] = readFileSync(`${file}.sig`, "utf8").trim();
@@ -31,7 +34,7 @@ for (const name of new Set(Object.values(PACKAGES))) {
 
 const url = (name) => `https://github.com/okuru-id/vanta/releases/download/v${version}/${name}`;
 const platforms = Object.fromEntries(
-  Object.entries(PACKAGES).map(([target, name]) => [target, { signature: signatures[name], url: url(name) }]),
+  present.map(([target, name]) => [target, { signature: signatures[name], url: url(name) }]),
 );
 writeFileSync(join(dir, "latest.json"), JSON.stringify({ version, platforms }, null, 2) + "\n");
 console.log(`latest.json untuk ${version}: ${Object.keys(platforms).join(", ")}`);
