@@ -1,4 +1,5 @@
 import "./preview-mock.js"; // harus paling atas; hanya aktif di browser
+import "./lib/uiActivity";
 import { initDb } from "./lib/db";
 import { masterStatus, waitForUnlock } from "./lib/master";
 

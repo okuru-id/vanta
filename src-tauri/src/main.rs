@@ -55,6 +55,7 @@ fn main() {
             Some("--mcp-browser") => std::process::exit(browser::run_browser_bridge(args.get(2), args.get(3), args.get(4))),
             Some("--mcp-tasks") => std::process::exit(browser::run_task_bridge(args.get(2), args.get(3), args.get(4))),
             Some("--mcp-orchestrator") => std::process::exit(browser::run_orchestrator_bridge(args.get(2), args.get(3))),
+            Some("--mcp-resources") => std::process::exit(browser::run_resources_bridge(args.get(2), args.get(3))),
             _ => {}
         }
     }
