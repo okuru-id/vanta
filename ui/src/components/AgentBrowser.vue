@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { useDb } from "@/lib/db";
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useResizeObserver } from "@vueuse/core";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowRight, ChevronLeft, ChevronRight, Crosshair, Globe, Maximize2, Minimize2, Plus, RotateCw, X } from "@lucide/vue";
@@ -18,31 +17,40 @@ export interface BrowserPick {
   styles: string;
   image?: string;
 }
-defineProps<{ full?: boolean }>();
+export interface BrowserTabs {
+  urls: string[];
+  active: number;
+}
+const props = defineProps<{ full?: boolean; visible: boolean }>();
+const savedTabs = defineModel<BrowserTabs>({ required: true });
 const emit = defineEmits<{ pick: [pick: BrowserPick]; close: []; toggleFull: [] }>();
 
-interface Tab { id: string; url: string; title: string; origin: string; src: string; key: number; error: string }
+interface Tab { id: string; url: string; title: string; origin: string; src: string; key: number; error: string; navigation: number }
 
-const legacyUrl = useDb("vanta-browser-url", "http://localhost:5173/");
-/** URL tiap tab yang tersimpan, urut seperti di bar tab. */
-const savedTabs = useDb<string[]>("vanta-browser-tabs", [legacyUrl.value]);
-const makeTab = (url = ""): Tab => ({ id: crypto.randomUUID(), url, title: "", origin: "", src: "", key: 0, error: "" });
-const tabs = ref<Tab[]>((savedTabs.value.length ? savedTabs.value : [""]).map(makeTab));
-const activeId = ref(tabs.value[0].id);
+const makeTab = (url = ""): Tab => ({ id: crypto.randomUUID(), url, title: "", origin: "", src: "", key: 0, error: "", navigation: 0 });
+const tabs = ref<Tab[]>((savedTabs.value.urls.length ? savedTabs.value.urls : [""]).map(makeTab));
+const activeId = ref((tabs.value[savedTabs.value.active] ?? tabs.value[0]).id);
 const tab = computed(() => tabs.value.find((x) => x.id === activeId.value) ?? tabs.value[0]);
-const saveTabs = () => (savedTabs.value = tabs.value.map((x) => x.url));
+function saveTabs() {
+  savedTabs.value = {
+    urls: tabs.value.map(x => x.url),
+    active: tabs.value.findIndex(x => x.id === activeId.value),
+  };
+}
 const typed = ref(tab.value.url);
 const picking = ref(false);
 const frames = new Map<string, HTMLIFrameElement>();
 const setFrame = (id: string, el: unknown) => {
   if (el instanceof HTMLIFrameElement) frames.set(id, el);
+  else frames.delete(id);
 };
 const input = ref<InstanceType<typeof Input> | null>(null);
 const editing = ref(false);
 /** Elemen terakhir yang ditunjuk user (untuk tool browser_selected). */
 const lastPick = ref<BrowserPick | null>(null);
-let navWaiters: (() => void)[] = [];
-const calls = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+const navWaiters = new Map<string, (error?: Error) => void>();
+const calls = new Map<number, { tabId: string; win: Window; finish: (ok: boolean, value: unknown) => void }>();
+let disposed = false;
 let callId = 0;
 
 const tabLabel = (x: Tab) => x.title || x.url.replace(/^https?:\/\//, "").replace(/\/$/, "") || t("Tab baru", "New tab");
@@ -51,6 +59,7 @@ function stopPicking() {
   if (picking.value) frames.get(activeId.value)?.contentWindow?.postMessage({ vanta: "pick", on: false }, "*");
   picking.value = false;
 }
+watch(() => props.visible, (visible) => { if (!visible) stopPicking(); });
 /** Strip tab tanpa scrollbar: bila penuh, geser dengan tombol < dan >. */
 const strip = ref<HTMLElement>();
 const canLeft = ref(false);
@@ -63,7 +72,8 @@ function updateArrows() {
 }
 const scrollTabs = (dir: number) => strip.value?.scrollBy({ left: dir * strip.value.clientWidth * 0.8, behavior: "smooth" });
 useResizeObserver(strip, updateArrows);
-watch([() => tabs.value.length, activeId], () => nextTick(() => {
+watch([() => tabs.value.length, activeId, () => props.visible], () => nextTick(() => {
+  if (!props.visible) return;
   strip.value?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
   updateArrows();
 }));
@@ -71,16 +81,18 @@ function selectTab(id: string) {
   stopPicking();
   activeId.value = id;
   typed.value = tab.value.url;
+  saveTabs();
 }
 function addTab() {
   const created = makeTab();
   tabs.value.push(created);
   selectTab(created.id);
-  saveTabs();
   void nextTick(() => input.value?.$el.focus());
 }
 function closeTab(id: string) {
   const i = tabs.value.findIndex((x) => x.id === id);
+  if (i < 0) return;
+  stopWaiting(id);
   frames.delete(id);
   tabs.value.splice(i, 1);
   if (!tabs.value.length) tabs.value.push(makeTab());
@@ -88,61 +100,78 @@ function closeTab(id: string) {
   saveTabs();
 }
 
-/** Tunggu halaman (baru) melapor, maks. `ms`. */
-function waitNav(ms = 15000) {
-  return new Promise<void>((resolve) => {
-    const done = () => resolve();
-    navWaiters.push(done);
-    setTimeout(done, ms);
+function stopWaiting(tabId: string) {
+  const message = t("Tab browser ditutup.", "The browser tab was closed.");
+  navWaiters.get(tabId)?.(new Error(message));
+  for (const call of calls.values()) {
+    if (call.tabId === tabId) call.finish(false, message);
+  }
+}
+/** Tunggu laporan dari halaman pada tab yang diminta. */
+function waitNav(target: Tab) {
+  navWaiters.get(target.id)?.(new Error(t("Navigasi diganti.", "Navigation was replaced.")));
+  return new Promise<void>((resolve, reject) => {
+    const done = (error?: Error) => {
+      clearTimeout(timer);
+      navWaiters.delete(target.id);
+      if (error) reject(error);
+      else resolve();
+    };
+    const timer = setTimeout(() => done(new Error(t("Halaman tidak menjawab.", "The page did not respond."))), 15000);
+    navWaiters.set(target.id, done);
   });
 }
 /** Kirim perintah ke skrip di halaman tab aktif (browser_picker.js) dan tunggu jawabannya. */
-function command(name: string, args: unknown) {
-  const win = frames.get(activeId.value)?.contentWindow;
+function command(target: Tab, name: string, args: unknown) {
+  const win = frames.get(target.id)?.contentWindow;
   if (!win) return Promise.reject(new Error(t("Belum ada halaman yang terbuka di browser Vanta.", "No page is open in the Vanta browser.")));
   const id = ++callId;
   return new Promise((resolve, reject) => {
-    calls.set(id, { resolve, reject });
+    const finish = (ok: boolean, value: unknown) => {
+      clearTimeout(timer);
+      calls.delete(id);
+      if (ok) resolve(value);
+      else reject(new Error(String(value)));
+    };
+    const timer = setTimeout(() => finish(false, t("Halaman tidak menjawab.", "The page did not respond.")), 15000);
+    calls.set(id, { tabId: target.id, win, finish });
     win.postMessage({ vanta: "cmd", id, name, args }, "*");
-    setTimeout(() => {
-      if (calls.delete(id)) reject(new Error(t("Halaman tidak menjawab.", "The page did not respond.")));
-    }, 15000);
   });
 }
-const status = () => ({ url: tab.value.url, title: tab.value.title });
 /** Tool MCP vanta-browser dari agent (lihat browser.rs); semuanya bekerja di tab aktif. */
 async function exec(name: string, args: Record<string, unknown>): Promise<unknown> {
+  const target = tab.value;
+  const status = () => ({ url: target.url, title: target.title });
   switch (name) {
     case "browser_navigate": {
-      const nav = waitNav();
-      await go(String(args.url ?? ""));
-      if (tab.value.error) throw new Error(tab.value.error);
-      await nav;
+      await go(String(args.url ?? ""), target, true);
       return status();
     }
     case "browser_status":
-      return tab.value.src ? status() : t("Browser terbuka tanpa halaman.", "The browser is open without a page.");
+      return target.src ? status() : t("Browser terbuka tanpa halaman.", "The browser is open without a page.");
     case "browser_reload": {
-      const nav = waitNav();
-      tab.value.key++;
+      if (!target.src) throw new Error(t("Belum ada halaman yang terbuka.", "No page is open."));
+      const nav = waitNav(target);
+      target.key++;
       await nav;
       return status();
     }
     case "browser_selected":
       return lastPick.value ?? t("User belum menunjuk elemen apa pun.", "The user has not pointed at any element.");
     case "browser_snapshot": {
-      const snap = (await command("snapshot", {})) as { url: string };
-      return { ...snap, url: tab.value.url };
+      const snap = (await command(target, "snapshot", {})) as { url: string };
+      return { ...snap, url: target.url };
     }
     default:
-      return command(name.replace(/^browser_/, ""), args);
+      return command(target, name.replace(/^browser_/, ""), args);
   }
 }
 defineExpose({ exec });
 
 /** Halaman dibuka lewat proxy lokal (browser.rs) yang menyisipkan skrip pemilih elemen. Alamat
  *  lokal maupun situs internet (http/https). */
-async function go(raw = typed.value, target = tab.value) {
+async function go(raw = typed.value, target = tab.value, wait = false) {
+  const navigation = ++target.navigation;
   target.error = "";
   if (target.id === activeId.value) stopPicking();
   const text = raw.trim();
@@ -151,19 +180,32 @@ async function go(raw = typed.value, target = tab.value) {
     url = new URL(/^https?:\/\//.test(text) ? text : `${/^(localhost|127\.|\[::1\]|0\.0\.0\.0)/.test(text) ? "http" : "https"}://${text}`);
   } catch {
     target.error = t("Alamat tidak valid.", "Invalid address.");
+    if (wait) throw new Error(target.error);
     return;
   }
   try {
     const port = await invoke<number>("browser_proxy", { target: url.origin });
+    if (disposed || !tabs.value.includes(target)) {
+      throw new Error(t("Tab browser ditutup.", "The browser tab was closed."));
+    }
+    if (navigation !== target.navigation) {
+      if (wait) throw new Error(t("Navigasi diganti.", "Navigation was replaced."));
+      return;
+    }
+    const nav = wait ? waitNav(target) : undefined;
+    if (!wait) navWaiters.get(target.id)?.(new Error(t("Navigasi diganti.", "Navigation was replaced.")));
     target.origin = url.origin;
     target.url = url.href;
     target.title = "";
     if (target.id === activeId.value) typed.value = url.href;
+    frames.delete(target.id);
     target.src = `http://localhost:${port}${url.pathname}${url.search}${url.hash}`;
     target.key++;
     saveTabs();
+    await nav;
   } catch (e) {
-    target.error = String(e);
+    if (wait) throw e;
+    if (navigation === target.navigation) target.error = String(e);
   }
 }
 
@@ -182,25 +224,27 @@ function onMessage(e: MessageEvent) {
     from.title = d.title ?? "";
     if (from.id === activeId.value) {
       if (!editing.value) typed.value = from.url;
-      navWaiters.splice(0).forEach((f) => f());
     }
+    navWaiters.get(from.id)?.();
     saveTabs();
   } else if (d.type === "result") {
     const call = calls.get(d.id);
-    calls.delete(d.id);
-    if (d.ok) call?.resolve(d.result);
-    else call?.reject(new Error(String(d.result)));
-  } else if (d.type === "pick") {
+    if (call?.win === e.source) call.finish(d.ok, d.result);
+  } else if (d.type === "pick" && props.visible && from.id === activeId.value && picking.value) {
     picking.value = false;
     lastPick.value = { url: from.origin + d.path, selector: d.selector, tag: d.tag, text: d.text, html: d.html, styles: d.styles, image: d.image || undefined };
     emit("pick", lastPick.value);
-  } else if (d.type === "cancel") picking.value = false;
+  } else if (d.type === "cancel" && from.id === activeId.value) picking.value = false;
 }
 onMounted(() => {
   window.addEventListener("message", onMessage);
   for (const x of tabs.value) if (x.url) void go(x.url, x);
 });
-onUnmounted(() => window.removeEventListener("message", onMessage));
+onBeforeUnmount(() => {
+  disposed = true;
+  window.removeEventListener("message", onMessage);
+  for (const target of tabs.value) stopWaiting(target.id);
+});
 </script>
 
 <template>

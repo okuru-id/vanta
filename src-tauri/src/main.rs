@@ -52,7 +52,8 @@ fn main() {
     {
         let args: Vec<String> = std::env::args().collect();
         match args.get(1).map(String::as_str) {
-            Some("--mcp-browser") => std::process::exit(browser::run_bridge(args.get(2), args.get(3), args.get(4))),
+            Some("--mcp-browser") => std::process::exit(browser::run_browser_bridge(args.get(2), args.get(3), args.get(4))),
+            Some("--mcp-tasks") => std::process::exit(browser::run_task_bridge(args.get(2), args.get(3), args.get(4))),
             Some("--mcp-orchestrator") => std::process::exit(browser::run_orchestrator_bridge(args.get(2), args.get(3))),
             _ => {}
         }

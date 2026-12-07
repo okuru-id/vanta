@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { dbDelete, useDb } from "@/lib/db";
+import { dbDelete, dbGet, useDb } from "@/lib/db";
 import { confirm } from "@/lib/confirm";
 import { computed, nextTick, onUnmounted, reactive, ref, shallowReactive, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
@@ -11,7 +11,7 @@ import { ArrowDown, ArrowUp, ChevronRight, MessageSquare, ChevronsDownUp, Chevro
 import AgentChat from "./AgentChat.vue";
 import ContextActions from "./ContextActions.vue";
 import AgentLogo from "./AgentLogo.vue";
-import AgentBrowser, { type BrowserPick } from "./AgentBrowser.vue";
+import AgentBrowser, { type BrowserTabs } from "./AgentBrowser.vue";
 import AgentGit from "./AgentGit.vue";
 import AgentMap from "./AgentMap.vue";
 import SwitchField from "./SwitchField.vue";
@@ -65,7 +65,33 @@ const MAX_SIDEBAR_WIDTH = 420;
 const workspace = ref<HTMLElement | null>(null);
 const { width: workspaceWidth, height: workspaceHeight } = useElementSize(workspace);
 const projectsHidden = useDb("vanta-agent-projects-hidden", false);
-const browserOpen = useDb("vanta-agent-browser", false);
+interface BrowserSession {
+  open: boolean;
+  tabs: BrowserTabs;
+}
+const browserSessions = useDb<Record<string, BrowserSession> | null>("vanta-agent-browsers", null, storageOptions.onError);
+watch(current, (thread) => {
+  if (!thread || browserSessions.value !== null) return;
+  const open = useDb("vanta-agent-browser", false).value;
+  const url = useDb("vanta-browser-url", "http://localhost:5173/").value;
+  const urls = useDb<string[] | null>("vanta-browser-tabs", null).value;
+  const legacyTabs = urls ?? (open || dbGet("vanta-browser-url") !== null ? [url] : []);
+  browserSessions.value = { [thread.id]: { open, tabs: { urls: legacyTabs, active: 0 } } };
+}, { immediate: true });
+const mountedBrowsers = computed(() => mountedThreads.value.flatMap(({ id }) => {
+  const session = browserSessions.value?.[id];
+  return session?.open ? [{ id, session }] : [];
+}));
+function setBrowserOpen(id: string, open: boolean) {
+  const sessions = (browserSessions.value ??= {});
+  const session = sessions[id];
+  if (session) session.open = open;
+  else if (open) sessions[id] = { open, tabs: { urls: [], active: 0 } };
+}
+const browserOpen = computed({
+  get: () => !!current.value && !!browserSessions.value?.[current.value.id]?.open,
+  set: (open: boolean) => { if (current.value) setBrowserOpen(current.value.id, open); },
+});
 const gitOpen = useDb("vanta-agent-git", false);
 const gitBranches = reactive<Record<string, string>>({});
 const gitBranch = computed(() => (current.value ? gitBranches[current.value.cwd] ?? "" : ""));
@@ -86,18 +112,28 @@ async function refreshGitBranch(cwd = current.value?.cwd) {
     if (seq === nextGitBranchSeq) gitBranchLoading = false;
   }
 }
-const browser = ref<InstanceType<typeof AgentBrowser> | null>(null);
+const browsers = new Map<string, InstanceType<typeof AgentBrowser>>();
+function setBrowser(id: string, value: unknown) {
+  if (value) browsers.set(id, value as InstanceType<typeof AgentBrowser>);
+  else browsers.delete(id);
+}
 /** Tool MCP vanta-browser dari agent: buka panel bila perlu, jalankan, kirim hasilnya ke Rust. */
-const unlistenTool = listen<{ id: number; name: string; args: Record<string, unknown> | null }>("browser-tool", async ({ payload }) => {
+const unlistenTool = listen<{ id: number; threadId: string; name: string; args: Record<string, unknown> | null }>("browser-tool", async ({ payload }) => {
   const reply = (ok: boolean, result: unknown) => invoke("browser_tool_result", { id: payload.id, ok, result: result ?? null }).catch(() => {});
   try {
-    if (!browser.value) {
+    const { threadId } = payload;
+    if (!threads.value.some(thread => thread.id === threadId)) {
+      throw new Error(t("Thread browser tidak tersedia.", "The browser thread is unavailable."));
+    }
+    if (!browsers.has(threadId)) {
       if (payload.name !== "browser_navigate") throw new Error(t("Browser Vanta belum dibuka. Pakai browser_navigate dulu.", "The Vanta browser is not open. Use browser_navigate first."));
-      browserOpen.value = true;
+      opened.add(threadId);
+      setBrowserOpen(threadId, true);
       await nextTick();
     }
-    if (!browser.value) throw new Error(t("Browser Vanta tidak tersedia.", "The Vanta browser is unavailable."));
-    await reply(true, await browser.value.exec(payload.name, payload.args ?? {}));
+    const browser = browsers.get(threadId);
+    if (!browser) throw new Error(t("Browser Vanta tidak tersedia.", "The Vanta browser is unavailable."));
+    await reply(true, await browser.exec(payload.name, payload.args ?? {}));
   } catch (e) {
     await reply(false, e instanceof Error ? e.message : String(e));
   }
@@ -189,12 +225,6 @@ const FLOAT_HANDLES: [string, string][] = [
   ["sw", "bottom-0 left-0 size-3 cursor-nesw-resize"],
   ["se", "right-0 bottom-0 size-3 cursor-nwse-resize"],
 ];
-/** Elemen dari browser jadi chip di kotak tulis thread aktif. */
-function pointAt(pick: BrowserPick) {
-  const chat = chats.get(selected.value);
-  if (!chat) return toast.info(t("Pilih atau buat thread dulu.", "Select or create a thread first."));
-  chat.attach(pick);
-}
 const sidebarWidth = useDb("vanta-agent-sidebar-width", DEFAULT_SIDEBAR_WIDTH, storageOptions.onError);
 const draggingSidebar = ref(false);
 let dragStartX = 0;
@@ -516,6 +546,7 @@ async function deleteThread(thread: AgentThread, withWorktree = false) {
   for (const id of ids) {
     opened.delete(id);
     delete states[id];
+    if (browserSessions.value) delete browserSessions.value[id];
   }
   if (ids.has(selected.value)) {
     if (threads.value[0]) selectThread(threads.value[0]);
@@ -808,6 +839,7 @@ function stateDot(id: string) {
       <Button
         size="icon-sm" class="size-7"
         :variant="browserOpen ? 'secondary' : 'ghost'"
+        :disabled="!current"
         :aria-pressed="browserOpen"
         :aria-label="t('Browser frontend', 'Frontend browser')"
         :title="t('Browser frontend: tunjuk elemen ke agent', 'Frontend browser: point the agent at elements')"
@@ -1107,18 +1139,27 @@ function stateDot(id: string) {
         @dblclick="browserWidth = 520"
         @keydown="onBrowserSeparatorKey"
       />
+      <!-- Pertahankan viewport tab di latar belakang agar tool browser tetap dapat membaca halaman. -->
       <AgentBrowser
-        v-if="browserOpen"
-        ref="browser"
+        v-for="{ id, session } in mountedBrowsers"
+        :key="id"
+        :ref="el => setBrowser(id, el)"
+        v-model="session.tabs"
+        :visible="id === selected"
+        :aria-hidden="id !== selected || undefined"
+        :inert="id !== selected || undefined"
         :full="browserFull"
         class="border-t md:border-t-0"
         :class="[
-          fullBrowser ? 'min-h-0 flex-1' : 'h-[50vh] md:h-auto md:w-[var(--agent-browser-w)] md:shrink-0',
+          id !== selected && 'pointer-events-none invisible absolute right-0 top-0 w-full',
+          browserFull
+            ? (id === selected ? 'min-h-0 flex-1' : 'h-full')
+            : ['h-[50vh] md:w-[var(--agent-browser-w)] md:shrink-0', id === selected ? 'md:h-auto' : 'md:h-full'],
           (draggingBrowser || draggingGit || draggingSidebar || floatDrag) && '[&_iframe]:pointer-events-none',
         ]"
         :style="{ '--agent-browser-w': `${clampedBrowserWidth}px` }"
-        @pick="pointAt"
-        @close="browserOpen = false"
+        @pick="pick => { if (id === selected) chats.get(id)?.attach(pick); }"
+        @close="setBrowserOpen(id, false)"
         @toggle-full="browserFull = !browserFull"
       />
       <div

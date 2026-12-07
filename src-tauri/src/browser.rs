@@ -370,7 +370,7 @@ fn serve_remote(mut client: TcpStream, origin: &str) -> std::io::Result<()> {
 
 // ---------------------------------------------------------------------------------------------
 // MCP "vanta-browser": agent bisa membuka dan memakai browser ini lewat tool MCP. Setiap sesi ACP
-// mendapat server stdio `vanta --mcp-browser <port> <token>` (lihat `mcp_servers`); proses itu
+// yang memiliki thread mendapat server stdio `vanta --mcp-browser <port> <token> <thread>`; proses itu
 // hanya meneruskan baris JSON-RPC ke socket lokal di aplikasi utama, yang menjalankan tool-nya
 // di UI (event `browser-tool`, dijawab lewat `browser_tool_result`).
 
@@ -420,25 +420,33 @@ pub fn start_mcp(app: AppHandle) {
 
 /// Daftar `mcpServers` untuk `session/new` ACP; kosong bila socket gagal dibuka.
 /// `scope` = scope task manager untuk server `vanta-tasks`.
-pub fn mcp_servers(scope: &str) -> Value {
+pub fn mcp_servers(scope: &str, thread: Option<&str>) -> Value {
     let (Some((port, secret)), Ok(exe)) = (MCP.get(), std::env::current_exe()) else { return json!([]) };
     let exe = exe.to_string_lossy();
-    json!([
-        { "name": "vanta-browser", "command": exe, "args": ["--mcp-browser", port.to_string(), secret], "env": [] },
-        { "name": "vanta-tasks", "command": exe, "args": ["--mcp-browser", port.to_string(), secret, scope], "env": [] },
-        { "name": "vanta-orchestrator", "command": exe, "args": ["--mcp-orchestrator", port.to_string(), secret], "env": [] },
-    ])
+    let mut servers = vec![
+        json!({ "name": "vanta-tasks", "command": exe, "args": ["--mcp-tasks", port.to_string(), secret, scope], "env": [] }),
+        json!({ "name": "vanta-orchestrator", "command": exe, "args": ["--mcp-orchestrator", port.to_string(), secret], "env": [] }),
+    ];
+    if let Some(thread) = thread {
+        servers.push(json!({ "name": "vanta-browser", "command": exe, "args": ["--mcp-browser", port.to_string(), secret, thread], "env": [] }));
+    }
+    json!(servers)
 }
 
 enum McpTarget<'a> {
-    Browser,
+    Browser(&'a str),
     Tasks(&'a str),
     Orchestrator,
 }
 
-pub fn run_bridge(port: Option<&String>, secret: Option<&String>, scope: Option<&String>) -> i32 {
-    let target = scope.map_or(McpTarget::Browser, |scope| McpTarget::Tasks(scope.as_str()));
-    bridge(port, secret, target)
+pub fn run_browser_bridge(port: Option<&String>, secret: Option<&String>, thread: Option<&String>) -> i32 {
+    let Some(thread) = thread else { return 2 };
+    bridge(port, secret, McpTarget::Browser(thread))
+}
+
+pub fn run_task_bridge(port: Option<&String>, secret: Option<&String>, scope: Option<&String>) -> i32 {
+    let Some(scope) = scope else { return 2 };
+    bridge(port, secret, McpTarget::Tasks(scope))
 }
 
 pub fn run_orchestrator_bridge(port: Option<&String>, secret: Option<&String>) -> i32 {
@@ -452,7 +460,7 @@ fn bridge(port: Option<&String>, secret: Option<&String>, target: McpTarget<'_>)
         return 1;
     };
     let hello = match target {
-        McpTarget::Browser => secret.clone(),
+        McpTarget::Browser(thread) => format!("browser\t{secret}\t{thread}"),
         McpTarget::Tasks(scope) => format!("{secret}\t{scope}"),
         McpTarget::Orchestrator => format!("orchestrator\t{secret}"),
     };
@@ -484,15 +492,19 @@ fn mcp_session(stream: TcpStream, app: &AppHandle, secret: &str) -> std::io::Res
     let mut lines = BufReader::new(stream).lines();
     let hello = lines.next().transpose()?.unwrap_or_default();
     let (given, target) = match hello.split_once('\t') {
+        Some(("browser", rest)) => {
+            let Some((token, thread)) = rest.split_once('\t') else { return Ok(()) };
+            (token, McpTarget::Browser(thread))
+        }
         Some(("orchestrator", token)) => (token, McpTarget::Orchestrator),
         Some((token, scope)) => (token, McpTarget::Tasks(scope)),
-        None => (hello.as_str(), McpTarget::Browser),
+        None => return Ok(()),
     };
     if given != secret {
         return Ok(());
     }
     let (name, instructions, tools) = match target {
-        McpTarget::Browser => ("vanta-browser", INSTRUCTIONS, tools()),
+        McpTarget::Browser(_) => ("vanta-browser", INSTRUCTIONS, tools()),
         McpTarget::Tasks(_) => ("vanta-tasks", crate::task::INSTRUCTIONS, crate::task::tools()),
         McpTarget::Orchestrator => ("vanta-orchestrator", crate::orchestrator::INSTRUCTIONS, crate::orchestrator::tools()),
     };
@@ -512,7 +524,7 @@ fn mcp_session(stream: TcpStream, app: &AppHandle, secret: &str) -> std::io::Res
                 let tool = msg["params"]["name"].as_str().unwrap_or("");
                 let args = msg["params"]["arguments"].clone();
                 Ok(match target {
-                    McpTarget::Browser => call_tool(app, tool, args),
+                    McpTarget::Browser(thread) => call_tool(app, thread, tool, args),
                     McpTarget::Tasks(scope) => crate::task::call_tool(app, scope, tool, &args),
                     McpTarget::Orchestrator => crate::orchestrator::call_tool(app, tool, args),
                 })
@@ -528,7 +540,7 @@ fn mcp_session(stream: TcpStream, app: &AppHandle, secret: &str) -> std::io::Res
     Ok(())
 }
 
-const INSTRUCTIONS: &str = "Browser bawaan aplikasi Vanta yang juga dilihat user di samping chat. Pakai untuk membuka frontend lokal (http://localhost:PORT) yang sedang dikembangkan, membaca isi halaman, mengklik, mengetik, dan menjalankan JavaScript. User bisa menunjuk elemen dengan mode pilih; ambil dengan browser_selected.";
+const INSTRUCTIONS: &str = "Browser bawaan Vanta untuk thread ini. Gunakan untuk membuka frontend lokal (http://localhost:PORT), membaca isi halaman, mengklik, mengetik, dan menjalankan JavaScript. Gunakan browser_selected untuk membaca elemen yang dipilih user.";
 
 fn tools() -> Value {
     let obj = |props: Value, required: &[&str]| json!({ "type": "object", "properties": props, "required": required });
@@ -551,11 +563,11 @@ fn tools() -> Value {
     ])
 }
 
-fn call_tool(app: &AppHandle, name: &str, args: Value) -> Value {
+fn call_tool(app: &AppHandle, thread: &str, name: &str, args: Value) -> Value {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = channel();
     pending().lock().unwrap().insert(id, tx);
-    let sent = app.emit("browser-tool", json!({ "id": id, "name": name, "args": args }));
+    let sent = app.emit("browser-tool", json!({ "id": id, "threadId": thread, "name": name, "args": args }));
     let result = match sent {
         Ok(()) => rx.recv_timeout(TOOL_TIMEOUT).unwrap_or_else(|_| Err("Browser Vanta tidak menjawab (waktu habis).".into())),
         Err(e) => Err(e.to_string()),

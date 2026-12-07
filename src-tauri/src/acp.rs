@@ -579,7 +579,7 @@ fn workdir(cwd: &str) -> Result<String, String> {
 
 /// `initialize`, lalu buat sesi baru. Hasilnya `{agent, cwd, taskScope, configOptions, models}` untuk UI.
 /// `scope` = scope task manager thread ini (lihat `acp_start`).
-fn handshake(agent: &Agent, dir: &str, scope: &str) -> Result<Value, String> {
+fn handshake(agent: &Agent, dir: &str, scope: &str, thread: Option<&str>) -> Result<Value, String> {
     let init = agent.request(
         "initialize",
         json!({
@@ -592,7 +592,7 @@ fn handshake(agent: &Agent, dir: &str, scope: &str) -> Result<Value, String> {
         }),
         INIT_TIMEOUT,
     )?;
-    let session = agent.request("session/new", json!({ "cwd": dir, "mcpServers": crate::browser::mcp_servers(scope) }), SETUP_TIMEOUT)?;
+    let session = agent.request("session/new", json!({ "cwd": dir, "mcpServers": crate::browser::mcp_servers(scope, thread) }), SETUP_TIMEOUT)?;
     let id = session["sessionId"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -671,12 +671,12 @@ pub async fn acp_start(
 ) -> Result<Value, String> {
     let dir = workdir(&cwd)?;
     // Task dipisah per thread: thread lain di folder yang sama punya daftar sendiri.
-    let scope = thread.map_or_else(|| dir.clone(), |t| format!("{dir}#{t}"));
+    let scope = thread.as_deref().map_or_else(|| dir.clone(), |t| format!("{dir}#{t}"));
     let env = env.unwrap_or_default();
     let agent = state.start(run, Ui { app, run }, &command, &dir, &env)?;
     let connecting = agent.clone();
     let session_dir = dir.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || handshake(&connecting, &session_dir, &scope))
+    let result = tauri::async_runtime::spawn_blocking(move || handshake(&connecting, &session_dir, &scope, thread.as_deref()))
         .await
         .map_err(|e| e.to_string())
         .and_then(|v| v);
@@ -1081,7 +1081,7 @@ done
             std::fs::write(cwd.join("fake.sh"), FAKE).unwrap();
             let path = cwd.to_str().unwrap();
             let agent = registry.start(run, Collector::default(), "bash fake.sh", path, &HashMap::new()).unwrap();
-            handshake(&agent, path, path).unwrap();
+            handshake(&agent, path, path, None).unwrap();
             clients.push(agent);
         }
         assert!(registry.start(2, Collector::default(), "bash fake.sh", "/", &HashMap::new()).is_err());
