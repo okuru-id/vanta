@@ -2,7 +2,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useResizeObserver } from "@vueuse/core";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowRight, ChevronLeft, ChevronRight, Crosshair, Globe, Maximize2, Minimize2, Plus, RotateCw, X } from "@lucide/vue";
+import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, Copy, CopyPlus, CornerDownLeft, CornerDownRight, Crosshair, Globe, Maximize2, Minimize2, Plus, RotateCw, X } from "@lucide/vue";
+import ContextActions from "@/components/ContextActions.vue";
+import type { MenuEntry } from "@/lib/context-menu";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/i18n";
@@ -106,6 +108,43 @@ function closeTab(id: string) {
   if (id === activeId.value) selectTab(tabs.value[Math.min(i, tabs.value.length - 1)].id);
   saveTabs();
 }
+
+function duplicateTab(id: string) {
+  const i = tabs.value.findIndex((x) => x.id === id);
+  const created = makeTab(tabs.value[i].url);
+  tabs.value.splice(i + 1, 0, created);
+  selectTab(created.id);
+  if (created.url) void go(created.url, created);
+}
+/** Tutup beberapa tab sekaligus; tab aktif pindah ke tab yang tersisa. */
+function closeTabs(keep: (x: Tab, i: number) => boolean) {
+  for (const x of tabs.value.filter((x, i) => !keep(x, i))) closeTab(x.id);
+}
+function tabMenu(x: Tab): MenuEntry[] {
+  const i = tabs.value.indexOf(x);
+  return [
+    { label: t("Tab baru", "New tab"), icon: Plus, action: addTab },
+    { label: t("Duplikat", "Duplicate"), icon: CopyPlus, action: () => duplicateTab(x.id) },
+    { label: t("Muat ulang", "Reload"), icon: RotateCw, disabled: !x.src, action: () => x.key++ },
+    { label: t("Salin alamat", "Copy address"), icon: Copy, disabled: !x.url, action: () => navigator.clipboard.writeText(x.url) },
+    "-",
+    { label: t("Tutup tab", "Close tab"), icon: X, action: () => closeTab(x.id) },
+    { label: t("Tutup tab lain", "Close other tabs"), disabled: tabs.value.length < 2, action: () => closeTabs((y) => y.id === x.id) },
+    { label: t("Tutup tab di kanan", "Close tabs to the right"), icon: CornerDownRight, disabled: i === tabs.value.length - 1, action: () => closeTabs((_, j) => j <= i) },
+    { label: t("Tutup semua tab", "Close all tabs"), destructive: true, action: () => closeTabs(() => false) },
+  ];
+}
+/** Geser tab: tahan lalu arahkan ke posisi tab lain. */
+const dragId = ref<string | null>(null);
+function dragOver(id: string) {
+  if (!dragId.value || dragId.value === id) return;
+  const from = tabs.value.findIndex((x) => x.id === dragId.value);
+  const to = tabs.value.findIndex((x) => x.id === id);
+  tabs.value.splice(to, 0, ...tabs.value.splice(from, 1));
+  saveTabs();
+}
+const stopDrag = () => (dragId.value = null);
+const navHistory = (delta: number) => command(tab.value, "history", { delta }).catch(() => {});
 
 function stopWaiting(tabId: string) {
   const message = t("Tab browser ditutup.", "The browser tab was closed.");
@@ -245,11 +284,13 @@ function onMessage(e: MessageEvent) {
 }
 onMounted(() => {
   window.addEventListener("message", onMessage);
+  window.addEventListener("pointerup", stopDrag);
   for (const x of tabs.value) if (x.url) void go(x.url, x);
 });
 onBeforeUnmount(() => {
   disposed = true;
   window.removeEventListener("message", onMessage);
+  window.removeEventListener("pointerup", stopDrag);
   for (const target of tabs.value) stopWaiting(target.id);
 });
 </script>
@@ -261,11 +302,12 @@ onBeforeUnmount(() => {
         <ChevronLeft />
       </Button>
       <div ref="strip" class="flex min-w-0 items-center gap-0.5 overflow-x-hidden" role="tablist" :aria-label="t('Tab browser', 'Browser tabs')" @scroll="updateArrows">
+      <ContextActions v-for="x in tabs" :key="x.id" :items="() => tabMenu(x)">
       <div
-        v-for="x in tabs"
-        :key="x.id"
-        class="group flex max-w-48 min-w-0 shrink-0 items-center rounded-t-md"
-        :class="x.id === activeId ? 'bg-accent text-accent-foreground' : 'text-muted-foreground hover:bg-accent/50'"
+        class="group flex max-w-48 min-w-0 shrink-0 touch-none items-center rounded-t-md select-none"
+        :class="[x.id === activeId ? 'bg-accent text-accent-foreground' : 'text-muted-foreground hover:bg-accent/50', dragId === x.id && 'opacity-60', dragId && 'cursor-grabbing']"
+        @pointerdown.left="dragId = x.id"
+        @pointerenter="dragOver(x.id)"
       >
         <Button
           variant="ghost"
@@ -290,6 +332,7 @@ onBeforeUnmount(() => {
           <X class="size-3" />
         </Button>
       </div>
+      </ContextActions>
       </div>
       <Button v-if="canLeft || canRight" variant="ghost" size="icon-sm" class="size-7 shrink-0" :disabled="!canRight" :aria-label="t('Tab berikutnya', 'Next tabs')" :title="t('Tab berikutnya', 'Next tabs')" @click="scrollTabs(1)">
         <ChevronRight />
@@ -299,6 +342,12 @@ onBeforeUnmount(() => {
       </Button>
     </div>
     <form class="flex items-center gap-1 border-b px-2 py-1.5" @submit.prevent="go()">
+      <Button type="button" size="icon-sm" variant="ghost" :disabled="!tab.src" :aria-label="t('Kembali', 'Back')" :title="t('Kembali', 'Back')" @click="navHistory(-1)">
+        <ArrowLeft />
+      </Button>
+      <Button type="button" size="icon-sm" variant="ghost" :disabled="!tab.src" :aria-label="t('Maju', 'Forward')" :title="t('Maju', 'Forward')" @click="navHistory(1)">
+        <ArrowRight />
+      </Button>
       <Button type="button" size="icon-sm" variant="ghost" :disabled="!tab.src" :aria-label="t('Muat ulang', 'Reload')" :title="t('Muat ulang', 'Reload')" @click="tab.key++">
         <RotateCw />
       </Button>
@@ -312,7 +361,7 @@ onBeforeUnmount(() => {
         @focus="editing = true"
         @blur="editing = false"
       />
-      <Button type="submit" size="icon-sm" variant="ghost" :aria-label="t('Buka', 'Go')" :title="t('Buka', 'Go')"><ArrowRight /></Button>
+      <Button type="submit" size="icon-sm" variant="ghost" :aria-label="t('Buka', 'Go')" :title="t('Buka', 'Go')"><CornerDownLeft /></Button>
       <Button
         type="button"
         size="icon-sm"

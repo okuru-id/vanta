@@ -178,6 +178,10 @@
       }
       return `Diisi: ${sel}`;
     },
+    history({ delta }) {
+      history.go(delta);
+      return "ok";
+    },
     async eval({ expression }) {
       const value = await (0, eval)(expression);
       try {
