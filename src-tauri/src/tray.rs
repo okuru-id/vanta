@@ -67,7 +67,7 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
     app.manage(ItemsHandle(Mutex::new(items)));
     app.manage(ConnItems(Mutex::new(conns)));
 
-    TrayIconBuilder::with_id("main")
+    TrayIconBuilder::with_id("vanta")
         .icon(Image::from_bytes(ICON_OFF)?)
         .tooltip(format!("Vanta: {}", tr("Terputus", "Disconnected")))
         .menu(&menu)
@@ -286,7 +286,7 @@ fn rebuild_if_changed(app: &AppHandle, profiles: Vec<Profile>) {
                 .unwrap_or_default();
             match build_menu(&handle, &profiles, &snaps, &mesh) {
                 Ok((menu, items, conns)) => {
-                    if let Some(tray) = handle.tray_by_id("main") {
+                    if let Some(tray) = handle.tray_by_id("vanta") {
                         if tray.set_menu(Some(menu)).is_ok() {
                             if let Some(h) = handle.try_state::<ItemsHandle>() {
                                 *h.0.lock().unwrap() = items;
@@ -379,7 +379,7 @@ fn refresh(app: &AppHandle) {
                 }
             }
         }
-        if let Some(tray) = handle.tray_by_id("main") {
+        if let Some(tray) = handle.tray_by_id("vanta") {
             let _ = tray.set_tooltip(Some(format!("Vanta: {text}")));
             if let Ok(img) = Image::from_bytes(icon) {
                 let _ = tray.set_icon(Some(img));
