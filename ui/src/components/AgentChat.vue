@@ -330,6 +330,10 @@ const marks = computed(() =>
   entries.value.flatMap((e, i) => ((e.role === "user" || e.role === "agent") && e.text.trim() ? [{ i, user: e.role === "user", text: e.text.trim() }] : [])),
 );
 const activeMark = ref(-1);
+/** Hanya entri terakhir yang dibuat di DOM: transkrip panjang memakai banyak memori WebKit. */
+const PAGE = 100;
+const limit = ref(PAGE);
+const firstShown = computed(() => Math.max(0, entries.value.length - limit.value));
 const entryEl = (i: number) => body.value?.querySelector<HTMLElement>(`[data-entry="${i}"]`);
 /** Pesan terakhir yang bagian atasnya sudah lewat sepertiga layar dianggap sedang dibaca. */
 function markActive() {
@@ -344,8 +348,12 @@ function markActive() {
   activeMark.value = current;
 }
 watch(() => [marks.value.length, props.visible], () => nextTick(markActive), { immediate: true });
-function jumpTo(i: number) {
+async function jumpTo(i: number) {
   stick.value = false;
+  if (i < firstShown.value) {
+    limit.value = entries.value.length - i;
+    await nextTick();
+  }
   entryEl(i)?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 useResizeObserver([body, content], () => {
@@ -1209,7 +1217,11 @@ onUnmounted(() => {
             </div>
           </div>
 
+          <Button v-if="firstShown" variant="ghost" size="sm" type="button" class="self-center text-muted-foreground" @click="limit += PAGE">
+            {{ t(`Tampilkan ${Math.min(firstShown, PAGE)} pesan sebelumnya`, `Show ${Math.min(firstShown, PAGE)} earlier messages`) }}
+          </Button>
           <template v-for="(entry, i) in entries" :key="i">
+            <template v-if="i >= firstShown">
             <div v-if="entry.role === 'user'" :data-entry="i" class="max-w-[85%] scroll-mt-4 self-end rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-sm break-words text-accent-foreground">
               <div v-if="splitPicks(entry.text).chips.length || entry.files?.some(Boolean)" class="mb-1.5 flex flex-wrap gap-1">
                 <span v-for="f in entry.files?.filter(Boolean)" :key="f" class="inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 text-[11px]" :title="f"><component :is="isImage(f) ? ImageIcon : FileText" class="size-3 shrink-0 text-muted-foreground" /><span class="truncate">{{ baseName(f) }}</span></span>
@@ -1305,6 +1317,7 @@ onUnmounted(() => {
               </span>
               <template v-else>{{ entry.text }}</template>
             </div>
+            </template>
           </template>
 
           <div v-if="proposedTasks.length" class="grid gap-2 rounded-lg border bg-accent/30 p-3">

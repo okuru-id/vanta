@@ -79,6 +79,13 @@ watch([() => tabs.value.length, activeId, () => props.visible], () => nextTick((
 }));
 function selectTab(id: string) {
   stopPicking();
+  // Hanya tab aktif yang punya iframe; tab yang ditinggal dimuat ulang di alamat terakhirnya.
+  const prev = tab.value;
+  if (prev.id !== id && prev.src && prev.url) {
+    stopWaiting(prev.id);
+    const url = new URL(prev.url);
+    prev.src = new URL(prev.src).origin + url.pathname + url.search + url.hash;
+  }
   activeId.value = id;
   typed.value = tab.value.url;
   saveTabs();
@@ -337,8 +344,7 @@ onBeforeUnmount(() => {
     </p>
     <template v-for="x in tabs" :key="x.id + ':' + x.key">
       <iframe
-        v-if="x.src"
-        v-show="x.id === activeId"
+        v-if="x.src && x.id === activeId"
         :ref="(el) => setFrame(x.id, el)"
         :src="x.src"
         class="min-h-0 w-full flex-1 bg-white"
