@@ -1001,6 +1001,7 @@ function withKey(label: string, key: string) {
 /** Halaman Agent dan terminal: sidebar app disembunyikan jadi logo V bulat di header; diklik baru tampil. */
 const floating = computed(() => view.value === "agent" || view.value === "local" || showTerm.value);
 const peek = ref(false);
+const sidebarHidden = computed(() => floating.value && !peek.value);
 watch(view, () => (peek.value = false));
 /** Sidebar mode ikon; tidak berlaku saat sidebar melayang. */
 const mini = computed(() => collapsed.value && !floating.value);
@@ -1130,14 +1131,14 @@ const navItem = computed(
     @input="onPetInput"
     @keydown.capture="onPetKeydown"
     class="grid h-screen overflow-hidden bg-background transition-[grid-template-columns] duration-200"
-    :class="floating && !peek ? 'grid-cols-[0px_1fr]' : mini ? 'grid-cols-[68px_1fr]' : 'grid-cols-[244px_1fr]'"
+    :class="sidebarHidden ? 'grid-cols-[0px_1fr]' : mini ? 'grid-cols-[68px_1fr]' : 'grid-cols-[244px_1fr]'"
   >
     <!-- Sidebar (bisa diciutkan jadi ikon saja) -->
     <!-- Logo tetap di atas; hanya menu di bawahnya yang di-scroll. -->
     <!-- Panel melayang; sudutnya mengikuti pengaturan Sudut jendela. -->
     <aside
       class="my-2 ml-2 flex min-h-0 flex-col overflow-hidden rounded-[var(--window-radius)] border bg-sidebar"
-      :class="floating && !peek && 'hidden'"
+      :class="sidebarHidden && 'hidden'"
     >
       <!-- Ruang untuk tombol jendela macOS, sekaligus area geser. -->
       <div v-if="isMac" data-tauri-drag-region class="h-6 shrink-0" />
@@ -1219,12 +1220,20 @@ const navItem = computed(
 
     <main class="col-start-2 bg-background flex min-h-0 min-w-0 flex-col">
       <!-- Jendela tanpa frame bawaan: header ini jadi area geser + tombol jendela. -->
-      <header data-tauri-drag-region class="flex h-[calc(2.75rem+2px)] shrink-0 items-center gap-2 pl-9" :class="isMac ? 'pr-4' : 'pr-2'">
-        <button
+      <header
+        data-tauri-drag-region
+        class="flex h-[calc(2.75rem+2px)] shrink-0 items-center gap-2"
+        :class="[isMac ? 'pr-4' : 'pr-2', isMac && sidebarHidden ? 'pl-1' : isMac && mini ? 'pl-12' : 'pl-9']"
+      >
+        <!-- Keep the window buttons in the header when the sidebar is hidden. -->
+        <WindowControls v-if="isMac" mac :class="!sidebarHidden && 'fixed top-0 left-1 h-[calc(2.75rem+2px)]'" />
+        <Button
           v-if="floating"
           type="button"
-          class="-ml-5 grid shrink-0 place-items-center transition-colors hover:bg-accent"
-          :class="peek ? 'size-8 rounded-md text-muted-foreground hover:text-foreground' : 'size-8 rounded-full border bg-card shadow-sm'"
+          variant="ghost"
+          size="icon-sm"
+          class="transition-colors"
+          :class="[!(isMac && sidebarHidden) && '-ml-5', peek ? 'text-muted-foreground hover:text-foreground' : 'rounded-full border bg-card shadow-sm']"
           :aria-label="peek ? t('Sembunyikan menu', 'Hide menu') : t('Tampilkan menu', 'Show menu')"
           :title="peek ? t('Sembunyikan menu', 'Hide menu') : t('Tampilkan menu', 'Show menu')"
           :aria-expanded="peek"
@@ -1232,7 +1241,7 @@ const navItem = computed(
         >
           <PanelLeftClose v-if="peek" class="size-[18px]" />
           <span v-else aria-hidden="true" class="vanta-mark relative top-px" style="width: 1.05rem; height: 1rem" />
-        </button>
+        </Button>
         <button
           v-else
           type="button"
@@ -1298,8 +1307,7 @@ const navItem = computed(
         >
           <component :is="isDark ? Sun : Moon" class="size-3.5" />
         </button>
-        <!-- macOS: tetap di pojok jendela, juga saat sidebar diciutkan (lebih sempit dari ketiga tombol). -->
-        <WindowControls :mac="isMac" :class="isMac && 'fixed top-0 left-1 h-[calc(2.75rem+2px)]'" />
+        <WindowControls v-if="!isMac" :mac="false" />
       </header>
 
       <!-- Tab terminal yang terbuka; di menu SSH ditambah daftar server -->
