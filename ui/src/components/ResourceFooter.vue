@@ -56,10 +56,27 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <footer class="flex min-h-7 flex-wrap items-center gap-x-3 border-t bg-background px-4 text-xs leading-none">
+  <footer class="grid min-h-7 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 border-t bg-background px-4 text-xs leading-none sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)]">
+    <div class="col-start-1 row-start-1 justify-self-start">
+      <AgentTasks
+        v-model:open="tasksOpen"
+        :scope="agent?.scope ?? ''"
+        :queued="agent?.queued"
+        :running="agent?.running"
+        :can-send="agent?.canSend"
+        @loaded="(tasks, queued) => agent?.syncQueue(tasks, queued)"
+        @send="id => agent?.send(id)"
+        @rename="(id, text) => agent?.rename(id, text)"
+        @remove="id => agent?.remove(id)"
+        @stop="agent?.stop()"
+      />
+    </div>
+    <div v-if="agent" class="col-span-2 row-start-2 flex max-w-full items-center justify-self-center overflow-x-auto empty:hidden sm:col-span-1 sm:col-start-2 sm:row-start-1">
+      <AgentQuota :profile="agent.profile" :busy="agent.busy" />
+    </div>
     <dl
       :aria-label="t('Pemakaian CPU dan RAM Vanta', 'Vanta CPU and RAM usage')"
-      class="flex flex-wrap items-center gap-x-3 gap-y-1 py-1 tabular-nums"
+      class="col-start-2 row-start-1 flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 justify-self-end py-1 tabular-nums sm:col-start-3"
     >
       <div
         :title="t('CPU Vanta. 100% setara dengan kapasitas satu inti logis.', 'Vanta CPU. 100% equals the capacity of one logical core.')"
@@ -82,20 +99,5 @@ onUnmounted(() => {
         <dd class="font-medium">{{ memory }}</dd>
       </div>
     </dl>
-    <div v-if="agent" class="flex max-w-full items-center overflow-x-auto border-l pl-3 empty:hidden">
-      <AgentQuota :profile="agent.profile" :busy="agent.busy" />
-    </div>
-    <AgentTasks
-      v-model:open="tasksOpen"
-      :scope="agent?.scope ?? ''"
-      :queued="agent?.queued"
-      :running="agent?.running"
-      :can-send="agent?.canSend"
-      @loaded="(tasks, queued) => agent?.syncQueue(tasks, queued)"
-      @send="id => agent?.send(id)"
-      @rename="(id, text) => agent?.rename(id, text)"
-      @remove="id => agent?.remove(id)"
-      @stop="agent?.stop()"
-    />
   </footer>
 </template>
