@@ -13,9 +13,7 @@ import AgentLogo from "@/components/AgentLogo.vue";
 import type { BrowserPick } from "@/components/AgentBrowser.vue";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import AgentQuota from "./AgentQuota.vue";
 import AgentWorking from "@/components/AgentWorking.vue";
-import AgentTasks from "@/components/AgentTasks.vue";
 import AgentMarkdown from "@/components/AgentMarkdown.vue";
 import AgentToolDetail from "@/components/AgentToolDetail.vue";
 import { Button } from "@/components/ui/button";
@@ -23,7 +21,7 @@ import { t } from "@/lib/i18n";
 import type { AcpCommand, AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, AcpPlanEntry, AcpToolCall, AgentSkill, AgentTask, AgentTaskStatus } from "@/types";
 
 /** `compact`: tampilan rapat untuk chat yang melayang di atas browser. */
-const props = defineProps<{ thread: AgentThread; profiles: AgentProfile[]; workers?: AgentProfile[]; delegating?: boolean; visible: boolean; compact?: boolean; /** Panel proyek dan task disembunyikan: task antrean tampil di atas input. */ tasksHidden?: boolean }>();
+const props = defineProps<{ thread: AgentThread; profiles: AgentProfile[]; workers?: AgentProfile[]; delegating?: boolean; visible: boolean; compact?: boolean; tasksOpen?: boolean }>();
 const emit = defineEmits<{
   state: [state: ThreadState];
   failure: [];
@@ -952,7 +950,20 @@ function dismissProposal() {
   flushReports();
 }
 
-defineExpose({ start, stop, send, deliver, note, getError: () => error.value, attach });
+const footer = computed(() => ({
+  profile: live.value,
+  busy: busy.value,
+  scope: taskScope.value,
+  queued: queueTexts.value,
+  running: runningTask.value,
+  canSend: !queueing.value,
+  syncQueue,
+  send: (id: number) => sendQueued(queueIndex(id)),
+  rename: renameQueued,
+  remove: removeQueued,
+  stop: cancel,
+}));
+defineExpose({ start, stop, send, deliver, note, getError: () => error.value, attach, footer });
 async function cancel() {
   reports.length = 0;
   interrupt();
@@ -1117,18 +1128,6 @@ onUnmounted(() => {
 
 <template>
   <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card">
-    <!-- Task tampil di separuh bawah panel proyek (AgentWorkspace); hanya thread yang tampil. -->
-    <Teleport v-if="visible && taskScope" defer to="#agent-tasks-panel"><AgentTasks
-      :scope="taskScope"
-      :queued="queueTexts"
-      :running="runningTask"
-      :can-send="!queueing"
-      @loaded="syncQueue"
-      @send="(id) => sendQueued(queueIndex(id))"
-      @rename="renameQueued"
-      @stop="cancel"
-      @remove="removeQueued"
-    /></Teleport>
   <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
     <!-- Header thread dipindah ke header halaman Agent (#agent-thread-header); hanya thread yang tampil. -->
     <Teleport v-if="visible" defer to="#agent-thread-header">
@@ -1381,7 +1380,7 @@ onUnmounted(() => {
       </div>
 
       <ul
-        v-if="tasksHidden && pendingTasks.length"
+        v-if="!tasksOpen && pendingTasks.length"
         :aria-label="t('Task belum berjalan', 'Pending tasks')"
         class="mx-3 max-h-40 overflow-auto rounded-t-xl border border-b-0 bg-muted/40 p-1 text-xs [scrollbar-width:thin]"
         :class="compact ? '-mb-2' : '-mb-3'"
@@ -1577,7 +1576,6 @@ onUnmounted(() => {
           </Button>
         </div>
       </div>
-      <div class="-mt-1 flex justify-end empty:hidden"><AgentQuota :profile="live" :busy="busy" /></div>
       <p v-if="!compact && (matches.length || fileMatches.length || skillMatches.length || awaiting)" class="-mt-1 truncate text-center text-[11px] text-label">
         {{ awaiting && !matches.length && !fileMatches.length && !skillMatches.length ? `/${awaiting.name} ${awaiting.input?.hint}` : t("↑↓ pilih · Enter atau Tab isi · Esc tutup", "↑↓ to select · Enter or Tab to fill in · Esc to close") }}
       </p>

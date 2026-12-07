@@ -29,7 +29,7 @@ import type { MenuEntry } from "@/lib/context-menu";
 import { gitBranchName } from "@/lib/git";
 import { t } from "@/lib/i18n";
 
-const props = defineProps<{ query: string }>();
+const props = defineProps<{ query: string; tasksOpen: boolean }>();
 const emit = defineEmits<{
   state: [running: boolean, busy: boolean, count: number, waiting: boolean];
   failure: [];
@@ -42,7 +42,9 @@ const selected = useDb("vanta-agent-selected", "");
 const current = computed(() => threads.value.find(x => x.id === selected.value));
 const opened = reactive(new Set<string>());
 const mountedThreads = computed(() => threads.value.filter(x => opened.has(x.id)));
-const chats = new Map<string, InstanceType<typeof AgentChat>>();
+const chats = shallowReactive(new Map<string, InstanceType<typeof AgentChat>>());
+const footer = computed(() => chats.get(selected.value)?.footer);
+defineExpose({ footer });
 const states = reactive<Record<string, ThreadState>>({});
 const batches = shallowReactive(new Map<string, string[]>());
 const teamOptions = computed(() => agentOrchestrators.value.flatMap(orchestrator => {
@@ -951,7 +953,6 @@ function stateDot(id: string) {
             </CollapsibleContent>
           </Collapsible>
         </div>
-        <div id="agent-tasks-panel" class="contents" />
       </aside>
       <div
         v-show="!projectsHidden && !fullBrowser"
@@ -1030,7 +1031,7 @@ function stateDot(id: string) {
         />
         <AgentChat v-for="item in mountedThreads" v-show="selected === item.id" :key="item.id"
           :ref="el => { if (el) chats.set(item.id, el as InstanceType<typeof AgentChat>); else chats.delete(item.id); }"
-          :thread="item" :profiles="profiles" :visible="selected === item.id" :compact="fullBrowser" :tasks-hidden="projectsHidden || fullBrowser"
+          :thread="item" :profiles="profiles" :visible="selected === item.id" :compact="fullBrowser" :tasks-open="tasksOpen"
           :workers="teamWorkers(item.orchestrator)" :delegating="batches.has(item.id)"
           @start-session="startThread(item)" @title="item.title = $event" @state="states[item.id] = $event" @failure="emit('failure')"
           @delegate="(tasks, cwd) => delegate(item, tasks, cwd)">

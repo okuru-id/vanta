@@ -89,6 +89,7 @@ import OpenvpnForm from "@/components/OpenvpnForm.vue";
 import NetbirdForm from "@/components/NetbirdForm.vue";
 import { useEventListener, useTimeoutFn } from "@vueuse/core";
 import WindowControls from "@/components/WindowControls.vue";
+import ResourceFooter from "@/components/ResourceFooter.vue";
 import TailscaleForm from "@/components/TailscaleForm.vue";
 import { confirm } from "@/lib/confirm";
 import { textMenu, type MenuEntry } from "@/lib/context-menu";
@@ -269,7 +270,8 @@ const termKey = computed({
 const shownTerm = computed(() => terms.value.find((x) => x.key === termKey.value));
 /** Menu terminal terakhir (tombol terminal di topbar dan Ctrl+`); awalnya terminal lokal. */
 let lastTermView: "ssh" | "local" = "local";
-const agentWorkspace = ref<{ $el: HTMLElement } | null>(null);
+const agentWorkspace = ref<{ $el: HTMLElement; footer: InstanceType<typeof AgentWorkspace>["footer"] } | null>(null);
+const tasksOpen = ref(false);
 watch(view, async (v) => {
   if (v === "ssh" || v === "local") lastTermView = v;
   if (v !== "agent") return;
@@ -1130,7 +1132,7 @@ const navItem = computed(
     @pointerdown.capture="resetPetStandby"
     @input="onPetInput"
     @keydown.capture="onPetKeydown"
-    class="grid h-screen overflow-hidden bg-background transition-[grid-template-columns] duration-200"
+    class="grid h-screen grid-rows-[minmax(0,1fr)_auto] overflow-hidden bg-background transition-[grid-template-columns] duration-200"
     :class="sidebarHidden ? 'grid-cols-[0px_1fr]' : mini ? 'grid-cols-[68px_1fr]' : 'grid-cols-[244px_1fr]'"
   >
     <!-- Sidebar (bisa diciutkan jadi ikon saja) -->
@@ -1434,6 +1436,7 @@ const navItem = computed(
         ref="agentWorkspace"
         v-show="view === 'agent'"
         :query="search"
+        :tasks-open="tasksOpen"
         @state="(running, busy, count, waiting) => Object.assign(agent, { running, busy, count, waiting })"
         @failure="reactToPetFailure"
       />
@@ -1983,6 +1986,11 @@ const navItem = computed(
       </div>
       </div>
     </main>
+    <ResourceFooter
+      v-model:tasks-open="tasksOpen"
+      :agent="agentWorkspace?.footer"
+      class="col-span-full row-start-2"
+    />
 
     <ContextActions v-if="petShown" :items="petMenu">
     <button

@@ -10,7 +10,7 @@ interface QuotaReading {
   requestedAt: number;
 }
 
-// Chat dan Preferences membaca hasil yang sama untuk akun yang sama.
+// Footer dan Preferences membaca hasil yang sama untuk akun yang sama.
 const quotas = reactive(new Map<string, QuotaReading>());
 const pending = new Map<string, Promise<void>>();
 

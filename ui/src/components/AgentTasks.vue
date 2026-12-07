@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, useId, watch } from "vue";
+import { computed, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowUp, ChevronDown, Circle, CircleCheck, CircleSlash, CircleX, Folder, History, ListChecks, LoaderCircle, Pencil, Square, X } from "@lucide/vue";
+import { ArrowUp, Circle, CircleCheck, CircleSlash, CircleX, Folder, History, ListChecks, LoaderCircle, Pencil, Square, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
 import { useDb } from "@/lib/db";
 import { createReusableTemplate } from "@vueuse/core";
@@ -12,6 +13,7 @@ import type { AgentScopeTasks, AgentTask, AgentTaskStatus } from "@/types";
 
 /** Task manager semua project (tabel `tasks`, juga diakses agent lewat MCP `vanta-tasks`). */
 const props = defineProps<{ scope: string; /** Antrean chat ini: id task → teks pesan. */ queued?: Record<number, string>; /** Task giliran yang berjalan di chat ini. */ running?: number; canSend?: boolean }>();
+const open = defineModel<boolean>("open", { required: true });
 const emit = defineEmits<{ loaded: [tasks: AgentTask[], queuedAtLoad: Record<number, string>]; send: [id: number]; rename: [id: number, text: string]; remove: [id: number]; stop: [] }>();
 const isQueued = (id: number) => !!props.queued && id in props.queued;
 /** Edit pesan antrean langsung di panel. */
@@ -35,10 +37,7 @@ interface Row { task: AgentTask; scope: string }
 interface Family { scope: string; task: AgentTask; children: AgentTask[] }
 const rows = ref<Row[]>([]);
 const [DefineTask, TaskRow] = createReusableTemplate<{ task: AgentTask; scope: string; hasChildren?: boolean }>();
-const expanded = useDb("vanta-agent-tasks-open", true);
 const showFinished = useDb("vanta-agent-tasks-finished", false);
-const taskListId = useId();
-const toggleTasks = () => (expanded.value = !expanded.value);
 const finished = (s: AgentTaskStatus) => s === "done" || s === "failed" || s === "cancelled";
 const shown = (s: AgentTaskStatus) => showFinished.value || !finished(s);
 /** Scope = folder kerja, atau `folder#thread`. Grup project memakai foldernya. */
@@ -48,11 +47,14 @@ const projectName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() 
 let loadSequence = 0;
 async function load() {
   const sequence = ++loadSequence;
+  const scopeAtLoad = props.scope;
   const queuedAtLoad = props.queued ?? {};
   const result = await invoke<AgentScopeTasks[]>("task_list_all").catch(() => undefined);
   if (!result || loadSequence !== sequence) return;
   rows.value = result.flatMap(({ scope, tasks }) => tasks.map((task) => ({ task, scope })));
-  emit("loaded", rows.value.filter((row) => row.scope === props.scope).map((row) => row.task), queuedAtLoad);
+  if (scopeAtLoad && scopeAtLoad === props.scope) {
+    emit("loaded", rows.value.filter((row) => row.scope === scopeAtLoad).map((row) => row.task), queuedAtLoad);
+  }
 }
 // task_add dapat memancarkan event sebelum ID-nya diterima chat.
 watch([() => props.scope, () => Object.keys(props.queued ?? {}).join(",")], load, { immediate: true });
@@ -109,7 +111,13 @@ function clearFinished() {
     <div class="group/t flex items-start gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-accent" :title="x.note || x.title">
       <component :is="ICON[x.status]" class="mt-px size-3.5 shrink-0" :class="COLOR[x.status]" />
       <div v-if="editing === x.id" class="min-w-0 flex-1">
-        <Textarea v-model="editText" autofocus class="min-h-14 resize-none px-2 py-1 text-xs" @keydown="onEditKey" @blur="saveEdit" />
+        <Textarea
+          v-model="editText"
+          class="min-h-14 resize-none px-2 py-1 text-xs"
+          @vue:mounted="({ el }) => el?.focus()"
+          @keydown="onEditKey"
+          @blur="saveEdit"
+        />
         <span class="mt-0.5 block text-[10px] text-muted-foreground">{{ t("Enter simpan · Esc batal", "Enter to save · Esc to cancel") }}</span>
       </div>
       <span v-else class="min-w-0 flex-1" :class="finished(x.status) && 'text-muted-foreground'">
@@ -125,56 +133,56 @@ function clearFinished() {
     </div>
   </DefineTask>
 
-  <aside
-    v-if="rows.length"
-    :aria-label="t('Task', 'Tasks')"
-    class="mt-2 -mx-2.5 -mb-2.5 flex min-h-0 flex-col overflow-hidden border-t text-xs"
-    :class="expanded ? 'flex-1' : 'shrink-0'"
-  >
-    <div class="flex shrink-0 items-center pr-1">
-      <Button
-        type="button" variant="ghost"
-        class="h-8 min-w-0 flex-1 gap-2 rounded-none text-xs font-semibold hover:bg-accent/60 justify-start px-3"
-        :aria-expanded="expanded"
-        :aria-controls="expanded ? taskListId : undefined"
-        @click="toggleTasks"
-      >
+  <Popover v-model:open="open">
+    <PopoverTrigger as-child>
+      <Button type="button" size="xs" variant="ghost" class="h-6 gap-1.5 px-1.5">
         <LoaderCircle v-if="active" class="size-3.5 animate-spin text-primary" />
         <ListChecks v-else class="size-3.5 text-muted-foreground" />
-        <span class="flex-1 text-left">{{ t("Task", "Tasks") }}</span>
+        {{ t("Manajer task", "Task Manager") }}
         <span class="font-normal text-muted-foreground tabular-nums">{{ showFinished ? `${activeCount}/${rows.length}` : activeCount }}</span>
-        <ChevronDown class="size-3.5 text-muted-foreground" :class="!expanded && '-rotate-90'" />
       </Button>
-      <Button
-        type="button" variant="ghost" size="icon-xs" class="shrink-0 text-muted-foreground"
-        :aria-pressed="showFinished"
-        :class="showFinished && 'bg-accent text-foreground'"
-        :aria-label="t('Tampilkan task selesai', 'Show finished tasks')"
-        :title="t('Tampilkan task selesai', 'Show finished tasks')"
-        @click="showFinished = !showFinished"
-      ><History /></Button>
-    </div>
-    <div v-if="expanded" :id="taskListId" class="min-h-0 overflow-y-auto overscroll-contain border-t">
-      <ul class="p-1">
-        <li v-for="group in groups" :key="group.path" class="mb-1">
-          <div class="flex items-center gap-1.5 px-2 pb-0.5 pt-1 text-[11px] font-medium text-muted-foreground" :title="group.path">
-            <Folder class="size-3 shrink-0" />
-            <span class="min-w-0 flex-1 truncate">{{ group.name }}</span>
-            <span v-if="group.active" class="shrink-0 tabular-nums">{{ group.active }}</span>
-          </div>
-          <ul>
-            <li v-for="family in group.families" :key="family.task.id">
-              <TaskRow :task="family.task" :scope="family.scope" :has-children="family.children.length > 0" />
-              <ul v-if="family.children.length" class="mb-1 ml-3 border-l border-border pl-1.5" :aria-label="t('Subtugas', 'Subtasks')">
-                <li v-for="child in family.children" :key="child.id"><TaskRow :task="child" :scope="family.scope" /></li>
-              </ul>
-            </li>
-          </ul>
-        </li>
-      </ul>
-      <div v-if="canClear && showFinished" class="border-t p-1">
+    </PopoverTrigger>
+    <PopoverContent
+      side="top" align="start" :collision-padding="8"
+      :aria-label="t('Manajer task', 'Task Manager')"
+      class="flex max-h-[min(28rem,var(--reka-popover-content-available-height))] w-96 flex-col p-0"
+    >
+      <div class="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5">
+        <h2 class="text-xs font-semibold">{{ t("Manajer task", "Task Manager") }}</h2>
+        <Button
+          type="button" variant="ghost" size="icon-xs" class="shrink-0 text-muted-foreground"
+          :aria-pressed="showFinished"
+          :class="showFinished && 'bg-accent text-foreground'"
+          :aria-label="t('Tampilkan task selesai', 'Show finished tasks')"
+          :title="t('Tampilkan task selesai', 'Show finished tasks')"
+          @click="showFinished = !showFinished"
+        ><History /></Button>
+      </div>
+      <div class="min-h-0 overflow-y-auto overscroll-contain">
+        <p v-if="!groups.length" class="px-3 py-3 text-xs text-muted-foreground">
+          {{ showFinished ? t("Belum ada task.", "No tasks yet.") : t("Tidak ada task aktif.", "No active tasks.") }}
+        </p>
+        <ul v-else class="p-1">
+          <li v-for="group in groups" :key="group.path" class="mb-1">
+            <div class="flex items-center gap-1.5 px-2 pb-0.5 pt-1 text-[11px] font-medium text-muted-foreground" :title="group.path">
+              <Folder class="size-3 shrink-0" />
+              <span class="min-w-0 flex-1 truncate">{{ group.name }}</span>
+              <span v-if="group.active" class="shrink-0 tabular-nums">{{ group.active }}</span>
+            </div>
+            <ul>
+              <li v-for="family in group.families" :key="family.task.id">
+                <TaskRow :task="family.task" :scope="family.scope" :has-children="family.children.length > 0" />
+                <ul v-if="family.children.length" class="mb-1 ml-3 border-l border-border pl-1.5" :aria-label="t('Subtugas', 'Subtasks')">
+                  <li v-for="child in family.children" :key="child.id"><TaskRow :task="child" :scope="family.scope" /></li>
+                </ul>
+              </li>
+            </ul>
+          </li>
+        </ul>
+      </div>
+      <div v-if="canClear && showFinished" class="shrink-0 border-t p-1">
         <Button variant="ghost" size="sm" class="h-7 w-full text-xs" :title="t('Hapus task selesai di semua project', 'Delete finished tasks in all projects')" @click="clearFinished">{{ t("Bersihkan yang selesai", "Clear finished") }}</Button>
       </div>
-    </div>
-  </aside>
+    </PopoverContent>
+  </Popover>
 </template>

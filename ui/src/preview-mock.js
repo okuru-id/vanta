@@ -288,6 +288,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true }));
     },
     mono_fonts: () => ["DejaVu Sans Mono", "Fira Code", "JetBrainsMono Nerd Font", "Ubuntu Mono"],
+    resource_usage: () => ({ cpuPercent: 2.4, memoryBytes: 342 * 1024 ** 2, memoryKind: "pss" }),
     ssh_close: ({ session }) => { const s = sessions[session]; delete sessions[session]; s?.wake?.(); },
     "plugin:app|version": () => "0.0.0",
     "plugin:event|listen": ({ event, handler }) => { (listeners[event] ??= []).push(handler); return handler; },

@@ -23,6 +23,7 @@ mod pets;
 mod platform;
 #[cfg_attr(not(target_os = "linux"), path = "pty_portable.rs")]
 mod pty;
+mod resource_usage;
 mod session;
 mod sftp;
 mod task;
@@ -97,6 +98,7 @@ fn main() {
         .manage(session::Sessions::default())
         .manage(ssh::Terminals::default())
         .manage(acp::Acp::default())
+        .manage(resource_usage::ResourceMonitor::default())
         // Halaman dimuat ulang = tab terminalnya hilang, jadi sesinya ikut ditutup.
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
@@ -142,6 +144,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             i18n::set_locale,
+            resource_usage::resource_usage,
             db::kv_load,
             pets::pets_list,
             pets::pet_sheet,
