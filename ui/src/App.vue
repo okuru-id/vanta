@@ -10,6 +10,8 @@ import { notify } from "@/lib/notify";
 import {
   Folder, Braces, LockKeyhole, KeyRound,
   ArrowLeft,
+  ArrowRight,
+  ArrowRightToLine,
   Search, Server, Star, ArrowUpRight,
   ArrowUpDown,
   Check,
@@ -918,14 +920,33 @@ function renameTab(x: TermTab, done = true) {
 }
 function tabMenu(x: TermTab): MenuEntry[] {
   const others = terms.value.filter((y) => y !== x && termMenu(y) === termMenu(x));
+  const i = terms.value.indexOf(x);
+  const right = terms.value.slice(i + 1).filter((y) => termMenu(y) === termMenu(x));
   return [
     { label: t("Duplikat", "Duplicate"), icon: CopyPlus, disabled: !!x.transfer, action: () => (x.id ? showTab(newTab(x.id, x.name)) : openLocal()) },
     { label: t("Ganti nama", "Rename"), icon: Pencil, action: () => ((oldName = x.name), (renaming.value = x.key)) },
     "-",
+    { label: t("Pindah ke kiri", "Move left"), icon: ArrowLeft, disabled: i === 0, action: () => moveTab(x, i - 1) },
+    { label: t("Pindah ke kanan", "Move right"), icon: ArrowRight, disabled: i === terms.value.length - 1, action: () => moveTab(x, i + 1) },
+    "-",
+    { label: t("Tutup tab di kanan", "Close tabs to the right"), icon: ArrowRightToLine, disabled: !right.length, action: () => right.forEach((y) => closeTerm(y.key)) },
     { label: t("Tutup tab lain", "Close other tabs"), icon: SquareX, disabled: !others.length, action: () => others.forEach((y) => closeTerm(y.key)) },
     { label: t("Tutup", "Close"), icon: X, action: () => closeTerm(x.key) },
   ];
 }
+
+function moveTab(x: TermTab, to: number) {
+  const list = terms.value;
+  list.splice(list.indexOf(x), 1);
+  list.splice(to, 0, x);
+}
+
+// Geser tab dengan mouse: tab yang ditekan pindah ke posisi tab yang dilewati kursor.
+let dragging: TermTab | null = null;
+function dragOver(x: TermTab) {
+  if (dragging && dragging !== x && renaming.value !== dragging.key) moveTab(dragging, terms.value.indexOf(x));
+}
+window.addEventListener("pointerup", () => (dragging = null));
 
 function closeTerm(key: number) {
   const tab = terms.value.find((x) => x.key === key);
@@ -990,9 +1011,12 @@ onMounted(async () => {
 onUnmounted(() => timers.forEach(clearInterval));
 
 const tinyLabel = "text-[11px] font-extrabold tracking-[1.5px] text-label uppercase";
-const termTab = "flex h-8 shrink-0 items-center rounded-lg border text-sm font-medium transition-colors";
+const termTab = "flex h-6 shrink-0 items-center rounded-md border text-xs font-medium transition-colors";
+// Di dalam kotak terminal: tanpa garis tepi, warna dari tema terminal (currentColor).
 const termTabTone = (on: boolean) =>
-  on ? "border-primary/50 bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground";
+  showTerm.value
+    ? on ? "border-transparent bg-current/15" : "border-transparent opacity-60 hover:bg-current/10 hover:opacity-100"
+    : on ? "border-primary/50 bg-accent text-accent-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground";
 const panel = "rounded-[15px] border bg-card";
 
 function withKey(label: string, key: string) {
@@ -1259,20 +1283,6 @@ const navItem = computed(
           <input ref="searchBox" v-model="search" type="search" :aria-label="t('Cari', 'Search')" :placeholder="searchHint" @input="searchPage" />
           <kbd>{{ isMac ? '⌘' : 'Ctrl' }} K</kbd>
         </label>
-        <Button
-          v-for="n in TOP_NAV"
-          :key="n.view"
-          variant="outline"
-          size="icon"
-          class="size-8 shrink-0 rounded-md bg-card shadow-none"
-          :class="menu === n.view || (n.view === 'local' && menu === 'ssh') ? 'border-primary/50 text-primary' : 'text-muted-foreground hover:text-foreground'"
-          :aria-pressed="menu === n.view || (n.view === 'local' && menu === 'ssh')"
-          :aria-label="title(n.view)"
-          :title="`${title(n.view)} (Ctrl+\`)`"
-          @click="openMenu(n.view === 'local' ? lastTermView : n.view)"
-        >
-          <component :is="n.icon" class="size-3.5" />
-        </Button>
         <Button v-if="newVersion" size="xs" class="ml-auto h-8 px-2.5" :disabled="updating !== null" @click="installUpdate">
           <LoaderCircle v-if="updating !== null" class="animate-spin" />
           <Download v-else />
@@ -1312,36 +1322,46 @@ const navItem = computed(
         <WindowControls v-if="!isMac" :mac="false" />
       </header>
 
+      <!-- Saat terminal tampil, tab ada di dalam kotak terminal. -->
+      <div
+        :class="showTerm ? 'mx-2 mb-2 flex min-h-0 flex-1 flex-col rounded-xl border py-2 shadow-sm' : 'contents'"
+        :style="showTerm ? { background: THEMES[termConfig.theme].colors.background, color: THEMES[termConfig.theme].colors.foreground } : undefined"
+      >
       <!-- Tab terminal yang terbuka; di menu SSH ditambah daftar server -->
-      <div v-if="tabs.length" class="mx-4 flex shrink-0 gap-1.5 pb-2">
-        <button v-if="view === 'ssh'" type="button" :class="[termTab, termTabTone(!termKey)]" class="px-3" @click="termKey = 0">
+      <div v-if="tabs.length" class="flex shrink-0 gap-1 pb-1.5" :class="showTerm ? 'mb-1.5 border-b border-current/10 px-2' : 'mx-4'">
+        <button v-if="view === 'ssh'" type="button" :class="[termTab, termTabTone(!termKey)]" class="px-2" @click="termKey = 0">
           {{ t("Daftar server", "Servers") }}
         </button>
         <TabStrip :active="termKey">
           <ContextActions v-for="x in tabs" :key="x.key" :items="() => tabMenu(x)" :disabled="renaming === x.key">
-          <div :data-active="termKey === x.key" :class="[termTab, termTabTone(termKey === x.key)]">
+          <div
+            :data-active="termKey === x.key"
+            :class="[termTab, termTabTone(termKey === x.key)]"
+            @pointerdown.left="dragging = x"
+            @pointerenter="dragOver(x)"
+          >
             <input
               v-if="renaming === x.key"
               v-model="x.name"
-              class="ml-3 h-6 w-36 rounded-md border bg-background px-1.5 text-sm outline-none focus:border-primary"
+              class="ml-2 h-5 w-36 rounded border bg-background px-1 text-xs outline-none focus:border-primary"
               :aria-label="t('Nama tab', 'Tab name')"
               @vue:mounted="({ el }: { el: HTMLInputElement }) => nextTick(() => el.select())"
               @keydown.enter="renameTab(x)"
               @keydown.esc="renameTab(x, false)"
               @blur="(e: FocusEvent) => renaming === x.key && !(e.relatedTarget as Element | null)?.closest('[role=menu]') && renameTab(x)"
             />
-            <button v-else type="button" class="flex h-full items-center gap-2 pl-3" @click="view = termMenu(x); termKey = x.key">
-              <component :is="!x.id ? Terminal : !x.transfer ? SquareTerminal : x.transfer.upload ? Upload : Download" class="size-3.5 shrink-0" /><span class="max-w-40 truncate" :title="tabTitle(x)">{{ tabTitle(x) }}</span>
+            <button v-else type="button" class="flex h-full items-center gap-1.5 pl-2" @click="view = termMenu(x); termKey = x.key">
+              <component :is="!x.id ? Terminal : !x.transfer ? SquareTerminal : x.transfer.upload ? Upload : Download" class="size-3 shrink-0" /><span class="max-w-40 truncate" :title="tabTitle(x)">{{ tabTitle(x) }}</span>
             </button>
             <button
               type="button"
-              class="mx-1 grid size-6 place-items-center rounded-md hover:bg-secondary"
+              class="mx-0.5 grid size-5 place-items-center rounded hover:bg-secondary"
               :aria-label="`${t('Tutup terminal', 'Close terminal')} ${tabTitle(x)}`"
               :title="t('Tutup terminal', 'Close terminal')"
               @mousedown.prevent
               @click="closeTerm(x.key)"
             >
-              <X class="size-3.5" />
+              <X class="size-3" />
             </button>
           </div>
           </ContextActions>
@@ -1350,77 +1370,73 @@ const navItem = computed(
           v-if="showTerm || view === 'local'"
           type="button"
           :class="[termTab, termTabTone(false)]"
-          class="w-8 justify-center"
+          class="w-6 justify-center"
           :aria-label="t('Tab baru', 'New tab')"
           :title="t('Tab baru', 'New tab')"
           @click="openLocal"
         >
-          <Plus class="size-3.5" />
+          <Plus class="size-3" />
         </button>
         <!-- mousedown.prevent: fokus tetap di terminal. -->
-        <div class="ml-auto flex shrink-0 gap-1.5" @mousedown.prevent>
+        <div class="ml-auto flex shrink-0 gap-1" @mousedown.prevent>
           <button
             v-if="shownHost"
             type="button"
             :class="[termTab, termTabTone(false)]"
-            class="w-8 justify-center"
+            class="w-6 justify-center"
             :aria-label="t('Transfer file (SCP)', 'Transfer files (SCP)')"
             :title="t('Transfer file (SCP)', 'Transfer files (SCP)')"
             @click="openTransfer(shownHost)"
           >
-            <ArrowUpDown class="size-3.5" />
+            <ArrowUpDown class="size-3" />
           </button>
           <template v-if="shownTerm && !shownTerm.transfer">
             <button
               v-if="typeof shownTerm.root !== 'number'"
               type="button"
               :class="[termTab, termTabTone(false)]"
-              class="w-8 justify-center"
+              class="w-6 justify-center"
               :aria-label="t('Tutup panel yang aktif', 'Close the active pane')"
               :title="withKey(t('Tutup panel yang aktif', 'Close the active pane'), termConfig.closePaneKey)"
               @click="closePane(shownTerm, shownTerm.pane)"
             >
-              <SquareX class="size-3.5" />
+              <SquareX class="size-3" />
             </button>
             <button
               type="button"
               :class="[termTab, termTabTone(false)]"
-              class="w-8 justify-center"
+              class="w-6 justify-center"
               :aria-label="t('Bagi ke kanan', 'Split right')"
               :title="withKey(t('Bagi ke kanan', 'Split right'), termConfig.splitRightKey)"
               @click="splitPane(shownTerm, true)"
             >
-              <Columns2 class="size-3.5" />
+              <Columns2 class="size-3" />
             </button>
             <button
               type="button"
               :class="[termTab, termTabTone(false)]"
-              class="w-8 justify-center"
+              class="w-6 justify-center"
               :aria-label="t('Bagi ke bawah', 'Split down')"
               :title="withKey(t('Bagi ke bawah', 'Split down'), termConfig.splitDownKey)"
               @click="splitPane(shownTerm, false)"
             >
-              <Rows2 class="size-3.5" />
+              <Rows2 class="size-3" />
             </button>
           </template>
           <button
             type="button"
             :class="[termTab, termTabTone(false)]"
-            class="w-8 justify-center"
+            class="w-6 justify-center"
             :aria-label="t('Pengaturan terminal', 'Terminal settings')"
             :title="t('Pengaturan terminal', 'Terminal settings')"
             @click="openTermSettings"
           >
-            <Settings2 class="size-3.5" />
+            <Settings2 class="size-3" />
           </button>
         </div>
       </div>
       <!-- v-show, bukan v-if: terminal tetap hidup saat tidak tampil. -->
-      <div
-        v-show="showTerm"
-        class="mx-2 mb-2 min-h-0 flex-1 rounded-xl border p-2 shadow-sm"
-        :style="{ background: THEMES[termConfig.theme].colors.background }"
-      >
+      <div v-show="showTerm" class="min-h-0 flex-1 px-2">
         <SplitTerminal
           v-for="x in terms"
           v-show="termKey === x.key"
@@ -1429,6 +1445,7 @@ const navItem = computed(
           :active="showTerm && termKey === x.key"
           @close="closeTerm(x.key)"
         />
+      </div>
       </div>
 
       <!-- v-show, bukan v-if: agent tetap hidup saat pindah menu. -->
@@ -1990,7 +2007,22 @@ const navItem = computed(
       v-model:tasks-open="tasksOpen"
       :agent="agentWorkspace?.footer"
       class="col-span-full row-start-2"
-    />
+    >
+      <Button
+        v-for="n in TOP_NAV"
+        :key="n.view"
+        variant="ghost"
+        size="icon"
+        class="size-6 shrink-0 rounded-md hover:bg-transparent"
+        :class="menu === n.view || (n.view === 'local' && menu === 'ssh') ? 'text-primary' : 'text-muted-foreground hover:text-foreground'"
+        :aria-pressed="menu === n.view || (n.view === 'local' && menu === 'ssh')"
+        :aria-label="title(n.view)"
+        :title="`${title(n.view)} (Ctrl+\`)`"
+        @click="openMenu(n.view === 'local' ? lastTermView : n.view)"
+      >
+        <component :is="n.icon" class="size-3" />
+      </Button>
+    </ResourceFooter>
 
     <ContextActions v-if="petShown" :items="petMenu">
     <button

@@ -56,7 +56,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <footer class="grid min-h-7 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 border-t bg-background px-4 text-xs leading-none sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)]">
+  <footer class="grid min-h-6 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 border-t bg-background px-3 text-xs leading-none sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto_auto]">
     <div class="col-start-1 row-start-1 justify-self-start">
       <AgentTasks
         v-model:open="tasksOpen"
@@ -71,33 +71,34 @@ onUnmounted(() => {
         @stop="agent?.stop()"
       />
     </div>
-    <div v-if="agent" class="col-span-2 row-start-2 flex max-w-full items-center justify-self-center overflow-x-auto empty:hidden sm:col-span-1 sm:col-start-2 sm:row-start-1">
+    <div v-if="agent" class="col-span-3 row-start-2 flex max-w-full items-center justify-self-center overflow-x-auto empty:hidden sm:col-span-1 sm:col-start-2 sm:row-start-1">
       <AgentQuota :profile="agent.profile" :busy="agent.busy" />
     </div>
     <dl
       :aria-label="t('Pemakaian CPU dan RAM Vanta', 'Vanta CPU and RAM usage')"
-      class="col-start-2 row-start-1 flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 justify-self-end py-1 tabular-nums sm:col-start-3"
+      class="col-start-2 row-start-1 flex min-w-0 items-center justify-end gap-x-2.5 justify-self-end whitespace-nowrap tabular-nums sm:col-start-3"
     >
       <div
         :title="t('CPU Vanta. 100% setara dengan kapasitas satu inti logis.', 'Vanta CPU. 100% equals the capacity of one logical core.')"
-        class="flex items-center gap-1.5"
+        class="flex items-center gap-0.5"
       >
-        <dt class="flex items-center gap-1.5 text-muted-foreground">
-          <Cpu aria-hidden="true" class="size-3.5" />
+        <dt class="flex items-center gap-0.5 text-muted-foreground">
+          <Cpu aria-hidden="true" class="size-3" />
           CPU
         </dt>
-        <dd class="min-w-[6ch] font-medium">{{ cpu }}</dd>
+        <dd class="font-medium">{{ cpu }}</dd>
       </div>
       <div
         :title="usage ? memoryDescription : t('Data RAM belum tersedia', 'RAM data is unavailable')"
-        class="flex items-center gap-1.5 border-l pl-3"
+        class="flex items-center gap-0.5"
       >
-        <dt class="flex items-center gap-1.5 text-muted-foreground">
-          <MemoryStick aria-hidden="true" class="size-3.5" />
+        <dt class="flex items-center gap-0.5 text-muted-foreground">
+          <MemoryStick aria-hidden="true" class="size-3" />
           RAM
         </dt>
         <dd class="font-medium">{{ memory }}</dd>
       </div>
     </dl>
+    <div class="col-start-3 row-start-1 flex items-center gap-1 justify-self-end border-l pl-2 empty:hidden sm:col-start-4"><slot /></div>
   </footer>
 </template>

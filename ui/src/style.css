@@ -247,3 +247,6 @@ html[data-window-border="on"]:not(.maximized) body::after {
   margin: .25rem -1.5rem -1.5rem; padding: .9rem 1.5rem; border-top: 1px solid var(--border);
   border-radius: 0 0 16px 16px; background: color-mix(in oklab, var(--muted) 50%, transparent);
 }
+
+/* Jendela tersembunyi atau tidak fokus: hentikan semua animasi CSS agar WebKit tidak menggambar terus. */
+html.idle *, html.idle *::before, html.idle *::after { animation-play-state: paused !important; }

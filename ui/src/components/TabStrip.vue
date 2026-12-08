@@ -48,12 +48,12 @@ onUnmounted(() => observer.disconnect());
 watch(() => props.active, () => nextTick(reveal));
 
 const button =
-  "grid size-8 shrink-0 place-items-center rounded-lg border text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted-foreground";
+  "grid size-6 shrink-0 place-items-center rounded-md border text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-muted-foreground";
 </script>
 
 <template>
   <!-- mousedown.prevent: fokus tetap di terminal. -->
-  <div class="flex min-w-0 gap-1.5" @mousedown.prevent>
+  <div class="flex min-w-0 gap-1" @mousedown.prevent>
     <button
       v-if="left || right"
       type="button"
@@ -63,7 +63,7 @@ const button =
       :title="t('Geser tab ke kiri', 'Scroll tabs left')"
       @click="scroll(-1)"
     >
-      <ChevronLeft class="size-3.5" />
+      <ChevronLeft class="size-3" />
     </button>
     <div
       ref="strip"
@@ -71,7 +71,7 @@ const button =
       @scroll.passive="update"
       @wheel.passive="onWheel"
     >
-      <div ref="list" class="flex w-max gap-1.5"><slot /></div>
+      <div ref="list" class="flex w-max gap-1"><slot /></div>
     </div>
     <button
       v-if="left || right"
@@ -82,7 +82,7 @@ const button =
       :title="t('Geser tab ke kanan', 'Scroll tabs right')"
       @click="scroll(1)"
     >
-      <ChevronRight class="size-3.5" />
+      <ChevronRight class="size-3" />
     </button>
   </div>
 </template>

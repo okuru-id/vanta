@@ -163,7 +163,26 @@ const onWindowFocus = () => {
   if (!gitShown.value && current.value) void refreshGitBranch();
 };
 window.addEventListener("focus", onWindowFocus);
+/** Thread di latar yang selesai bekerja ditutup sesudah 1 menit: proses agent berhenti (±480 MiB),
+ *  riwayat tetap tersimpan, dan agent dimulai lagi saat thread dibuka. */
+const idleSince = new Map<string, number>();
+const idleTimer = setInterval(() => {
+  const keep = new Set([selected.value, current.value?.parentId, ...batches.keys(), ...[...batches.values()].flat()]);
+  for (const id of [...opened]) {
+    const s = states[id];
+    if (keep.has(id) || s?.busy || s?.connecting || s?.permission) {
+      idleSince.delete(id);
+    } else if (!idleSince.has(id)) {
+      idleSince.set(id, Date.now());
+    } else if (Date.now() - idleSince.get(id)! >= 60_000) {
+      idleSince.delete(id);
+      opened.delete(id);
+      delete states[id];
+    }
+  }
+}, 15_000);
 onUnmounted(() => {
+  clearInterval(idleTimer);
   clearInterval(gitBranchTimer);
   window.removeEventListener("focus", onWindowFocus);
 });
@@ -775,7 +794,7 @@ function stateText(id: string) {
 function stateDot(id: string) {
   const state = states[id];
   if (state?.permission) return "bg-warning";
-  if (state?.connecting || state?.busy || batches.has(id)) return "bg-warning animate-pulse";
+  if (state?.connecting || state?.busy || batches.has(id)) return "bg-warning";
   if (state?.running) return "bg-success";
   return "bg-muted-foreground/45";
 }

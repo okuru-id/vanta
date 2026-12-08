@@ -2,7 +2,7 @@
 import { computed, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Bot, CalendarDays, CircleCheck, Download, Globe, House, Info, Laptop, LoaderCircle,
+  ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Bot, CalendarDays, CircleCheck, CirclePlay, Download, Globe, House, Info, Laptop, LoaderCircle,
   Route, ShieldCheck, ShieldOff, SquareTerminal, Terminal, Upload, Zap,
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -119,7 +119,7 @@ const card = "rounded-[15px] border bg-card";
                 <Terminal /><span class="truncate">{{ locals.length }} {{ t("terminal lokal", locals.length === 1 ? "local terminal" : "local terminals") }}{{ localApps.length ? " · " + localApps.join(", ") : "" }}</span>
               </Button>
               <Button v-if="agent.running" size="sm" variant="outline" class="h-auto max-w-full gap-1 px-2 py-1 text-xs" @click="emit('go', 'agent')">
-                <component :is="agent.busy ? LoaderCircle : Bot" :class="agent.busy && 'motion-safe:animate-spin'" />Agent · {{ agent.busy ? t("bekerja", "working") : t("siap", "ready") }}
+                <component :is="agent.busy ? CirclePlay : Bot" />Agent · {{ agent.busy ? t("bekerja", "working") : t("siap", "ready") }}
               </Button>
               <span v-if="!locals.length && !agent.running" class="text-xs text-muted-foreground">{{ t("Tidak ada proses lokal", "Nothing running locally") }}</span>
             </div>

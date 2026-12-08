@@ -2,7 +2,7 @@
 import { computed, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowUp, Circle, CircleCheck, CircleSlash, CircleX, Folder, History, ListChecks, LoaderCircle, Pencil, Square, X } from "@lucide/vue";
+import { ArrowUp, Circle, CircleCheck, CirclePlay, CircleSlash, CircleX, Folder, History, ListChecks, Pencil, Square, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
@@ -62,8 +62,8 @@ watch([() => props.scope, () => Object.keys(props.queued ?? {}).join(",")], load
 const off = listen<string>("tasks-changed", load);
 onUnmounted(() => void off.then((f) => f()));
 
-const ICON = { queued: Circle, running: LoaderCircle, done: CircleCheck, failed: CircleX, cancelled: CircleSlash };
-const COLOR = { queued: "text-muted-foreground", running: "text-primary animate-spin", done: "text-success", failed: "text-destructive", cancelled: "text-muted-foreground" };
+const ICON = { queued: Circle, running: CirclePlay, done: CircleCheck, failed: CircleX, cancelled: CircleSlash };
+const COLOR = { queued: "text-muted-foreground", running: "text-primary", done: "text-success", failed: "text-destructive", cancelled: "text-muted-foreground" };
 const activeCount = computed(() => rows.value.filter(({ task }) => !finished(task.status)).length);
 const active = computed(() => rows.value.some(({ task }) => task.status === "running"));
 
@@ -136,7 +136,7 @@ function clearFinished() {
   <Popover v-model:open="open">
     <PopoverTrigger as-child>
       <Button type="button" size="xs" variant="ghost" class="h-6 gap-1.5 px-1.5">
-        <LoaderCircle v-if="active" class="size-3.5 animate-spin text-primary" />
+        <CirclePlay v-if="active" class="size-3.5 text-primary" />
         <ListChecks v-else class="size-3.5 text-muted-foreground" />
         {{ t("Manajer task", "Task Manager") }}
         <span class="font-normal text-muted-foreground tabular-nums">{{ showFinished ? `${activeCount}/${rows.length}` : activeCount }}</span>

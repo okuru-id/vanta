@@ -64,7 +64,8 @@ impl Agent {
         if command.is_empty() {
             return Err(tr("Perintah agent masih kosong.", "The agent command is empty.").into());
         }
-        let mut child = shell(command)
+        let direct = npx_cached(command);
+        let mut child = shell(direct.as_deref().unwrap_or(command))
             .current_dir(cwd)
             .envs(env)
             .stdin(Stdio::piped())
@@ -188,6 +189,36 @@ fn descendants(root: libc::pid_t) -> Vec<libc::pid_t> {
         i += 1;
     }
     found
+}
+
+/// `npx -y <paket> [arg…]` yang paketnya sudah ada di cache npx → jalankan binary-nya langsung.
+/// `npm exec` tetap hidup sebagai induk selama agent berjalan dan memakai ±200 MiB.
+/// Pembaruan adapter memakai slot cache yang sama (lihat `agent_versions`).
+#[cfg(unix)]
+fn npx_cached(command: &str) -> Option<String> {
+    let mut words = command.split_ascii_whitespace();
+    if words.next()? != "npx" || words.next()? != "-y" {
+        return None;
+    }
+    let package = words.next()?;
+    let name = package.rsplit('/').next()?;
+    if package.starts_with('-') || name.contains('@') {
+        return None;
+    }
+    let cache = std::env::var_os("npm_config_cache")
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".npm")))?;
+    let bin = cache.join("_npx").join(crate::agent_versions::npx_slot(package)).join("node_modules/.bin").join(name);
+    if !bin.exists() {
+        return None;
+    }
+    let rest: Vec<&str> = words.collect();
+    Some(format!("'{}' {}", bin.display(), rest.join(" ")).trim_end().to_string())
+}
+
+#[cfg(windows)]
+fn npx_cached(_: &str) -> Option<String> {
+    None
 }
 
 /// Perintah agent lewat shell user. Aplikasi yang dibuka dari menu desktop tidak membaca

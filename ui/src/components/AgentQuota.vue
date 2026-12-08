@@ -45,7 +45,8 @@ function requestQuota(profile: AgentProfile, key: string, force = false): Promis
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
-import { Gauge, LoaderCircle, ShieldAlert } from "@lucide/vue";
+import { LoaderCircle, ShieldAlert } from "@lucide/vue";
+import AgentLogo from "@/components/AgentLogo.vue";
 import { toast } from "vue-sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -126,9 +127,9 @@ const tone = (v: number) => (v < 0.15 ? "bg-destructive" : v < 0.4 ? "bg-amber-5
   <span
     v-if="list.length"
     class="inline-flex shrink-0 items-center gap-2.5 rounded-md bg-secondary px-2 py-0.5 text-xs text-secondary-foreground"
-    :title="[...list.map((q) => `${q.label}: ${Math.round(left(q) * 100)}% ${t('tersisa', 'left')}, ${until(q)}`), ...(failed ? [t('Pembaruan kuota terakhir gagal.', 'The last quota refresh failed.')] : [])].join('\n')"
+    :title="[profile.name, ...list.map((q) => `${q.label}: ${Math.round(left(q) * 100)}% ${t('tersisa', 'left')}, ${until(q)}`), ...(failed ? [t('Pembaruan kuota terakhir gagal.', 'The last quota refresh failed.')] : [])].join('\n')"
   >
-    <Gauge class="size-3.5 shrink-0" />
+    <AgentLogo :name="profile.name" :command="profile.command" class="size-3.5 shrink-0" />
     <span v-for="q in list" :key="q.label" class="flex items-center gap-1.5">
       <span class="text-muted-foreground">{{ q.label.split(" · ").pop() }}</span>
       <span class="h-1.5 w-10 overflow-hidden rounded-full bg-background/70">

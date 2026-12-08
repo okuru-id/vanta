@@ -1,5 +1,10 @@
 import "./preview-mock.js"; // harus paling atas; hanya aktif di browser
 import "./lib/uiActivity";
+
+// Tandai jendela yang tersembunyi atau tidak fokus; style.css menghentikan animasi selama itu.
+const markIdle = () => document.documentElement.classList.toggle("idle", document.hidden || !document.hasFocus());
+for (const e of ["visibilitychange", "blur", "focus"]) (e === "visibilitychange" ? document : window).addEventListener(e, markIdle);
+markIdle();
 import { initDb } from "./lib/db";
 import { masterStatus, waitForUnlock } from "./lib/master";
 

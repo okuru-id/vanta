@@ -373,7 +373,7 @@ fn package_version(root: &Path, package: &str) -> Option<Version> {
     Version::parse(data.get("version")?.as_str()?).ok()
 }
 
-fn npx_slot(package: &str) -> String {
+pub(crate) fn npx_slot(package: &str) -> String {
     format!("{:x}", Sha512::digest(package))[..16].to_string()
 }
 

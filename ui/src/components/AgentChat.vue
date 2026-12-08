@@ -7,7 +7,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { agentProfiles, launchCommand, nextRun, readAgentEnv, readDelegation, delegationInstructions, updateClaudeQuota, validateDelegation, type AgentThread, type AgentEntry, type AgentProfile, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
 import { useDebouncedRefHistory, useResizeObserver } from "@vueuse/core";
 import { useDb } from "@/lib/db";
-import { ArrowDown, ArrowRight, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, ImageIcon, Paperclip, ListTodo, LoaderCircle, Pencil, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Star, Trash2, Wrench, X } from "@lucide/vue";
+import { ArrowDown, ArrowRight, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, ImageIcon, Paperclip, Hourglass, ListTodo, Pencil, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Star, Trash2, Workflow, Wrench, X } from "@lucide/vue";
 import AgentOption from "@/components/AgentOption.vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import type { BrowserPick } from "@/components/AgentBrowser.vue";
@@ -267,6 +267,7 @@ const awaiting = computed(() => slashItems.value.find((c) => c.input?.hint && dr
 
 const composer = ref<InstanceType<typeof Textarea> | null>(null);
 const body = ref<HTMLElement | null>(null);
+const rail = ref<HTMLElement | null>(null);
 const content = ref<HTMLElement | null>(null);
 const expandedEntries = ref(new Set<number>());
 function toggleEntry(index: number, event: Event) {
@@ -322,7 +323,7 @@ function onScroll() {
     else if (el.scrollTop < lastTop - 1) stick.value = false;
     lastTop = el.scrollTop;
   }
-  markActive();
+  queueMarkActive();
 }
 
 /** Rail kanan: satu garis per pesan (user lebih panjang); klik = lompat ke pesan itu. */
@@ -340,13 +341,46 @@ function markActive() {
   const el = body.value;
   if (!el?.clientHeight) return;
   const line = el.getBoundingClientRect().top + el.clientHeight / 3;
-  let current = marks.value[0]?.i ?? -1;
-  for (const m of marks.value) {
-    const top = entryEl(m.i)?.getBoundingClientRect().top;
-    if (top !== undefined && top <= line) current = m.i;
+  const list = marks.value;
+  if (!list.length) {
+    activeMark.value = -1;
+    return;
   }
-  activeMark.value = current;
+  // Posisi pesan urut dari atas ke bawah, jadi cukup pencarian biner, bukan loop semua pesan.
+  // Entri yang belum dirender selalu yang paling awal; posisinya dianggap sudah lewat garis.
+  let found = -1;
+  for (let lo = 0, hi = list.length - 1; lo <= hi;) {
+    const mid = (lo + hi) >> 1;
+    const top = entryEl(list[mid].i)?.getBoundingClientRect().top ?? Number.NEGATIVE_INFINITY;
+    if (top <= line) {
+      found = mid;
+      lo = mid + 1;
+    } else hi = mid - 1;
+  }
+  const currentIndex = found === -1 ? 0 : found;
+  activeMark.value = list[currentIndex].i;
+  // Rail bisa lebih pendek dari daftarnya; gulir supaya tanda aktif tetap terlihat.
+  const railEl = rail.value;
+  const markEl = railEl?.children[currentIndex] as HTMLElement | undefined;
+  if (railEl && markEl) {
+    const top = markEl.offsetTop;
+    const bottom = top + markEl.offsetHeight;
+    if (top < railEl.scrollTop) railEl.scrollTop = top;
+    else if (bottom > railEl.scrollTop + railEl.clientHeight) railEl.scrollTop = bottom - railEl.clientHeight;
+  }
 }
+/** Satu kali per frame: event scroll datang lebih cepat daripada gambar. */
+let markFrame = 0;
+function queueMarkActive() {
+  if (markFrame) return;
+  markFrame = requestAnimationFrame(() => {
+    markFrame = 0;
+    markActive();
+  });
+}
+onUnmounted(() => {
+  if (markFrame) cancelAnimationFrame(markFrame);
+});
 watch(() => [marks.value.length, props.visible], () => nextTick(markActive), { immediate: true });
 async function jumpTo(i: number) {
   stick.value = false;
@@ -1142,7 +1176,7 @@ onUnmounted(() => {
     <div class="flex min-w-0 flex-1 items-center gap-2">
       <span
         class="size-2 shrink-0 rounded-full"
-        :class="[running ? 'bg-success' : 'bg-label', busy && 'animate-pulse']"
+        :class="[running ? 'bg-success' : 'bg-label']"
         :title="[agentName, info?.agent?.version, running ? t('berjalan', 'running') : t('berhenti', 'stopped')].filter(Boolean).join(' · ')"
       />
       <slot name="title"><strong class="truncate text-sm">{{ agentName }}</strong></slot>
@@ -1172,6 +1206,7 @@ onUnmounted(() => {
     <TooltipProvider :delay-duration="100">
       <nav
         v-if="marks.length > 1"
+        ref="rail"
         :aria-label="t('Navigasi pesan', 'Message navigation')"
         class="absolute top-1/2 right-2 z-10 flex max-h-[60%] -translate-y-1/2 flex-col items-end gap-[5px] overflow-y-auto py-1 [scrollbar-width:none]"
       >
@@ -1255,7 +1290,7 @@ onUnmounted(() => {
 
             <details v-else-if="entry.role === 'thought'" class="group text-sm text-muted-foreground" @toggle="toggleEntry(i, $event)">
               <summary class="flex w-fit cursor-pointer list-none items-center gap-2 hover:text-foreground [&::-webkit-details-marker]:hidden">
-                <Brain class="size-4" :class="busy && i === entries.length - 1 && 'animate-pulse'" />
+                <Brain class="size-4" />
                 <span v-if="busy && i === entries.length - 1">{{ t("Sedang berpikir…", "Thinking…") }}</span>
                 <template v-else>{{ t("Pikiran agent", "Agent's thoughts") }}</template>
                 <ChevronRight class="size-3.5 transition-transform group-open:rotate-90" />
@@ -1273,7 +1308,7 @@ onUnmounted(() => {
                     <CircleCheck v-if="entry.tool.status === 'completed'" class="size-4 text-success" />
                     <CircleX v-else-if="entry.tool.status === 'failed'" class="size-4 text-destructive" />
                     <CircleSlash v-else-if="entry.tool.status === 'cancelled'" class="size-4" />
-                    <LoaderCircle v-else class="size-4 animate-spin text-warning" />
+                    <Hourglass v-else class="size-4 text-warning" />
                   </span>
                   <ChevronRight class="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
                 </summary>
@@ -1337,7 +1372,7 @@ onUnmounted(() => {
             </div>
           </div>
           <div v-if="delegating" class="grid gap-2 rounded-lg border bg-secondary/50 p-3">
-            <strong class="flex items-center gap-2 text-sm"><LoaderCircle class="size-4 animate-spin" />{{ t("Worker sedang mengerjakan tugas", "Workers are running tasks") }}</strong>
+            <strong class="flex items-center gap-2 text-sm"><Workflow class="size-4 text-primary" />{{ t("Worker sedang mengerjakan tugas", "Workers are running tasks") }}</strong>
             <slot name="delegation" />
           </div>
           <AgentWorking v-if="busy && !request" />
