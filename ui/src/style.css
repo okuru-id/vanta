@@ -156,7 +156,7 @@ html[data-window-border="on"]:not(.maximized) body::after {
 [data-sonner-toast] [data-description] { color: var(--muted-foreground) !important; }
 
 .workspace-search {
-  display: flex; align-items: center; gap: .5rem; width: min(37vw, 34rem);
+  display: flex; align-items: center; gap: .5rem; width: 100%;
   min-width: 0; height: 2rem; padding: 0 .6rem; color: var(--muted-foreground);
   background: var(--card); border: 1px solid var(--border); border-radius: .375rem;
 }
@@ -170,7 +170,6 @@ html[data-window-border="on"]:not(.maximized) body::after {
   border: 1px solid #293453; border-radius: 1rem; color: white;
 }
 .banner-copy { padding-left: clamp(1rem, 14cqw, 12rem); text-shadow: 0 1px 8px #050917; }
-.banner-copy h1 { font-size: clamp(1.2rem, 2.2cqw, 1.85rem); font-weight: 700; letter-spacing: -.035em; }
 .banner-copy p { margin-top: .3rem; font-size: .86rem; color: #ced9f2; }
 .banner-stats { display: flex; gap: .5rem; }
 .banner-stats div { padding: .7rem; display: grid; grid-template-columns: auto auto; align-items: center; column-gap: .6rem; background: #10162bd9; border: 1px solid #28334e; border-radius: .85rem; }

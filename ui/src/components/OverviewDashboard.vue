@@ -90,7 +90,7 @@ const card = "rounded-[15px] border bg-card";
   <div class="flex flex-wrap items-center gap-4">
     <House class="size-8 text-muted-foreground" />
     <div class="mr-auto">
-      <h1 class="text-[29px] font-bold tracking-[-1px]">{{ t("Ringkasan", "Overview") }}</h1>
+      <h1 class="sr-only">{{ t("Ringkasan", "Overview") }}</h1>
       <p class="text-muted-foreground">
         {{ t("Dashboard ringkas: status koneksi, topologi jaringan, dan aktivitas terbaru.", "At a glance: connection status, network topology and recent activity.") }}
       </p>

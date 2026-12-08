@@ -11,7 +11,7 @@ const PROFILES_KEY: &str = "vanta-agent-profiles";
 const ORCHESTRATORS_KEY: &str = "vanta-agent-orchestrators";
 const CHANGED: &str = "agent-orchestrators-changed";
 const BRIEF_LIMIT: usize = 600;
-pub const INSTRUCTIONS: &str = "Buat dan atur orkestrator Vanta untuk pengguna. Pakai orchestrator_profiles untuk mengambil ID profil, lalu orchestrator_create atau orchestrator_update. Orkestrator yang disimpan muncul di Preferences → Agent dan dapat dipilih saat membuat thread proyek. Pengguna menyetujui delegasi dari thread proyek.";
+pub const INSTRUCTIONS: &str = "Buat dan atur orkestrator Vanta untuk pengguna. Pakai orchestrator_profiles untuk mengambil ID profil, lalu orchestrator_create atau orchestrator_update. Orkestrator yang disimpan muncul di Alat ruang kerja → Orkestrator dan dapat dipilih saat membuat thread proyek. Pengguna menyetujui delegasi dari thread proyek.";
 
 #[derive(Deserialize, Serialize)]
 struct Profile {

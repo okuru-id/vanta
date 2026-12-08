@@ -918,14 +918,14 @@ function stateDot(id: string) {
         <Button
           variant="ghost"
           size="xs"
-          class="h-7 w-full min-w-0 flex-1 justify-start gap-1.5 rounded-md px-1.5 text-left"
+          class="min-h-8 w-full min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left"
           :aria-current="thread.id === selected ? 'page' : undefined"
           :title="`${thread.title} · ${agentLabel(thread)} · ${stateText(thread.id)}`"
           :class="thread.id === selected ? 'bg-accent text-accent-foreground hover:bg-accent' : 'hover:bg-accent/50'"
           @click="emit('activate'); selectThread(thread)"
         >
           <span class="size-1.5 shrink-0 rounded-full" :class="stateDot(thread.id)" aria-hidden="true" />
-          <span class="min-w-0 flex-1 truncate text-xs font-medium">{{ thread.title }}</span>
+          <span class="min-w-0 flex-1 truncate text-[13px] font-medium">{{ thread.title }}</span>
           <span class="sr-only">{{ agentLabel(thread) }} · {{ stateText(thread.id) }}</span>
           <ShieldAlert v-if="states[thread.id]?.permission" class="size-3 shrink-0 text-warning" aria-hidden="true" />
           <span class="flex shrink-0 -space-x-1" aria-hidden="true">
@@ -947,7 +947,7 @@ function stateDot(id: string) {
             type="button"
             size="icon-xs"
             variant="ghost"
-            class="size-6 shrink-0 text-muted-foreground opacity-60 hover:opacity-100 focus-visible:opacity-100"
+            class="size-7 shrink-0 text-muted-foreground opacity-75 hover:opacity-100 focus-visible:opacity-100"
             :aria-label="t(`Opsi thread: ${thread.title}`, `Thread options: ${thread.title}`)"
             :title="t('Opsi thread', 'Thread options')"
           ><Ellipsis /></Button>
@@ -999,8 +999,8 @@ function stateDot(id: string) {
     <p v-if="storageError" role="alert" class="px-4 py-2 text-sm text-destructive">{{ t("Penyimpanan lokal penuh atau tidak tersedia.", "Local storage is full or unavailable.") }}</p>
     <Teleport defer to="#app-thread-sidebar">
       <section aria-labelledby="agent-thread-list-title" class="flex min-h-0 flex-1 flex-col overflow-hidden px-2 pt-1">
-        <div class="flex shrink-0 items-center gap-0.5 pl-1">
-          <h2 id="agent-thread-list-title" class="flex-1 text-[10px] font-bold tracking-[1.2px] text-label uppercase">
+        <div class="flex shrink-0 items-center gap-1 pl-2">
+          <h2 id="agent-thread-list-title" class="flex-1 text-xs font-semibold tracking-wide text-label uppercase">
             {{ t("Thread Agent", "Agent threads") }}
           </h2>
           <Button
@@ -1060,13 +1060,13 @@ function stateDot(id: string) {
             </DialogContent>
           </Dialog>
         </div>
-        <InputGroup class="mb-1 h-7 shrink-0 bg-background">
+        <InputGroup v-if="active || projectSearch" class="mb-1.5 h-8 shrink-0 bg-background">
           <InputGroupAddon class="pl-2"><Search class="size-3.5" /></InputGroupAddon>
           <InputGroupInput
             ref="projectSearchInput"
             v-model="projectSearch"
             type="search"
-            class="h-full min-w-0 text-xs [&::-webkit-search-cancel-button]:appearance-none"
+            class="h-full min-w-0 text-[13px] [&::-webkit-search-cancel-button]:appearance-none"
             :aria-label="t('Cari thread', 'Search threads')"
             :placeholder="t('Cari thread…', 'Search threads…')"
             @keydown.esc.stop.prevent="clearProjectSearch"
@@ -1098,7 +1098,7 @@ function stateDot(id: string) {
                   <Button
                     variant="ghost"
                     size="sm"
-                    class="h-7 min-w-0 flex-1 justify-start gap-1.5 rounded-md px-1 text-left text-xs font-semibold text-foreground/90 hover:bg-accent/50"
+                    class="min-h-8 min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left text-xs font-semibold text-foreground/90 hover:bg-accent/50"
                     :title="path || '~'"
                   >
                     <ChevronRight

@@ -23,7 +23,6 @@ import { useEventListener } from "@vueuse/core";
 import { toast } from "vue-sonner";
 import { ArrowUp, ChevronDown, Download, CircleUser, FolderOpen, KeyRound, LoaderCircle, LogIn, Pencil, RefreshCw, ShieldAlert, ShieldOff, Plus, Sparkles, Star, Trash2, X } from "@lucide/vue";
 import AgentLogo from "@/components/AgentLogo.vue";
-import AgentOrchestratorSettings from "@/components/AgentOrchestratorSettings.vue";
 import AgentQuota from "@/components/AgentQuota.vue";
 import SwitchField from "@/components/SwitchField.vue";
 import { Badge } from "@/components/ui/badge";
@@ -230,7 +229,6 @@ async function remove(p: AgentProfile) {
 </script>
 
 <template>
-  <AgentOrchestratorSettings />
   <section class="overflow-hidden rounded-[15px] border bg-card">
     <div class="flex flex-wrap items-center gap-3 border-b py-2 pr-2 pl-4">
       <div class="mr-auto grid">

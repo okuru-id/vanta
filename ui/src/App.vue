@@ -4,6 +4,7 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { getVersion } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
 import { notify } from "@/lib/notify";
@@ -23,6 +24,8 @@ import {
   Monitor,
   Moon,
   ChevronDown,
+  Cog,
+  Workflow,
   Sun,
   Network,
   Plus,
@@ -60,6 +63,7 @@ import vantaCatSheet from "@/assets/vanta-cat.webp";
 import vantaRobotCatSheet from "@/assets/vanta-robot-cat.webp";
 import { petSheet, type CodexPose } from "@/lib/pets";
 import AgentSettings from "@/components/AgentSettings.vue";
+import AgentOrchestratorSettings from "@/components/AgentOrchestratorSettings.vue";
 import SwitchField from "@/components/SwitchField.vue";
 import { Switch } from "@/components/ui/switch";
 import { Toaster } from "@/components/ui/sonner";
@@ -90,6 +94,7 @@ import OpenvpnForm from "@/components/OpenvpnForm.vue";
 import NetbirdForm from "@/components/NetbirdForm.vue";
 import { useEventListener, useTimeoutFn } from "@vueuse/core";
 import WindowControls from "@/components/WindowControls.vue";
+import TerminalSshMenu from "@/components/TerminalSshMenu.vue";
 import ResourceFooter from "@/components/ResourceFooter.vue";
 import TailscaleForm from "@/components/TailscaleForm.vue";
 import { confirm } from "@/lib/confirm";
@@ -149,7 +154,7 @@ interface RequiredApp {
   installed: boolean;
 }
 
-type View = "vpn" | "files" | "snippets" | "vault" | "keys" | "preferences" | "overview" | "connections" | "ssh" | "local" | "agent" | "logs" | "detail" | "terminal" | "transfer";
+type View = "vpn" | "files" | "snippets" | "vault" | "keys" | "preferences" | "overview" | "connections" | "ssh" | "local" | "agent" | "orchestrators" | "logs" | "detail" | "terminal" | "transfer";
 
 const LOG_LIMIT = 500;
 const ACTIVE: Phase[] = ["connecting", "connected", "reconnecting", "disconnecting"];
@@ -162,14 +167,13 @@ const NAV: { view: View; icon: typeof LayoutGrid }[] = [
   { view: "snippets", icon: Braces },
   { view: "logs", icon: ScrollText },
 ];
-/** Menu di topbar, bukan di sidebar. */
-const TOP_NAV = [{ view: "agent", icon: Sparkles }, { view: "local", icon: Terminal }] as const;
-const settingsNav = [
-  { view: "vault", icon: LockKeyhole },
-  { view: "keys", icon: KeyRound },
-  { view: "preferences", icon: Settings2 },
+const quickNav = [{ view: "agent", icon: Sparkles }, { view: "local", icon: Terminal }] as const;
+const footerNav = [...quickNav, { view: "preferences", icon: Cog }] as const;
+const workspaceTools = [
+  quickNav[0], { view: "orchestrators", icon: Workflow },
+  ...NAV.slice(0, 4), quickNav[1], ...NAV.slice(4),
+  { view: "vault", icon: LockKeyhole }, { view: "keys", icon: KeyRound },
 ] as const;
-const workspaceTools = [TOP_NAV[0], ...NAV.slice(0, 4), TOP_NAV[1], ...NAV.slice(4), ...settingsNav];
 const preferenceTab = ref("general");
 /** Data terenkripsi dihapus dari layar kunci: muat ulang supaya daftar di memori ikut kosong. */
 const reloadPage = () => location.reload();
@@ -192,6 +196,7 @@ function title(v: View) {
     ssh: "SSH",
     local: "Terminal",
     agent: t("Agent", "Agent"),
+    orchestrators: t("Orkestrator", "Orchestrators"),
     logs: "Log",
     terminal: t("Pengaturan terminal", "Terminal settings"),
     transfer: t("Transfer file (SCP)", "Transfer files (SCP)"),
@@ -199,6 +204,10 @@ function title(v: View) {
 }
 
 const view = ref<View>(startPage.value);
+const isWorkspaceTool = computed(() => workspaceTools.some(item => item.view === view.value));
+const hasWorkspaceHeaderContent = computed(() =>
+  ["connections", "ssh", "local", "vpn", "logs", "orchestrators"].includes(view.value),
+);
 const search = ref("");
 const searchBox = ref<HTMLInputElement | null>(null);
 const group = ref<"all" | "ssh" | "vpn" | "favorites">("all");
@@ -211,13 +220,35 @@ function toggleFavorite(id: string) {
 }
 /** Halaman yang memakai kotak cari global; di halaman lain, mengetik pindah ke Koneksi. */
 const SEARCHABLE: Partial<Record<View, [string, string]>> = {
-  connections: ["Cari koneksi, server, atau tipe…", "Search connections, servers, or types…"],
-  vpn: ["Cari koneksi VPN…", "Search VPN connections…"],
+  connections: ["Cari koneksi…", "Search connections…"],
+  vpn: ["Cari VPN…", "Search VPN…"],
   ssh: ["Cari server SSH…", "Search SSH servers…"],
   vault: ["Cari rahasia…", "Search secrets…"],
   snippets: ["Cari snippet…", "Search snippets…"],
 };
 const searchHint = computed(() => t(...(SEARCHABLE[view.value] || SEARCHABLE.connections!)));
+const topBarWindow = getCurrentWindow();
+const topBarControls = [
+  "button", "input", "label", "textarea", "select", "a[href]", "summary",
+  "[role=button]", "[role=link]", "[role=menuitem]", "[role=tab]", "[role=combobox]",
+  "[contenteditable]:not([contenteditable=false])", "[tabindex]", "[data-window-no-drag]",
+].join(",");
+function moveWindowFromTopBar(event: MouseEvent) {
+  if (event.defaultPrevented || event.button !== 0 || event.buttons !== 1
+    || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+  const target = event.target;
+  const header = event.currentTarget;
+  if (!(target instanceof Element) || !(header instanceof HTMLElement)) return;
+  const control = target.closest(topBarControls);
+  if (control && header.contains(control)) return;
+  // Start on the native mouse press, outside controls, including nested title text.
+  // data-tauri-drag-region alone matches the exact hit element, not its children.
+  if (event.detail > 2) return;
+  event.preventDefault();
+  const action = event.detail === 2 ? topBarWindow.toggleMaximize() : topBarWindow.startDragging();
+  void action.catch(error => console.warn("Top bar window action failed:", error));
+}
+
 function searchPage() {
   if (SEARCHABLE[view.value]) return;
   view.value = "connections";
@@ -232,7 +263,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
   if (document.querySelector("[data-vanta-file-editor]") || (event.target instanceof HTMLElement && event.target.closest("[data-thread-code-editor]"))) return;
   event.preventDefault();
   event.stopPropagation();
-  openMenu(view.value === "agent" ? lastTermView : "agent");
+  openMenu(view.value === "agent" ? "local" : "agent");
 }, { capture: true });
 useEventListener(window, "keydown", (event: KeyboardEvent) => {
   if (event.target instanceof HTMLElement && event.target.closest(".xterm")) return;
@@ -244,8 +275,11 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
       void nextTick(() => agentWorkspace.value?.focusThreadSearch());
       return;
     }
-    searchBox.value?.focus();
-    searchBox.value?.select();
+    sidebarHidden.value = false;
+    void nextTick(() => {
+      searchBox.value?.focus();
+      searchBox.value?.select();
+    });
   }
 });
 const profiles = ref<Profile[]>([]);
@@ -268,21 +302,16 @@ const formKey = ref(0);
 const cardError = ref("");
 const info = ref("");
 
-/** Tab terminal SSH dan lokal. Sesinya tetap berjalan saat pindah menu. */
+/** Semua sesi tampil di Terminal. Menu SSH hanya menampilkan daftar server. */
 const terms = ref<TermTab[]>([]);
-/** Tab yang dipilih di tiap menu; 0 = tidak ada (di menu SSH: daftar server). */
-const picked = reactive({ ssh: 0, local: 0 });
-const termMenu = (tab: TermTab) => (tab.id ? "ssh" : "local");
-const tabs = computed(() => view.value === "local" || view.value === "ssh" ? terms.value : []);
+const pickedTerm = ref(0);
+const termKind = (tab: TermTab) => (tab.id ? "ssh" : "local");
+const tabs = computed(() => view.value === "local" ? terms.value : []);
 const termKey = computed({
-  get: () => (view.value === "ssh" || view.value === "local" ? picked[view.value] : 0),
-  set: (key) => {
-    if (view.value === "ssh" || view.value === "local") picked[view.value] = key;
-  },
+  get: () => view.value === "local" ? pickedTerm.value : 0,
+  set: (key) => { if (view.value === "local") pickedTerm.value = key; },
 });
 const shownTerm = computed(() => terms.value.find((x) => x.key === termKey.value));
-/** Menu terminal terakhir (tombol terminal di topbar dan Ctrl+`); awalnya terminal lokal. */
-let lastTermView: "ssh" | "local" = "local";
 const agentWorkspace = ref<{
   $el: HTMLElement;
   footer: InstanceType<typeof AgentWorkspace>["footer"];
@@ -291,7 +320,6 @@ const agentWorkspace = ref<{
 } | null>(null);
 const tasksOpen = ref(false);
 watch(view, async (v) => {
-  if (v === "ssh" || v === "local") lastTermView = v;
   if (v !== "agent") return;
   await nextTick();
   // Kotak chat thread yang tampil; thread lain tersembunyi dengan v-show.
@@ -890,13 +918,13 @@ function onAddAccount(loginServer: string) {
 function showTab(tab: TermTab) {
   terms.value.push(tab);
   recordActivity(t("Terminal dibuka","Terminal opened"), tab.name, "ok", "terminal");
-  view.value = termMenu(tab);
+  view.value = "local";
   termKey.value = tab.key;
 }
 function openTab(key: number) {
   const tab = terms.value.find((x) => x.key === key);
   if (!tab) return;
-  view.value = termMenu(tab);
+  view.value = "local";
   termKey.value = key;
 }
 function openTerm(p: Profile, transfer?: Transfer) {
@@ -912,7 +940,7 @@ function openLocal() {
 const savedLocal = useDb<SavedTab[]>("vanta-local-terms", []);
 terms.value.push(...savedLocal.value.map(restoreTab));
 localCount = terms.value.length;
-picked.local = terms.value[0]?.key ?? 0;
+pickedTerm.value = terms.value[0]?.key ?? 0;
 // Folder kerja berubah karena `cd` di shell, jadi dibaca ulang secara berkala.
 let savingLocal = false;
 watch(() => terms.value.some(tab => !tab.id), (hasLocal, _, onCleanup) => {
@@ -936,13 +964,13 @@ function runSnippet(key: number, command: string) {
   if (!key) openLocal();
   const tab = key ? terms.value.find(x => x.key === key) : shownTerm.value;
   if (!tab || tab.transfer) return;
-  view.value = termMenu(tab);
+  view.value = "local";
   termKey.value = tab.key;
   tab.snippet = { pane: tab.pane, command };
 }
 function openMenu(v: View) {
   if (v !== view.value) search.value = "";
-  if (v === "local" && !picked.local) openLocal();
+  if (v === "local" && !pickedTerm.value) openLocal();
   else view.value = v;
 }
 
@@ -964,9 +992,9 @@ function renameTab(x: TermTab, done = true) {
   renaming.value = 0;
 }
 function tabMenu(x: TermTab): MenuEntry[] {
-  const others = terms.value.filter((y) => y !== x && termMenu(y) === termMenu(x));
+  const others = terms.value.filter((y) => y !== x && termKind(y) === termKind(x));
   const i = terms.value.indexOf(x);
-  const right = terms.value.slice(i + 1).filter((y) => termMenu(y) === termMenu(x));
+  const right = terms.value.slice(i + 1).filter((y) => termKind(y) === termKind(x));
   return [
     { label: t("Duplikat", "Duplicate"), icon: CopyPlus, disabled: !!x.transfer, action: () => (x.id ? showTab(newTab(x.id, x.name)) : openLocal()) },
     { label: t("Ganti nama", "Rename"), icon: Pencil, action: () => ((oldName = x.name), (renaming.value = x.key)) },
@@ -996,12 +1024,12 @@ window.addEventListener("pointerup", () => (dragging = null));
 function closeTerm(key: number) {
   const tab = terms.value.find((x) => x.key === key);
   if (!tab) return;
-  // Bisa dipanggil dari tab di menu yang sedang tidak tampil (mis. prosesnya selesai).
-  const at = termMenu(tab);
-  const same = terms.value.filter((x) => termMenu(x) === at);
-  const i = same.indexOf(tab);
-  if (picked[at] === key) picked[at] = (same[i + 1] ?? same[i - 1])?.key ?? 0;
-  terms.value.splice(terms.value.indexOf(tab), 1);
+  // Bisa dipanggil meski menu Terminal tidak sedang tampil.
+  const index = terms.value.indexOf(tab);
+  if (pickedTerm.value === key) {
+    pickedTerm.value = (terms.value[index + 1] ?? terms.value[index - 1])?.key ?? 0;
+  }
+  terms.value.splice(index, 1);
 }
 
 // ---------------------------------------------------------------- log
@@ -1079,6 +1107,7 @@ onMounted(async () => {
 const tinyLabel = "text-[11px] font-extrabold tracking-[1.5px] text-label uppercase";
 const termTab = "flex h-6 shrink-0 items-center rounded-md border text-xs font-medium transition-colors";
 // Di dalam kotak terminal: tanpa garis tepi, warna dari tema terminal (currentColor).
+const termAction = "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-current/80 hover:bg-current/10 hover:text-current focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-current";
 const termTabTone = (on: boolean) =>
   showTerm.value
     ? on ? "border-transparent bg-current/15" : "border-transparent opacity-60 hover:bg-current/10 hover:opacity-100"
@@ -1092,6 +1121,9 @@ function withKey(label: string, key: string) {
 // Satu sidebar untuk navigasi aplikasi dan riwayat Agent; pilihan tetap diingat.
 const sidebarHidden = ref(dbGet("vanta-workspace-sidebar-hidden") === "hidden");
 const workspaceToolsOpen = useDb("vanta-workspace-tools-open", true);
+const collapsedToolLabel = computed(() => !workspaceToolsOpen.value && menu.value !== "agent"
+  && workspaceTools.some(item => item.view === menu.value) ? title(menu.value) : "");
+
 watch(sidebarHidden, (hidden) => dbSet("vanta-workspace-sidebar-hidden", hidden ? "hidden" : "open"));
 
 // Jalankan otomatis saat login (masuk ke tray, tanpa jendela).
@@ -1210,29 +1242,35 @@ async function installUpdate() {
       </div>
 
       <div class="shrink-0 px-2 pb-1.5">
-        <Button variant="secondary" class="h-7 w-full justify-start gap-2 px-2 text-xs" @click="agentWorkspace?.compose()">
+        <Button variant="secondary" class="min-h-9 w-full justify-start gap-2.5 px-3 text-[13px]" @click="agentWorkspace?.compose()">
           <Pencil class="size-3.5" />{{ t("Thread baru", "New thread") }}
         </Button>
 
-        <nav aria-labelledby="vanta-tools-title" class="mt-1.5">
+        <label v-if="view !== 'agent'" class="workspace-search mt-2">
+          <Search class="size-3.5 shrink-0" aria-hidden="true" />
+          <input ref="searchBox" v-model="search" type="search" :aria-label="t('Cari', 'Search')" :aria-keyshortcuts="isMac ? 'Meta+K' : 'Control+K'" :placeholder="searchHint" @input="searchPage" />
+          <kbd class="shrink-0" aria-hidden="true">{{ isMac ? '⌘' : 'Ctrl' }} K</kbd>
+        </label>
+
+        <nav aria-labelledby="vanta-tools-title" class="mt-2">
           <Collapsible v-model:open="workspaceToolsOpen">
             <h2 id="vanta-tools-title">
               <CollapsibleTrigger as-child>
                 <Button
                   type="button"
                   variant="ghost"
-                  size="xs"
-                  class="h-6 w-full justify-start gap-1.5 px-1 text-[10px] font-bold tracking-wide text-label uppercase"
-                  :aria-description="!workspaceToolsOpen && menu !== 'agent' ? t(`Halaman aktif: ${title(menu)}`, `Current page: ${title(menu)}`) : undefined"
+                  size="sm"
+                  class="h-8 w-full justify-start gap-2 px-2.5 text-[11px] font-semibold tracking-wide text-label uppercase"
+                  :aria-description="collapsedToolLabel ? t(`Halaman aktif: ${collapsedToolLabel}`, `Current page: ${collapsedToolLabel}`) : undefined"
                 >
                   <span class="shrink-0">{{ t("Alat ruang kerja", "Workspace tools") }}</span>
                   <span
-                    v-if="!workspaceToolsOpen && menu !== 'agent'"
+                    v-if="collapsedToolLabel"
                     class="min-w-0 flex-1 truncate text-right font-medium tracking-normal text-muted-foreground normal-case"
                     aria-hidden="true"
-                  >{{ title(menu) }}</span>
+                  >{{ collapsedToolLabel }}</span>
                   <ChevronDown
-                    class="ml-auto size-3 shrink-0 transition-transform motion-reduce:transition-none"
+                    class="ml-auto size-3.5 shrink-0 transition-transform motion-reduce:transition-none"
                     :class="!workspaceToolsOpen && '-rotate-90'"
                     aria-hidden="true"
                   />
@@ -1240,19 +1278,22 @@ async function installUpdate() {
               </CollapsibleTrigger>
             </h2>
             <CollapsibleContent>
-              <ul class="max-h-[min(18rem,45vh)] list-none overflow-y-auto overscroll-contain px-1 [scrollbar-width:thin] [scrollbar-color:var(--muted-foreground)_transparent]">
+              <ul
+                class="grid list-none gap-0.5 overflow-y-auto overscroll-contain px-1 py-1 [scrollbar-width:thin] [scrollbar-color:var(--muted-foreground)_transparent]"
+                :class="view === 'agent' ? 'max-h-[clamp(8rem,calc(100dvh_-_21rem),27rem)]' : 'max-h-[clamp(8rem,calc(100dvh_-_23.5rem),27rem)]'"
+              >
                 <li v-for="n in workspaceTools" :key="n.view" class="flex">
                   <Button
                     type="button"
                     variant="ghost"
-                    size="xs"
-                    class="h-6 w-full min-w-0 justify-start gap-2 px-2 text-left text-xs"
-                    :class="menu === n.view ? 'bg-accent/65 text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]' : 'text-muted-foreground hover:text-foreground'"
+                    size="sm"
+                    class="h-8 w-full min-w-0 justify-start gap-2.5 px-2.5 text-left text-[13px] leading-5"
+                    :class="menu === n.view ? 'bg-accent/65 text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]' : 'text-foreground/85 hover:text-foreground'"
                     :aria-current="menu === n.view ? 'page' : undefined"
                     :title="title(n.view)"
                     @click="openMenu(n.view)"
                   >
-                    <component :is="n.icon" class="size-3.5 shrink-0" aria-hidden="true" />
+                    <component :is="n.icon" class="size-4 shrink-0" aria-hidden="true" />
                     <span class="min-w-0 flex-1 truncate">{{ title(n.view) }}</span>
                   </Button>
                 </li>
@@ -1292,7 +1333,7 @@ async function installUpdate() {
     <main class="col-start-2 bg-background flex min-h-0 min-w-0 flex-col">
       <!-- Jendela tanpa frame bawaan: header ini jadi area geser + tombol jendela. -->
       <header
-        data-tauri-drag-region
+        @mousedown="moveWindowFromTopBar"
         aria-label="Toolbar Vanta"
         class="flex h-11 min-w-0 shrink-0 items-center gap-1.5"
         :class="[isMac ? 'pr-4' : 'pr-2', isMac && sidebarHidden ? 'pl-1' : 'pl-3']"
@@ -1313,23 +1354,17 @@ async function installUpdate() {
           <component :is="sidebarHidden ? PanelLeftOpen : PanelLeftClose" class="size-[18px]" />
         </Button>
         <!-- Kedua target tetap terpasang agar sesi Agent tidak perlu dibuat ulang saat pindah halaman. -->
-        <div v-show="view === 'agent'" class="flex min-w-0 flex-1 items-center gap-2" data-tauri-drag-region>
+        <div v-show="view === 'agent'" class="flex min-w-0 flex-1 items-center gap-2">
           <Sparkles class="pointer-events-none hidden size-3.5 shrink-0 text-accent-foreground sm:block" />
-          <h1 class="shrink-0 text-sm font-semibold" data-tauri-drag-region>Agent</h1>
-          <div id="agent-thread-header" class="flex min-w-0 flex-1 items-center empty:hidden" data-tauri-drag-region />
-          <div id="agent-toolbar-actions" class="ml-auto flex shrink-0 items-center gap-0.5" />
+          <h1 class="shrink-0 text-sm font-semibold">Agent</h1>
+          <div id="agent-thread-header" class="flex min-w-0 flex-1 items-center empty:hidden" />
+          <div id="agent-toolbar-actions" data-window-no-drag class="ml-auto flex shrink-0 items-center gap-0.5" />
         </div>
-        <div v-if="view !== 'agent'" class="flex min-w-0 flex-1 items-center gap-2" data-tauri-drag-region>
-          <span class="hidden max-w-28 shrink-0 truncate text-sm font-semibold lg:block" data-tauri-drag-region>{{ title(menu) }}</span>
-          <label class="workspace-search">
-            <Search class="size-3.5 shrink-0" />
-            <input ref="searchBox" v-model="search" type="search" :aria-label="t('Cari', 'Search')" :placeholder="searchHint" @input="searchPage" />
-            <kbd class="shrink-0">{{ isMac ? '⌘' : 'Ctrl' }} K</kbd>
-          </label>
+        <div v-if="view !== 'agent'" class="flex min-w-0 flex-1 items-center gap-2">
+          <span class="min-w-0 truncate text-sm font-semibold">{{ title(menu) }}</span>
         </div>
-        <div class="flex shrink-0 items-center gap-0.5">
+        <div v-if="newVersion" class="flex shrink-0 items-center gap-0.5">
           <Button
-            v-if="newVersion"
             variant="secondary"
             size="xs"
             class="h-7"
@@ -1342,18 +1377,6 @@ async function installUpdate() {
             <Download v-else />
             <span class="hidden xl:inline">{{ updating === null ? newVersion : updating < 100 ? `${updating}%` : t("Memasang…", "Installing…") }}</span>
           </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            class="size-7 text-muted-foreground"
-            :aria-label="title('preferences')"
-            :aria-current="view === 'preferences' ? 'page' : undefined"
-            :title="title('preferences')"
-            @click="openMenu('preferences')"
-          >
-            <Settings2 class="size-3.5" />
-          </Button>
         </div>
         <span v-if="!isMac" class="h-5 w-px shrink-0 bg-border" aria-hidden="true" />
         <WindowControls v-if="!isMac" :mac="false" />
@@ -1364,11 +1387,8 @@ async function installUpdate() {
         :class="showTerm ? 'mx-2 mb-2 flex min-h-0 flex-1 flex-col rounded-xl border py-2 shadow-sm' : 'contents'"
         :style="showTerm ? { background: THEMES[termConfig.theme].colors.background, color: THEMES[termConfig.theme].colors.foreground } : undefined"
       >
-      <!-- Tab terminal yang terbuka; di menu SSH ditambah daftar server -->
-      <div v-if="tabs.length" class="flex shrink-0 gap-1 pb-1.5" :class="showTerm ? 'mb-1.5 border-b border-current/10 px-2' : 'mx-4'">
-        <button v-if="view === 'ssh'" type="button" :class="[termTab, termTabTone(!termKey)]" class="px-2" @click="termKey = 0">
-          {{ t("Daftar server", "Servers") }}
-        </button>
+      <!-- Tab terminal lokal, SSH, dan transfer hanya ditampilkan di Terminal. -->
+      <div v-if="tabs.length" class="mb-1.5 flex shrink-0 gap-1 border-b border-current/10 px-2 pb-1.5">
         <TabStrip :active="termKey">
           <ContextActions v-for="x in tabs" :key="x.key" :items="() => tabMenu(x)" :disabled="renaming === x.key">
           <div
@@ -1387,7 +1407,7 @@ async function installUpdate() {
               @keydown.esc="renameTab(x, false)"
               @blur="(e: FocusEvent) => renaming === x.key && !(e.relatedTarget as Element | null)?.closest('[role=menu]') && renameTab(x)"
             />
-            <button v-else type="button" class="flex h-full items-center gap-1.5 pl-2" @click="view = termMenu(x); termKey = x.key">
+            <button v-else type="button" class="flex h-full items-center gap-1.5 pl-2" @click="openTab(x.key)">
               <component :is="!x.id ? Terminal : !x.transfer ? SquareTerminal : x.transfer.upload ? Upload : Download" class="size-3 shrink-0" /><span class="max-w-40 truncate" :title="tabTitle(x)">{{ tabTitle(x) }}</span>
             </button>
             <button
@@ -1415,60 +1435,56 @@ async function installUpdate() {
           <Plus class="size-3" />
         </button>
         <!-- mousedown.prevent: fokus tetap di terminal. -->
-        <div class="ml-auto flex shrink-0 gap-1" @mousedown.prevent>
+        <div role="group" :aria-label="t('Kontrol terminal', 'Terminal controls')" class="ml-auto flex shrink-0 items-center gap-1 border-l border-current/15 pl-2" @mousedown.prevent>
+          <TerminalSshMenu :hosts="sshHosts" :trigger-class="[termAction, 'w-8']" @connect="openTerm" @manage="openMenu('ssh')" />
           <button
             v-if="shownHost"
             type="button"
-            :class="[termTab, termTabTone(false)]"
-            class="w-6 justify-center"
+            :class="termAction"
             :aria-label="t('Transfer file (SCP)', 'Transfer files (SCP)')"
             :title="t('Transfer file (SCP)', 'Transfer files (SCP)')"
             @click="openTransfer(shownHost)"
           >
-            <ArrowUpDown class="size-3" />
+            <ArrowUpDown class="size-4" aria-hidden="true" />
           </button>
           <template v-if="shownTerm && !shownTerm.transfer">
             <button
               v-if="typeof shownTerm.root !== 'number'"
               type="button"
-              :class="[termTab, termTabTone(false)]"
-              class="w-6 justify-center"
+              :class="termAction"
               :aria-label="t('Tutup panel yang aktif', 'Close the active pane')"
               :title="withKey(t('Tutup panel yang aktif', 'Close the active pane'), termConfig.closePaneKey)"
               @click="closePane(shownTerm, shownTerm.pane)"
             >
-              <SquareX class="size-3" />
+              <SquareX class="size-4" aria-hidden="true" />
             </button>
             <button
               type="button"
-              :class="[termTab, termTabTone(false)]"
-              class="w-6 justify-center"
+              :class="termAction"
               :aria-label="t('Bagi ke kanan', 'Split right')"
               :title="withKey(t('Bagi ke kanan', 'Split right'), termConfig.splitRightKey)"
               @click="splitPane(shownTerm, true)"
             >
-              <Columns2 class="size-3" />
+              <Columns2 class="size-4" aria-hidden="true" />
             </button>
             <button
               type="button"
-              :class="[termTab, termTabTone(false)]"
-              class="w-6 justify-center"
+              :class="termAction"
               :aria-label="t('Bagi ke bawah', 'Split down')"
               :title="withKey(t('Bagi ke bawah', 'Split down'), termConfig.splitDownKey)"
               @click="splitPane(shownTerm, false)"
             >
-              <Rows2 class="size-3" />
+              <Rows2 class="size-4" aria-hidden="true" />
             </button>
           </template>
           <button
             type="button"
-            :class="[termTab, termTabTone(false)]"
-            class="w-6 justify-center"
+            :class="termAction"
             :aria-label="t('Pengaturan terminal', 'Terminal settings')"
             :title="t('Pengaturan terminal', 'Terminal settings')"
             @click="openTermSettings"
           >
-            <Settings2 class="size-3" />
+            <Settings2 class="size-4" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -1499,13 +1515,13 @@ async function installUpdate() {
       <!-- Hanya isi halaman yang di-scroll; header tetap di luar. -->
       <div v-show="!showTerm && view !== 'agent'" class="min-h-0 flex-1 overflow-auto px-4">
       <div class="flex flex-col gap-5 pt-2 pb-8">
+        <h1 v-if="isWorkspaceTool && view !== 'overview'" class="sr-only">{{ title(view) }}</h1>
         <Button v-if="view === 'terminal' || view === 'transfer'" variant="link" class="-mb-4 self-start px-0 text-muted-foreground hover:text-foreground" @click="view = backTo">
           <ArrowLeft /> {{ t("Kembali", "Back") }}
         </Button>
 
         <section v-if="view === 'connections'" class="workspace-banner">
           <div class="banner-copy">
-            <h1>{{ t("Selamat datang kembali!", "Welcome back!") }}</h1>
             <p>{{ t("Kelola koneksi, VPN, dan agent dalam satu ruang kerja.", "Manage your connections, VPN, and agents in one place.") }}</p>
           </div>
           <dl class="banner-stats">
@@ -1514,14 +1530,16 @@ async function installUpdate() {
             <div><Sparkles /><dt>Agent</dt><dd>{{ agent.count }}</dd></div>
           </dl>
         </section>
-        <!-- Judul halaman -->
         <OverviewDashboard
           v-if="view === 'overview'"
           :profiles="profiles" :hero="hero" :phase-of="phaseOf" :address="heroAddress" :duration="duration"
           :terms="terms" :agent="agent" :activity="activity" :now="now"
           @go="(v) => openMenu(v as View)" @detail="openDetail" @tab="openTab"
         />
-        <div v-if="view !== 'detail' && view !== 'overview'" class="flex flex-wrap items-end justify-between gap-4">
+        <div
+          v-if="view !== 'detail' && view !== 'overview' && (!isWorkspaceTool || hasWorkspaceHeaderContent)"
+          class="flex flex-wrap items-center justify-between gap-4"
+        >
           <div v-if="view === 'connections'" class="flex flex-wrap items-center gap-3">
             <Tabs v-model="group">
               <AnimatedTabsList>
@@ -1538,12 +1556,17 @@ async function installUpdate() {
             </Select>
           </div>
           <div v-else>
-            <h1 class="text-[29px] font-bold tracking-[-1px]">
+            <h1 v-if="!isWorkspaceTool" class="text-[29px] font-bold tracking-[-1px]">
               {{ title(view) }}
             </h1>
-            <p v-if="!['files','snippets','vault','keys','preferences'].includes(view)" class="mt-1 text-muted-foreground">
+            <p
+              v-if="!['files','snippets','vault','keys','preferences'].includes(view)"
+              class="text-muted-foreground" :class="!isWorkspaceTool && 'mt-1'"
+            >
               {{
-                view === "logs"
+                view === "orchestrators"
+                  ? t("Atur koordinator dan peran tiap agent dalam satu tim.", "Set a coordinator and define each agent’s role in a team.")
+                  : view === "logs"
                   ? t("Output program VPN dari sesi ini.", "Output from the VPN programs in this session.")
                   : view === "ssh"
                     ? t("Buka sesi SSH ke server Anda langsung di aplikasi, dengan password atau key.", "Open SSH sessions to your servers right in the app, with a password or key.")
@@ -1561,9 +1584,10 @@ async function installUpdate() {
             <Button variant="outline" @click="openTermSettings">
               <Settings2 class="size-4" /> {{ t("Pengaturan terminal", "Terminal settings") }}
             </Button>
-            <Button v-if="view === 'local'" @click="openLocal">
-              <Terminal class="size-4" /> {{ t("Buka terminal", "Open terminal") }}
-            </Button>
+            <template v-if="view === 'local'">
+              <TerminalSshMenu :hosts="sshHosts" @connect="openTerm" @manage="openMenu('ssh')" />
+              <Button @click="openLocal"><Terminal class="size-4" /> {{ t("Buka terminal", "Open terminal") }}</Button>
+            </template>
             <Button v-else @click="addSsh">
               <Plus class="size-4" /> {{ t("Tambah SSH", "Add SSH") }}
             </Button>
@@ -1698,6 +1722,7 @@ async function installUpdate() {
         <WorkspaceKeys v-if="view === 'keys'" :hosts="sshHosts" />
         <WorkspaceVault v-if="view === 'vault'" :hide-seconds="vaultTimeout" :query="search" />
         <WorkspaceSnippets v-if="view === 'snippets'" :tabs="terms" :query="search" @run="runSnippet" />
+        <AgentOrchestratorSettings v-if="view === 'orchestrators'" />
         <section v-if="view === 'preferences'" class="grid gap-5">
           <Tabs v-model="preferenceTab">
             <AnimatedTabsList class="h-auto flex-wrap justify-start">
@@ -2015,18 +2040,18 @@ async function installUpdate() {
       class="col-span-full row-start-2"
     >
       <Button
-        v-for="n in TOP_NAV"
+        v-for="n in footerNav"
         :key="n.view"
         variant="ghost"
         size="icon"
-        class="size-6 shrink-0 rounded-md hover:bg-transparent"
-        :class="menu === n.view || (n.view === 'local' && menu === 'ssh') ? 'text-primary' : 'text-muted-foreground hover:text-foreground'"
-        :aria-pressed="menu === n.view || (n.view === 'local' && menu === 'ssh')"
+        class="size-7 shrink-0 rounded-md hover:bg-accent/60 focus-visible:ring-2"
+        :class="menu === n.view ? 'text-primary' : 'text-muted-foreground hover:text-foreground'"
+        :aria-pressed="menu === n.view"
         :aria-label="title(n.view)"
-        :title="`${title(n.view)} (Ctrl+\`)`"
-        @click="openMenu(n.view === 'local' ? lastTermView : n.view)"
+        :title="n.view === 'preferences' ? title(n.view) : `${title(n.view)} (Ctrl+\`)`"
+        @click="openMenu(n.view)"
       >
-        <component :is="n.icon" class="size-3" />
+        <component :is="n.icon" class="size-3.5" />
       </Button>
     </ResourceFooter>
 

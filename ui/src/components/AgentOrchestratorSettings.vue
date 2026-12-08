@@ -114,7 +114,7 @@ async function remove(orchestrator: AgentOrchestrator) {
   <section class="overflow-hidden rounded-[15px] border bg-card">
     <div class="flex flex-wrap items-center gap-3 py-2 pr-2 pl-4" :class="{ 'border-b': rows.length > 0 }">
       <div class="mr-auto grid">
-        <h2 class="text-sm font-semibold">{{ t("Orkestrator", "Orchestrators") }}</h2>
+        <h2 class="text-sm font-semibold">{{ t("Tim tersimpan", "Saved teams") }}</h2>
         <p class="text-xs text-muted-foreground">
           {{ profiles.length < 2 ? t("Tambahkan dua profil agent untuk membuat tim.", "Add two agent profiles to create a team.") : t("Pilih orkestrator saat membuat thread proyek untuk membagi pekerjaan ke beberapa agent.", "Choose an orchestrator when starting a project thread to share work across agents.") }}
         </p>

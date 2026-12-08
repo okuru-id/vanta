@@ -21,14 +21,14 @@ const buttons = computed(() => {
 </script>
 
 <template>
-  <div class="group flex shrink-0 items-center px-[3px]">
+  <div class="group flex shrink-0 items-center gap-0.5 px-[3px]">
     <Button
       v-for="b in buttons"
       :key="b.label"
       type="button"
       variant="ghost"
       size="icon"
-      class="size-6 rounded-full p-0 hover:bg-transparent dark:hover:bg-transparent"
+      class="size-7 rounded-full p-0 hover:bg-current/5 focus-visible:ring-[1.5px] dark:hover:bg-current/5"
       :aria-label="b.label"
       :title="b.label"
       @click="b.run"
