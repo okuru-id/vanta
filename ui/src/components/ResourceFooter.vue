@@ -17,11 +17,11 @@ interface ResourceUsage {
 }
 
 const usage = shallowRef<ResourceUsage | null>(null);
-const number = computed(() => new Intl.NumberFormat(lang.value, { maximumFractionDigits: 1 }));
+const cpuFormat = computed(() => new Intl.NumberFormat(lang.value, { maximumFractionDigits: 3 }));
 const integer = computed(() => new Intl.NumberFormat(lang.value, { maximumFractionDigits: 0 }));
 const cpu = computed(() => usage.value?.cpuPercent == null
   ? "—"
-  : `${number.value.format(usage.value.cpuPercent)}%`);
+  : `${cpuFormat.value.format(usage.value.cpuPercent / 100)} core`);
 const memory = computed(() => usage.value
   ? `${integer.value.format(usage.value.memoryBytes / 1024 ** 2)} MiB ${usage.value.memoryKind.toUpperCase()}`
   : "—");
@@ -79,7 +79,7 @@ onUnmounted(() => {
       class="col-start-2 row-start-1 flex min-w-0 items-center justify-end gap-x-2.5 justify-self-end whitespace-nowrap tabular-nums sm:col-start-3"
     >
       <div
-        :title="t('CPU Vanta. 100% setara dengan kapasitas satu inti logis.', 'Vanta CPU. 100% equals the capacity of one logical core.')"
+        :title="t('Penggunaan CPU Vanta dan WebView dalam satuan core logis.', 'Vanta and WebView CPU usage in logical cores.')"
         class="flex items-center gap-0.5"
       >
         <dt class="flex items-center gap-0.5 text-muted-foreground">

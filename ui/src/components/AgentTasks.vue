@@ -9,6 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useDb } from "@/lib/db";
 import { createReusableTemplate } from "@vueuse/core";
 import { t } from "@/lib/i18n";
+import { locked } from "@/lib/master";
 import type { AgentScopeTasks, AgentTask, AgentTaskStatus } from "@/types";
 
 /** Task manager semua project (tabel `tasks`, juga diakses agent lewat MCP `vanta-tasks`). */
@@ -35,9 +36,14 @@ function onEditKey(e: KeyboardEvent) {
 /** Baris task beserta scope asalnya: aksi (hapus) butuh scope, bukan hanya id. */
 interface Row { task: AgentTask; scope: string }
 interface Family { scope: string; task: AgentTask; children: AgentTask[] }
+interface TaskFooter { active: number; total: number; running: boolean; tasks: AgentTask[] }
 const rows = ref<Row[]>([]);
+const summary = ref<TaskFooter>();
 const [DefineTask, TaskRow] = createReusableTemplate<{ task: AgentTask; scope: string; hasChildren?: boolean }>();
 const showFinished = useDb("vanta-agent-tasks-finished", false);
+watch(locked, (value) => {
+  if (value) open.value = false;
+});
 const finished = (s: AgentTaskStatus) => s === "done" || s === "failed" || s === "cancelled";
 const shown = (s: AgentTaskStatus) => showFinished.value || !finished(s);
 /** Scope = folder kerja, atau `folder#thread`. Grup project memakai foldernya. */
@@ -49,23 +55,28 @@ async function load() {
   const sequence = ++loadSequence;
   const scopeAtLoad = props.scope;
   const queuedAtLoad = props.queued ?? {};
-  const result = await invoke<AgentScopeTasks[]>("task_list_all").catch(() => undefined);
-  if (!result || loadSequence !== sequence) return;
-  rows.value = result.flatMap(({ scope, tasks }) => tasks.map((task) => ({ task, scope })));
+  const [footer, all] = await Promise.all([
+    invoke<TaskFooter>("task_footer", { scope: scopeAtLoad }).catch(() => undefined),
+    open.value ? invoke<AgentScopeTasks[]>("task_list_all").catch(() => undefined) : [],
+  ]);
+  if (loadSequence !== sequence) return;
+  if (all) rows.value = all.flatMap(({ scope, tasks }) => tasks.map((task) => ({ task, scope })));
+  if (!footer) return;
+  summary.value = footer;
   if (scopeAtLoad && scopeAtLoad === props.scope) {
-    emit("loaded", rows.value.filter((row) => row.scope === scopeAtLoad).map((row) => row.task), queuedAtLoad);
+    emit("loaded", footer.tasks, queuedAtLoad);
   }
 }
 // task_add dapat memancarkan event sebelum ID-nya diterima chat.
-watch([() => props.scope, () => Object.keys(props.queued ?? {}).join(",")], load, { immediate: true });
+watch([() => props.scope, () => Object.keys(props.queued ?? {}).join(","), open], load, { immediate: true });
 // Panel menampilkan semua project, jadi semua event `tasks-changed` memuat ulang daftar.
 const off = listen<string>("tasks-changed", load);
 onUnmounted(() => void off.then((f) => f()));
 
 const ICON = { queued: Circle, running: CirclePlay, done: CircleCheck, failed: CircleX, cancelled: CircleSlash };
 const COLOR = { queued: "text-muted-foreground", running: "text-primary", done: "text-success", failed: "text-destructive", cancelled: "text-muted-foreground" };
-const activeCount = computed(() => rows.value.filter(({ task }) => !finished(task.status)).length);
-const active = computed(() => rows.value.some(({ task }) => task.status === "running"));
+const activeCount = computed(() => summary.value?.active ?? 0);
+const active = computed(() => summary.value?.running ?? false);
 
 /** Task induk + subtugasnya, hanya yang sedang berjalan (kecuali tombol "task selesai" dinyalakan). */
 const families = computed<Family[]>(() => {
@@ -135,11 +146,11 @@ function clearFinished() {
 
   <Popover v-model:open="open">
     <PopoverTrigger as-child>
-      <Button type="button" size="xs" variant="ghost" class="h-6 gap-1.5 px-1.5">
+      <Button type="button" size="xs" variant="ghost" class="h-6 gap-1.5 px-1.5" :disabled="locked">
         <CirclePlay v-if="active" class="size-3.5 text-primary" />
         <ListChecks v-else class="size-3.5 text-muted-foreground" />
         {{ t("Manajer task", "Task Manager") }}
-        <span class="font-normal text-muted-foreground tabular-nums">{{ showFinished ? `${activeCount}/${rows.length}` : activeCount }}</span>
+        <span class="font-normal text-muted-foreground tabular-nums">{{ showFinished ? `${activeCount}/${summary?.total ?? 0}` : activeCount }}</span>
       </Button>
     </PopoverTrigger>
     <PopoverContent

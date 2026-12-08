@@ -52,6 +52,10 @@ fn check_status(s: &str) -> Result<(), String> {
 
 pub fn list(scope: &str) -> Result<Vec<Task>, String> {
     let c = db()?.lock().unwrap();
+    list_in(&c, scope)
+}
+
+fn list_in(c: &Connection, scope: &str) -> Result<Vec<Task>, String> {
     let mut st = c
         .prepare("SELECT id, title, status, note, created, updated, parent_id FROM tasks WHERE scope = ?1
                   ORDER BY COALESCE(parent_id, id), parent_id IS NOT NULL, plan_order IS NULL, plan_order, id")
@@ -357,6 +361,29 @@ pub fn task_list(scope: String) -> Result<Vec<Task>, String> {
 #[tauri::command]
 pub fn task_list_all() -> Result<Vec<ScopeTasks>, String> {
     list_all()
+}
+
+#[derive(Serialize)]
+pub struct TaskFooter {
+    active: i64,
+    total: i64,
+    running: bool,
+    tasks: Vec<Task>,
+}
+
+#[tauri::command]
+pub fn task_footer(scope: String) -> Result<TaskFooter, String> {
+    let c = db()?.lock().unwrap();
+    let (active, total, running) = c
+        .query_row(
+            "SELECT COUNT(CASE WHEN status NOT IN ('done', 'failed', 'cancelled') THEN 1 END),
+                    COUNT(*), COALESCE(MAX(status = 'running'), 0) FROM tasks",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .map_err(|error| error.to_string())?;
+    let tasks = if scope.is_empty() { Vec::new() } else { list_in(&c, &scope)? };
+    Ok(TaskFooter { active, total, running, tasks })
 }
 
 #[tauri::command]

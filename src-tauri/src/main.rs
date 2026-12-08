@@ -215,7 +215,7 @@ fn main() {
             acp::agent_read_file,
             browser::browser_proxy,
             browser::browser_tool_result,
-            task::task_list, task::task_list_all, task::task_add, task::task_update, task::task_delete,
+            task::task_list, task::task_list_all, task::task_footer, task::task_add, task::task_update, task::task_delete,
             task::task_sync_plan, task::task_finish, task::notify,
             orchestrator::orchestrator_list,
             orchestrator::orchestrator_save,

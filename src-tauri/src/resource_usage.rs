@@ -192,7 +192,7 @@ fn detail(secs: f64) -> serde_json::Value {
     let (all_cpu, all_mem) = sum(false);
     let mut out = serde_json::json!({
         "seconds": secs,
-        "vantaAndWebview": { "cpuPercent": (app_cpu * 10.0).round() / 10.0, "memoryMiB": mib(app_mem), "note": "Sama dengan angka di footer Vanta." },
+        "vantaAndWebview": { "cpuPercent": (app_cpu * 10.0).round() / 10.0, "memoryMiB": mib(app_mem), "note": "Proses yang sama dengan footer Vanta. Bagi persentase CPU dengan 100 untuk mendapat nilai dalam core." },
         "withDescendants": { "cpuPercent": (all_cpu * 10.0).round() / 10.0, "memoryMiB": mib(all_mem), "processes": rows.len() },
         "processes": rows.iter().take(25).map(|r| r.3.clone()).collect::<Vec<_>>(),
     });

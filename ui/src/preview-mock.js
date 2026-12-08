@@ -170,6 +170,15 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     agent_quota: () => [],
     task_list: ({ scope }) => structuredClone(tasks.get(scope) ?? []),
     task_list_all: () => [...tasks].map(([scope, list]) => ({ scope, tasks: structuredClone(list) })),
+    task_footer: ({ scope }) => {
+      const all = [...tasks.values()].flat();
+      return {
+        active: all.filter(task => ["queued", "running"].includes(task.status)).length,
+        total: all.length,
+        running: all.some(task => task.status === "running"),
+        tasks: structuredClone(tasks.get(scope) ?? []),
+      };
+    },
     task_add: ({ scope, title, status, parentId = null }) => {
       const id = next++;
       tasks.set(scope, [...(tasks.get(scope) ?? []), { id, parentId, title, status, note: "" }]);
