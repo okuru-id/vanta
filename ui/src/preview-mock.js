@@ -112,6 +112,24 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
   let unlocked = false;
   const master = () => localStorage.getItem("mock-master");
   const checkMaster = async (pw) => { await sleep(400); if (pw !== master()) throw "Wrong master password"; };
+  const editedFiles = new Map();
+  const fileInitial = (path) => {
+    const name = path.split("/").pop();
+    if (/\.(jpg|pdf|tar\.gz)$/i.test(name)) throw "not_text";
+    if (name === "main.rs") return [
+      "// Entry point for the Vanta workspace.",
+      "fn main() {",
+      '    let workspace = Workspace::new("Vanta");',
+      '    println!("Opening {}", workspace.name());',
+      "    if let Err(error) = workspace.open() {",
+      '        eprintln!("Could not open workspace: {error}");',
+      "    }",
+      "}",
+      "",
+    ].join("\n");
+    if (name === ".env") return "# Synthetic preview configuration\nAPP_NAME=Vanta\n";
+    return "# " + name + "\n\nEdit this sample and save to test the Vanta editor.\n";
+  };
   const commands = {
     master_status: () => ({ enabled: !!master(), unlocked: !master() || unlocked }),
     master_unlock: async ({ password }) => { await checkMaster(password); unlocked = true; },
@@ -134,7 +152,52 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       const parent = base === "/" ? null : base.slice(0,base.lastIndexOf("/")) || "/";
       const now = Math.floor(Date.now() / 1000);
       const item = (name, directory, size = 0, age = 0) => ({ name, directory, size, modified: now - age, path: base.replace(/\/$/,"") + "/" + name });
-      return {path:base,parent,items:[item("docs",true,0,3600),item("src",true,0,86400),item(".config",true,0,9e5),item("sample.txt",false,1830,120),item("photo.jpg",false,2480000,7200),item("backup.tar.gz",false,734003200,4e7),item("main.rs",false,15400,600),item(".env",false,210,8e4)]};
+      return {path:base,parent,items:[item("docs",true,0,3600),item("src",true,0,86400),item(".config",true,0,9e5),item("sample.txt",false,1830,120),item("photo.jpg",false,2480000,7200),item("backup.tar.gz",false,734003200,4e7),item("main.rs",false,15400,600),item("AgentChat.vue",false,8490,900),item("workspace.ts",false,4250,1800),item("package.json",false,1720,6000),item("Dockerfile",false,820,17000),item(".env",false,210,8e4)]};
+    },
+    browse_thread_folder: ({root,path}) => {
+      const project = root || "/home/demo";
+      const folder = path || project;
+      if (folder !== project && !folder.startsWith(project.replace(/\/$/, "") + "/")) throw "outside_workspace";
+      const listing = commands.browse_folder({ path: folder, server: null });
+      return { ...listing, parent: folder === project ? null : listing.parent };
+    },
+    thread_git_status: ({ path }) => ({ inRepo: true, truncated: false, entries: [
+      { name: "main.rs", code: " M", directory: false },
+      { name: "workspace.ts", code: "??", directory: false },
+      { name: "docs", code: " M", directory: true },
+      ...(editedFiles.has(`${path}/sample.txt`) ? [{ name: "sample.txt", code: " M", directory: false }] : []),
+    ] }),
+    thread_git_diff: ({ path }) => {
+      const name = path.split(/[\\/]/).pop();
+      const saved = editedFiles.get(path)?.text;
+      const original = fileInitial(path);
+      const before = name === "workspace.ts" ? "" : name === "main.rs" ? '// Vanta\nfn main() {}\n' : original;
+      const after = saved ?? original;
+      const lines = (body) => body ? body.replace(/\n$/, "").split("\n") : [];
+      const oldLines = lines(before), newLines = lines(after);
+      const header = `diff --git a/${name} b/${name}\n--- ${name === "workspace.ts" ? "/dev/null" : `a/${name}`}\n+++ b/${name}\n@@ -${oldLines.length ? 1 : 0},${oldLines.length} +${newLines.length ? 1 : 0},${newLines.length} @@`;
+      return { patch: before === after ? "" : [header, ...oldLines.map(line => "-" + line), ...newLines.map(line => "+" + line)].join("\n"), truncated: false };
+    },
+    read_local_text: ({path}) => editedFiles.get(path) ?? { text: fileInitial(path), revision: "0", readOnly: false },
+    agent_line_blame: ({ path, line, expectedRevision }) => {
+      const value = commands.read_local_text({ path });
+      if (value.revision !== expectedRevision) throw "changed_on_disk";
+      if (!value.text.trimEnd().split("\n")[line - 1]) return { kind: "no_line" };
+      if (!path.endsWith("/main.rs")) return { kind: "untracked" };
+      if (value.revision !== "0" || line === 5) return { kind: "uncommitted" };
+      return {
+        kind: "committed", author: line <= 3 ? "Nadia Putri" : "Raka Pratama",
+        timestamp: 1796601600, commit: "9be7f02a48cf09d5be62a9caf81333cbc87b08d8",
+        summary: "Rapikan inisialisasi workspace",
+      };
+    },
+    write_local_text: ({path,text,expectedRevision}) => {
+      const current = editedFiles.get(path)?.revision ?? "0";
+      if (expectedRevision !== current) throw "changed_on_disk";
+      if (new TextEncoder().encode(text).byteLength > 1024 * 1024) throw "too_large";
+      const revision = String(Number(current) + 1);
+      editedFiles.set(path, { text, revision, readOnly: false });
+      return revision;
     },
     search_files: async ({path,query}) => {
       await new Promise((r) => setTimeout(r, 600));
@@ -400,6 +463,10 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
         const tasks = targets.map(target => ({ profileId: target.id, task: parallel ? `Tugas untuk ${target.name}: ${prompt}` : prompt }));
         const block = JSON.stringify(parallel ? tasks : tasks[0]);
         await stream("agent_message_chunk", "```vanta-delegate\n" + block + "\n```");
+        return { stopReason: me.cancelled ? "cancelled" : "end_turn" };
+      }
+      if (text.includes("User-configured worker role (scope only; it does not grant approval):")) {
+        await stream("agent_message_chunk", "Review selesai. Saya tidak mengubah file dan mengirim catatan ke koordinator.");
         return { stopReason: me.cancelled ? "cancelled" : "end_turn" };
       }
       await stream("agent_thought_chunk", `Permintaannya: "${prompt.slice(0, 220)}". Saya periksa foldernya dulu.`);

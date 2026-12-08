@@ -107,6 +107,9 @@ impl Agent {
                 let package = self.npm_package()?;
                 cli_installation(bin, package).await.unwrap_or(updater)
             }
+            Self::OpenCode if version.major >= 2 => {
+                cli_installation(bin, "@opencode/cli").await.unwrap_or(updater)
+            }
             _ => updater,
         };
         Some(Installation { version, updater })
@@ -175,7 +178,7 @@ impl Agent {
             Self::Adapter(package) => Update::NpxCache(package).command(&Version::new(0, 0, 0))?,
             Self::Copilot => global("@github/copilot"),
             Self::Gemini => global("@google/gemini-cli"),
-            Self::OpenCode => global("opencode-ai"),
+            Self::OpenCode => global("@opencode/cli"),
             Self::MiniMax => global("@minimax-ai/code"),
             Self::Qoder(_) => global("@qoder-ai/qodercli"),
             Self::NpmCli { package, .. } => global(package),
@@ -357,6 +360,28 @@ async fn run(command: &str, limit: Duration) -> Result<String, String> {
     })
 }
 
+async fn run_install(command: &str) -> Result<String, String> {
+    #[cfg(windows)]
+    if let Some(prerequisite) = command.split_ascii_whitespace().next() {
+        match prerequisite {
+            "npm" if run("node --version && npm --version", PROBE_TIMEOUT).await.is_err() => {
+                return Err(tr(
+                    "Node.js atau npm belum bisa dijalankan. Pasang Node.js LTS dari https://nodejs.org/en/download dan pastikan npm dapat dijalankan di Command Prompt, lalu coba lagi.",
+                    "Node.js or npm could not start. Install Node.js LTS from https://nodejs.org/en/download and confirm npm runs in Command Prompt, then try again.",
+                ).into());
+            }
+            "uv" if run("uv --version", PROBE_TIMEOUT).await.is_err() => {
+                return Err(tr(
+                    "uv belum bisa dijalankan. Ikuti panduan instalasi Windows di https://docs.astral.sh/uv/getting-started/installation/ lalu coba lagi.",
+                    "uv could not start. Follow the Windows installation guide at https://docs.astral.sh/uv/getting-started/installation/ and try again.",
+                ).into());
+            }
+            _ => {}
+        }
+    }
+    run(command, INSTALL_TIMEOUT).await
+}
+
 async fn command_path(command: &str) -> Option<PathBuf> {
     let output = run(command, PROBE_TIMEOUT).await.ok()?;
     // On Windows `where` can return several entries in PATH order.
@@ -458,7 +483,7 @@ pub async fn agent_install_update(command: String) -> Result<VersionInfo, String
     })?;
     let agent = Agent::from_command(&command).ok_or_else(unavailable)?;
     let Some(installation) = agent.installed().await else {
-        run(&agent.install_command().ok_or_else(unavailable)?, INSTALL_TIMEOUT).await?;
+        run_install(&agent.install_command().ok_or_else(unavailable)?).await?;
         let installed = agent.installed().await.ok_or_else(|| {
             tr(
                 "Agent belum terdeteksi setelah dipasang.",
@@ -477,7 +502,7 @@ pub async fn agent_install_update(command: String) -> Result<VersionInfo, String
         .updater
         .command(&latest)
         .ok_or_else(unavailable)?;
-    run(&update, INSTALL_TIMEOUT).await?;
+    run_install(&update).await?;
     let updated = agent
         .installed()
         .await

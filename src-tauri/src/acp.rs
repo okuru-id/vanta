@@ -19,6 +19,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+#[cfg(any(test, windows))]
+#[path = "agent_windows_path.rs"]
+mod agent_windows_path;
+
 /// Kejadian untuk UI: `{run, kind: "update"|"permission"|"log"|"exit", ...}`.
 const EVENT: &str = "acp-event";
 /// ACP saat ini hanya punya versi protokol 1.
@@ -245,7 +249,9 @@ pub(crate) fn shell(command: &str) -> Command {
 #[cfg(windows)]
 pub(crate) fn shell(command: &str) -> Command {
     use std::os::windows::process::CommandExt;
-    let mut cmd = platform::command("cmd");
+    let system_cmd = crate::win::windows_dir().join("System32").join("cmd.exe");
+    let mut cmd = platform::command(&system_cmd.to_string_lossy());
+    agent_windows_path::refresh(&mut cmd);
     cmd.raw_arg(format!("/D /S /C \"{command}\""));
     cmd
 }

@@ -41,7 +41,13 @@ sing-box adalah program terpisah berlisensi GPLv3. Versi yang dipakai tercantum 
 
 ## Pemakaian
 
-Semua koneksi tampil di sidebar. Klik **+ Tambah koneksi**, pilih tipe, isi form, lalu **Simpan** atau langsung **Connect**. Beberapa koneksi boleh aktif bersamaan; yang aktif tampil di bar "Aktif" di atas.
+Secara bawaan, Vanta membuka **Agent**. Sidebar menampilkan **Thread baru** dan daftar **Alat ruang kerja** di atas daftar thread per proyek. Klik judul **Alat ruang kerja** untuk menciutkan atau membuka daftar alat di sidebar. Saat terbuka, semua shortcut bisa diakses langsung. Gunakan **Alat ruang kerja → Koneksi** untuk membuka daftar koneksi, lalu klik **+ Tambah koneksi**. Pilih tipe, isi form, lalu **Simpan** atau langsung **Connect**. Beberapa koneksi boleh aktif bersamaan; yang aktif tampil di bar "Aktif" di atas.
+
+Untuk menyembunyikan percakapan, buka **⋯ → Arsipkan thread**. Ikon **Arsip thread** di sidebar membuka daftar arsip yang bisa dicari dan dipulihkan. Arsip tidak menghapus riwayat atau worktree. Thread yang sedang menjalankan proses harus selesai dulu.
+
+**File thread:** klik ikon folder di toolbar Agent untuk membuka explorer dan editor sebaris, tanpa dialog. Pilih beberapa file lokal UTF-8 (maks. 1 MiB per file) untuk membuka tab dengan Material Icon Theme, nomor baris, dan warna sintaks bahasa yang didukung. Gunakan Ctrl+S atau ⌘S untuk menyimpan. Tab dan draft tetap ada saat kembali ke chat atau pindah thread selama aplikasi masih berjalan; simpan sebelum keluar dari tray. Editor dimuat saat file dibuka dan explorer tidak melakukan polling.
+
+**Git di editor:** explorer menandai file yang berubah. Buka **Diff Git** untuk membandingkan file yang tersimpan dengan HEAD tanpa mengubah indeks Git atau kehilangan draft. Klik nomor baris atau pilih **Git Blame** untuk melihat penulis, tanggal, dan commit terakhir yang mengubah baris itu. Baris yang belum di-commit tidak dikaitkan ke siapa pun. Pemeriksaan Git tidak berjalan berkala.
 
 | Tipe | Isi | Rahasia tersimpan |
 |---|---|---|
@@ -86,11 +92,13 @@ Koneksi disimpan di tabel `profiles` dalam `~/.config/vanta/vanta.db` (SQLite, m
 
 **Ruang kerja agent:** tombol globe membuka browser bawaan untuk frontend lokal (mis. `http://localhost:5173`); klik elemen di halaman untuk menunjukkannya ke agent, dan agent juga bisa membuka serta membaca halaman lewat tool browser Vanta. Chat lalu melayang di atas browser; geser atau ubah ukurannya, atau ciutkan jadi tombol sendiri yang titiknya menunjukkan agent sedang bekerja atau meminta izin. Panel **Git** menampilkan branch folder thread, file yang berubah, dan diff file yang dipilih. Untuk agent yang mendukungnya, sisa kuota dan waktu reset tampil di bawah kotak tulis dan di **Preferensi > Agent**.
 
+**Orkestrator ala Dot:** di **Preferensi → Agent → Orkestrator**, gunakan template tim Dot atau mulai dari tim kosong. Pilih profil koordinator dan worker, lalu sesuaikan dan simpan arahan tiap peran. Setelah itu, pilih tim saat membuat thread proyek. Koordinator mengusulkan tugas, Anda menyetujui tiap batch, dan hasil worker kembali ke thread utama. Menyimpan tim tidak menjalankan tugas atau membuat jadwal. Thread lama menyimpan salinan konfigurasi timnya sendiri.
+
 **Alat ruang kerja:**
 - **Ringkasan:** status koneksi, topologi jaringan, rute aktif, trafik, koneksi di peta dunia, dan aktivitas terbaru.
 - **Pencarian** (Ctrl+K): mencari di halaman yang sedang dibuka: koneksi, server SSH, snippet, rahasia, atau thread agent.
 - **Koneksi:** semua VPN dan server SSH dalam satu tabel, bisa disaring per tipe, grup, atau favorit.
-- **File:** dua panel, komputer ini dan server SSH lewat SFTP; upload atau download tanpa membuka terminal.
+- **File:** dua panel untuk komputer ini dan server SSH lewat SFTP. File lokal UTF-8 hingga 1 MiB bisa diedit dengan **Edit** lalu **Simpan** (Ctrl+S atau ⌘S). Editor baru dimuat saat dibuka; panel SFTP tetap untuk transfer.
 - **Snippets:** perintah tersimpan dengan tag dan favorit. Tulis `{{var}}` untuk nilai yang diisi saat dijalankan; snippet dijalankan di tab terminal yang terbuka.
 - **Vault:** password, API token, dan webhook, disimpan di `vanta.db` (terenkripsi bila [master password](#pemakaian) dipasang). Nilainya disembunyikan lagi setelah beberapa detik (**Preferensi > Keamanan**).
 - **Kunci SSH:** buat key Ed25519 atau impor `.pub`, atur key bawaan, salin atau unduh, dan pasang public key ke `~/.ssh/authorized_keys` di server.
@@ -105,6 +113,10 @@ Koneksi disimpan di tabel `profiles` dalam `~/.config/vanta/vanta.db` (SQLite, m
 **Reconnect otomatis** (per koneksi FortiGate/SSH, aktif secara default): jika tunnel putus setelah pernah terhubung, dicoba lagi dengan jeda 2, 5, 10, 20, lalu 30 detik, maksimal 5 kali. Butuh rahasia tersimpan.
 
 **Ikon dock/taskbar** diambil GNOME dari `vanta.desktop`, jadi baru muncul setelah paket `.deb` terpasang (berlaku juga saat `npm run dev`).
+
+**Antigravity di macOS:** buka **Preferensi → Agent → Login** pada profil Antigravity bawaan. Akun Antigravity yang dipisahkan per profil hanya tersedia di Linux.
+
+**Penggunaan resource:** footer mengambil sampel CPU/RAM tiap 8 detik saat jendela terlihat. Saat belum ada profil Tailscale/NetBird dan tidak ada form tipe tersebut yang dibuka, Vanta tidak menjalankan CLI-nya untuk cek status.
 
 ## Cara kerja
 

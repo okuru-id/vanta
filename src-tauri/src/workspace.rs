@@ -94,22 +94,95 @@ pub fn browse_folder(server: Option<String>, path: String) -> Result<Listing, St
         }
         .canonicalize()
         .map_err(err)?;
-        let mut items = Vec::new();
-        for entry in fs::read_dir(&folder).map_err(err)? {
-            items.push(local_item(&entry.map_err(err)?.path()));
-        }
-        Listing {
-            path: folder.display().to_string(),
-            parent: folder.parent().map(|p| p.display().to_string()),
-            items,
-        }
+        local_listing(folder)?
     };
-    listing.items.sort_by(|a, b| {
-        b.directory
-            .cmp(&a.directory)
-            .then_with(|| a.name.cmp(&b.name))
-    });
+    sort_listing(&mut listing);
     Ok(listing)
+}
+
+fn sort_listing(listing: &mut Listing) {
+    listing.items.sort_by(|a, b| b.directory.cmp(&a.directory).then_with(|| a.name.cmp(&b.name)));
+}
+
+fn local_listing(folder: PathBuf) -> Result<Listing, String> {
+    let mut items = Vec::new();
+    for entry in fs::read_dir(&folder).map_err(err)? {
+        items.push(local_item(&entry.map_err(err)?.path()));
+    }
+    Ok(Listing {
+        path: folder.display().to_string(),
+        parent: folder.parent().map(|p| p.display().to_string()),
+        items,
+    })
+}
+
+#[tauri::command(async)]
+pub fn browse_thread_folder(root: String, path: Option<String>) -> Result<Listing, String> {
+    let root = if root.is_empty() || root == "~" {
+        dirs::home_dir().ok_or("Home unavailable")?
+    } else if let Some(relative) = root.strip_prefix("~/") {
+        dirs::home_dir().ok_or("Home unavailable")?.join(relative)
+    } else {
+        PathBuf::from(root)
+    }
+    .canonicalize()
+    .map_err(err)?;
+    let folder = match path {
+        Some(path) => PathBuf::from(path).canonicalize().map_err(err)?,
+        None => root.clone(),
+    };
+    // Check the real path before reading entries, including when a symlink is selected.
+    if !folder.starts_with(&root) {
+        return Err("outside_workspace".into());
+    }
+    let mut listing = local_listing(folder.clone())?;
+    if folder == root {
+        listing.parent = None;
+    }
+    sort_listing(&mut listing);
+    Ok(listing)
+}
+
+#[cfg(test)]
+mod thread_folder_tests {
+    use super::*;
+
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn thread_folder_does_not_navigate_above_root_or_to_similar_sibling() {
+        let fixture = Fixture(std::env::temp_dir().join(format!("vanta-thread-{}", uuid::Uuid::new_v4())));
+        let root = fixture.0.join("project");
+        let child = root.join("src");
+        let sibling = fixture.0.join("project-other");
+        fs::create_dir_all(&child).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+        let as_string = |path: &std::path::Path| path.to_string_lossy().into_owned();
+        let listing = browse_thread_folder(as_string(&root), None).unwrap();
+        assert!(listing.parent.is_none());
+        assert!(listing.items.iter().any(|entry| entry.name == "src" && entry.directory));
+        let nested = browse_thread_folder(as_string(&root), Some(as_string(&child))).unwrap();
+        assert_eq!(
+            nested.parent.as_deref(),
+            Some(root.canonicalize().unwrap().to_string_lossy().as_ref())
+        );
+        assert!(matches!(
+            browse_thread_folder(as_string(&root), Some(as_string(&sibling))),
+            Err(error) if error == "outside_workspace"
+        ));
+        #[cfg(unix)]
+        {
+            let link = root.join("elsewhere");
+            std::os::unix::fs::symlink(&sibling, &link).unwrap();
+            assert!(matches!(
+                browse_thread_folder(as_string(&root), Some(as_string(&link))),
+                Err(error) if error == "outside_workspace"
+            ));
+        }
+    }
 }
 
 fn local_item(path: &std::path::Path) -> FileItem {

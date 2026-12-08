@@ -12,6 +12,9 @@ mod browser;
 #[cfg_attr(not(any(target_os = "linux", windows)), path = "daemon_stub.rs")]
 mod daemon;
 mod db;
+mod file_editor;
+mod thread_line_blame;
+mod thread_git;
 mod helper;
 mod install;
 mod netbird;
@@ -186,7 +189,10 @@ fn main() {
             ssh::ssh_close,
             ssh::paste,
             ssh::mono_fonts,
-            workspace::vault_value, workspace::browse_folder, workspace::search_files, workspace::inspect_key, workspace::generate_key, workspace::deploy_key, workspace::key_text, workspace::export_key, workspace::tunnel_stats, workspace::resolve_host,
+            file_editor::read_local_text, file_editor::write_local_text,
+            thread_line_blame::agent_line_blame,
+            thread_git::thread_git_status, thread_git::thread_git_diff,
+            workspace::vault_value, workspace::browse_folder, workspace::browse_thread_folder, workspace::search_files, workspace::inspect_key, workspace::generate_key, workspace::deploy_key, workspace::key_text, workspace::export_key, workspace::tunnel_stats, workspace::resolve_host,
             netbird::nb_status,
             netbird::nb_profiles,
             netbird::nb_up,

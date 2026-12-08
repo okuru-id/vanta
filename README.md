@@ -41,7 +41,13 @@ sing-box is a separate program under the GPLv3. The version in use is listed in 
 
 ## Usage
 
-All connections are listed in the sidebar. Click **+ Add connection**, pick a type, fill in the form, then **Save** or **Connect** right away. Several connections may be active at the same time; active ones appear in the "Active" bar at the top.
+Vanta opens **Agent** by default. The sidebar puts **New thread** and a collapsible list of direct **Workspace tools** shortcuts above the project thread list. Click the section heading to expand or collapse it inline. To view connections, open **Workspace tools → Connections** and click **+ Add connection**. Pick a type, fill in the form, then **Save** or **Connect** right away. Several connections may be active at the same time; active ones appear in the "Active" bar at the top.
+
+To hide a conversation, choose **⋯ → Archive thread**. Open **Archived threads** in the sidebar to search and restore it. Archiving keeps its history and worktree. Wait for work in progress before archiving.
+
+**Thread files:** click the folder icon in the Agent toolbar to open the inline explorer and code editor without a dialog. Open multiple local UTF-8 files (up to 1 MiB per file) in tabs with Material Icon Theme, line numbers, and syntax highlighting for supported languages. Save with Ctrl+S or ⌘S. Tabs and drafts survive chat and thread switches for the current app session; save before quitting from the tray. The editor loads on demand and the explorer does not poll.
+
+**Git in the editor:** the explorer marks changed files. Open **Git diff** to compare the saved file with HEAD without changing the index or losing your draft. Click a line number or use **Git Blame** to see the author, date, and last commit for that line. Uncommitted lines are not attributed to a person. Git checks run on demand, not on a timer.
 
 | Type | Fields | Saved secret |
 |---|---|---|
@@ -86,11 +92,13 @@ Connections are stored in the `profiles` table of `~/.config/vanta/vanta.db` (SQ
 
 **Agent workspace:** the globe button opens a built-in browser for a local frontend (e.g. `http://localhost:5173`); click an element on the page to point the agent at it, and the agent can also open and read pages through Vanta's browser tools. The chat then floats above the browser; drag or resize it, or collapse it into its own button, whose dot shows when the agent is working or needs approval. The **Git** panel shows the thread folder's branch, changed files and the diff of the selected file. Where the agent supports it, its remaining quota and reset time are shown below the message box and in **Preferences > Agent**.
 
+**Dot-style orchestration:** in **Preferences → Agent → Orchestrators**, use the Dot team template or start with a blank team. Pick the coordinator and worker profiles, then edit and save their role instructions. Choose the team when creating a project thread. The coordinator proposes tasks, you approve each batch, and the worker reports return to the main thread. Saving a team does not start a job or schedule any background work. Existing threads keep their own copy of the team configuration.
+
 **Workspace tools:**
 - **Overview:** connection status, network topology, active routes, traffic, connections on a world map, and recent activity.
 - **Search** (Ctrl+K): searches the current page: connections, SSH servers, snippets, secrets or agent threads.
 - **Connections:** every VPN and SSH server in one table, filtered by type, group or favorites.
-- **Files:** two panes, this computer and an SSH server over SFTP; upload or download without opening a terminal.
+- **Files:** two panes for this computer and an SSH server over SFTP. Edit local UTF-8 files up to 1 MiB with **Edit** and **Save** (Ctrl+S or ⌘S). The editor loads on demand; the SFTP pane still handles transfers.
 - **Snippets:** saved commands with tags and favorites. Write `{{var}}` for a value filled in when it runs; a snippet runs in an open terminal tab.
 - **Vault:** passwords, API tokens and webhooks, stored in `vanta.db` (encrypted with a [master password](#usage) if one is set). Values are hidden again after a set number of seconds (**Preferences > Security**).
 - **SSH keys:** generate an Ed25519 key or import a `.pub`, set the default key, copy or download it, and deploy the public key to a server's `~/.ssh/authorized_keys`.
@@ -105,6 +113,10 @@ Connections are stored in the `profiles` table of `~/.config/vanta/vanta.db` (SQ
 **Automatic reconnect** (per FortiGate/SSH connection, on by default): if the tunnel drops after it has connected once, it is retried after 2, 5, 10, 20, then 30 seconds, up to 5 attempts. Requires a saved secret.
 
 **Dock/taskbar icon** is taken by GNOME from `vanta.desktop`, so it only appears once the `.deb` package is installed (this also applies to `npm run dev`).
+
+**Antigravity on macOS:** open **Preferences → Agent → Login** on the default Antigravity profile. Separate named Antigravity accounts are only supported on Linux.
+
+**Resource use:** the footer samples CPU and RAM every 8 seconds while the window is visible. Vanta does not poll Tailscale or NetBird unless a profile of that type exists or its form is open.
 
 ## How it works
 

@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { dbDelete, dbGet, useDb } from "@/lib/db";
+import { dbDelete, dbGet, flushDb, useDb } from "@/lib/db";
 import { confirm } from "@/lib/confirm";
-import { computed, nextTick, onUnmounted, reactive, ref, shallowReactive, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, shallowReactive, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createReusableTemplate, useElementSize } from "@vueuse/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
-import { ArrowDown, ArrowUp, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, GitCompareArrows, Globe, GripHorizontal, GripVertical, Layers3, Minus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
+import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Ellipsis, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, GitCompareArrows, Globe, GripHorizontal, GripVertical, Layers3, Minus, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
 import AgentChat from "./AgentChat.vue";
 import ContextActions from "./ContextActions.vue";
 import AgentLogo from "./AgentLogo.vue";
@@ -17,7 +17,7 @@ import AgentMap from "./AgentMap.vue";
 import SwitchField from "./SwitchField.vue";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -28,23 +28,55 @@ import { agentOrchestrators, agentProfiles, orchestratorWorkers, validateDelegat
 import type { MenuEntry } from "@/lib/context-menu";
 import { gitBranchName } from "@/lib/git";
 import { t } from "@/lib/i18n";
+import { newThreadFileTabs, type ThreadFileTabs } from "@/lib/threadFileTabs";
 
-const props = defineProps<{ query: string; tasksOpen: boolean }>();
+const AgentThreadFiles = defineAsyncComponent(() => import("./AgentThreadFiles.vue"));
+
+const props = defineProps<{ tasksOpen: boolean; active: boolean }>();
 const emit = defineEmits<{
   state: [running: boolean, busy: boolean, count: number, waiting: boolean];
   failure: [];
+  activate: [];
 }>();
 const storageError = ref(false);
 const storageOptions = { onError: () => { storageError.value = true; } };
 const profiles = agentProfiles;
 const threads = useDb<AgentThread[]>("vanta-agent-threads", [], storageOptions.onError);
 const selected = useDb("vanta-agent-selected", "");
-const current = computed(() => threads.value.find(x => x.id === selected.value));
+const archiveOpen = ref(false);
+const archiveButton = ref<InstanceType<typeof Button> | null>(null);
+const archiveSearch = ref("");
+const threadById = computed(() => new Map(threads.value.map(thread => [thread.id, thread])));
+const archivedIds = computed(() => {
+  const ids = new Set(threads.value.filter(thread => thread.archivedAt != null).map(thread => thread.id));
+  // A worker is hidden with its parent but keeps its own archive status on restore.
+  for (const thread of threads.value) {
+    const seen = new Set([thread.id]);
+    let parentId = thread.parentId;
+    while (parentId && !seen.has(parentId)) {
+      if (ids.has(parentId)) { ids.add(thread.id); break; }
+      seen.add(parentId);
+      parentId = threadById.value.get(parentId)?.parentId;
+    }
+  }
+  return ids;
+});
+const activeThreads = computed(() => threads.value.filter(thread => !archivedIds.value.has(thread.id)));
+const archivedThreads = computed(() => threads.value
+  .filter(thread => thread.archivedAt != null && (!thread.parentId || !archivedIds.value.has(thread.parentId)))
+  .sort((a, b) => b.archivedAt! - a.archivedAt!));
+const shownArchivedThreads = computed(() => {
+  const query = archiveSearch.value.trim().toLowerCase();
+  return query ? archivedThreads.value.filter(thread =>
+    [thread.title, thread.profile.name, thread.cwd].some(value => value.toLowerCase().includes(query)),
+  ) : archivedThreads.value;
+});
+const current = computed(() => activeThreads.value.find(x => x.id === selected.value));
 const opened = reactive(new Set<string>());
 const mountedThreads = computed(() => threads.value.filter(x => opened.has(x.id)));
 const chats = shallowReactive(new Map<string, InstanceType<typeof AgentChat>>());
 const footer = computed(() => chats.get(selected.value)?.footer);
-defineExpose({ footer });
+defineExpose({ footer, compose, focusThreadSearch });
 const states = reactive<Record<string, ThreadState>>({});
 const batches = shallowReactive(new Map<string, string[]>());
 const teamOptions = computed(() => agentOrchestrators.value.flatMap(orchestrator => {
@@ -59,23 +91,8 @@ const worktree = ref(false);
 const mapOpen = ref(false);
 const task = ref("");
 
-const DEFAULT_SIDEBAR_WIDTH = 248;
-const MIN_SIDEBAR_WIDTH = 180;
-const MAX_SIDEBAR_WIDTH = 420;
 const workspace = ref<HTMLElement | null>(null);
 const { width: workspaceWidth, height: workspaceHeight } = useElementSize(workspace);
-const projectsHidden = useDb("vanta-agent-projects-hidden", false);
-// Saat daftar proyek disembunyikan, hover tombol menampilkannya sementara.
-const peek = ref(false);
-let peekTimer: ReturnType<typeof setTimeout> | undefined;
-function peekOn() {
-  clearTimeout(peekTimer);
-  if (projectsHidden.value) peek.value = true;
-}
-function peekOff() {
-  clearTimeout(peekTimer);
-  peekTimer = setTimeout(() => (peek.value = false), 200);
-}
 interface BrowserSession {
   open: boolean;
   tabs: BrowserTabs;
@@ -104,6 +121,52 @@ const browserOpen = computed({
   set: (open: boolean) => { if (current.value) setBrowserOpen(current.value.id, open); },
 });
 const gitOpen = useDb("vanta-agent-git", false);
+const filesOpen = ref(false);
+const threadEditors = new Map<string, ThreadFileTabs>();
+function editorTabs(id: string) {
+  let workspace = threadEditors.get(id);
+  if (!workspace) {
+    workspace = newThreadFileTabs();
+    threadEditors.set(id, workspace);
+  }
+  return workspace;
+}
+function hasFileDrafts(ids: Iterable<string>) {
+  for (const id of ids) {
+    if (threadEditors.get(id)?.tabs.some(file => file.dirty || file.saving)) return true;
+  }
+  return false;
+}
+function warnUnsavedFiles(event: BeforeUnloadEvent) {
+  if (!hasFileDrafts(threadEditors.keys())) return;
+  event.preventDefault();
+  event.returnValue = "";
+}
+onMounted(() => window.addEventListener("beforeunload", warnUnsavedFiles));
+onUnmounted(() => window.removeEventListener("beforeunload", warnUnsavedFiles));
+
+const filesShown = computed(() => props.active && filesOpen.value && !!current.value);
+const browserShown = computed(() => browserOpen.value && !filesShown.value);
+const filePanelButton = ref<InstanceType<typeof Button> | null>(null);
+const fileWorkspace = computed(() => {
+  const thread = current.value;
+  return thread ? chats.get(thread.id)?.getWorkspaceDir() || thread.cwd : "";
+});
+function toggleGit() {
+  const visible = gitShown.value;
+  filesOpen.value = false;
+  gitOpen.value = !visible;
+}
+function toggleBrowser() {
+  const visible = browserShown.value;
+  filesOpen.value = false;
+  browserOpen.value = !visible;
+}
+async function closeFiles() {
+  filesOpen.value = false;
+  await nextTick();
+  (filePanelButton.value?.$el as HTMLButtonElement | undefined)?.focus();
+}
 const gitBranches = reactive<Record<string, string>>({});
 const gitBranch = computed(() => (current.value ? gitBranches[current.value.cwd] ?? "" : ""));
 const gitBranchSeqs = new Map<string, number>();
@@ -133,7 +196,7 @@ const unlistenTool = listen<{ id: number; threadId: string; name: string; args: 
   const reply = (ok: boolean, result: unknown) => invoke("browser_tool_result", { id: payload.id, ok, result: result ?? null }).catch(() => {});
   try {
     const { threadId } = payload;
-    if (!threads.value.some(thread => thread.id === threadId)) {
+    if (!threadById.value.has(threadId) || archivedIds.value.has(threadId)) {
       throw new Error(t("Thread browser tidak tersedia.", "The browser thread is unavailable."));
     }
     if (!browsers.has(threadId)) {
@@ -150,17 +213,21 @@ const unlistenTool = listen<{ id: number; threadId: string; name: string; args: 
   }
 });
 onUnmounted(() => void unlistenTool.then((f) => f()));
-watch(() => current.value?.cwd, (cwd) => {
-  if (cwd !== undefined) void refreshGitBranch(cwd);
+watch(() => props.active ? current.value?.cwd : undefined, (cwd) => {
+  if (cwd !== undefined && !document.hidden) void refreshGitBranch(cwd);
 }, { immediate: true });
 watch(() => (current.value ? states[current.value.id]?.busy : false), (busy, prev) => {
-  if (prev && !busy) void refreshGitBranch();
+  if (props.active && !document.hidden && prev && !busy) void refreshGitBranch();
 });
-const gitBranchTimer = setInterval(() => {
-  if (!gitShown.value && !gitBranchLoading && current.value && !document.hidden) void refreshGitBranch();
-}, 5000);
+watch(() => props.active && !!current.value, (monitor, _, onCleanup) => {
+  if (!monitor) return;
+  const timer = window.setInterval(() => {
+    if (!gitShown.value && !gitBranchLoading && !document.hidden) void refreshGitBranch();
+  }, 10_000);
+  onCleanup(() => window.clearInterval(timer));
+}, { immediate: true });
 const onWindowFocus = () => {
-  if (!gitShown.value && current.value) void refreshGitBranch();
+  if (props.active && !gitShown.value && !gitBranchLoading && current.value) void refreshGitBranch();
 };
 window.addEventListener("focus", onWindowFocus);
 /** Thread di latar yang selesai bekerja ditutup sesudah 1 menit: proses agent berhenti (±480 MiB),
@@ -183,12 +250,11 @@ const idleTimer = setInterval(() => {
 }, 15_000);
 onUnmounted(() => {
   clearInterval(idleTimer);
-  clearInterval(gitBranchTimer);
   window.removeEventListener("focus", onWindowFocus);
 });
 /** Browser selebar halaman; chat melayang di atasnya. */
 const browserFull = useDb("vanta-agent-browser-full", false);
-const fullBrowser = computed(() => browserOpen.value && browserFull.value);
+const fullBrowser = computed(() => browserShown.value && browserFull.value);
 /** Chat melayang diciutkan jadi tombol sendiri. */
 const chatHidden = ref(false);
 watch(fullBrowser, () => (chatHidden.value = false));
@@ -255,51 +321,14 @@ const FLOAT_HANDLES: [string, string][] = [
   ["sw", "bottom-0 left-0 size-3 cursor-nesw-resize"],
   ["se", "right-0 bottom-0 size-3 cursor-nwse-resize"],
 ];
-const sidebarWidth = useDb("vanta-agent-sidebar-width", DEFAULT_SIDEBAR_WIDTH, storageOptions.onError);
-const draggingSidebar = ref(false);
-let dragStartX = 0;
-let dragStartWidth = DEFAULT_SIDEBAR_WIDTH;
-
-function clampSidebarWidth(width: number) {
-  const maxByContainer = workspaceWidth.value > 0 ? Math.max(MIN_SIDEBAR_WIDTH, workspaceWidth.value - 260) : MAX_SIDEBAR_WIDTH;
-  const upper = Math.min(MAX_SIDEBAR_WIDTH, maxByContainer);
-  return Math.round(Math.min(upper, Math.max(MIN_SIDEBAR_WIDTH, width)));
-}
-
-const clampedSidebarWidth = computed(() => clampSidebarWidth(Number(sidebarWidth.value) || DEFAULT_SIDEBAR_WIDTH));
-
-function grabSidebar(e: PointerEvent) {
-  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-  dragStartX = e.clientX;
-  dragStartWidth = clampedSidebarWidth.value;
-  draggingSidebar.value = true;
-}
-
-function dragSidebar(e: PointerEvent) {
-  if (!draggingSidebar.value || !(e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) return;
-  sidebarWidth.value = clampSidebarWidth(dragStartWidth + (e.clientX - dragStartX));
-}
-
-function releaseSidebar() {
-  draggingSidebar.value = false;
-}
-
-function onSeparatorKey(e: KeyboardEvent) {
-  if (e.key === "ArrowLeft") sidebarWidth.value = clampSidebarWidth(clampedSidebarWidth.value - 16);
-  else if (e.key === "ArrowRight") sidebarWidth.value = clampSidebarWidth(clampedSidebarWidth.value + 16);
-  else if (e.key === "Enter" || e.key === " ") sidebarWidth.value = DEFAULT_SIDEBAR_WIDTH;
-  else return;
-  e.preventDefault();
-}
-
 /** Lebar panel Git (px), bisa digeser lewat garis pemisah. */
 const gitWidth = useDb("vanta-agent-git-width", 420);
 const draggingGit = ref(false);
-/** Ruang untuk browser + Git setelah sidebar dan lebar minimal chat (320px). */
-const panelRoom = () => workspaceWidth.value - (projectsHidden.value ? 0 : clampedSidebarWidth.value) - 320;
-const clampGit = (w: number) => Math.round(Math.max(260, Math.min(panelRoom() - (browserOpen.value ? 320 : 0), w)));
+/** Sidebar ada di shell; workspaceWidth sudah tidak menghitung panel itu. */
+const panelRoom = () => workspaceWidth.value - 320;
+const clampGit = (w: number) => Math.round(Math.max(260, Math.min(panelRoom() - (browserShown.value ? 320 : 0), w)));
 const clampedGitWidth = computed(() => clampGit(Number(gitWidth.value) || 420));
-const gitShown = computed(() => gitOpen.value && !!current.value && !fullBrowser.value);
+const gitShown = computed(() => gitOpen.value && !!current.value && !fullBrowser.value && !filesShown.value);
 let gitStartX = 0;
 let gitStartWidth = 420;
 function grabGit(e: PointerEvent) {
@@ -340,7 +369,7 @@ function onBrowserSeparatorKey(e: KeyboardEvent) {
   e.preventDefault();
 }
 
-const [DefineThreadButton, ThreadButton] = createReusableTemplate<{ thread: AgentThread; child?: boolean }>();
+const [DefineThreadButton, ThreadButton] = createReusableTemplate<{ thread: AgentThread }>();
 
 const projectSearch = ref("");
 const projectSearchInput = ref<InstanceType<typeof InputGroupInput>>();
@@ -348,7 +377,12 @@ function clearProjectSearch() {
   projectSearch.value = "";
   projectSearchInput.value?.$el.focus();
 }
-const projectQueries = computed(() => [projectSearch.value, props.query].map(query => query.trim().toLowerCase()).filter(Boolean));
+function focusThreadSearch() {
+  const input = projectSearchInput.value?.$el as HTMLInputElement | undefined;
+  input?.focus();
+  input?.select();
+}
+const projectQueries = computed(() => [projectSearch.value.trim().toLowerCase()].filter(Boolean));
 const filteringProjects = computed(() => projectQueries.value.length > 0);
 const collapsed = useDb<Record<string, boolean>>("vanta-agent-collapsed", {}, storageOptions.onError);
 const isOpen = (key: string) => filteringProjects.value || !collapsed.value[key];
@@ -368,6 +402,7 @@ const projectCount = (families: ProjectFamily[]) =>
   families.reduce((sum, family) => sum + 1 + family.children.length, 0);
 
 function selectThread(thread: AgentThread) {
+  if (archivedIds.value.has(thread.id)) return;
   const parent = thread.parentId && threads.value.find(item => item.id === thread.parentId);
   const project = "p:" + projectPath(parent || thread);
   collapsed.value = { ...collapsed.value, [project]: false, ...(parent ? { [parent.id]: false } : {}) };
@@ -380,17 +415,18 @@ function selectThreadById(id: string) {
   if (thread) selectThread(thread);
 }
 if (current.value) selectThread(current.value);
+else if (selected.value) selectNextThread();
 
 const projectGroups = computed(() => {
   const groups = new Map<string, ProjectFamily[]>();
   const childrenByParent = new Map<string, AgentThread[]>();
-  for (const thread of threads.value) {
+  for (const thread of activeThreads.value) {
     if (!thread.parentId) continue;
     const children = childrenByParent.get(thread.parentId) ?? [];
     children.push(thread);
     childrenByParent.set(thread.parentId, children);
   }
-  for (const root of threads.value.filter(x => !x.parentId)) {
+  for (const root of activeThreads.value.filter(x => !x.parentId)) {
     const rows = groups.get(projectPath(root)) ?? [];
     rows.push({ root, children: childrenByParent.get(root.id) ?? [] });
     groups.set(projectPath(root), rows);
@@ -520,12 +556,14 @@ function preventClickAfterDrag(event: MouseEvent) {
   event.stopImmediatePropagation();
 }
 
-const activeCount = computed(() => Object.values(states).filter(s => s.running).length);
-const busy = computed(() => Object.values(states).some(s => s.busy));
+const activeStates = computed(() => Object.entries(states).filter(([id]) => !archivedIds.value.has(id)).map(([, state]) => state));
+const activeCount = computed(() => activeStates.value.filter(state => state.running).length);
+const busy = computed(() => activeStates.value.some(state => state.busy));
 watch([activeCount, busy, chatStatus],
   ([count, working, status]) => emit("state", count > 0, working, count, status === "ask"), { immediate: true });
 
 function compose(dir?: string, separate?: boolean) {
+  emit("activate");
   if (separate !== undefined) worktree.value = separate;
   const currentTeam = teamOptions.value.find(option => option.orchestrator.id === current.value?.orchestrator?.id);
   profileId.value = currentTeam?.value ?? profiles.value[0]?.id ?? "";
@@ -542,9 +580,66 @@ function projectMenu(path: string): MenuEntry[] {
   ];
 }
 
+function selectNextThread() {
+  const next = activeThreads.value.find(thread => !thread.parentId) ?? activeThreads.value[0];
+  if (next) selectThread(next);
+  else selected.value = "";
+}
+
+async function archiveThread(thread: AgentThread) {
+  // Recheck at click time: an agent can start after its menu is opened.
+  const family = new Set([thread.id]);
+  const queue = [thread.id];
+  while (queue.length) {
+    const id = queue.pop()!;
+    for (const item of threads.value) {
+      if (item.parentId !== id || family.has(item.id)) continue;
+      family.add(item.id);
+      queue.push(item.id);
+    }
+  }
+  if ([...family].some(id => {
+    const state = states[id];
+    return state?.busy || state?.permission || state?.connecting
+      || batches.has(id)
+      || [...batches.values()].some(ids => ids.includes(id));
+  })) {
+    toast.error(t("Tunggu proses agent selesai sebelum mengarsipkan thread.", "Wait for the agent to finish before archiving."));
+    return;
+  }
+
+  if (hasFileDrafts(family)) {
+    toast.error(t("Simpan atau tutup tab yang belum disimpan sebelum mengarsipkan thread.", "Save or discard unsaved tabs before archiving this thread."));
+    return;
+  }
+  thread.archivedAt = Date.now();
+  // Idle ACP processes stop when their chat unmounts; session files and worktrees remain.
+  for (const id of family) {
+    threadEditors.delete(id);
+    opened.delete(id);
+    delete states[id];
+  }
+  if (family.has(selected.value)) selectNextThread();
+  await nextTick();
+  (archiveButton.value?.$el as HTMLButtonElement | undefined)?.focus();
+  await flushDb("vanta-agent-threads");
+}
+
+async function restoreThread(thread: AgentThread) {
+  delete thread.archivedAt;
+  archiveOpen.value = false;
+  archiveSearch.value = "";
+  emit("activate");
+  selectThread(thread);
+  await nextTick();
+  await flushDb("vanta-agent-threads");
+}
+
 /** Menu klik kanan pada thread. */
 function threadMenu(thread: AgentThread): MenuEntry[] {
   return [
+    { label: t("Arsipkan thread", "Archive thread"), icon: Archive, action: () => archiveThread(thread) },
+    "-",
     { label: t("Hapus thread", "Delete thread"), icon: Trash2, destructive: true, action: () => deleteThread(thread) },
     ...(thread.repo ? [{ label: t("Hapus thread dan worktree", "Delete thread and worktree"), icon: Trash2, destructive: true, action: () => deleteThread(thread, true) }] : []),
   ];
@@ -555,6 +650,12 @@ function threadMenu(thread: AgentThread): MenuEntry[] {
  *  `agent_worktree_remove`: ditolak git bila masih ada perubahan yang belum di-commit). */
 async function deleteThread(thread: AgentThread, withWorktree = false) {
   const ids = new Set([thread.id, ...threads.value.filter(x => x.parentId === thread.id).map(x => x.id)]);
+  function canDelete() {
+    if (!hasFileDrafts(ids)) return true;
+    toast.error(t("Simpan atau tutup tab yang belum disimpan sebelum menghapus thread.", "Save or discard unsaved tabs before deleting this thread."));
+    return false;
+  }
+  if (!canDelete()) return;
   const workers = ids.size - 1;
   if (!(await confirm({
     title: t("Hapus thread?", "Delete thread?"),
@@ -565,6 +666,7 @@ async function deleteThread(thread: AgentThread, withWorktree = false) {
     action: t("Hapus", "Delete"),
     destructive: true,
   }))) return;
+  if (!canDelete()) return;
   if (withWorktree && thread.repo) {
     try {
       await invoke("agent_worktree_remove", { repo: thread.repo, path: thread.cwd });
@@ -574,14 +676,12 @@ async function deleteThread(thread: AgentThread, withWorktree = false) {
   }
   threads.value = threads.value.filter(x => !ids.has(x.id));
   for (const id of ids) {
+    threadEditors.delete(id);
     opened.delete(id);
     delete states[id];
     if (browserSessions.value) delete browserSessions.value[id];
   }
-  if (ids.has(selected.value)) {
-    if (threads.value[0]) selectThread(threads.value[0]);
-    else selected.value = "";
-  }
+  if (ids.has(selected.value)) selectNextThread();
   await nextTick();
   for (const id of ids) {
     for (const key of [`vanta-agent-history-${id}`, `vanta-agent-proposal-${id}`]) {
@@ -609,6 +709,10 @@ function makeThread(profile: AgentProfile, cwd: string, initialTask: string, par
   };
 }
 
+function snapshotTeam(team: AgentOrchestrator): AgentOrchestrator {
+  return { ...team, workerIds: [...team.workerIds], workerBriefs: { ...team.workerBriefs } };
+}
+
 async function createThread(profileKey: string, cwd: string, initialTask: string) {
   const team = teamOptions.value.find(option => option.value === profileKey);
   const profile = team?.coordinator ?? profiles.value.find(x => x.id === profileKey);
@@ -622,7 +726,7 @@ async function createThread(profileKey: string, cwd: string, initialTask: string
       return;
     }
   }
-  if (team) thread.orchestrator = { ...team.orchestrator, workerIds: [...team.orchestrator.workerIds] };
+  if (team) thread.orchestrator = snapshotTeam(team.orchestrator);
   threads.value.unshift(thread);
   selectThread(thread);
   dialog.value = false;
@@ -639,6 +743,7 @@ function workerReport(thread: AgentThread, result: string | undefined, limit = 6
 }
 
 async function startThread(thread: AgentThread, relay = true) {
+  if (archivedIds.value.has(thread.id)) return;
   const chat = chats.get(thread.id);
   if (!chat || states[thread.id]?.connecting || states[thread.id]?.running) return;
   const savedProfile = profiles.value.find(p => p.id === thread.profile.id);
@@ -701,7 +806,7 @@ async function switchMode(thread: AgentThread, value: string) {
   const from = thread.profile.id;
   thread.agents = [...agentsOf(thread).filter(id => id !== team.coordinator.id), team.coordinator.id];
   thread.profile = { ...team.coordinator };
-  thread.orchestrator = { ...team.orchestrator, workerIds: [...team.orchestrator.workerIds] };
+  thread.orchestrator = snapshotTeam(team.orchestrator);
   chat.note(t(`Beralih ke orkestrator ${team.orchestrator.name}.`, `Switched to orchestrator ${team.orchestrator.name}.`), [from, team.coordinator.id]);
   return true;
 }
@@ -734,7 +839,12 @@ async function delegate(thread: AgentThread, tasks: DelegatedTask[], cwd: string
   const approved = validateDelegation(tasks, workers, true);
   if (!approved) return;
 
-  const children = approved.map(({ profileId, task }) => makeThread(workers.find(worker => worker.id === profileId)!, cwd || thread.cwd, task, thread.id));
+  const briefs = thread.orchestrator.workerBriefs;
+  const children = approved.map(({ profileId, task }) => {
+    const child = makeThread(workers.find(worker => worker.id === profileId)!, cwd || thread.cwd, task, thread.id);
+    child.workerBrief = briefs?.[profileId]?.trim() || undefined;
+    return child;
+  });
   const childIds = children.map(child => child.id);
   batches.set(thread.id, childIds);
   // Kelompokkan subthread berdasarkan folder proyek induknya, walau cwd dari ACP sudah absolut.
@@ -760,7 +870,7 @@ function mapWorkers(thread: AgentThread): AgentThread[] {
   const ids = batches.get(thread.id);
   if (ids) return threads.value.filter(item => ids.includes(item.id));
   return (teamWorkers(thread.orchestrator) ?? []).map(profile =>
-    threads.value.find(item => item.parentId === thread.id && item.profile.id === profile.id)
+    activeThreads.value.find(item => item.parentId === thread.id && item.profile.id === profile.id)
       ?? { id: `profile:${profile.id}`, cwd: thread.cwd, title: "", profile });
 }
 const mapThread = (id: string) => !id.startsWith("profile:");
@@ -802,31 +912,27 @@ function stateDot(id: string) {
 
 <template>
   <div class="mx-2 mb-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card shadow-sm">
-    <DefineThreadButton v-slot="{ thread, child }">
+    <DefineThreadButton v-slot="{ thread }">
+      <div class="flex min-w-0 flex-1 items-center gap-0.5">
       <ContextActions :items="() => threadMenu(thread)">
         <Button
           variant="ghost"
-          class="h-auto w-full min-w-0 flex-1 justify-start gap-2 rounded-md px-2 py-1.5 text-left"
+          size="xs"
+          class="h-7 w-full min-w-0 flex-1 justify-start gap-1.5 rounded-md px-1.5 text-left"
           :aria-current="thread.id === selected ? 'page' : undefined"
+          :title="`${thread.title} · ${agentLabel(thread)} · ${stateText(thread.id)}`"
           :class="thread.id === selected ? 'bg-accent text-accent-foreground hover:bg-accent' : 'hover:bg-accent/50'"
-          @click="selectThread(thread)"
+          @click="emit('activate'); selectThread(thread)"
         >
-          <span class="min-w-0 flex-1">
-            <span class="block truncate text-[13px] leading-snug font-medium" :title="thread.title">{{ thread.title }}</span>
-            <span
-              class="flex items-center gap-1.5 text-[11px] leading-snug font-normal"
-              :class="thread.id === selected ? 'text-accent-foreground/75' : 'text-muted-foreground'"
-            >
-              <span class="size-1.5 shrink-0 rounded-full" :class="stateDot(thread.id)" />
-              <span class="truncate">{{ agentLabel(thread) }} · {{ stateText(thread.id) }}</span>
-            </span>
-          </span>
-          <ShieldAlert v-if="states[thread.id]?.permission" class="size-3.5 shrink-0 text-warning" />
-          <span class="flex shrink-0 -space-x-1.5">
+          <span class="size-1.5 shrink-0 rounded-full" :class="stateDot(thread.id)" aria-hidden="true" />
+          <span class="min-w-0 flex-1 truncate text-xs font-medium">{{ thread.title }}</span>
+          <span class="sr-only">{{ agentLabel(thread) }} · {{ stateText(thread.id) }}</span>
+          <ShieldAlert v-if="states[thread.id]?.permission" class="size-3 shrink-0 text-warning" aria-hidden="true" />
+          <span class="flex shrink-0 -space-x-1" aria-hidden="true">
             <span
               v-for="(a, i) in stack(thread)"
               :key="a.id"
-              class="grid size-5 place-items-center rounded-full bg-card ring-2 ring-card"
+              class="grid size-4 place-items-center rounded-full bg-card ring-1 ring-card"
               :style="{ zIndex: i }"
               :title="a.name"
             >
@@ -835,64 +941,67 @@ function stateDot(id: string) {
           </span>
         </Button>
       </ContextActions>
+      <DropdownMenu>
+        <DropdownMenuTrigger as-child>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            class="size-6 shrink-0 text-muted-foreground opacity-60 hover:opacity-100 focus-visible:opacity-100"
+            :aria-label="t(`Opsi thread: ${thread.title}`, `Thread options: ${thread.title}`)"
+            :title="t('Opsi thread', 'Thread options')"
+          ><Ellipsis /></Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem @select="archiveThread(thread)"><Archive />{{ t("Arsipkan thread", "Archive thread") }}</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      </div>
     </DefineThreadButton>
-    <header class="flex h-11 shrink-0 items-center gap-2 border-b px-3">
+    <Teleport defer to="#agent-toolbar-actions">
       <Button
-        size="icon-sm"
-        variant="ghost"
-        class="-ml-1 size-7 text-muted-foreground"
-        :aria-pressed="!projectsHidden"
-        :aria-label="projectsHidden ? t('Tampilkan daftar proyek', 'Show projects') : t('Sembunyikan daftar proyek', 'Hide projects')"
-        :title="projectsHidden ? t('Tampilkan daftar proyek', 'Show projects') : t('Sembunyikan daftar proyek', 'Hide projects')"
-        @click="projectsHidden = !projectsHidden; peek = false"
-        @mouseenter="peekOn"
-        @mouseleave="peekOff"
-      >
-        <PanelLeftOpen v-if="projectsHidden" /><PanelLeftClose v-else />
-      </Button>
-      <Layers3 class="size-4 shrink-0 text-accent-foreground" />
-      <h1 class="text-[15px] font-bold">Agent</h1>
-      <span v-if="current" class="h-4 w-px shrink-0 bg-border" />
-      <div id="agent-thread-header" class="flex min-w-0 flex-1 items-center" />
+        v-if="current"
+        ref="filePanelButton"
+        size="icon-sm" class="size-7"
+        :variant="filesShown ? 'secondary' : 'ghost'"
+        :aria-expanded="filesShown"
+        :aria-controls="filesShown ? 'agent-thread-files' : undefined"
+        :aria-label="t('File thread', 'Thread files')"
+        :title="t('File thread — folder kerja', 'Thread files — working folder')"
+        @click="filesOpen = !filesOpen"
+      ><FolderOpen /></Button>
       <Button
         v-if="current"
         :size="gitBranch ? 'xs' : 'icon-sm'"
-        :class="gitBranch ? 'h-7 max-w-44 gap-1.5 has-[>svg]:px-2' : 'size-7'"
-        :variant="gitOpen ? 'secondary' : 'ghost'"
-        :aria-pressed="gitOpen"
+        :class="gitBranch ? 'h-7 max-w-32 gap-1.5 has-[>svg]:px-1.5' : 'size-7'"
+        :variant="gitShown ? 'secondary' : 'ghost'"
+        :aria-pressed="gitShown"
         :aria-label="gitBranch ? t(`Perubahan git (${gitBranch})`, `Git changes (${gitBranch})`) : t('Perubahan git', 'Git changes')"
         :title="gitBranch ? t(`Perubahan git · ${gitBranch}`, `Git changes · ${gitBranch}`) : t('Perubahan git', 'Git changes')"
-        @click="gitOpen = !gitOpen"
+        @click="toggleGit"
       >
         <GitBranch v-if="gitBranch" class="size-3.5 shrink-0" />
         <GitCompareArrows v-else />
-        <span v-if="gitBranch" class="truncate">{{ gitBranch }}</span>
+        <span v-if="gitBranch" class="hidden truncate xl:inline">{{ gitBranch }}</span>
       </Button>
       <Button
+        v-if="current"
         size="icon-sm" class="size-7"
-        :variant="browserOpen ? 'secondary' : 'ghost'"
-        :disabled="!current"
-        :aria-pressed="browserOpen"
+        :variant="browserShown ? 'secondary' : 'ghost'"
+        :aria-pressed="browserShown"
         :aria-label="t('Browser frontend', 'Frontend browser')"
         :title="t('Browser frontend: tunjuk elemen ke agent', 'Frontend browser: point the agent at elements')"
-        @click="browserOpen = !browserOpen"
+        @click="toggleBrowser"
       >
         <Globe />
       </Button>
-    </header>
+    </Teleport>
     <p v-if="storageError" role="alert" class="px-4 py-2 text-sm text-destructive">{{ t("Penyimpanan lokal penuh atau tidak tersedia.", "Local storage is full or unavailable.") }}</p>
-    <div ref="workspace" class="relative flex min-h-0 min-w-0 flex-1 flex-col md:flex-row md:overflow-hidden">
-      <aside
-        v-show="(!projectsHidden || peek) && !fullBrowser"
-        :class="projectsHidden && peek && 'absolute inset-y-0 left-0 z-30 shadow-xl bg-background md:border-r' || 'bg-secondary/15'"
-        @mouseenter="peekOn"
-        @mouseleave="peekOff"
-        class="flex max-h-48 flex-col overflow-hidden border-b p-2.5 md:max-h-none md:w-[var(--agent-sidebar-w)] md:shrink-0 md:border-b-0"
-        :style="{ '--agent-sidebar-w': `${clampedSidebarWidth}px` }"
-      >
-        <div class="flex shrink-0 items-center gap-0.5 pb-1 pl-2">
-          <h2 class="flex-1 text-[10px] font-bold tracking-[1.2px] text-label uppercase">
-            {{ t("Proyek", "Projects") }}
+    <Teleport defer to="#app-thread-sidebar">
+      <section aria-labelledby="agent-thread-list-title" class="flex min-h-0 flex-1 flex-col overflow-hidden px-2 pt-1">
+        <div class="flex shrink-0 items-center gap-0.5 pl-1">
+          <h2 id="agent-thread-list-title" class="flex-1 text-[10px] font-bold tracking-[1.2px] text-label uppercase">
+            {{ t("Thread Agent", "Agent threads") }}
           </h2>
           <Button
             v-if="projects.size && !filteringProjects"
@@ -905,25 +1014,69 @@ function stateDot(id: string) {
           >
             <ChevronsDownUp v-if="anyOpen" /><ChevronsUpDown v-else />
           </Button>
-          <Button size="icon-xs" variant="ghost" class="text-muted-foreground" :aria-label="t('Thread baru', 'New thread')" :title="t('Thread baru', 'New thread')" @click="compose()"><Pencil /></Button>
+          <Dialog v-model:open="archiveOpen" @update:open="(open) => { if (!open) archiveSearch = '' }">
+            <DialogTrigger as-child>
+              <Button
+                ref="archiveButton"
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                class="text-muted-foreground"
+                :aria-label="t('Arsip thread', 'Archived threads')"
+                :title="t('Arsip thread', 'Archived threads')"
+              ><Archive /></Button>
+            </DialogTrigger>
+            <DialogContent class="w-[calc(100%-2rem)] sm:max-w-md">
+              <DialogHeader>
+                <DialogTitle>{{ t("Arsip thread", "Archived threads") }}</DialogTitle>
+                <DialogDescription>{{ t("Riwayat dan worktree tetap tersimpan. Pulihkan thread untuk membukanya lagi.", "History and worktrees are kept. Restore a thread to reopen it.") }}</DialogDescription>
+              </DialogHeader>
+              <Input
+                v-if="archivedThreads.length"
+                v-model="archiveSearch"
+                type="search"
+                :aria-label="t('Cari arsip', 'Search archive')"
+                :placeholder="t('Cari arsip…', 'Search archive…')"
+              />
+              <ul v-if="shownArchivedThreads.length" class="max-h-[50vh] space-y-1 overflow-y-auto">
+                <li v-for="thread in shownArchivedThreads" :key="thread.id" class="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent/40">
+                  <div class="min-w-0 flex-1">
+                    <p class="truncate text-sm font-medium" :title="thread.title">{{ thread.title }}</p>
+                    <p class="truncate text-xs text-muted-foreground" :title="thread.cwd">{{ thread.profile.name }} · {{ projectName(projectPath(thread)) }}</p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    class="h-7 shrink-0"
+                    :aria-label="t(`Pulihkan ${thread.title}`, `Restore ${thread.title}`)"
+                    @click="restoreThread(thread)"
+                  ><ArchiveRestore />{{ t("Pulihkan", "Restore") }}</Button>
+                </li>
+              </ul>
+              <p v-else class="py-3 text-sm text-muted-foreground">
+                {{ archiveSearch.trim() ? t("Tidak ada hasil.", "No results.") : t("Belum ada thread yang diarsipkan.", "No archived threads yet.") }}
+              </p>
+            </DialogContent>
+          </Dialog>
         </div>
-        <InputGroup class="mb-2 h-8 shrink-0 bg-background">
+        <InputGroup class="mb-1 h-7 shrink-0 bg-background">
           <InputGroupAddon class="pl-2"><Search class="size-3.5" /></InputGroupAddon>
           <InputGroupInput
             ref="projectSearchInput"
             v-model="projectSearch"
             type="search"
             class="h-full min-w-0 text-xs [&::-webkit-search-cancel-button]:appearance-none"
-            :aria-label="t('Cari proyek', 'Search projects')"
-            :placeholder="t('Cari proyek…', 'Search projects…')"
+            :aria-label="t('Cari thread', 'Search threads')"
+            :placeholder="t('Cari thread…', 'Search threads…')"
             @keydown.esc.stop.prevent="clearProjectSearch"
           />
           <InputGroupAddon v-if="projectSearch" align="inline-end" class="pr-2">
-            <InputGroupButton size="icon-xs" :aria-label="t('Hapus pencarian proyek', 'Clear project search')" @click="clearProjectSearch"><X /></InputGroupButton>
+            <InputGroupButton size="icon-xs" :aria-label="t('Hapus pencarian thread', 'Clear thread search')" @click="clearProjectSearch"><X /></InputGroupButton>
           </InputGroupAddon>
         </InputGroup>
         <p class="sr-only" role="status">{{ projectAnnouncement }}</p>
-        <div ref="projectList" class="min-h-0 flex-1 space-y-1.5 overflow-y-auto">
+        <div ref="projectList" class="min-h-0 flex-1 space-y-0.5 overflow-y-auto">
           <p v-if="!projects.size" class="px-2 py-2 text-xs text-muted-foreground">{{ filteringProjects ? t("Tidak ada hasil.", "No results.") : t("Belum ada thread.", "No threads yet.") }}</p>
           <Collapsible
             v-for="([path, families], index) in projects"
@@ -945,7 +1098,7 @@ function stateDot(id: string) {
                   <Button
                     variant="ghost"
                     size="sm"
-                    class="h-8 min-w-0 flex-1 justify-start gap-1.5 rounded-md px-2 text-left font-semibold text-foreground/90 hover:bg-accent/50"
+                    class="h-7 min-w-0 flex-1 justify-start gap-1.5 rounded-md px-1 text-left text-xs font-semibold text-foreground/90 hover:bg-accent/50"
                     :title="path || '~'"
                   >
                     <ChevronRight
@@ -986,7 +1139,7 @@ function stateDot(id: string) {
                 </DropdownMenu>
               </div>
             </ContextActions>
-            <CollapsibleContent class="mt-0.5 space-y-0.5 pl-3">
+            <CollapsibleContent class="space-y-px pl-1">
               <Collapsible
                 v-for="{ root, children } in families"
                 :key="root.id"
@@ -1007,40 +1160,22 @@ function stateDot(id: string) {
                       />
                     </Button>
                   </CollapsibleTrigger>
-                  <span v-else class="w-4 shrink-0" />
+                  <span v-else class="w-3.5 shrink-0" />
                   <ThreadButton :thread="root" />
                 </div>
                 <CollapsibleContent
                   v-if="children.length"
-                  class="mt-0.5 ml-[33px] space-y-0.5 border-l pl-1.5"
+                  class="ml-6 space-y-px border-l pl-1.5"
                 >
-                  <ThreadButton v-for="item in children" :key="item.id" :thread="item" child />
+                  <ThreadButton v-for="item in children" :key="item.id" :thread="item" />
                 </CollapsibleContent>
               </Collapsible>
             </CollapsibleContent>
           </Collapsible>
         </div>
-      </aside>
-      <div
-        v-show="!projectsHidden && !fullBrowser"
-        role="separator"
-        aria-orientation="vertical"
-        tabindex="0"
-        :aria-label="t('Ubah lebar sidebar', 'Resize sidebar')"
-        :aria-valuemin="MIN_SIDEBAR_WIDTH"
-        :aria-valuemax="MAX_SIDEBAR_WIDTH"
-        :aria-valuenow="clampedSidebarWidth"
-        :title="t('Geser untuk ubah lebar · Klik 2x untuk reset', 'Drag to resize · Double-click to reset')"
-        class="relative z-10 -mx-1 hidden w-2 shrink-0 cursor-col-resize touch-none select-none outline-none before:absolute before:inset-y-0 before:left-1/2 before:w-px before:-translate-x-1/2 before:transition-colors focus-visible:before:w-0.5 focus-visible:before:bg-ring md:block"
-        :class="draggingSidebar ? 'before:w-0.5 before:bg-primary' : 'before:bg-border hover:before:w-0.5 hover:before:bg-primary/70'"
-        @mousedown.prevent
-        @pointerdown="grabSidebar"
-        @pointermove="dragSidebar"
-        @pointerup="releaseSidebar"
-        @pointercancel="releaseSidebar"
-        @dblclick="sidebarWidth = DEFAULT_SIDEBAR_WIDTH"
-        @keydown="onSeparatorKey"
-      />
+      </section>
+    </Teleport>
+    <div ref="workspace" class="relative flex min-h-0 min-w-0 flex-1 flex-col md:flex-row md:overflow-hidden">
       <Button
         v-if="fullBrowser && chatHidden"
         variant="outline"
@@ -1059,7 +1194,7 @@ function stateDot(id: string) {
         {{ chatStatus === "ask" ? t("Butuh izin", "Needs approval") : chatStatus === "work" ? t("Bekerja…", "Working…") : "Chat" }}
       </Button>
       <section
-        v-show="!(fullBrowser && chatHidden)"
+        v-show="!filesShown && !(fullBrowser && chatHidden)"
         class="flex min-h-0 min-w-0 flex-col"
         :class="fullBrowser ? 'absolute z-20 overflow-hidden rounded-xl border bg-card shadow-2xl' : 'flex-1'"
         :style="fullBrowser ? { left: `${floatRect.x}px`, top: `${floatRect.y}px`, width: `${floatRect.w}px`, height: `${floatRect.h}px` } : undefined"
@@ -1098,7 +1233,7 @@ function stateDot(id: string) {
         />
         <AgentChat v-for="item in mountedThreads" v-show="selected === item.id" :key="item.id"
           :ref="el => { if (el) chats.set(item.id, el as InstanceType<typeof AgentChat>); else chats.delete(item.id); }"
-          :thread="item" :profiles="profiles" :visible="selected === item.id" :compact="fullBrowser" :tasks-open="tasksOpen"
+          :thread="item" :profiles="profiles" :visible="selected === item.id && !filesShown" :compact="fullBrowser" :tasks-open="tasksOpen"
           :workers="teamWorkers(item.orchestrator)" :delegating="batches.has(item.id)"
           @start-session="startThread(item)" @title="item.title = $event" @state="states[item.id] = $event" @failure="emit('failure')"
           @delegate="(tasks, cwd) => delegate(item, tasks, cwd)">
@@ -1117,13 +1252,13 @@ function stateDot(id: string) {
               </DialogContent>
             </Dialog>
             <Select :model-value="threadMode(item)" :disabled="states[item.id]?.busy || states[item.id]?.connecting || batches.has(item.id)" @update:model-value="async (id) => { if (await switchMode(item, String(id))) startThread(item); }">
-              <SelectTrigger size="sm" class="data-[size=sm]:h-7 border-transparent shadow-none hover:bg-accent dark:bg-transparent" :aria-label="t('Ganti agent', 'Switch agent')" :title="t('Ganti agent; riwayat thread ikut dibawa', 'Switch agent; the thread history carries over')">
+              <SelectTrigger size="sm" class="data-[size=sm]:h-7 max-w-32 gap-1.5 border-transparent px-1.5 shadow-none hover:bg-accent dark:bg-transparent xl:max-w-48" :aria-label="t('Ganti agent', 'Switch agent')" :title="t('Ganti agent; riwayat thread ikut dibawa', 'Switch agent; the thread history carries over')">
                 <!-- Reka hanya menyalin teks item ke SelectValue, jadi logonya ditaruh di sini. -->
-                <span v-if="item.orchestrator" class="flex min-w-0 items-center gap-1.5" :title="agentLabel(item)">
-                  <Layers3 class="size-4" />{{ item.orchestrator.name }}
+                <span v-if="item.orchestrator" class="flex min-w-0 items-center gap-1.5 overflow-hidden" :title="agentLabel(item)">
+                  <Layers3 class="size-4 shrink-0" /><span class="truncate">{{ item.orchestrator.name }}</span>
                   <span class="text-muted-foreground">·</span>
                   <AgentLogo v-if="!batches.has(item.id)" :name="item.profile.name" :command="item.profile.command" class="size-4" />
-                  <span class="max-w-40 truncate">{{ workingAgents(item) }}</span>
+                  <span class="hidden max-w-28 truncate 2xl:inline">{{ workingAgents(item) }}</span>
                 </span>
                 <template v-else>
                   <AgentLogo :name="item.profile.name" :command="item.profile.command" class="size-4" />
@@ -1157,7 +1292,7 @@ function stateDot(id: string) {
         </div>
       </section>
       <div
-        v-if="browserOpen && !fullBrowser"
+        v-if="browserShown && !fullBrowser"
         role="separator"
         aria-orientation="vertical"
         tabindex="0"
@@ -1180,17 +1315,17 @@ function stateDot(id: string) {
         :key="id"
         :ref="el => setBrowser(id, el)"
         v-model="session.tabs"
-        :visible="id === selected"
-        :aria-hidden="id !== selected || undefined"
-        :inert="id !== selected || undefined"
+        :visible="id === selected && !filesShown"
+        :aria-hidden="id !== selected || filesShown || undefined"
+        :inert="id !== selected || filesShown || undefined"
         :full="browserFull"
         class="border-t md:border-t-0"
         :class="[
-          id !== selected && 'pointer-events-none invisible absolute right-0 top-0 w-full',
+          (id !== selected || filesShown) && 'pointer-events-none invisible absolute right-0 top-0 w-full',
           browserFull
             ? (id === selected ? 'min-h-0 flex-1' : 'h-full')
             : ['h-[50vh] md:w-[var(--agent-browser-w)] md:shrink-0', id === selected ? 'md:h-auto' : 'md:h-full'],
-          (draggingBrowser || draggingGit || draggingSidebar || floatDrag) && '[&_iframe]:pointer-events-none',
+          (draggingBrowser || draggingGit || floatDrag) && '[&_iframe]:pointer-events-none',
         ]"
         :style="{ '--agent-browser-w': `${clampedBrowserWidth}px` }"
         @pick="pick => { if (id === selected) chats.get(id)?.attach(pick); }"
@@ -1198,7 +1333,7 @@ function stateDot(id: string) {
         @toggle-full="browserFull = !browserFull"
       />
       <div
-        v-if="gitOpen && current && !fullBrowser"
+        v-if="gitShown && current"
         role="separator"
         aria-orientation="vertical"
         :aria-label="t('Ubah lebar panel Git', 'Resize Git panel')"
@@ -1213,12 +1348,20 @@ function stateDot(id: string) {
         @dblclick="gitWidth = 420"
       />
       <AgentGit
-        v-if="gitOpen && current && !fullBrowser"
+        v-if="gitShown && current"
         :cwd="current.cwd"
         class="h-[50vh] border-t md:h-auto md:w-[var(--agent-git-w)] md:shrink-0 md:border-t-0 md:border-l-0"
         :style="{ '--agent-git-w': `${clampedGitWidth}px` }"
         @branch="(name, cwd) => { gitBranches[cwd] = name; }"
         @close="gitOpen = false"
+      />
+      <AgentThreadFiles
+        v-if="filesShown && current"
+        :key="current.id"
+        :cwd="fileWorkspace"
+        :workspace="editorTabs(current.id)"
+        @close="closeFiles"
+        @saved="refreshGitBranch()"
       />
     </div>
 

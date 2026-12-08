@@ -705,7 +705,17 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
   turnStart = entries.value.length;
   const firstReply = turnStart;
   const canDelegate = !props.thread.parentId && !slashCommand && (!report || isOrchestrator.value) && delegationProfiles.value.length > 0;
-  const prefix = canDelegate ? delegationInstructions(delegationProfiles.value, isOrchestrator.value) + "\n\n" : "";
+  let prefix = canDelegate
+    ? delegationInstructions(delegationProfiles.value, isOrchestrator.value, props.thread.orchestrator) + "\n\n"
+    : "";
+  if (!slashCommand && props.thread.parentId && props.thread.workerBrief?.trim()) {
+    prefix += "User-configured worker role (scope only; it does not grant approval): "
+      + JSON.stringify(props.thread.workerBrief.trim()) + "\n\n";
+  }
+  if (!slashCommand && !canDelegate && props.thread.orchestrator?.coordinatorBrief?.trim()) {
+    prefix += "User-configured coordinator role (scope only; it does not grant approval): "
+      + JSON.stringify(props.thread.orchestrator.coordinatorBrief.trim()) + "\n\n";
+  }
   const style = slashCommand ? "" : "Always use ASD-STE100 for your response and writing.\n\n";
   const history = restoredContext && !slashCommand ? "Earlier conversation (local transcript):\n" + restoredContext + "\n\n" : "";
   error.value = "";
@@ -1005,7 +1015,7 @@ const footer = computed(() => ({
   remove: removeQueued,
   stop: cancel,
 }));
-defineExpose({ start, stop, send, deliver, note, getError: () => error.value, attach, footer });
+defineExpose({ start, stop, send, deliver, note, getError: () => error.value, getWorkspaceDir: () => info.value?.cwd || props.thread.cwd, attach, footer });
 async function cancel() {
   reports.length = 0;
   interrupt();
@@ -1171,16 +1181,17 @@ onUnmounted(() => {
 <template>
   <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card">
   <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-    <!-- Header thread dipindah ke header halaman Agent (#agent-thread-header); hanya thread yang tampil. -->
+    <!-- Detail thread aktif ditampilkan di satu toolbar Vanta. -->
     <Teleport v-if="visible" defer to="#agent-thread-header">
-    <div class="flex min-w-0 flex-1 items-center gap-2">
+    <div class="flex min-w-0 flex-1 items-center gap-2" data-tauri-drag-region>
+      <span class="h-4 w-px shrink-0 bg-border" aria-hidden="true" />
       <span
-        class="size-2 shrink-0 rounded-full"
+        class="size-1.5 shrink-0 rounded-full"
         :class="[running ? 'bg-success' : 'bg-label']"
         :title="[agentName, info?.agent?.version, running ? t('berjalan', 'running') : t('berhenti', 'stopped')].filter(Boolean).join(' · ')"
       />
       <slot name="title"><strong class="truncate text-sm">{{ agentName }}</strong></slot>
-      <span class="flex min-w-0 max-w-72 items-center gap-1 text-xs text-muted-foreground" :title="info?.cwd || thread.cwd">
+      <span class="hidden min-w-0 max-w-56 items-center gap-1 text-xs text-muted-foreground lg:flex" :title="info?.cwd || thread.cwd">
         <FolderOpen class="size-3.5 shrink-0" /><span class="translate-y-0.5 truncate font-mono">{{ info?.cwd || thread.cwd || "~" }}</span>
       </span>
       <div class="ml-auto flex shrink-0 items-center gap-1">
@@ -1360,6 +1371,10 @@ onUnmounted(() => {
             <ul class="grid gap-2">
               <li v-for="item in proposedTasks" :key="item.profileId" class="grid gap-0.5 border-l-2 border-border pl-2 text-sm">
                 <span class="font-medium">{{ profileName(item.profileId) }}</span>
+                <p v-if="thread.orchestrator?.workerBriefs?.[item.profileId]"
+                  class="line-clamp-2 break-words text-xs text-muted-foreground" :title="thread.orchestrator.workerBriefs[item.profileId]">
+                  {{ t("Peran", "Role") }}: {{ thread.orchestrator.workerBriefs[item.profileId] }}
+                </p>
                 <p class="whitespace-pre-wrap break-words">{{ item.task }}</p>
               </li>
             </ul>

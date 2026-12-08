@@ -33,7 +33,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { agentProfiles as profiles, agyLoginCommand, catalog, codexLoginCommand, isAgy, isCodex, isVibe, readAgentEnv, vibeLoginCommand, verifyAgyAccount, writeAgentEnv, type AgentProfile } from "@/lib/agentThreads";
+import { agentProfiles as profiles, agyLoginCommand, agyNamedAccountMessage, agyNamedAccountsSupported, catalog, codexLoginCommand, isAgy, isCodex, isVibe, readAgentEnv, vibeLoginCommand, verifyAgyAccount, writeAgentEnv, type AgentProfile } from "@/lib/agentThreads";
 import { confirm } from "@/lib/confirm";
 import { t } from "@/lib/i18n";
 
@@ -139,6 +139,10 @@ async function pickFolder() {
 async function save() {
   const d = draft.value;
   if (!d || !d.name.trim() || !d.command.trim()) return;
+  if (isAgy(d.command) && d.account.trim() && !agyNamedAccountsSupported) {
+    toast.error(agyNamedAccountMessage());
+    return;
+  }
   const env = Object.fromEntries(d.env.filter((e) => e.key.trim()).map((e) => [e.key.trim(), e.value]));
   const defaultModel = d.defaultModel.trim();
   busy.value = true;
@@ -176,6 +180,10 @@ async function addAccount(name: string, is: (command: string) => boolean) {
   if (draft.value) draft.value.name = `${name} (akun-${n})`;
 }
 async function login(p: AgentProfile) {
+  if (isAgy(p.command) && p.account?.trim() && !agyNamedAccountsSupported) {
+    toast.error(agyNamedAccountMessage());
+    return;
+  }
   pendingRefresh.add(p.id);
   if (isCodex(p.command)) {
     emit("run", await codexLoginCommand(p.account || ""));
@@ -252,7 +260,7 @@ async function remove(p: AgentProfile) {
             <AgentLogo :name="c.name" :command="c.command" class="size-4" /><span class="font-medium">{{ c.name }}</span>
             <span class="ml-auto max-w-40 truncate font-mono text-xs text-muted-foreground">{{ c.command }}</span>
           </DropdownMenuItem>
-          <DropdownMenuItem @select="addAccount('Antigravity', isAgy)">
+          <DropdownMenuItem v-if="agyNamedAccountsSupported" @select="addAccount('Antigravity', isAgy)">
             <CircleUser /><span class="font-medium">{{ t("Antigravity — akun lain", "Antigravity — another account") }}</span>
           </DropdownMenuItem>
           <DropdownMenuItem @select="addAccount('Codex', isCodex)">
@@ -340,7 +348,8 @@ async function remove(p: AgentProfile) {
                 <ShieldAlert v-else />
                 {{ t("Verifikasi", "Verify") }}
               </Button>
-              <Button v-if="(p.account && hasAccount(p.command)) || isVibe(p.command)" variant="outline" size="sm" @click="login(p)"><LogIn />Login</Button>
+              <Button v-if="isAgy(p.command) || (p.account && hasAccount(p.command)) || isVibe(p.command)" variant="outline" size="sm"
+                :aria-label="t(`Login ${p.name}`, `Sign in to ${p.name}`)" @click="login(p)"><LogIn />Login</Button>
               <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${p.name}`" @click="edit(p)"><Pencil /></Button>
               <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${p.name}`, `Delete ${p.name}`)" @click="remove(p)"><Trash2 /></Button>
             </div>
@@ -373,6 +382,7 @@ async function remove(p: AgentProfile) {
                 ? t("Tiap nama akun punya login ChatGPT sendiri (CODEX_HOME terpisah, config.toml ikut ~/.codex). Setelah disimpan, klik Login di tabel untuk masuk.", "Each account name has its own ChatGPT sign-in (separate CODEX_HOME, config.toml follows ~/.codex). After saving, click Login in the table to sign in.")
                 : isVibe(draft.command)
                 ? t("Tiap nama akun punya login Mistral sendiri (VIBE_HOME terpisah, config.toml ikut ~/.vibe). Setelah disimpan, klik Login di tabel untuk masuk.", "Each account name has its own Mistral sign-in (separate VIBE_HOME, config.toml follows ~/.vibe). After saving, click Login in the table to sign in.")
+                : !agyNamedAccountsSupported ? agyNamedAccountMessage()
                 : t("Tiap nama akun punya login Google sendiri. Setelah disimpan, klik Login di tabel untuk masuk.", "Each account name has its own Google sign-in. After saving, click Login in the table to sign in.") }}
             </FieldDescription>
           </Field>

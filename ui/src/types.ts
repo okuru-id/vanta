@@ -183,11 +183,22 @@ export const KINDS: Record<Kind, { label: string; desc: string }> = {
   },
 };
 
+/** SSH terminal and mesh VPNs do not use the VPN helper, which is unavailable on macOS. */
+export function supportsConnectionKind(kind: Kind): boolean {
+  return !isMac || kind === "ssh" || kind === "tailscale" || kind === "netbird";
+}
+
+export function connectionUnavailableMessage(): string {
+  return t(
+    "Vanta belum punya helper macOS dengan izin admin untuk mengelola tipe tunnel ini.",
+    "Vanta does not yet have a macOS helper with admin privileges to manage this type of tunnel.",
+  );
+}
+
+const ALL_VPN_KINDS = (Object.keys(KINDS) as Kind[]).filter((kind) => kind !== "ssh");
 /** Tipe di menu Koneksi; SSH terminal punya menunya sendiri. */
-export const VPN_KINDS = (Object.keys(KINDS) as Kind[]).filter(
-  // Tipe lainnya butuh helper root, yang belum ada di macOS.
-  (k) => k !== "ssh" && (!isMac || k === "tailscale" || k === "netbird"),
-);
+export const VPN_KINDS = ALL_VPN_KINDS.filter(supportsConnectionKind);
+export const UNAVAILABLE_VPN_KINDS = ALL_VPN_KINDS.filter((kind) => !supportsConnectionKind(kind));
 
 export const PHASE_TEXT: Record<Phase, string> = {
   get disconnected() {

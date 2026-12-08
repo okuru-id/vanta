@@ -23,7 +23,6 @@ import {
   Monitor,
   Moon,
   ChevronDown,
-  Power,
   Sun,
   Network,
   Plus,
@@ -40,7 +39,6 @@ import {
   CopyPlus,
   Pencil,
   Upload,
-  Languages,
   PanelLeftClose,
   PanelLeftOpen,
   Trash2,
@@ -49,6 +47,7 @@ import {
   RotateCcw,
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSeparator } from "@/components/ui/field";
@@ -95,9 +94,10 @@ import ResourceFooter from "@/components/ResourceFooter.vue";
 import TailscaleForm from "@/components/TailscaleForm.vue";
 import { confirm } from "@/lib/confirm";
 import { textMenu, type MenuEntry } from "@/lib/context-menu";
-import { isLinux, isMac } from "@/lib/os";
+import { isMac } from "@/lib/os";
+import ConnectionKindPicker from "@/components/ConnectionKindPicker.vue";
 import { closePane, newTab, restoreTab, saveLocalTabs, tabTitle, splitPane, type SavedTab, type TermTab } from "@/lib/split";
-import { ACCENTS, BACKGROUNDS, backgroundLabel, FONTS, FONT_SIZES, WINDOW_RADII, accent, background, font, fontSize, setFont, setFontSize, type Font, type FontSize, isDark, mode, setAccent, setBackground, setDark, setMode, setWindowBorder, setWindowRadius, windowBorder, windowRadius, type Accent, type Background, type Mode, type WindowRadius } from "@/lib/theme";
+import { ACCENTS, BACKGROUNDS, backgroundLabel, FONTS, FONT_SIZES, WINDOW_RADII, accent, background, font, fontSize, setFont, setFontSize, type Font, type FontSize, isDark, mode, setAccent, setBackground, setMode, setWindowBorder, setWindowRadius, windowBorder, windowRadius, type Accent, type Background, type Mode, type WindowRadius } from "@/lib/theme";
 import { THEMES, termConfig } from "@/lib/terminal";
 import { lang, setLang, t, type Lang } from "@/lib/i18n";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -106,7 +106,8 @@ import {
   KINDS,
   PHASE_DOT,
   PHASE_TEXT,
-  VPN_KINDS,
+  connectionUnavailableMessage,
+  supportsConnectionKind,
   emptyProfile,
   endpoint,
   isFullTunnel,
@@ -163,7 +164,12 @@ const NAV: { view: View; icon: typeof LayoutGrid }[] = [
 ];
 /** Menu di topbar, bukan di sidebar. */
 const TOP_NAV = [{ view: "agent", icon: Sparkles }, { view: "local", icon: Terminal }] as const;
-const settingsNav = [{view:"vault",icon:LockKeyhole},{view:"keys",icon:KeyRound},{view:"preferences",icon:Settings2}] as const;
+const settingsNav = [
+  { view: "vault", icon: LockKeyhole },
+  { view: "keys", icon: KeyRound },
+  { view: "preferences", icon: Settings2 },
+] as const;
+const workspaceTools = [TOP_NAV[0], ...NAV.slice(0, 4), TOP_NAV[1], ...NAV.slice(4), ...settingsNav];
 const preferenceTab = ref("general");
 /** Data terenkripsi dihapus dari layar kunci: muat ulang supaya daftar di memori ikut kosong. */
 const reloadPage = () => location.reload();
@@ -192,7 +198,6 @@ function title(v: View) {
   }[v];
 }
 
-const connectionKinds: Kind[] = ["ssh", ...VPN_KINDS];
 const view = ref<View>(startPage.value);
 const search = ref("");
 const searchBox = ref<HTMLInputElement | null>(null);
@@ -209,7 +214,6 @@ const SEARCHABLE: Partial<Record<View, [string, string]>> = {
   connections: ["Cari koneksi, server, atau tipe…", "Search connections, servers, or types…"],
   vpn: ["Cari koneksi VPN…", "Search VPN connections…"],
   ssh: ["Cari server SSH…", "Search SSH servers…"],
-  agent: ["Cari profil agent…", "Search agent profiles…"],
   vault: ["Cari rahasia…", "Search secrets…"],
   snippets: ["Cari snippet…", "Search snippets…"],
 };
@@ -225,6 +229,7 @@ useEventListener(window, "contextmenu", (e) => e.preventDefault());
 /** Ctrl+` bolak-balik Agent ↔ terminal terakhir; capture supaya juga jalan dari dalam terminal. */
 useEventListener(window, "keydown", (event: KeyboardEvent) => {
   if (event.code !== "Backquote" || !event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || locked.value) return;
+  if (document.querySelector("[data-vanta-file-editor]") || (event.target instanceof HTMLElement && event.target.closest("[data-thread-code-editor]"))) return;
   event.preventDefault();
   event.stopPropagation();
   openMenu(view.value === "agent" ? lastTermView : "agent");
@@ -232,7 +237,13 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
 useEventListener(window, "keydown", (event: KeyboardEvent) => {
   if (event.target instanceof HTMLElement && event.target.closest(".xterm")) return;
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    if (document.querySelector("[data-vanta-file-editor]") || (event.target instanceof HTMLElement && event.target.closest("[data-thread-code-editor]"))) return;
     event.preventDefault();
+    if (view.value === "agent") {
+      sidebarHidden.value = false;
+      void nextTick(() => agentWorkspace.value?.focusThreadSearch());
+      return;
+    }
     searchBox.value?.focus();
     searchBox.value?.select();
   }
@@ -272,7 +283,12 @@ const termKey = computed({
 const shownTerm = computed(() => terms.value.find((x) => x.key === termKey.value));
 /** Menu terminal terakhir (tombol terminal di topbar dan Ctrl+`); awalnya terminal lokal. */
 let lastTermView: "ssh" | "local" = "local";
-const agentWorkspace = ref<{ $el: HTMLElement; footer: InstanceType<typeof AgentWorkspace>["footer"] } | null>(null);
+const agentWorkspace = ref<{
+  $el: HTMLElement;
+  footer: InstanceType<typeof AgentWorkspace>["footer"];
+  compose: () => void;
+  focusThreadSearch: () => void;
+} | null>(null);
 const tasksOpen = ref(false);
 watch(view, async (v) => {
   if (v === "ssh" || v === "local") lastTermView = v;
@@ -784,7 +800,12 @@ async function confirmConflict(p: Profile) {
 async function onConnect() {
   cardError.value = "";
   const f = form.value;
-  if (!f || !(await confirmConflict(f))) return;
+  if (!f) return;
+  if (!supportsConnectionKind(f.kind)) {
+    cardError.value = connectionUnavailableMessage();
+    return;
+  }
+  if (!(await confirmConflict(f))) return;
   try {
     const sec = secret.value;
     const saved = await save();
@@ -797,6 +818,10 @@ async function onConnect() {
 
 /** Connect dari tabel/kartu: rahasia diambil dari database. */
 async function quickConnect(p: Profile) {
+  if (!supportsConnectionKind(p.kind)) {
+    toast.error(connectionUnavailableMessage());
+    return;
+  }
   if (!(await confirmConflict(p))) return;
   try {
     await connectSaved(p, "");
@@ -806,6 +831,7 @@ async function quickConnect(p: Profile) {
 }
 
 async function connectSaved(p: Profile, sec: string) {
+  if (!supportsConnectionKind(p.kind)) throw new Error(connectionUnavailableMessage());
   lastUsed.value[p.id] = Date.now();
   if (p.kind === "tailscale") await meshRun("ts_up", { id: p.id }, p.id, t("Tailscale terhubung", "Tailscale connected"));
   else if (p.kind === "netbird") await meshRun("nb_up", { id: p.id }, p.id, t("NetBird terhubung", "NetBird connected"));
@@ -819,11 +845,23 @@ function disconnect(p: Profile) {
   else invoke("disconnect", { id: p.id });
 }
 
+function meshInUse(kind: "tailscale" | "netbird") {
+  return profiles.value.some(profile => profile.kind === kind) ||
+    (view.value === "detail" && form.value?.kind === kind);
+}
+const needsMeshStatus = computed(() => meshInUse("tailscale") || meshInUse("netbird"));
+
 async function meshRefresh() {
-  tsStatus.value = await invoke<TsStatus>("ts_status");
-  tsAccounts.value = tsStatus.value.installed ? await invoke<TailAccount[]>("ts_accounts") : [];
-  nbStatus.value = await invoke<NbStatus>("nb_status");
-  nbProfiles.value = nbStatus.value.installed ? await invoke<string[]>("nb_profiles") : [];
+  // Do not launch provider CLIs for types the user hasn't configured or opened.
+  if (meshInUse("tailscale")) {
+    tsStatus.value = await invoke<TsStatus>("ts_status");
+    tsAccounts.value = tsStatus.value.installed ? await invoke<TailAccount[]>("ts_accounts") : [];
+  }
+  if (meshInUse("netbird")) {
+    nbStatus.value = await invoke<NbStatus>("nb_status");
+    nbProfiles.value = nbStatus.value.installed && form.value?.kind === "netbird" && view.value === "detail"
+      ? await invoke<string[]>("nb_profiles") : [];
+  }
 }
 
 async function meshRun(cmd: string, args: Record<string, unknown>, busyId: string, ok?: string) {
@@ -877,16 +915,23 @@ localCount = terms.value.length;
 picked.local = terms.value[0]?.key ?? 0;
 // Folder kerja berubah karena `cd` di shell, jadi dibaca ulang secara berkala.
 let savingLocal = false;
-setInterval(async () => {
-  if (savingLocal) return;
-  savingLocal = true;
-  try {
-    const next = await saveLocalTabs(terms.value);
-    if (JSON.stringify(next) !== JSON.stringify(savedLocal.value)) savedLocal.value = next;
-  } finally {
-    savingLocal = false;
+watch(() => terms.value.some(tab => !tab.id), (hasLocal, _, onCleanup) => {
+  if (!hasLocal) {
+    if (savedLocal.value.length) savedLocal.value = [];
+    return;
   }
-}, 2000);
+  const timer = window.setInterval(async () => {
+    if (savingLocal || document.hidden) return;
+    savingLocal = true;
+    try {
+      const next = await saveLocalTabs(terms.value);
+      if (terms.value.some(tab => !tab.id) && JSON.stringify(next) !== JSON.stringify(savedLocal.value)) savedLocal.value = next;
+    } finally {
+      savingLocal = false;
+    }
+  }, 2000);
+  onCleanup(() => window.clearInterval(timer));
+}, { immediate: true });
 function runSnippet(key: number, command: string) {
   if (!key) openLocal();
   const tab = key ? terms.value.find(x => x.key === key) : shownTerm.value;
@@ -984,12 +1029,35 @@ watch([visibleLogs, view], async () => {
 // Putaran dilewati selama yang sebelumnya belum selesai, supaya CLI yang lambat tidak menumpuk.
 let polling = false;
 async function meshPoll() {
-  if (polling) return;
+  if (polling || document.hidden || !needsMeshStatus.value) return;
   polling = true;
-  await meshRefresh().finally(() => (polling = false));
+  try {
+    await meshRefresh();
+  } catch (error) {
+    console.warn("VPN status refresh", error);
+  } finally {
+    polling = false;
+  }
 }
 
-let timers: number[] = [];
+watch(needsMeshStatus, (needed, _, onCleanup) => {
+  if (!needed) return;
+  if (ready.value) void meshPoll();
+  const timer = window.setInterval(meshPoll, 5000);
+  onCleanup(() => window.clearInterval(timer));
+});
+watch(() => view.value === "detail" ? form.value?.kind : undefined, kind => {
+  if (kind === "tailscale" || kind === "netbird") void meshPoll();
+});
+watch(() => view.value === "vpn" || view.value === "overview", (showClock, _, onCleanup) => {
+  if (!showClock) return;
+  const tick = () => { if (!document.hidden) now.value = Date.now(); };
+  tick();
+  const timer = window.setInterval(tick, 1000);
+  onCleanup(() => window.clearInterval(timer));
+}, { immediate: true });
+useEventListener(document, "visibilitychange", () => { if (!document.hidden) void meshPoll(); });
+
 onMounted(async () => {
   for (const s of await invoke<Snapshot[]>("statuses")) snaps.value[s.id] = s;
   await listen<Snapshot>("conn-status", (e) => {
@@ -1003,12 +1071,10 @@ onMounted(async () => {
   await listen<string>("auth-url", (e) => (authUrl.value = e.payload));
 
   await reload();
-  await meshRefresh();
+  await meshPoll();
   for (const p of active.value) if (phaseOf(p) === "connected") connectedAt.value[p.id] = Date.now();
   ready.value = true;
-  timers = [window.setInterval(meshPoll, 5000), window.setInterval(() => (now.value = Date.now()), 1000)];
 });
-onUnmounted(() => timers.forEach(clearInterval));
 
 const tinyLabel = "text-[11px] font-extrabold tracking-[1.5px] text-label uppercase";
 const termTab = "flex h-6 shrink-0 items-center rounded-md border text-xs font-medium transition-colors";
@@ -1023,27 +1089,11 @@ function withKey(label: string, key: string) {
   return key ? `${label} (${key})` : label;
 }
 
-// Sidebar diciutkan: diingat per perangkat.
-/** Halaman Agent dan terminal: sidebar app disembunyikan jadi logo V bulat di header; diklik baru tampil. */
-const floating = computed(() => view.value === "agent" || view.value === "local" || showTerm.value);
-const peek = ref(false);
-const sidebarHidden = computed(() => floating.value && !peek.value);
-watch(view, () => (peek.value = false));
-/** Sidebar mode ikon; tidak berlaku saat sidebar melayang. */
-const mini = computed(() => collapsed.value && !floating.value);
-const collapsed = ref(false);
-try {
-  collapsed.value = dbGet("vanta-sidebar") === "collapsed";
-} catch {
-  // Penyimpanan tidak tersedia: mulai terbuka.
-}
-watch(collapsed, (v) => {
-  try {
-    dbSet("vanta-sidebar", v ? "collapsed" : "open");
-  } catch {
-    // Tetap berlaku untuk sesi ini.
-  }
-});
+// Satu sidebar untuk navigasi aplikasi dan riwayat Agent; pilihan tetap diingat.
+const sidebarHidden = ref(dbGet("vanta-workspace-sidebar-hidden") === "hidden");
+const workspaceToolsOpen = useDb("vanta-workspace-tools-open", true);
+watch(sidebarHidden, (hidden) => dbSet("vanta-workspace-sidebar-hidden", hidden ? "hidden" : "open"));
+
 // Jalankan otomatis saat login (masuk ke tray, tanpa jendela).
 const autostart = ref(false);
 invoke<boolean>("autostart_enabled").then((v) => (autostart.value = v)).catch(() => {});
@@ -1112,18 +1162,6 @@ async function installUpdate() {
     updating.value = null;
   }
 }
-/** Menu aktif: garis aksen di kiri saat lebar; saat sidebar mini garis itu terpotong sudut
- *  ikon, jadi diganti pil kecil di tepi kiri panel, di luar kotak ikon. */
-const navActive = computed(() =>
-  mini.value
-    ? "relative bg-accent text-accent-foreground before:absolute before:top-1/2 before:-left-[11px] before:h-4 before:w-1 before:-translate-y-1/2 before:rounded-r-full before:bg-primary"
-    : "bg-accent text-accent-foreground shadow-[inset_3px_0_0_var(--primary)]",
-);
-const navItem = computed(
-  () =>
-    // Sidebar mini: kotak ikon 36px agar latar aktifnya tidak memanjang.
-    `flex items-center gap-3 rounded-[9px] text-sm font-semibold transition-colors ${mini.value ? "mx-auto size-9 justify-center" : "h-[42px] w-full px-3.5"}`,
-);
 </script>
 
 <template>
@@ -1157,90 +1195,97 @@ const navItem = computed(
     @input="onPetInput"
     @keydown.capture="onPetKeydown"
     class="grid h-screen grid-rows-[minmax(0,1fr)_auto] overflow-hidden bg-background transition-[grid-template-columns] duration-200"
-    :class="sidebarHidden ? 'grid-cols-[0px_1fr]' : mini ? 'grid-cols-[68px_1fr]' : 'grid-cols-[244px_1fr]'"
+    :class="sidebarHidden ? 'grid-cols-[0_minmax(0,1fr)]' : 'grid-cols-[clamp(206px,22vw,228px)_minmax(0,1fr)]'"
   >
-    <!-- Sidebar (bisa diciutkan jadi ikon saja) -->
-    <!-- Logo tetap di atas; hanya menu di bawahnya yang di-scroll. -->
-    <!-- Panel melayang; sudutnya mengikuti pengaturan Sudut jendela. -->
     <aside
-      class="my-2 ml-2 flex min-h-0 flex-col overflow-hidden rounded-[var(--window-radius)] border bg-sidebar"
-      :class="sidebarHidden && 'hidden'"
+      v-show="!sidebarHidden"
+      id="vanta-sidebar"
+      :aria-label="t('Ruang kerja Vanta', 'Vanta workspace')"
+      class="my-2 ml-2 flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--window-radius)] border bg-sidebar"
     >
-      <!-- Ruang untuk tombol jendela macOS, sekaligus area geser. -->
       <div v-if="isMac" data-tauri-drag-region class="h-6 shrink-0" />
-      <!-- Area geser jendela: padding atas ikut di sini, dan isinya tidak menangkap klik
-           (drag region Tauri hanya berlaku untuk elemen yang diklik langsung, bukan anaknya). -->
-      <div data-tauri-drag-region title="VPN, Agent and Terminal" class="mb-8 flex shrink-0 items-center gap-3 pt-3 *:pointer-events-none" :class="mini ? 'px-2.5 justify-center' : 'px-6'">
-        <span aria-hidden="true" class="vanta-mark" />
-        <span v-if="!mini" class="grid">
-          <span class="font-display text-[22px] leading-6 font-bold">Vanta</span>
-          <span class="text-[10px] font-semibold whitespace-nowrap text-label">VPN, Agent and Terminal</span>
-        </span>
+      <div data-tauri-drag-region title="VPN, Agent and Terminal" class="flex shrink-0 items-center gap-2 px-3 py-2.5 *:pointer-events-none">
+        <span aria-hidden="true" class="vanta-mark shrink-0" style="width: 1.5rem; height: 1.5rem" />
+        <span class="font-display text-base leading-none font-bold">Vanta</span>
       </div>
 
-      <div class="flex min-h-0 flex-1 flex-col gap-1 overflow-x-hidden overflow-y-auto pb-6 [&>*]:shrink-0" :class="mini ? 'px-2.5' : 'px-4'">
-      <div v-if="!mini" :class="tinyLabel" class="px-3.5 pb-2 text-[10px]">{{ t("Ruang kerja", "Workspace") }}</div>
-      <button
-        v-for="n in NAV"
-        :key="n.view"
-        type="button"
-        :class="[
-          navItem,
-          n.view === menu
-            ? navActive
-            : 'text-foreground/75 hover:bg-accent/60 hover:text-foreground',
-        ]"
-        :title="mini ? title(n.view) : undefined"
-        @click="openMenu(n.view)"
-      >
-        <component :is="n.icon" class="size-[18px] shrink-0" />
-        <template v-if="!mini">
-          {{ title(n.view) }}
-          <span
-            v-if="n.view === 'connections' || n.view === 'ssh'"
-            class="ml-auto rounded-md bg-secondary px-1.5 text-xs text-secondary-foreground"
-          >{{ n.view === "ssh" ? sshHosts.length : profiles.length }}</span>
-        </template>
-      </button>
+      <div class="shrink-0 px-2 pb-1.5">
+        <Button variant="secondary" class="h-7 w-full justify-start gap-2 px-2 text-xs" @click="agentWorkspace?.compose()">
+          <Pencil class="size-3.5" />{{ t("Thread baru", "New thread") }}
+        </Button>
 
-
-      <div class="mt-4 border-t pt-4">
-        <div v-if="!mini" :class="tinyLabel" class="px-3.5 pb-2">{{ t("Pengaturan", "Settings") }}</div>
-        <button v-for="n in settingsNav" :key="n.view" type="button" :class="[navItem, view === n.view ? navActive : 'text-foreground/75 hover:bg-accent/60 hover:text-foreground']" :title="title(n.view)" @click="view=n.view">
-          <component :is="n.icon" class="size-[18px] shrink-0" /><span v-if="!mini">{{ title(n.view) }}</span>
-        </button>
+        <nav aria-labelledby="vanta-tools-title" class="mt-1.5">
+          <Collapsible v-model:open="workspaceToolsOpen">
+            <h2 id="vanta-tools-title">
+              <CollapsibleTrigger as-child>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  class="h-6 w-full justify-start gap-1.5 px-1 text-[10px] font-bold tracking-wide text-label uppercase"
+                  :aria-description="!workspaceToolsOpen && menu !== 'agent' ? t(`Halaman aktif: ${title(menu)}`, `Current page: ${title(menu)}`) : undefined"
+                >
+                  <span class="shrink-0">{{ t("Alat ruang kerja", "Workspace tools") }}</span>
+                  <span
+                    v-if="!workspaceToolsOpen && menu !== 'agent'"
+                    class="min-w-0 flex-1 truncate text-right font-medium tracking-normal text-muted-foreground normal-case"
+                    aria-hidden="true"
+                  >{{ title(menu) }}</span>
+                  <ChevronDown
+                    class="ml-auto size-3 shrink-0 transition-transform motion-reduce:transition-none"
+                    :class="!workspaceToolsOpen && '-rotate-90'"
+                    aria-hidden="true"
+                  />
+                </Button>
+              </CollapsibleTrigger>
+            </h2>
+            <CollapsibleContent>
+              <ul class="max-h-[min(18rem,45vh)] list-none overflow-y-auto overscroll-contain px-1 [scrollbar-width:thin] [scrollbar-color:var(--muted-foreground)_transparent]">
+                <li v-for="n in workspaceTools" :key="n.view" class="flex">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    class="h-6 w-full min-w-0 justify-start gap-2 px-2 text-left text-xs"
+                    :class="menu === n.view ? 'bg-accent/65 text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]' : 'text-muted-foreground hover:text-foreground'"
+                    :aria-current="menu === n.view ? 'page' : undefined"
+                    :title="title(n.view)"
+                    @click="openMenu(n.view)"
+                  >
+                    <component :is="n.icon" class="size-3.5 shrink-0" aria-hidden="true" />
+                    <span class="min-w-0 flex-1 truncate">{{ title(n.view) }}</span>
+                  </Button>
+                </li>
+              </ul>
+            </CollapsibleContent>
+          </Collapsible>
+        </nav>
       </div>
-      <div
-        class="mt-auto flex items-center rounded-xl border"
-        :class="[connectedCount ? 'bg-accent' : 'bg-card', mini ? 'justify-center py-2.5' : 'gap-3 px-3 py-2.5']"
-        :title="mini ? (connectedCount ? t('Terlindungi', 'Protected') : t('Tidak terhubung', 'Not connected')) : undefined"
-      >
+
+      <!-- AgentWorkspace owns the list and its state, including when a tool is open. -->
+      <div id="app-thread-sidebar" class="flex min-h-0 flex-1 flex-col overflow-hidden border-t" />
+
+      <div class="flex shrink-0 items-center gap-1.5 border-t px-2 py-1 text-[11px] text-muted-foreground">
         <component
           :is="connectedCount ? ShieldCheck : ShieldOff"
-          class="size-5 shrink-0"
-          :class="connectedCount ? 'text-success' : 'text-muted-foreground'"
+          class="size-4 shrink-0"
+          :class="connectedCount ? 'text-success' : undefined"
+          aria-hidden="true"
         />
-        <span v-if="!mini" class="grid min-w-0 leading-tight">
-          <strong class="truncate text-sm">{{ connectedCount ? t("Terlindungi", "Protected") : t("Tidak terhubung", "Not connected") }}</strong>
-          <span class="truncate text-xs text-muted-foreground">
-            {{ connectedCount ? `${connectedCount} ${t("koneksi aktif", "active connection(s)")}` : t("Tidak ada VPN aktif", "No active VPN") }}
-          </span>
+        <span class="min-w-0 flex-1 truncate" role="status">
+          {{ connectedCount ? t(`${connectedCount} VPN aktif`, `${connectedCount} VPN active`) : t("Tidak ada VPN aktif", "No active VPN") }}
         </span>
-      </div>
-      <div class="mt-2 flex shrink-0 items-center text-xs text-muted-foreground" :class="mini ? 'flex-col gap-1' : 'justify-between pl-2'">
-        <span :class="mini && 'text-[10px]'">v{{ appVersion }}</span>
+        <span class="shrink-0 tabular-nums">v{{ appVersion }}</span>
         <Button
           variant="ghost"
-          :size="mini ? 'icon-xs' : 'xs'"
+          size="icon-xs"
           :disabled="checking || updating !== null"
           :aria-label="t('Cek pembaruan', 'Check for updates')"
-          :title="mini ? t('Cek pembaruan', 'Check for updates') : undefined"
+          :title="t('Cek pembaruan', 'Check for updates')"
           @click="manualCheck"
         >
           <RefreshCw :class="checking && 'animate-spin'" />
-          <template v-if="!mini">{{ t("Cek pembaruan", "Check for updates") }}</template>
         </Button>
-      </div>
       </div>
     </aside>
 
@@ -1248,77 +1293,69 @@ const navItem = computed(
       <!-- Jendela tanpa frame bawaan: header ini jadi area geser + tombol jendela. -->
       <header
         data-tauri-drag-region
-        class="flex h-[calc(2.75rem+2px)] shrink-0 items-center gap-2"
-        :class="[isMac ? 'pr-4' : 'pr-2', isMac && sidebarHidden ? 'pl-1' : isMac && mini ? 'pl-12' : 'pl-9']"
+        aria-label="Toolbar Vanta"
+        class="flex h-11 min-w-0 shrink-0 items-center gap-1.5"
+        :class="[isMac ? 'pr-4' : 'pr-2', isMac && sidebarHidden ? 'pl-1' : 'pl-3']"
       >
         <!-- Keep the window buttons in the header when the sidebar is hidden. -->
-        <WindowControls v-if="isMac" mac :class="!sidebarHidden && 'fixed top-0 left-1 h-[calc(2.75rem+2px)]'" />
+        <WindowControls v-if="isMac" mac :class="!sidebarHidden && 'fixed top-0 left-1 h-11'" />
         <Button
-          v-if="floating"
           type="button"
           variant="ghost"
           size="icon-sm"
-          class="transition-colors"
-          :class="[!(isMac && sidebarHidden) && '-ml-5', peek ? 'text-muted-foreground hover:text-foreground' : 'rounded-full border bg-card shadow-sm']"
-          :aria-label="peek ? t('Sembunyikan menu', 'Hide menu') : t('Tampilkan menu', 'Show menu')"
-          :title="peek ? t('Sembunyikan menu', 'Hide menu') : t('Tampilkan menu', 'Show menu')"
-          :aria-expanded="peek"
-          @click="peek = !peek"
+          class="shrink-0 text-muted-foreground"
+          :aria-label="sidebarHidden ? t('Tampilkan menu', 'Show menu') : t('Sembunyikan menu', 'Hide menu')"
+          :title="sidebarHidden ? t('Tampilkan menu', 'Show menu') : t('Sembunyikan menu', 'Hide menu')"
+          :aria-expanded="!sidebarHidden"
+          aria-controls="vanta-sidebar"
+          @click="sidebarHidden = !sidebarHidden"
         >
-          <PanelLeftClose v-if="peek" class="size-[18px]" />
-          <span v-else aria-hidden="true" class="vanta-mark relative top-px" style="width: 1.05rem; height: 1rem" />
+          <component :is="sidebarHidden ? PanelLeftOpen : PanelLeftClose" class="size-[18px]" />
         </Button>
-        <button
-          v-else
-          type="button"
-          class="-ml-5 grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-          :aria-label="collapsed ? t('Buka menu', 'Expand menu') : t('Ciutkan menu', 'Collapse menu')"
-          :title="collapsed ? t('Buka menu', 'Expand menu') : t('Ciutkan menu', 'Collapse menu')"
-          @click="collapsed = !collapsed"
-        >
-          <component :is="collapsed ? PanelLeftOpen : PanelLeftClose" class="size-[18px]" />
-        </button>
-        <label class="workspace-search">
-          <Search class="size-3.5 shrink-0" />
-          <input ref="searchBox" v-model="search" type="search" :aria-label="t('Cari', 'Search')" :placeholder="searchHint" @input="searchPage" />
-          <kbd>{{ isMac ? '⌘' : 'Ctrl' }} K</kbd>
-        </label>
-        <Button v-if="newVersion" size="xs" class="ml-auto h-8 px-2.5" :disabled="updating !== null" @click="installUpdate">
-          <LoaderCircle v-if="updating !== null" class="animate-spin" />
-          <Download v-else />
-          <template v-if="updating === null">{{ t("Perbarui ke", "Update to") }} {{ newVersion }}</template>
-          <template v-else-if="updating < 100">{{ t("Mengunduh", "Downloading") }} {{ updating }}%</template>
-          <template v-else>{{ t("Memasang…", "Installing…") }}</template>
-        </Button>
-        <Select :model-value="lang" @update:model-value="(v) => setLang(v as Lang)">
-          <SelectTrigger size="sm" class="data-[size=sm]:h-8 gap-1 px-2 text-xs uppercase [&>svg:last-child]:hidden" :class="newVersion ? 'ml-1' : 'ml-auto'" :aria-label="t('Bahasa', 'Language')" :title="t('Bahasa', 'Language')">
-            <Languages class="size-3.5" />{{ lang }}
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="id">Indonesia</SelectItem>
-            <SelectItem value="en">English</SelectItem>
-          </SelectContent>
-        </Select>
-        <button
-          type="button"
-          class="grid size-8 shrink-0 place-items-center rounded-md border transition-colors hover:bg-accent"
-          :class="autostart ? 'border-primary/50 text-primary' : 'text-muted-foreground hover:text-foreground'"
-          :aria-pressed="autostart"
-          :aria-label="t('Jalankan saat login', 'Launch at login')"
-          :title="autostart ? t('Jalankan saat login: aktif', 'Launch at login: on') : t('Jalankan saat login: mati', 'Launch at login: off')"
-          @click="setAutostart(!autostart)"
-        >
-          <Power class="size-3.5" />
-        </button>
-        <button
-          type="button"
-          class="grid size-8 shrink-0 place-items-center rounded-md border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-          :aria-label="isDark ? t('Mode terang', 'Light mode') : t('Mode gelap', 'Dark mode')"
-          :title="isDark ? t('Mode terang', 'Light mode') : t('Mode gelap', 'Dark mode')"
-          @click="setDark(!isDark)"
-        >
-          <component :is="isDark ? Sun : Moon" class="size-3.5" />
-        </button>
+        <!-- Kedua target tetap terpasang agar sesi Agent tidak perlu dibuat ulang saat pindah halaman. -->
+        <div v-show="view === 'agent'" class="flex min-w-0 flex-1 items-center gap-2" data-tauri-drag-region>
+          <Sparkles class="pointer-events-none hidden size-3.5 shrink-0 text-accent-foreground sm:block" />
+          <h1 class="shrink-0 text-sm font-semibold" data-tauri-drag-region>Agent</h1>
+          <div id="agent-thread-header" class="flex min-w-0 flex-1 items-center empty:hidden" data-tauri-drag-region />
+          <div id="agent-toolbar-actions" class="ml-auto flex shrink-0 items-center gap-0.5" />
+        </div>
+        <div v-if="view !== 'agent'" class="flex min-w-0 flex-1 items-center gap-2" data-tauri-drag-region>
+          <span class="hidden max-w-28 shrink-0 truncate text-sm font-semibold lg:block" data-tauri-drag-region>{{ title(menu) }}</span>
+          <label class="workspace-search">
+            <Search class="size-3.5 shrink-0" />
+            <input ref="searchBox" v-model="search" type="search" :aria-label="t('Cari', 'Search')" :placeholder="searchHint" @input="searchPage" />
+            <kbd class="shrink-0">{{ isMac ? '⌘' : 'Ctrl' }} K</kbd>
+          </label>
+        </div>
+        <div class="flex shrink-0 items-center gap-0.5">
+          <Button
+            v-if="newVersion"
+            variant="secondary"
+            size="xs"
+            class="h-7"
+            :disabled="updating !== null"
+            :aria-label="t(`Perbarui ke ${newVersion}`, `Update to ${newVersion}`)"
+            :title="t(`Perbarui ke ${newVersion}`, `Update to ${newVersion}`)"
+            @click="installUpdate"
+          >
+            <LoaderCircle v-if="updating !== null" class="animate-spin" />
+            <Download v-else />
+            <span class="hidden xl:inline">{{ updating === null ? newVersion : updating < 100 ? `${updating}%` : t("Memasang…", "Installing…") }}</span>
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            class="size-7 text-muted-foreground"
+            :aria-label="title('preferences')"
+            :aria-current="view === 'preferences' ? 'page' : undefined"
+            :title="title('preferences')"
+            @click="openMenu('preferences')"
+          >
+            <Settings2 class="size-3.5" />
+          </Button>
+        </div>
+        <span v-if="!isMac" class="h-5 w-px shrink-0 bg-border" aria-hidden="true" />
         <WindowControls v-if="!isMac" :mac="false" />
       </header>
 
@@ -1452,10 +1489,11 @@ const navItem = computed(
       <AgentWorkspace
         ref="agentWorkspace"
         v-show="view === 'agent'"
-        :query="search"
+        :active="view === 'agent'"
         :tasks-open="tasksOpen"
         @state="(running, busy, count, waiting) => Object.assign(agent, { running, busy, count, waiting })"
         @failure="reactToPetFailure"
+        @activate="openMenu('agent')"
       />
 
       <!-- Hanya isi halaman yang di-scroll; header tetap di luar. -->
@@ -1679,10 +1717,10 @@ const navItem = computed(
                     <SelectContent><SelectItem value="id">Indonesia</SelectItem><SelectItem value="en">English</SelectItem></SelectContent>
                   </Select>
                 </SettingRow>
-                <SettingRow id="pref-start" :label="t('Halaman awal', 'Startup page')" :description="t('Halaman yang terbuka saat aplikasi dijalankan.', 'The page shown when the app starts.')">
+                <SettingRow id="pref-start" :label="t('Halaman awal', 'Startup page')" :description="t('Vanta membuka AI Agent secara bawaan.', 'Vanta opens AI Agent by default.')">
                   <Select v-model="startPage">
                     <SelectTrigger id="pref-start" class="w-full"><SelectValue /></SelectTrigger>
-                    <SelectContent><SelectItem v-for="v in (['connections', 'overview', 'vpn', 'ssh', 'agent', 'local'] as const)" :key="v" :value="v">{{ title(v) }}</SelectItem></SelectContent>
+                    <SelectContent><SelectItem v-for="v in (['agent', 'overview', 'connections', 'vpn', 'ssh', 'local'] as const)" :key="v" :value="v">{{ title(v) }}</SelectItem></SelectContent>
                   </Select>
                 </SettingRow>
                 <FieldSeparator />
@@ -1851,46 +1889,14 @@ const navItem = computed(
             <ArrowLeft /> {{ listView === "ssh" ? t("Semua SSH", "All SSH") : t("Semua koneksi", "All connections") }}
           </Button>
 
-          <section v-if="!form" :class="panel" class="p-6">
-            <h2 class="text-xl font-bold">{{ t("Tambah koneksi", "Add connection") }}</h2>
-            <p class="mt-1 text-sm text-muted-foreground">{{
-              isLinux
-                ? t("Pilih tipe koneksi yang ingin dibuat. Bila programnya belum terpasang, klik Install; password admin akan diminta dan prosesnya tampil di Log.", "Choose the type of connection to create. If its program is missing, click Install; you will be asked for the admin password and progress is shown in the Log.")
-                : t("Pilih tipe koneksi yang ingin dibuat. Bila programnya belum terpasang, klik Install untuk membuka halaman unduhannya.", "Choose the type of connection to create. If its program is missing, click Install to open its download page.")
-                  + (isMac ? t(" Tipe koneksi lain baru tersedia di Linux dan Windows.", " Other connection types are only available on Linux and Windows for now.") : "")
-            }}</p>
-            <div class="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              <div
-                v-for="kind in connectionKinds"
-                :key="kind"
-                class="relative flex flex-col gap-3 rounded-xl border p-4 transition-colors hover:border-primary hover:bg-accent"
-              >
-                <!-- after:inset-0: seluruh kartu bisa diklik, kecuali bagian install di atasnya. -->
-                <button
-                  type="button"
-                  class="grid content-start gap-2 text-left outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-2 focus-visible:after:ring-ring"
-                  @click="pickKind(kind)"
-                >
-                  <span class="grid size-9 place-items-center rounded-[10px] bg-secondary"><KindIcon :kind="kind" class="size-4" /></span>
-                  <span class="font-semibold">{{ KINDS[kind].label }}</span>
-                  <span class="text-sm text-muted-foreground">{{ KINDS[kind].desc }}</span>
-                </button>
-                <template v-for="a in [apps[kind]]" :key="a?.package">
-                  <span v-if="a?.installed" class="mt-auto flex h-8 items-center gap-1.5 text-xs text-muted-foreground">
-                    <Check class="size-3.5 text-success" /> {{ a.package }} {{ t("terpasang", "installed") }}
-                  </span>
-                  <!-- Pembungkus menahan klik saat tombolnya nonaktif, supaya form tidak ikut terbuka. -->
-                  <div v-else-if="a" class="relative z-10 mt-auto self-start">
-                    <Button size="sm" variant="outline" :disabled="!!installing" @click="installApp(a)">
-                      <LoaderCircle v-if="installing === kind" class="animate-spin" />
-                      <Download v-else />
-                      {{ installing === kind ? t("Memasang", "Installing") : "Install" }} {{ a.package }}
-                    </Button>
-                  </div>
-                </template>
-              </div>
-            </div>
-          </section>
+          <ConnectionKindPicker
+            v-if="!form"
+            :class="panel"
+            :apps="apps"
+            :installing="installing"
+            @pick="pickKind"
+            @install="installApp"
+          />
 
           <template v-else>
             <section v-if="form.kind === 'ssh'" :class="panel" class="flex flex-wrap items-center gap-3 p-5">
@@ -1903,9 +1909,9 @@ const navItem = computed(
               <span class="size-2.5 shrink-0 rounded-full" :class="PHASE_DOT[phase]" />
               <span class="font-semibold">{{ PHASE_TEXT[phase] }}</span>
               <span class="min-w-0 flex-1 truncate text-sm text-muted-foreground">
-                {{ current ? messageOf(current) : t("Belum disimpan", "Not saved yet") }}
+                {{ !supportsConnectionKind(form.kind) ? connectionUnavailableMessage() : current ? messageOf(current) : t("Belum disimpan", "Not saved yet") }}
               </span>
-              <Button :disabled="!canConnect || !!meshBusy" @click="onConnect">Connect</Button>
+              <Button :disabled="!supportsConnectionKind(form.kind) || !canConnect || !!meshBusy" @click="onConnect">Connect</Button>
               <Button
                 variant="secondary"
                 class="border border-input"

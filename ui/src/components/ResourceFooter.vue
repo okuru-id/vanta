@@ -29,28 +29,38 @@ const memoryDescription = computed(() => usage.value?.memoryKind === "pss"
   ? t("RAM Vanta. PSS membagi RAM bersama sesuai porsi tiap proses.", "Vanta RAM. PSS counts each process's share of shared RAM.")
   : t("RAM Vanta. RSS menghitung RAM bersama di setiap proses yang memakainya.", "Vanta RAM. RSS counts shared RAM in each process that uses it."));
 
+const SAMPLE_INTERVAL_MS = 8000;
 let active = false;
+let sampling = false;
 let timer: number | undefined;
 
 async function poll() {
+  if (!active || document.hidden || sampling) return;
+  sampling = true;
   try {
-    if (!document.hidden) {
-      const sample = await invoke<ResourceUsage | null>("resource_usage");
-      if (active) usage.value = sample;
-    }
+    const sample = await invoke<ResourceUsage | null>("resource_usage");
+    if (active && !document.hidden) usage.value = sample;
   } catch {
     if (active) usage.value = null;
   } finally {
-    if (active) timer = window.setTimeout(poll, 3000);
+    sampling = false;
+    if (active && !document.hidden) timer = window.setTimeout(poll, SAMPLE_INTERVAL_MS);
   }
+}
+
+function onVisibilityChange() {
+  window.clearTimeout(timer);
+  if (!document.hidden) void poll();
 }
 
 onMounted(() => {
   active = true;
+  document.addEventListener("visibilitychange", onVisibilityChange);
   void poll();
 });
 onUnmounted(() => {
   active = false;
+  document.removeEventListener("visibilitychange", onVisibilityChange);
   window.clearTimeout(timer);
 });
 </script>

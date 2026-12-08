@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch, type Component } from "vue";
+import { computed, defineAsyncComponent, nextTick, reactive, ref, shallowRef, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "vue-sonner";
 import {
@@ -11,17 +11,10 @@ import {
   CornerLeftUp,
   Eye,
   EyeOff,
-  File,
-  FileArchive,
-  FileAudio,
-  FileCode,
-  FileImage,
-  FileText,
-  FileVideo,
-  Folder,
   FolderSearch,
   HardDrive,
   LoaderCircle,
+  Pencil,
   Plug,
   RefreshCw,
   Search,
@@ -30,6 +23,7 @@ import {
   X,
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
+import WorkspaceFileIcon from "@/components/WorkspaceFileIcon.vue";
 import { Checkbox } from "@/components/ui/checkbox";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -218,9 +212,32 @@ function relative(side: Side, item: Item) {
 }
 const parentOf = (path: string) => path.slice(0, Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"))) || "/";
 
+const WorkspaceFileEditor = defineAsyncComponent(() => import("@/components/WorkspaceFileEditor.vue"));
+const editor = shallowRef<Item | null>(null);
+const localEditItem = computed(() => {
+  const items = selectedItems("local");
+  return items.length === 1 && !items[0].directory ? items[0] : null;
+});
+let returnFocus: HTMLElement | null = null;
+function edit(item: Item | null) {
+  if (!item || item.directory || editor.value) return;
+  returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  editor.value = item;
+}
+function closeEditor() {
+  editor.value = null;
+  void nextTick(() => returnFocus?.focus());
+}
+function fileSaved() {
+  // Keep recursive search results and selection; otherwise refresh size and modified time.
+  const p = panes.local;
+  if (!p.results && p.listing) void browse("local", p.listing.path, p.selected);
+}
+
 function open(side: Side, item: Item) {
   if (item.directory) browse(side, item.path);
-  // Hasil cari: buka folder tempat file itu berada dan pilih filenya.
+  else if (side === "local") edit(item);
+  // Hasil cari SFTP: buka folder tempat file itu berada dan pilih filenya.
   else if (panes[side].results) browse(side, parentOf(item.path), [item.path]);
   else {
     panes[side].selected = [item.path];
@@ -280,15 +297,6 @@ function when(secs: number) {
   const sameYear = d.getFullYear() === new Date().getFullYear();
   return d.toLocaleString(lang.value, sameYear ? { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" } : { day: "numeric", month: "short", year: "numeric" });
 }
-const ICONS: [RegExp, Component][] = [
-  [/\.(png|jpe?g|gif|webp|svg|bmp|ico|avif|heic)$/i, FileImage],
-  [/\.(zip|tar|gz|tgz|bz2|xz|7z|rar|zst|deb|rpm|dmg|iso)$/i, FileArchive],
-  [/\.(mp4|mkv|mov|avi|webm)$/i, FileVideo],
-  [/\.(mp3|wav|flac|ogg|m4a|opus)$/i, FileAudio],
-  [/\.(ts|tsx|js|jsx|vue|rs|py|go|rb|php|java|kt|c|h|cpp|cs|sh|json|ya?ml|toml|html|css|sql|lua|swift)$/i, FileCode],
-  [/\.(txt|md|log|csv|pdf|docx?|rtf|conf|ini|env)$/i, FileText],
-];
-const iconOf = (item: Item) => (item.directory ? Folder : ICONS.find(([re]) => re.test(item.name))?.[1] ?? File);
 function summary(side: Side) {
   const list = view.value[side];
   const folders = list.filter((i) => i.directory).length;
@@ -381,6 +389,7 @@ const downloadTitle = computed(() => transferTitle("remote", false));
 <template>
   <!-- Tanpa .workspace-tool: gaya input globalnya merusak InputGroup. -->
   <div class="flex flex-col gap-4">
+    <WorkspaceFileEditor v-if="editor" :path="editor.path" :name="editor.name" @close="closeEditor" @saved="fileSaved" />
     <div class="flex flex-wrap items-center gap-2">
       <Select v-model="server" :disabled="!hosts.length">
         <SelectTrigger class="w-72" :aria-label="t('Server tujuan', 'Server')">
@@ -444,6 +453,16 @@ const downloadTitle = computed(() => transferTitle("remote", false));
               <div class="text-[10px] font-semibold tracking-[.14em] text-muted-foreground uppercase">{{ side === "local" ? t("Lokal", "Local") : "SFTP" }}</div>
               <div class="truncate text-sm font-semibold">{{ label(side) }}</div>
             </div>
+            <Button
+              v-if="side === 'local'"
+              size="xs"
+              variant="outline"
+              :disabled="!localEditItem"
+              :title="t('Edit file teks lokal (Enter)', 'Edit local text file (Enter)')"
+              @click="edit(localEditItem)"
+            >
+              <Pencil />{{ t("Edit", "Edit") }}
+            </Button>
             <Button
               size="icon-xs"
               variant="ghost"
@@ -597,14 +616,14 @@ const downloadTitle = computed(() => transferTitle("remote", false));
                     <div class="flex min-w-0 items-center gap-2">
                       <Checkbox
                         :model-value="isSelected(side, item.path)"
-                        class="size-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 data-[state=checked]:opacity-100"
+                        class="size-3.5 shrink-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 data-[state=checked]:opacity-100"
                         :aria-label="`${t('Pilih', 'Select')} ${item.name}`"
                         @click.stop
                         @mousedown.stop
                         @dblclick.stop
                         @update:model-value="toggle(side, item)"
                       />
-                      <component :is="iconOf(item)" class="size-4 shrink-0" :class="item.directory ? 'fill-primary/20 text-primary' : 'text-muted-foreground'" />
+                      <WorkspaceFileIcon :name="item.name" :directory="item.directory" />
                       <div class="min-w-0">
                         <div class="truncate" :class="item.name.startsWith('.') && 'text-muted-foreground'">{{ item.name }}</div>
                         <div v-if="panes[side].results && relative(side, item)" class="truncate font-mono text-[10px] text-muted-foreground">{{ relative(side, item) }}</div>
