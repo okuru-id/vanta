@@ -111,28 +111,23 @@ async function remove(orchestrator: AgentOrchestrator) {
 </script>
 
 <template>
-  <section class="overflow-hidden rounded-[15px] border bg-card">
-    <div class="flex flex-wrap items-center gap-3 py-2 pr-2 pl-4" :class="{ 'border-b': rows.length > 0 }">
-      <div class="mr-auto grid">
-        <h2 class="text-sm font-semibold">{{ t("Tim tersimpan", "Saved teams") }}</h2>
-        <p class="text-xs text-muted-foreground">
-          {{ profiles.length < 2 ? t("Tambahkan dua profil agent untuk membuat tim.", "Add two agent profiles to create a team.") : t("Pilih orkestrator saat membuat thread proyek untuk membagi pekerjaan ke beberapa agent.", "Choose an orchestrator when starting a project thread to share work across agents.") }}
-        </p>
-      </div>
-      <Button variant="outline" :disabled="profiles.length < 2" @click="edit()"><Plus />{{ t("Tambah orkestrator", "Add orchestrator") }}</Button>
+  <section :aria-label="t('Tim orkestrator', 'Orchestrator teams')" class="flex min-w-0 flex-1 flex-col">
+    <div v-if="rows.length" class="flex justify-end py-2">
+      <Button size="sm" variant="outline" :disabled="profiles.length < 2" @click="edit()"><Plus />{{ t("Tambah orkestrator", "Add orchestrator") }}</Button>
     </div>
-    <Table v-if="rows.length">
+
+    <Table v-if="rows.length" class="mt-1 border-t">
       <TableHeader>
         <TableRow>
-          <TableHead class="pl-4">{{ t("Nama", "Name") }}</TableHead>
+          <TableHead>{{ t("Nama", "Name") }}</TableHead>
           <TableHead>{{ t("Koordinator", "Coordinator") }}</TableHead>
           <TableHead>{{ t("Worker", "Workers") }}</TableHead>
-          <TableHead class="pr-4 text-right">{{ t("Aksi", "Actions") }}</TableHead>
+          <TableHead class="text-right">{{ t("Aksi", "Actions") }}</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
         <TableRow v-for="{ orchestrator, coordinator, workers } in rows" :key="orchestrator.id">
-          <TableCell class="pl-4 font-medium">{{ orchestrator.name }}</TableCell>
+          <TableCell class="font-medium">{{ orchestrator.name }}</TableCell>
           <TableCell>
             <span v-if="coordinator" class="flex items-center gap-2"><AgentLogo :name="coordinator.name" :command="coordinator.command" class="size-4" />{{ coordinator.name }}</span>
             <span v-else class="text-muted-foreground">{{ t("Profil tidak tersedia", "Profile unavailable") }}</span>
@@ -140,7 +135,7 @@ async function remove(orchestrator: AgentOrchestrator) {
           <TableCell class="max-w-72 whitespace-normal text-muted-foreground">
             {{ workers.map(worker => worker.name).join(", ") || t("Profil tidak tersedia", "Profiles unavailable") }}
           </TableCell>
-          <TableCell class="pr-4">
+          <TableCell>
             <div class="flex justify-end gap-1">
               <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${orchestrator.name}`" @click="edit(orchestrator)"><Pencil /></Button>
               <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${orchestrator.name}`, `Delete ${orchestrator.name}`)" @click="remove(orchestrator)"><Trash2 /></Button>
@@ -149,6 +144,16 @@ async function remove(orchestrator: AgentOrchestrator) {
         </TableRow>
       </TableBody>
     </Table>
+    <div v-else class="flex flex-1 flex-col items-center justify-center gap-2 py-6 text-center">
+      <UsersRound class="mb-1 size-7 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <h2 class="text-sm font-semibold">{{ t("Belum ada tim", "No teams yet") }}</h2>
+      <p class="text-xs text-muted-foreground">
+        {{ profiles.length < 2
+          ? t("Tambahkan minimal dua profil agent untuk membuat tim.", "Add at least two agent profiles to create a team.")
+          : t("Buat tim, lalu pilih saat memulai thread proyek.", "Create a team, then select it when starting a project thread.") }}
+      </p>
+      <Button size="sm" variant="outline" class="mt-2" :disabled="profiles.length < 2" @click="edit()"><Plus />{{ t("Tambah orkestrator", "Add orchestrator") }}</Button>
+    </div>
 
     <Dialog :open="!!draft" @update:open="open => { if (!open && !saving) draft = null; }">
       <DialogContent class="max-h-[85dvh] grid-rows-[auto_minmax(0,1fr)] overflow-hidden sm:max-w-xl">

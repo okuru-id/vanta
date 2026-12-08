@@ -206,7 +206,7 @@ function title(v: View) {
 const view = ref<View>(startPage.value);
 const isWorkspaceTool = computed(() => workspaceTools.some(item => item.view === view.value));
 const hasWorkspaceHeaderContent = computed(() =>
-  ["connections", "ssh", "local", "vpn", "logs", "orchestrators"].includes(view.value),
+  ["connections", "ssh", "local", "vpn", "logs"].includes(view.value),
 );
 const search = ref("");
 const searchBox = ref<HTMLInputElement | null>(null);
@@ -265,21 +265,22 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
   event.stopPropagation();
   openMenu(view.value === "agent" ? "local" : "agent");
 }, { capture: true });
+function focusSidebarSearch() {
+  sidebarMini.value = false;
+  void nextTick(() => {
+    if (view.value === "agent") agentWorkspace.value?.focusThreadSearch();
+    else {
+      searchBox.value?.focus();
+      searchBox.value?.select();
+    }
+  });
+}
 useEventListener(window, "keydown", (event: KeyboardEvent) => {
   if (event.target instanceof HTMLElement && event.target.closest(".xterm")) return;
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     if (document.querySelector("[data-vanta-file-editor]") || (event.target instanceof HTMLElement && event.target.closest("[data-thread-code-editor]"))) return;
     event.preventDefault();
-    if (view.value === "agent") {
-      sidebarHidden.value = false;
-      void nextTick(() => agentWorkspace.value?.focusThreadSearch());
-      return;
-    }
-    sidebarHidden.value = false;
-    void nextTick(() => {
-      searchBox.value?.focus();
-      searchBox.value?.select();
-    });
+    focusSidebarSearch();
   }
 });
 const profiles = ref<Profile[]>([]);
@@ -1119,12 +1120,12 @@ function withKey(label: string, key: string) {
 }
 
 // Satu sidebar untuk navigasi aplikasi dan riwayat Agent; pilihan tetap diingat.
-const sidebarHidden = ref(dbGet("vanta-workspace-sidebar-hidden") === "hidden");
+const sidebarMini = ref(dbGet("vanta-workspace-sidebar-hidden") === "hidden");
 const workspaceToolsOpen = useDb("vanta-workspace-tools-open", true);
-const collapsedToolLabel = computed(() => !workspaceToolsOpen.value && menu.value !== "agent"
+const collapsedToolLabel = computed(() => !sidebarMini.value && !workspaceToolsOpen.value && menu.value !== "agent"
   && workspaceTools.some(item => item.view === menu.value) ? title(menu.value) : "");
 
-watch(sidebarHidden, (hidden) => dbSet("vanta-workspace-sidebar-hidden", hidden ? "hidden" : "open"));
+watch(sidebarMini, (mini) => dbSet("vanta-workspace-sidebar-hidden", mini ? "hidden" : "open"));
 
 // Jalankan otomatis saat login (masuk ke tray, tanpa jendela).
 const autostart = ref(false);
@@ -1226,35 +1227,62 @@ async function installUpdate() {
     @pointerdown.capture="resetPetStandby"
     @input="onPetInput"
     @keydown.capture="onPetKeydown"
-    class="grid h-screen grid-rows-[minmax(0,1fr)_auto] overflow-hidden bg-background transition-[grid-template-columns] duration-200"
-    :class="sidebarHidden ? 'grid-cols-[0_minmax(0,1fr)]' : 'grid-cols-[clamp(206px,22vw,228px)_minmax(0,1fr)]'"
+    class="grid h-screen grid-rows-[minmax(0,1fr)_auto] overflow-hidden bg-sidebar transition-[grid-template-columns] duration-200"
+    :class="sidebarMini ? 'grid-cols-[68px_minmax(0,1fr)]' : 'grid-cols-[clamp(206px,22vw,228px)_minmax(0,1fr)]'"
   >
     <aside
-      v-show="!sidebarHidden"
       id="vanta-sidebar"
+      :data-sidebar-mode="sidebarMini ? 'mini' : 'full'"
       :aria-label="t('Ruang kerja Vanta', 'Vanta workspace')"
       class="my-2 ml-2 flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--window-radius)] border bg-sidebar"
     >
-      <div v-if="isMac" data-tauri-drag-region class="h-6 shrink-0" />
-      <div data-tauri-drag-region title="VPN, Agent and Terminal" class="flex shrink-0 items-center gap-2 px-3 py-2.5 *:pointer-events-none">
-        <span aria-hidden="true" class="vanta-mark shrink-0" style="width: 1.5rem; height: 1.5rem" />
-        <span class="font-display text-base leading-none font-bold">Vanta</span>
+      <div class="flex h-11 shrink-0 items-stretch" :class="isMac && !sidebarMini ? 'gap-1 px-1' : ''">
+        <WindowControls v-if="isMac && !sidebarMini" mac class="[&_button]:size-[28px]" />
+        <div
+          data-tauri-drag-region
+          title="VPN, Agent and Terminal"
+          class="flex min-w-0 flex-1 items-center gap-2 *:pointer-events-none"
+          :class="sidebarMini ? 'justify-center' : isMac ? 'pr-2' : 'px-3'"
+        >
+          <span aria-hidden="true" class="vanta-mark shrink-0" style="width: 24px; height: 24px" />
+          <span v-show="!sidebarMini" class="truncate font-display text-base font-bold">Vanta</span>
+        </div>
       </div>
 
-      <div class="shrink-0 px-2 pb-1.5">
-        <Button variant="secondary" class="min-h-9 w-full justify-start gap-2.5 px-3 text-[13px]" @click="agentWorkspace?.compose()">
-          <Pencil class="size-3.5" />{{ t("Thread baru", "New thread") }}
+      <div class="flex flex-col pb-1.5" :class="sidebarMini ? 'min-h-0 flex-1' : 'shrink-0 px-2'">
+        <Button
+          variant="secondary"
+          class="shrink-0 text-[13px]"
+          :class="sidebarMini ? 'mx-auto size-9 justify-center rounded-[9px] px-0' : 'min-h-9 w-full justify-start gap-2.5 px-3'"
+          :aria-label="t('Thread baru', 'New thread')"
+          :title="t('Thread baru', 'New thread')"
+          @click="agentWorkspace?.compose()"
+        >
+          <Pencil class="size-4" aria-hidden="true" />
+          <span v-if="!sidebarMini">{{ t("Thread baru", "New thread") }}</span>
         </Button>
 
-        <label v-if="view !== 'agent'" class="workspace-search mt-2">
+        <Button
+          v-if="sidebarMini"
+          type="button" variant="ghost"
+          class="mx-auto mt-1 size-9 shrink-0 justify-center rounded-[9px] px-0 text-muted-foreground"
+          :aria-label="view === 'agent' ? t('Cari thread', 'Search threads') : t('Cari', 'Search')"
+          :title="view === 'agent' ? t('Cari thread', 'Search threads') : t('Cari', 'Search')"
+          @click="focusSidebarSearch"
+        ><Search class="size-4" aria-hidden="true" /></Button>
+        <label v-else-if="view !== 'agent'" class="workspace-search mt-2">
           <Search class="size-3.5 shrink-0" aria-hidden="true" />
           <input ref="searchBox" v-model="search" type="search" :aria-label="t('Cari', 'Search')" :aria-keyshortcuts="isMac ? 'Meta+K' : 'Control+K'" :placeholder="searchHint" @input="searchPage" />
           <kbd class="shrink-0" aria-hidden="true">{{ isMac ? '⌘' : 'Ctrl' }} K</kbd>
         </label>
 
-        <nav aria-labelledby="vanta-tools-title" class="mt-2">
-          <Collapsible v-model:open="workspaceToolsOpen">
-            <h2 id="vanta-tools-title">
+        <nav :aria-label="t('Alat ruang kerja', 'Workspace tools')" class="mt-2" :class="sidebarMini && 'min-h-0 flex-1 overflow-hidden'">
+          <Collapsible
+            :open="sidebarMini || workspaceToolsOpen"
+            :class="sidebarMini && 'flex h-full min-h-0 flex-col'"
+            @update:open="(open) => { if (!sidebarMini) workspaceToolsOpen = open }"
+          >
+            <h2 v-show="!sidebarMini" id="vanta-tools-title">
               <CollapsibleTrigger as-child>
                 <Button
                   type="button"
@@ -1277,24 +1305,35 @@ async function installUpdate() {
                 </Button>
               </CollapsibleTrigger>
             </h2>
-            <CollapsibleContent>
+            <CollapsibleContent :class="sidebarMini && 'min-h-0 flex-1'">
               <ul
-                class="grid list-none gap-0.5 overflow-y-auto overscroll-contain px-1 py-1 [scrollbar-width:thin] [scrollbar-color:var(--muted-foreground)_transparent]"
-                :class="view === 'agent' ? 'max-h-[clamp(8rem,calc(100dvh_-_21rem),27rem)]' : 'max-h-[clamp(8rem,calc(100dvh_-_23.5rem),27rem)]'"
+                class="grid list-none overflow-y-auto overscroll-contain py-1 [scrollbar-width:thin] [scrollbar-color:var(--muted-foreground)_transparent]"
+                :class="[
+                  sidebarMini ? 'max-h-full gap-1 [scrollbar-width:none]' : 'gap-0.5 px-1',
+                  !sidebarMini && (view === 'agent' ? 'max-h-[clamp(8rem,calc(100dvh_-_21rem),27rem)]' : 'max-h-[clamp(8rem,calc(100dvh_-_23.5rem),27rem)]')
+                ]"
               >
                 <li v-for="n in workspaceTools" :key="n.view" class="flex">
                   <Button
                     type="button"
                     variant="ghost"
                     size="sm"
-                    class="h-8 w-full min-w-0 justify-start gap-2.5 px-2.5 text-left text-[13px] leading-5"
-                    :class="menu === n.view ? 'bg-accent/65 text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]' : 'text-foreground/85 hover:text-foreground'"
+                    class="min-w-0 text-[13px] leading-5"
+                    :class="[
+                      sidebarMini ? 'mx-auto size-9 justify-center rounded-[9px] px-0' : 'h-8 w-full justify-start gap-2.5 px-2.5 text-left',
+                      menu === n.view
+                        ? sidebarMini
+                          ? 'relative bg-accent text-accent-foreground before:pointer-events-none before:absolute before:top-1/2 before:-left-[11px] before:h-4 before:w-1 before:-translate-y-1/2 before:rounded-r-full before:bg-primary'
+                          : 'bg-accent/65 text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]'
+                        : 'text-foreground/85 hover:text-foreground',
+                    ]"
+                    :aria-label="title(n.view)"
                     :aria-current="menu === n.view ? 'page' : undefined"
                     :title="title(n.view)"
                     @click="openMenu(n.view)"
                   >
-                    <component :is="n.icon" class="size-4 shrink-0" aria-hidden="true" />
-                    <span class="min-w-0 flex-1 truncate">{{ title(n.view) }}</span>
+                    <component :is="n.icon" class="shrink-0" :class="sidebarMini ? 'size-[18px]' : 'size-4'" aria-hidden="true" />
+                    <span v-if="!sidebarMini" class="min-w-0 flex-1 truncate">{{ title(n.view) }}</span>
                   </Button>
                 </li>
               </ul>
@@ -1304,19 +1343,23 @@ async function installUpdate() {
       </div>
 
       <!-- AgentWorkspace owns the list and its state, including when a tool is open. -->
-      <div id="app-thread-sidebar" class="flex min-h-0 flex-1 flex-col overflow-hidden border-t" />
+      <div v-show="!sidebarMini" id="app-thread-sidebar" class="flex min-h-0 flex-1 flex-col overflow-hidden border-t" />
 
-      <div class="flex shrink-0 items-center gap-1.5 border-t px-2 py-1 text-[11px] text-muted-foreground">
+      <div
+        class="flex shrink-0 items-center gap-1.5 border-t px-2 py-1 text-[11px] text-muted-foreground"
+        :class="sidebarMini && 'flex-col py-2'"
+        :title="sidebarMini ? (connectedCount ? t(`${connectedCount} VPN aktif`, `${connectedCount} VPN active`) : t('Tidak ada VPN aktif', 'No active VPN')) : undefined"
+      >
         <component
           :is="connectedCount ? ShieldCheck : ShieldOff"
           class="size-4 shrink-0"
           :class="connectedCount ? 'text-success' : undefined"
           aria-hidden="true"
         />
-        <span class="min-w-0 flex-1 truncate" role="status">
+        <span :class="sidebarMini ? 'sr-only' : 'min-w-0 flex-1 truncate'" role="status">
           {{ connectedCount ? t(`${connectedCount} VPN aktif`, `${connectedCount} VPN active`) : t("Tidak ada VPN aktif", "No active VPN") }}
         </span>
-        <span class="shrink-0 tabular-nums">v{{ appVersion }}</span>
+        <span v-if="!sidebarMini" class="shrink-0 tabular-nums">v{{ appVersion }}</span>
         <Button
           variant="ghost"
           size="icon-xs"
@@ -1330,28 +1373,31 @@ async function installUpdate() {
       </div>
     </aside>
 
-    <main class="col-start-2 bg-background flex min-h-0 min-w-0 flex-col">
+    <!-- Shared inset surface: contextual toolbar and page content stay in one panel. -->
+    <main
+      id="vanta-workspace-inset"
+      class="col-start-2 m-2 flex min-h-0 min-w-0 flex-col overflow-clip rounded-xl border bg-background shadow-sm"
+    >
       <!-- Jendela tanpa frame bawaan: header ini jadi area geser + tombol jendela. -->
       <header
         @mousedown="moveWindowFromTopBar"
         aria-label="Toolbar Vanta"
         class="flex h-11 min-w-0 shrink-0 items-center gap-1.5"
-        :class="[isMac ? 'pr-4' : 'pr-2', isMac && sidebarHidden ? 'pl-1' : 'pl-3']"
+        :class="[isMac ? 'pr-4' : 'pr-2', isMac && sidebarMini ? 'pl-1' : 'pl-3', view === 'orchestrators' && 'border-b']"
       >
-        <!-- Keep the window buttons in the header when the sidebar is hidden. -->
-        <WindowControls v-if="isMac" mac :class="!sidebarHidden && 'fixed top-0 left-1 h-11'" />
+        <WindowControls v-if="isMac && sidebarMini" mac />
         <Button
           type="button"
           variant="ghost"
           size="icon-sm"
           class="shrink-0 text-muted-foreground"
-          :aria-label="sidebarHidden ? t('Tampilkan menu', 'Show menu') : t('Sembunyikan menu', 'Hide menu')"
-          :title="sidebarHidden ? t('Tampilkan menu', 'Show menu') : t('Sembunyikan menu', 'Hide menu')"
-          :aria-expanded="!sidebarHidden"
+          :aria-label="sidebarMini ? t('Bentangkan sidebar', 'Expand sidebar') : t('Ciutkan sidebar', 'Collapse sidebar')"
+          :title="sidebarMini ? t('Bentangkan sidebar', 'Expand sidebar') : t('Ciutkan sidebar', 'Collapse sidebar')"
+          :aria-expanded="!sidebarMini"
           aria-controls="vanta-sidebar"
-          @click="sidebarHidden = !sidebarHidden"
+          @click="sidebarMini = !sidebarMini"
         >
-          <component :is="sidebarHidden ? PanelLeftOpen : PanelLeftClose" class="size-[18px]" />
+          <component :is="sidebarMini ? PanelLeftOpen : PanelLeftClose" class="size-[18px]" />
         </Button>
         <!-- Kedua target tetap terpasang agar sesi Agent tidak perlu dibuat ulang saat pindah halaman. -->
         <div v-show="view === 'agent'" class="flex min-w-0 flex-1 items-center gap-2">
@@ -1378,7 +1424,6 @@ async function installUpdate() {
             <span class="hidden xl:inline">{{ updating === null ? newVersion : updating < 100 ? `${updating}%` : t("Memasang…", "Installing…") }}</span>
           </Button>
         </div>
-        <span v-if="!isMac" class="h-5 w-px shrink-0 bg-border" aria-hidden="true" />
         <WindowControls v-if="!isMac" :mac="false" />
       </header>
 
@@ -1514,7 +1559,7 @@ async function installUpdate() {
 
       <!-- Hanya isi halaman yang di-scroll; header tetap di luar. -->
       <div v-show="!showTerm && view !== 'agent'" class="min-h-0 flex-1 overflow-auto px-4">
-      <div class="flex flex-col gap-5 pt-2 pb-8">
+      <div class="flex flex-col gap-5" :class="view === 'orchestrators' ? 'min-h-full py-2' : 'pt-2 pb-8'">
         <h1 v-if="isWorkspaceTool && view !== 'overview'" class="sr-only">{{ title(view) }}</h1>
         <Button v-if="view === 'terminal' || view === 'transfer'" variant="link" class="-mb-4 self-start px-0 text-muted-foreground hover:text-foreground" @click="view = backTo">
           <ArrowLeft /> {{ t("Kembali", "Back") }}
@@ -1564,9 +1609,7 @@ async function installUpdate() {
               class="text-muted-foreground" :class="!isWorkspaceTool && 'mt-1'"
             >
               {{
-                view === "orchestrators"
-                  ? t("Atur koordinator dan peran tiap agent dalam satu tim.", "Set a coordinator and define each agent’s role in a team.")
-                  : view === "logs"
+                view === "logs"
                   ? t("Output program VPN dari sesi ini.", "Output from the VPN programs in this session.")
                   : view === "ssh"
                     ? t("Buka sesi SSH ke server Anda langsung di aplikasi, dengan password atau key.", "Open SSH sessions to your servers right in the app, with a password or key.")
