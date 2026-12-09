@@ -43,7 +43,8 @@ pub(super) fn refresh(cmd: &mut std::process::Command) {
         .or_else(|| {
             env::var_os("USERPROFILE").map(|dir| PathBuf::from(dir).join(".local").join("bin"))
         });
-    let discovered = [machine, user]
+    let registry = [machine, user];
+    let discovered = registry
         .iter()
         .flatten()
         .flat_map(env::split_paths)

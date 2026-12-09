@@ -1315,7 +1315,7 @@ async function installUpdate() {
             </h2>
             <CollapsibleContent :class="sidebarMini && 'min-h-0 flex-1'">
               <ul
-                class="grid list-none overflow-y-auto overscroll-contain py-1 [scrollbar-width:thin] [scrollbar-color:var(--muted-foreground)_transparent]"
+                class="grid list-none overflow-y-auto overscroll-contain py-1 [scrollbar-width:thin] [scrollbar-color:transparent_transparent] hover:[scrollbar-color:var(--border)_transparent] focus-within:[scrollbar-color:var(--border)_transparent]"
                 :class="[
                   sidebarMini ? 'max-h-full gap-1 [scrollbar-width:none]' : 'gap-0.5 px-1',
                   !sidebarMini && (view === 'agent' ? 'max-h-[clamp(8rem,calc(100dvh_-_21rem),27rem)]' : 'max-h-[clamp(8rem,calc(100dvh_-_23.5rem),27rem)]')
