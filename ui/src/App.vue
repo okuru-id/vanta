@@ -1403,7 +1403,7 @@ async function installUpdate() {
     <!-- Shared inset surface: contextual toolbar and page content stay in one panel. -->
     <main
       id="vanta-workspace-inset"
-      class="col-start-2 row-start-1 flex min-h-0 min-w-0 flex-col overflow-clip bg-background"
+      class="col-start-2 row-start-1 mt-2 flex min-h-0 min-w-0 flex-col overflow-clip rounded-t-xl bg-background"
     >
       <!-- Jendela tanpa frame bawaan: header ini jadi area geser + tombol jendela. -->
       <header
