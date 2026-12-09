@@ -1242,7 +1242,7 @@ async function installUpdate() {
       id="vanta-sidebar"
       :data-sidebar-mode="sidebarMini ? 'mini' : 'full'"
       :aria-label="t('Ruang kerja Vanta', 'Vanta workspace')"
-      class="my-2 ml-2 flex min-h-0 min-w-0 flex-col rounded-[var(--window-radius)] bg-sidebar"
+      class="flex min-h-0 min-w-0 flex-col bg-sidebar"
       :class="sidebarMini ? 'relative' : 'overflow-hidden'"
       :style="sidebarMini ? { '--thread-panel-width': `${sidebarWidth}px` } : undefined"
     >
@@ -1389,7 +1389,7 @@ async function installUpdate() {
       :aria-valuemin="minSidebarWidth"
       :aria-valuemax="maxSidebarWidth"
       :aria-valuenow="sidebarWidth"
-      class="relative z-10 col-start-2 row-start-1 my-2 w-2 cursor-col-resize touch-none self-stretch justify-self-start before:pointer-events-none before:absolute before:top-1/2 before:left-1/2 before:h-6 before:w-0.5 before:-translate-1/2 before:rounded-full before:bg-border after:pointer-events-none after:absolute after:inset-y-1 after:left-1/2 after:w-0.5 after:-translate-x-1/2 after:rounded-full hover:after:bg-primary/60 focus-visible:after:bg-primary focus-visible:outline-none"
+      class="relative z-10 col-start-2 row-start-1 w-2 cursor-col-resize touch-none self-stretch justify-self-start before:pointer-events-none before:absolute before:top-1/2 before:left-1/2 before:h-6 before:w-0.5 before:-translate-1/2 before:rounded-full before:bg-border after:pointer-events-none after:absolute after:inset-y-0 after:left-1/2 after:w-0.5 after:-translate-x-1/2 after:rounded-full hover:after:bg-primary/60 focus-visible:after:bg-primary focus-visible:outline-none"
       :class="resizingSidebar && 'after:bg-primary'"
       @pointerdown="startSidebarResize"
       @pointermove="moveSidebarResize"
@@ -1402,7 +1402,7 @@ async function installUpdate() {
     <!-- Shared inset surface: contextual toolbar and page content stay in one panel. -->
     <main
       id="vanta-workspace-inset"
-      class="col-start-2 row-start-1 m-2 flex min-h-0 min-w-0 flex-col overflow-clip rounded-xl bg-background"
+      class="col-start-2 row-start-1 flex min-h-0 min-w-0 flex-col overflow-clip bg-background"
     >
       <!-- Jendela tanpa frame bawaan: header ini jadi area geser + tombol jendela. -->
       <header
@@ -1455,7 +1455,7 @@ async function installUpdate() {
 
       <!-- Saat terminal tampil, tab ada di dalam kotak terminal. -->
       <div
-        :class="showTerm ? 'mx-2 mb-2 flex min-h-0 flex-1 flex-col rounded-xl border py-2 shadow-sm' : 'contents'"
+        :class="showTerm ? 'flex min-h-0 flex-1 flex-col' : 'contents'"
         :style="showTerm ? { background: THEMES[termConfig.theme].colors.background, color: THEMES[termConfig.theme].colors.foreground } : undefined"
       >
       <!-- Tab terminal lokal, SSH, dan transfer hanya ditampilkan di Terminal. -->
