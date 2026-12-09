@@ -133,6 +133,12 @@ fn main() {
                 });
             }
             tray::init(app.handle())?;
+            // Judul jendela membedakan instance dev dari app terinstall yang berjalan bersamaan.
+            if platform::is_dev() {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.set_title(platform::app_name());
+                }
+            }
             // Jendela dibuat tersembunyi (lihat tauri.conf.json) supaya tidak berkedip saat autostart.
             let updated = update::just_updated();
             if updated || !std::env::args().any(|a| a == "--hidden") {

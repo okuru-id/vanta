@@ -25,6 +25,10 @@ async fn find(app: &AppHandle) -> Result<Option<Update>, String> {
 /// Versi baru yang tersedia, atau None.
 #[tauri::command]
 pub async fn check_update(app: AppHandle) -> Result<Option<String>, String> {
+    // Build dev tidak menawarkan update: paket rilis akan menimpa binary dev.
+    if crate::platform::is_dev() {
+        return Ok(None);
+    }
     Ok(find(&app).await?.map(|u| u.version))
 }
 
@@ -32,6 +36,9 @@ pub async fn check_update(app: AppHandle) -> Result<Option<String>, String> {
 /// gagal, atau bila sudah tidak ada versi baru.
 #[tauri::command]
 pub async fn install_update(app: AppHandle, progress: Channel<u64>) -> Result<(), String> {
+    if crate::platform::is_dev() {
+        return Err(tr("Build dev tidak memperbarui diri. Jalankan ulang npm run dev.", "Dev builds don't self-update. Re-run npm run dev.").into());
+    }
     let Some(update) = find(&app).await? else { return Ok(()) };
     let (mut received, mut percent) = (0, 0);
     let on_chunk = |len: usize, total: Option<u64>| {

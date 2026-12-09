@@ -5,6 +5,21 @@ use std::process::{Child, Command};
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
+/// Build debug (`npm run dev`) adalah app terpisah dari yang terinstall: direktori config,
+/// socket daemon, layanan keyring, dan direktori sementara root memakai akhiran `-dev`
+/// supaya kedua instance tidak berbagi state maupun saling menimpa data.
+pub fn is_dev() -> bool {
+    cfg!(debug_assertions)
+}
+
+pub fn dev_suffix() -> &'static str {
+    if is_dev() { "-dev" } else { "" }
+}
+
+pub fn app_name() -> &'static str {
+    if is_dev() { "Vanta Dev" } else { "Vanta" }
+}
+
 /// Cari program di PATH, lalu di lokasi instalasi umum per OS.
 pub fn find_program(name: &str, fallbacks: &[&str]) -> Option<String> {
     let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };

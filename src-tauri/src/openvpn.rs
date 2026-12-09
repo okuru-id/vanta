@@ -273,7 +273,7 @@ pub fn run_helper() -> i32 {
     if let Err(e) = ovpn.validate() {
         return fail(&e);
     }
-    let dir = std::path::PathBuf::from(format!("/run/vanta/ovpn-{}", std::process::id()));
+    let dir = std::path::PathBuf::from(format!("/run/vanta{}/ovpn-{}", crate::platform::dev_suffix(), std::process::id()));
     let code = session(&ovpn, req.password.as_deref(), &dir);
     let _ = std::fs::remove_dir_all(&dir);
     code

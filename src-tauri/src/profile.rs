@@ -12,7 +12,9 @@ use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::{fs, io::ErrorKind, path::Path, path::PathBuf, process::Command};
 
-const KEYRING_SERVICE: &str = "vanta";
+fn keyring_service() -> String {
+    format!("vanta{}", crate::platform::dev_suffix())
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Profile {
@@ -198,10 +200,11 @@ impl Profile {
 
 pub fn config_dir() -> PathBuf {
     let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-    let dir = base.join("vanta");
-    // Nama lama aplikasi: OpenFortie. Pindahkan datanya sekali.
+    let dir = base.join(format!("vanta{}", crate::platform::dev_suffix()));
+    // Nama lama aplikasi: OpenFortie. Pindahkan datanya sekali (hanya app terinstall;
+    // build dev tidak boleh mengambil data legacy milik instance lain).
     let old = base.join("openfortie");
-    if !dir.exists() && old.is_dir() {
+    if !crate::platform::is_dev() && !dir.exists() && old.is_dir() {
         let _ = fs::rename(&old, &dir);
     }
     dir
@@ -348,7 +351,8 @@ pub fn get_secret(id: &str) -> Option<String> {
     if let Some(s) = crate::db::secret_get(id) {
         return Some(s);
     }
-    for service in [KEYRING_SERVICE, "openfortie"] {
+    let service = keyring_service();
+    for service in [service.as_str(), "openfortie"] {
         let Ok(old) = keyring::Entry::new(service, id) else { continue };
         if let Ok(s) = old.get_password() {
             if set_secret(id, &s).is_ok() {
@@ -366,7 +370,8 @@ pub fn set_secret(id: &str, secret: &str) -> Result<(), String> {
 
 pub fn delete_secret(id: &str) {
     crate::db::secret_delete(id);
-    for service in [KEYRING_SERVICE, "openfortie"] {
+    let service = keyring_service();
+    for service in [service.as_str(), "openfortie"] {
         if let Ok(e) = keyring::Entry::new(service, id) {
             let _ = e.delete_credential();
         }

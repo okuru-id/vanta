@@ -15,14 +15,13 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::io::AsRawFd;
 use std::process::{Command, Stdio};
 
-const SOCKET: &str = "/run/vanta.sock";
 const POLKIT_ACTION: &str = "id.okuru.vanta.daemon";
 const MODES: [&str; 4] = ["--helper", "--sshuttle", "--wireguard", "--openvpn"];
 /// Baris terakhir dari daemon ke jembatan: `vanta-daemon: exit <kode>`.
 const EXIT_PREFIX: &str = "vanta-daemon: exit ";
 
 fn socket_path() -> String {
-    std::env::var("VANTA_SOCKET").unwrap_or_else(|_| SOCKET.into())
+    std::env::var("VANTA_SOCKET").unwrap_or_else(|_| format!("/run/vanta{}.sock", crate::platform::dev_suffix()))
 }
 
 /// Daemon dipakai bila socket-nya ada, kecuali dimatikan dengan VANTA_NO_DAEMON=1.

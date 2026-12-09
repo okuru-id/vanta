@@ -141,9 +141,10 @@ const browserOpen = computed({
 });
 const filesOpen = ref(false);
 const filesSide = ref<"files" | "git">("files");
-const threadListButton = ref<InstanceType<typeof Button> | null>(null);
 const threadListOpen = ref(false);
 const threadListPinned = ref(false);
+/** Tombol Agent di rail mini (App.vue) jadi pemicu hover panel thread; tanpa tombol chat terpisah. */
+const threadListButton = ref<HTMLElement | null>(null);
 const { start: scheduleThreadListClose, stop: cancelThreadListClose } = useTimeoutFn(() => {
   if (!threadListPinned.value && !archiveOpen.value) closeThreadList();
 }, 180, { immediate: false });
@@ -152,7 +153,7 @@ function closeThreadList(restoreFocus = false) {
   cancelThreadListClose();
   threadListOpen.value = false;
   threadListPinned.value = false;
-  if (restoreFocus) threadListButton.value?.$el.focus();
+  if (restoreFocus) threadListButton.value?.focus();
 }
 
 function toggleThreadList() {
@@ -162,6 +163,11 @@ function toggleThreadList() {
   }
   threadListPinned.value = true;
   threadListOpen.value = true;
+}
+
+/** Hover tombol Agent di rail mini: buka panel thread; kliknya men-pin panel. */
+function hoverThreadList() {
+  if (props.sidebarMini) threadListOpen.value = true;
 }
 
 watch(() => props.sidebarMini, (mini) => {
@@ -230,7 +236,7 @@ async function closeFiles() {
 }
 const gitBranches = reactive<Record<string, string>>({});
 const gitBranch = computed(() => (current.value ? gitBranches[current.value.cwd] ?? "" : ""));
-defineExpose({ footer, compose, focusThreadSearch, gitBranch, toggleGit });
+defineExpose({ footer, compose, focusThreadSearch, gitBranch, toggleGit, toggleThreadList, hoverThreadList });
 const gitBranchSeqs = new Map<string, number>();
 let nextGitBranchSeq = 0;
 let gitBranchLoading = false;
@@ -1309,21 +1315,6 @@ function stateDot(id: string) {
         @mouseleave="sidebarMini && threadListOpen && scheduleThreadListClose()"
         @keydown="sidebarMini && threadListOpen && dismissByKey($event, () => closeThreadList(true))"
       >
-        <div v-if="sidebarMini" class="flex w-full shrink-0 justify-center pt-1">
-          <Button
-            ref="threadListButton"
-            type="button"
-            variant="ghost"
-            size="icon"
-            class="size-9 rounded-[9px]"
-            :class="threadListOpen && 'bg-accent text-accent-foreground'"
-            :aria-label="t('Thread Agent', 'Agent threads')"
-            :aria-expanded="threadListOpen"
-            aria-controls="agent-thread-list"
-            @mouseenter="threadListOpen = true"
-            @click="toggleThreadList"
-          ><MessageSquare class="size-[18px] shrink-0" aria-hidden="true" /></Button>
-        </div>
         <section
           v-if="!sidebarMini || threadListOpen"
           id="agent-thread-list"

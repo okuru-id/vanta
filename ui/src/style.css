@@ -163,6 +163,15 @@ html[data-window-border="on"]:not(.maximized) body::after {
   background: var(--card); border: 1px solid var(--border); border-radius: .375rem;
 }
 .workspace-search:focus-within { outline: 2px solid var(--ring); }
+
+/* Scrollbar panel picker (rail ikon & kolom opsi): tipis, tak terlihat sampai hover. */
+.picker-scroll { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+.picker-scroll:hover { scrollbar-color: var(--border) transparent; }
+.picker-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+.picker-scroll::-webkit-scrollbar-track { background: transparent; }
+.picker-scroll::-webkit-scrollbar-thumb { background: transparent; border-radius: 999px; }
+.picker-scroll:hover::-webkit-scrollbar-thumb { background: var(--border); }
+.picker-scroll::-webkit-scrollbar-thumb:hover { background: var(--input); }
 .workspace-search input { width: 100%; min-width: 0; outline: none; font-size: .8rem; color: var(--foreground); }
 .workspace-search kbd { white-space: nowrap; background: var(--secondary); border-radius: .25rem; padding: 0 .35rem; font-size: .68rem; }
 .workspace-banner {

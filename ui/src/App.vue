@@ -104,6 +104,8 @@ import TailscaleForm from "@/components/TailscaleForm.vue";
 import { confirm } from "@/lib/confirm";
 import { textMenu, type MenuEntry } from "@/lib/context-menu";
 import { isMac } from "@/lib/os";
+
+const appName = import.meta.env.DEV ? "Vanta Dev" : "Vanta";
 import ConnectionKindPicker from "@/components/ConnectionKindPicker.vue";
 import { closePane, newTab, restoreTab, saveLocalTabs, tabTitle, splitPane, type SavedTab, type TermTab } from "@/lib/split";
 import { ACCENTS, BACKGROUNDS, backgroundLabel, FONTS, FONT_SIZES, WINDOW_RADII, accent, background, font, fontSize, setFont, setFontSize, type Font, type FontSize, isDark, mode, setAccent, setBackground, setMode, setWindowBorder, setWindowRadius, windowBorder, windowRadius, type Accent, type Background, type Mode, type WindowRadius } from "@/lib/theme";
@@ -323,6 +325,8 @@ const agentWorkspace = ref<{
   focusThreadSearch: () => void;
   gitBranch: string;
   toggleGit: () => void;
+  toggleThreadList: () => void;
+  hoverThreadList: () => void;
 } | null>(null);
 const tasksOpen = ref(false);
 watch(view, async (v) => {
@@ -1266,7 +1270,7 @@ async function installUpdate() {
             :class="sidebarMini ? 'justify-center' : isMac ? 'pr-2' : 'px-3'"
           >
             <span aria-hidden="true" class="vanta-mark shrink-0" style="width: 24px; height: 24px" />
-            <span v-show="!sidebarMini" class="truncate font-display text-base font-bold">Vanta</span>
+            <span v-show="!sidebarMini" class="truncate font-display text-base font-bold">{{ appName }}</span>
           </div>
         </AppTooltip>
       </div>
@@ -1332,7 +1336,7 @@ async function installUpdate() {
                   !sidebarMini && (view === 'agent' ? 'max-h-[clamp(8rem,calc(100dvh_-_21rem),27rem)]' : 'max-h-[clamp(8rem,calc(100dvh_-_23.5rem),27rem)]')
                 ]"
               >
-                <li v-for="n in workspaceTools" :key="n.view" class="flex">
+                <li v-for="n in workspaceTools" :key="n.view" class="flex justify-center">
                   <AppTooltip :text="title(n.view)" side="right">
                     <Button
                       type="button"
@@ -1340,16 +1344,17 @@ async function installUpdate() {
                       size="sm"
                       class="min-w-0 text-[13px] leading-5"
                       :class="[
-                        sidebarMini ? 'h-9 w-full justify-center px-0' : 'h-8 w-full justify-start gap-2.5 px-2.5 text-left',
+                        sidebarMini ? 'h-9 w-9 justify-center rounded-[9px] px-0' : 'h-8 w-full justify-start gap-2.5 px-2.5 text-left',
                         menu === n.view
                           ? sidebarMini
                             ? 'relative isolate text-accent-foreground hover:bg-transparent before:pointer-events-none before:absolute before:top-1/2 before:left-0 before:h-4 before:w-1 before:-translate-y-1/2 before:rounded-r-full before:bg-primary after:pointer-events-none after:absolute after:inset-y-0 after:left-1/2 after:w-9 after:-translate-x-1/2 after:rounded-[9px] after:bg-accent after:-z-10'
                             : 'bg-accent/65 text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]'
                           : 'text-foreground/85 hover:text-foreground',
                       ]"
-                      :aria-label="title(n.view)"
+                      :aria-label="n.view === 'agent' && sidebarMini ? t('Thread Agent', 'Agent threads') : title(n.view)"
                       :aria-current="menu === n.view ? 'page' : undefined"
-                      @click="openMenu(n.view)"
+                      @mouseenter="n.view === 'agent' && sidebarMini && agentWorkspace?.hoverThreadList()"
+                      @click="n.view === 'agent' && sidebarMini ? agentWorkspace?.toggleThreadList() : openMenu(n.view)"
                     >
                       <component :is="n.icon" class="shrink-0" :class="sidebarMini ? 'size-[18px]' : 'size-4'" aria-hidden="true" />
                       <span v-if="!sidebarMini" class="min-w-0 flex-1 truncate">{{ title(n.view) }}</span>

@@ -65,6 +65,7 @@ const groups = computed<ShortcutGroup[]>(() => [
   { id: "agent", title: t("Chat Agent", "Agent Chat"), rows: [
     ...modelPickActions.map((action, i) => editable(t(`Pilih model ke-${i + 1} di popup`, `Select model ${i + 1} in picker`), action)),
     editable(t("Kirim pesan atau masukkan ke antrean", "Send or queue a message"), "chatSend"),
+    editable(t("Hentikan giliran agent yang sedang berjalan", "Stop the agent turn currently running"), "chatStop"),
     editable(t("Tambah baris di kotak pesan", "Insert a new line in the composer"), "chatNewline"),
     reference(t("Lampirkan file atau gambar dari clipboard", "Attach files or images from the clipboard"), `${mod} + V`),
     editable(t("Telusuri riwayat pesan dari kotak pesan kosong", "Browse message history from an empty composer"), "historyOlder", "historyNewer"),

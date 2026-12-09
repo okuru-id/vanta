@@ -5,13 +5,12 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { agentProfiles, launchCommand, nextRun, readAgentEnv, readDelegation, delegationInstructions, rememberAgentModels, selectableProfiles, updateClaudeQuota, validateDelegation, workflowNode, workflowTaskError, type AgentThread, type AgentEntry, type AgentProfile, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
 import { flushTokenUsage, readPromptUsage, readUsage, trackTokenSession, type RecordTurnUsage } from "@/lib/tokenUsage";
 import { useDebouncedRefHistory, useResizeObserver, useSpeechRecognition } from "@vueuse/core";
 import { useDb } from "@/lib/db";
-import { ArrowDown, ArrowRight, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, GitBranch, Layers3, Mic, ImageIcon, Paperclip, Hourglass, ListTodo, Pencil, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Trash2, Workflow, Wrench, X } from "@lucide/vue";
+import { ArrowDown, ArrowRight, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, GitBranch, Mic, ImageIcon, Paperclip, Hourglass, ListTodo, OctagonX, Pencil, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Trash2, Workflow, Wrench, X } from "@lucide/vue";
 import AgentOption from "@/components/AgentOption.vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import type { BrowserPick } from "@/components/AgentBrowser.vue";
@@ -21,6 +20,7 @@ import AgentWorking from "@/components/AgentWorking.vue";
 import AgentMarkdown from "@/components/AgentMarkdown.vue";
 import AgentToolDetail from "@/components/AgentToolDetail.vue";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { t } from "@/lib/i18n";
 import type { AcpCommand, AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, AcpPlanEntry, AcpPromptResult, AcpToolCall, AgentSkill, AgentTask, AgentTaskStatus } from "@/types";
 
@@ -54,7 +54,23 @@ const info = ref<AcpInfo | null>(null);
 const options = ref<AcpOption[]>([]);
 const selects = computed(() => options.value.filter((o) => o.type === "select" && o.options?.length && (!managedPolicy.value || !permissionOption(o))));
 const modelSelect = computed(() => selects.value.find(isModelOption));
-const toolbarOptions = computed(() => modelSelect.value ? [modelSelect.value] : selects.value);
+/** Satu chip untuk semua pengaturan sesi; saat sesi belum jalan, opsi model sintetis
+ *  agar popup tetap bisa dibuka untuk ganti provider/agent. */
+const pickerOption = computed<AcpOption>(() => modelSelect.value ?? selects.value[0] ?? { id: "", name: t("Model", "Model"), category: "model", type: "select", currentValue: "", options: [] });
+const switcher = computed(() => {
+  const teams = teamChoices.value.map(team => ({ value: team.value, name: team.name, team: true }));
+  const agents = agentChoices.value.map(p => ({ value: p.id, name: p.name, command: p.command }));
+  const current = [...teams, ...agents].find(x => x.value === threadMode.value)
+    ?? { value: threadMode.value, name: props.thread.profile.name, command: props.thread.profile.command, team: !!props.thread.orchestrator };
+  return {
+    value: threadMode.value,
+    current,
+    groups: [
+      ...(teams.length ? [{ label: t("Orkestrator", "Orchestrators"), items: teams }] : []),
+      { label: teams.length ? t("Agent tunggal", "Individual agents") : "", items: agents },
+    ],
+  };
+});
 const accessLabel = computed(() => {
   if (managedPolicy.value) return managedPolicy.value === "deny" ? t("Tolak permintaan izin", "Deny permission requests") : t("Tanya sebelum mengizinkan", "Ask for approval");
   const option = selects.value.find(o => /permission|approval|sandbox|access/i.test([o.id, o.category, o.name].join(" ")) || FULL_ACCESS.includes(o.currentValue));
@@ -389,6 +405,25 @@ const activeMark = ref(-1);
 const PAGE = 100;
 const limit = ref(PAGE);
 const firstShown = computed(() => Math.max(0, entries.value.length - limit.value));
+/** Note sistem berurutan yang sama (termasuk riwayat lama tanpa `repeat`):
+ *  hanya yang terakhir dirender, sisanya disembunyikan dan dijumlahkan ke badge-nya. */
+const systemRepeatOf = computed(() => {
+  const hidden = new Set<number>();
+  const totals = new Map<number, number>();
+  entries.value.forEach((entry, i) => {
+    if (entry.role !== "system") return;
+    const key = `${entry.text}\n${JSON.stringify(entry.switch ?? null)}`;
+    let total = entry.repeat ?? 1;
+    for (let j = i + 1; j < entries.value.length; j++) {
+      const next = entries.value[j];
+      if (next.role !== "system" || next.text !== entry.text || JSON.stringify(next.switch ?? null) !== JSON.stringify(entry.switch ?? null)) break;
+      hidden.add(j);
+      total += next.repeat ?? 1;
+    }
+    if (total > 1) totals.set(i, total);
+  });
+  return { hidden, totals };
+});
 const entryEl = (i: number) => body.value?.querySelector<HTMLElement>(`[data-entry="${i}"]`);
 /** Pesan terakhir yang bagian atasnya sudah lewat sepertiga layar dianggap sedang dibaca. */
 function markActive() {
@@ -449,7 +484,15 @@ useResizeObserver([body, content], () => {
 });
 
 const profileName = (id: string) => props.profiles.find(p => p.id === id)?.name ?? id;
-const note = (text: string, change?: [string, string]) => entries.value.push(change ? { role: "system", text, switch: change } : { role: "system", text });
+/** Note sistem yang sama berturut-turut digabung jadi satu pill dengan badge jumlah (repeat). */
+const note = (text: string, change?: [string, string]) => {
+  const last = entries.value.at(-1);
+  if (last?.role === "system" && last.text === text && JSON.stringify(last.switch ?? null) === JSON.stringify(change ?? null)) {
+    last.repeat = (last.repeat ?? 1) + 1;
+    return;
+  }
+  entries.value.push(change ? { role: "system", text, switch: change } : { role: "system", text });
+};
 
 /** Sambung potongan teks agent yang datang berurutan, atau mulai bagian baru. */
 function chunk(role: "agent" | "thought", text: string, id?: string) {
@@ -627,11 +670,29 @@ async function changeOption(option: AcpOption, value: string, quiet = false) {
     // Agent membalas dengan seluruh daftar, karena pilihan lain bisa ikut berubah.
     if (list) setConfigOptions(list, option.id === "" ? { ...option, currentValue: value } : undefined);
     else options.value = options.value.map((o) => (o.id === option.id ? { ...o, currentValue: value } : o));
+    // Pilihan pengguna di picker menjadi default per-provider (profil aktif).
+    // Pengetikan dari applyDefault*/fullAccess (quiet) dan sesi worker tidak menulis default.
+    if (!quiet && !props.workflowWorker) rememberDefaultOption(option, value);
   } catch (e) {
     if (mine === run && !quiet) error.value = String(e);
   } finally {
     if (mine === run) changing.value = false;
   }
+}
+
+/** Simpan pilihan picker sebagai default profil aktif (model ke defaultModel, opsi lain ke defaultOptions). */
+function rememberDefaultOption(option: AcpOption, value: string) {
+  if (!value) return;
+  // Model legacy (id "") juga masuk defaultModel, sama seperti toggleDefaultModel.
+  if (isModelOption(option)) {
+    const profile = savedProfile.value;
+    if (profile) profile.defaultModel = value;
+    return;
+  }
+  if (!option.id) return;
+  const profile = savedProfile.value;
+  if (!profile) return;
+  profile.defaultOptions = { ...(profile.defaultOptions ?? {}), [option.id]: value };
 }
 
 async function applyDefaultModel() {
@@ -649,6 +710,28 @@ async function applyDefaultModel() {
     `Gagal memakai model default ${model}. Sesi memakai model dari agent.`,
     `Could not use the default model ${model}. This session uses the agent's model.`,
   ));
+}
+
+/** Terapkan default opsi sesi profil aktif (mode, reasoning, dll.) ke sesi baru. */
+async function applyDefaultOptions() {
+  const defaults = live.value.defaultOptions;
+  if (!defaults || !Object.keys(defaults).length) return;
+  const mine = run;
+  // Beberapa putaran: mengganti model bisa memunculkan opsi baru (mis. effort hanya
+  // untuk model tertentu), jadi default untuk opsi yang baru muncul diterapkan sesudahnya.
+  for (let round = 0; round < 4; round++) {
+    let changed = false;
+    for (const [id, value] of Object.entries(defaults)) {
+      if (mine !== run || !value) continue;
+      const option = options.value.find((o) => o.id === id && !isModelOption(o) && o.type === "select");
+      if (!option || option.currentValue === value) continue;
+      const offered = (option.options ?? []).flatMap((item) => ("options" in item ? item.options : [item]));
+      if (offered.length && !offered.some(({ value: v }) => v === value)) continue;
+      await changeOption(option, value, true);
+      changed = true;
+    }
+    if (!changed || mine !== run) return;
+  }
 }
 
 /** Opt in only on stable, explicit provider signals. A generic 429, token ceiling,
@@ -760,9 +843,15 @@ async function start(approved?: ApprovedWorkerProfile) {
     }
     if (!managedPolicy.value && live.value.bypass) await fullAccess();
     if (mine !== run) return false;
+    // Default per-provider: selain model, opsi sesi lain (mode/reasoning/…) dari profil.
+    // Worker batch memakai model eksplisit dari workflow; default opsi tetap dari profil worker-nya.
+    if (!props.workflowWorker) await applyDefaultOptions();
     const model = requiredWorkerModel;
     if (model) await selectWorkerModel(model, mine);
     else await applyDefaultModel();
+    if (mine !== run) return false;
+    // Model default bisa memunculkan opsi baru; terapkan lagi default opsinya.
+    if (!props.workflowWorker) await applyDefaultOptions();
     if (mine !== run) return false;
     stick.value = true;
     running.value = true;
@@ -1152,29 +1241,82 @@ const picks = ref<BrowserPick[]>([]);
 const pickImages = new Map<string, string>();
 /** Batas ukuran satu pratinjau di riwayat, supaya riwayat thread tidak terlalu besar. */
 const PICK_IMAGE_MAX = 1_000_000;
-const pickLabel = (p: BrowserPick) => p.selector.split(" > ").pop()!.replace(/:nth-of-type\(\d+\)/, "");
+const pickLabel = (p: BrowserPick) => p.kind === "region"
+  ? t("Wilayah", "Region") + (p.rect ? ` ${p.rect.width}×${p.rect.height}` : "")
+  : p.kind === "draw"
+    ? t("Coretan", "Drawing") + (p.rect ? ` @ ${p.rect.x},${p.rect.y}` : "")
+    : (p.selector || p.tag).split(" > ").pop()!.replace(/:nth-of-type\(\d+\)/, "");
+/** Kunci penggabungan chip: pointing yang sama (kind+label+url+teks) ditampilkan satu chip. */
+const pickGroupKey = (p: { label: string; url?: string; kind?: string; text?: string }) => `${p.kind ?? "select"}\n${p.label}\n${p.url ?? ""}\n${p.text ?? ""}`;
+/** Chip composer yang sudah digabung; `items` menyimpan indeks aslinya untuk dihapus sekaligus. */
+const groupedPicks = computed(() => {
+  const groups = new Map<string, { pick: BrowserPick; count: number; indexes: number[] }>();
+  picks.value.forEach((pick, i) => {
+    const key = pickGroupKey({ label: pickLabel(pick), url: pick.url, kind: pick.kind, text: pick.text });
+    const g = groups.get(key);
+    if (g) { g.count++; g.indexes.push(i); }
+    else groups.set(key, { pick, count: 1, indexes: [i] });
+  });
+  return [...groups.values()];
+});
+function removePicks(indexes: number[]) {
+  const drop = new Set(indexes);
+  picks.value = picks.value.filter((_, i) => !drop.has(i));
+}
+const pickKindLabel = (p: BrowserPick) => p.kind === "region" ? t("wilayah (kotak digambar user)", "region (box drawn by user)") : p.kind === "draw" ? t("coretan bebas user di atas halaman", "freehand drawing by user on the page") : t("elemen", "element");
 function withPicks(text: string) {
   if (!picks.value.length) return text;
   for (const p of picks.value) if (p.image && p.image.length <= PICK_IMAGE_MAX) pickImages.set(`${pickLabel(p)} @ ${p.url}`, p.image);
   const block = picks.value.map((p) => [
     `- ${pickLabel(p)} @ ${p.url}`,
-    `  selector: ${p.selector}`,
+    `  kind: ${pickKindLabel(p)}`,
+    p.selector && `  selector: ${p.selector}`,
+    p.rect && `  rect: x=${p.rect.x} y=${p.rect.y} ${p.rect.width}x${p.rect.height}`,
     p.text && `  text: ${p.text.replace(/\s+/g, " ")}`,
-    `  html: ${p.html}`,
-    `  style: ${p.styles}`,
+    p.html && `  html: ${p.html}`,
+    p.styles && `  style: ${p.styles}`,
   ].filter(Boolean).join("\n")).join("\n");
   picks.value = [];
   return `${text || t("Lihat elemen ini.", "Look at this element.")}${PICKS}\n${block}\n</browser-elements>`;
 }
-/** Pisahkan teks pesan dari blok elemen; chip = baris `- label @ url`. */
+/** Pisahkan teks pesan dari blok elemen.
+ *  Chip hasil parsing digabung per label+url+kind+teks yang sama (count = jumlah kemunculan,
+ *  indexes = posisi chip asli untuk memetakan shots/picks di riwayat). */
 function splitPicks(text: string) {
   const at = text.indexOf(PICKS);
-  if (at < 0) return { text, chips: [] as { label: string; image?: string }[] };
-  const chips = text.slice(at).split("\n").filter((l) => l.startsWith("- ")).map((l) => ({ label: l.slice(2).split(" @ ")[0], image: pickImages.get(l.slice(2)) }));
-  return { text: text.slice(0, at), chips };
+  if (at < 0) return { text, chips: [] as { label: string; image?: string; count: number; indexes: number[]; kind?: string; url?: string }[] };
+  const raw: { label: string; url: string; kind: string; text: string; image?: string }[] = [];
+  let cur: (typeof raw)[number] | null = null;
+  for (const line of text.slice(at).split("\n")) {
+    if (line.startsWith("- ")) {
+      const rest = line.slice(2);
+      const atSign = rest.lastIndexOf(" @ ");
+      cur = { label: atSign >= 0 ? rest.slice(0, atSign) : rest, url: atSign >= 0 ? rest.slice(atSign + 3) : "", kind: "select", text: "" };
+      raw.push(cur);
+    } else if (cur && line.startsWith("  kind:")) {
+      cur.kind = line.slice(7).trim();
+    } else if (cur && line.startsWith("  text:")) {
+      cur.text = line.slice(7).trim();
+    }
+  }
+  for (const c of raw) c.image = pickImages.get(`${c.label} @ ${c.url}`);
+  const groups = new Map<string, { label: string; url: string; kind: string; text: string; image?: string; count: number; indexes: number[] }>();
+  raw.forEach((c, i) => {
+    const key = pickGroupKey({ label: c.label, url: c.url, kind: c.kind, text: c.text });
+    const g = groups.get(key);
+    if (g) { g.count++; g.indexes.push(i); if (!g.image && c.image) g.image = c.image; }
+    else groups.set(key, { ...c, count: 1, indexes: [i] });
+  });
+  return { text: text.slice(0, at), chips: [...groups.values()] };
 }
 function attach(pick: BrowserPick) {
-  if (!picks.value.some((p) => p.selector === pick.selector && p.url === pick.url)) picks.value.push(pick);
+  const key = pick.kind === "region" || pick.kind === "draw"
+    ? `${pick.kind}:${pick.url}:${pick.rect ? `${pick.rect.x},${pick.rect.y},${pick.rect.width},${pick.rect.height}` : pick.selector}`
+    : `${pick.selector}:${pick.url}`;
+  const seen = (p: BrowserPick) => (p.kind === "region" || p.kind === "draw"
+    ? `${p.kind}:${p.url}:${p.rect ? `${p.rect.x},${p.rect.y},${p.rect.width},${p.rect.height}` : p.selector}`
+    : `${p.selector}:${p.url}`) === key;
+  if (!picks.value.some(seen)) picks.value.push(pick);
   composer.value?.$el?.focus?.();
 }
 
@@ -1329,6 +1471,13 @@ function onKey(event: KeyboardEvent) {
   if (event.isComposing) return;
   if (onUndoKey(event)) return event.preventDefault();
   if (onFileKey(event) || onSkillKey(event) || onMenuKey(event) || onHistoryKey(event)) return event.preventDefault();
+  // Escape berhenti: hentikan giliran agent yang sedang berjalan (sama seperti tombol stop).
+  // Saran/menu proyek sudah ditangani di atas, jadi Escape menutup daftar itu dulu.
+  if (busy.value && matchesShortcut("chatStop", event)) {
+    event.preventDefault();
+    void cancel();
+    return;
+  }
   if (matchesShortcut("chatSend", event)) {
     event.preventDefault();
     submit();
@@ -1466,23 +1615,25 @@ onUnmounted(() => {
             {{ t(`Tampilkan ${Math.min(firstShown, PAGE)} pesan sebelumnya`, `Show ${Math.min(firstShown, PAGE)} earlier messages`) }}
           </Button>
           <template v-for="(entry, i) in entries" :key="i">
-            <template v-if="i >= firstShown">
+            <template v-if="i >= firstShown && !systemRepeatOf.hidden.has(i)">
             <div v-if="entry.role === 'user'" :data-entry="i" class="max-w-[85%] scroll-mt-4 self-end rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-sm break-words text-accent-foreground">
               <div v-if="splitPicks(entry.text).chips.length || entry.files?.some(Boolean)" class="mb-1.5 flex flex-wrap gap-1">
                 <AppTooltip v-for="f in entry.files?.filter(Boolean)" :key="f" :text="f"><span class="inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 text-[11px]"><component :is="isImage(f) ? ImageIcon : FileText" class="size-3 shrink-0 text-muted-foreground" /><span class="truncate">{{ baseName(f) }}</span></span></AppTooltip>
-                <template v-for="(c, j) in splitPicks(entry.text).chips.map((c, k) => ({ ...c, image: entry.picks?.[k] || c.image }))" :key="j">
-                  <Button
-                    v-if="c.image"
-                    type="button"
-                    variant="ghost"
-                    class="h-auto max-w-full flex-col items-start gap-1 rounded-md bg-background/60 p-1 hover:bg-background"
-                    :aria-label="t('Pratinjau elemen: ', 'Preview element: ') + c.label"
-                    @click="previewImage = { name: c.label, path: '', url: c.image }"
-                  >
-                    <img :src="c.image" :alt="c.label" class="block max-h-32 max-w-full rounded-sm bg-background object-contain" />
-                    <span class="inline-flex max-w-full items-center gap-1 px-0.5 font-mono text-[11px]"><Crosshair class="size-3 shrink-0 text-primary" /><span class="truncate">{{ c.label }}</span></span>
-                  </Button>
-                  <span v-else class="inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 font-mono text-[11px]"><Crosshair class="size-3 shrink-0 text-primary" /><span class="truncate">{{ c.label }}</span></span>
+                <template v-for="(c, j) in splitPicks(entry.text).chips.map((c) => ({ ...c, image: c.image || c.indexes.map((idx) => entry.picks?.[idx]).find(Boolean) }))" :key="j">
+                  <span v-if="c.image" class="relative inline-flex max-w-full">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      class="h-auto max-w-full flex-col items-start gap-1 rounded-md bg-background/60 p-1 hover:bg-background"
+                      :aria-label="t('Pratinjau elemen: ', 'Preview element: ') + c.label"
+                      @click="previewImage = { name: c.label, path: '', url: c.image }"
+                    >
+                      <img :src="c.image" :alt="c.label" class="block max-h-32 max-w-full rounded-sm bg-background object-contain" />
+                      <span class="inline-flex max-w-full items-center gap-1 px-0.5 font-mono text-[11px]"><Crosshair class="size-3 shrink-0 text-primary" /><span class="truncate">{{ c.label }}</span></span>
+                    </Button>
+                    <Badge v-if="c.count > 1" class="absolute -top-1.5 -right-1.5 z-10 size-4 rounded-full px-0 text-[10px]" :aria-label="t(`${c.count} pointing sama`, `${c.count} identical pointings`)">{{ c.count }}</Badge>
+                  </span>
+                  <span v-else class="relative inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 font-mono text-[11px]"><Crosshair class="size-3 shrink-0 text-primary" /><span class="truncate">{{ c.label }}</span><Badge v-if="c.count > 1" class="ml-1 size-4 rounded-full px-0 text-[10px]" :aria-label="t(`${c.count} pointing sama`, `${c.count} identical pointings`)">{{ c.count }}</Badge></span>
                 </template>
               </div><AgentMarkdown :text="splitPicks(entry.text).text" /></div>
 
@@ -1553,14 +1704,17 @@ onUnmounted(() => {
             </div>
 
             <div v-else-if="entry.role === 'report'" class="rounded-lg border-l-2 border-primary bg-secondary/50 p-3 text-sm break-words whitespace-pre-wrap">{{ entry.text }}</div>
-            <div v-else class="flex items-center gap-3 text-xs text-muted-foreground before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">
-              <span v-if="entry.switch" class="flex items-center gap-1.5">
+            <div v-else class="flex justify-center">
+              <span v-if="entry.switch" class="inline-flex items-center gap-1.5 rounded-full bg-muted/60 py-1 pr-2.5 pl-2 text-[11px] font-medium text-muted-foreground ring-1 ring-border/60">
                 <template v-for="(id, j) in entry.switch" :key="j">
-                  <ArrowRight v-if="j" class="size-3.5" />
-                  <span class="flex items-center gap-1" :class="{ 'text-foreground': j }"><AgentLogo :name="profileName(id)" :command="profiles.find(p => p.id === id)?.command ?? ''" class="size-3.5" />{{ profileName(id) }}</span>
+                  <ArrowRight v-if="j" class="size-3 shrink-0 text-muted-foreground/70" />
+                  <span class="flex items-center gap-1 whitespace-nowrap" :class="j ? 'text-foreground' : ''"><AgentLogo :name="profileName(id)" :command="profiles.find(p => p.id === id)?.command ?? ''" class="size-3.5" />{{ profileName(id) }}</span>
                 </template>
+                <Badge v-if="(systemRepeatOf.totals.get(i) ?? entry.repeat ?? 1) > 1" class="ml-0.5 size-4 rounded-full px-0 text-[10px]" :aria-label="t(`${systemRepeatOf.totals.get(i) ?? entry.repeat} kali sama`, `${systemRepeatOf.totals.get(i) ?? entry.repeat} times`)">{{ systemRepeatOf.totals.get(i) ?? entry.repeat }}</Badge>
               </span>
-              <template v-else>{{ entry.text }}</template>
+              <span v-else class="relative inline-flex items-center gap-1.5 rounded-full bg-muted/40 px-2.5 py-1 text-[11px] text-muted-foreground ring-1 ring-border/50">
+                <OctagonX class="size-3 shrink-0" />{{ entry.text }}<Badge v-if="(systemRepeatOf.totals.get(i) ?? entry.repeat ?? 1) > 1" class="absolute -top-1.5 -right-1.5 z-10 size-4 rounded-full px-0 text-[10px]" :aria-label="t(`${systemRepeatOf.totals.get(i) ?? entry.repeat} kali sama`, `${systemRepeatOf.totals.get(i) ?? entry.repeat} times`)">{{ systemRepeatOf.totals.get(i) ?? entry.repeat }}</Badge>
+              </span>
             </div>
             </template>
           </template>
@@ -1776,24 +1930,27 @@ onUnmounted(() => {
             </div>
           </AppTooltip>
         </div>
-        <div v-if="picks.length" class="flex flex-wrap gap-2 pt-1.5 pr-2 pb-2 pl-0.5">
-          <AppTooltip v-for="(p, i) in picks" :key="i" :text="`${p.selector}\n${p.url}`">
+        <div v-if="groupedPicks.length" class="flex flex-wrap gap-2 pt-1.5 pr-2 pb-2 pl-0.5">
+          <AppTooltip v-for="(g, gi) in groupedPicks" :key="gi" :text="`${g.pick.selector || pickLabel(g.pick)}\n${g.pick.url}`">
             <div class="relative flex max-w-64 items-center gap-2 rounded-lg border border-border/80 bg-secondary/50 p-1 pr-2.5">
               <button
-                v-if="p.image"
+                v-if="g.pick.image"
                 type="button"
                 class="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border/70 bg-background transition-colors hover:border-ring/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                :aria-label="t('Pratinjau elemen: ', 'Preview element: ') + pickLabel(p)"
-                @click="previewImage = { name: pickLabel(p), path: p.selector, url: p.image }"
+                :aria-label="t('Pratinjau elemen: ', 'Preview element: ') + pickLabel(g.pick)"
+                @click="previewImage = { name: pickLabel(g.pick), path: g.pick.selector, url: g.pick.image }"
               >
-                <img :src="p.image" :alt="pickLabel(p)" class="max-h-12 max-w-12 object-contain" @error="delete p.image" />
+                <img :src="g.pick.image" :alt="pickLabel(g.pick)" class="max-h-12 max-w-12 object-contain" @error="delete g.pick.image" />
               </button>
               <span v-else class="flex size-12 shrink-0 items-center justify-center rounded-md border border-border/70 bg-background"><Crosshair class="size-4 text-primary" /></span>
               <span class="flex min-w-0 flex-col text-[11px] leading-4">
-                <span class="truncate font-mono">{{ pickLabel(p) }}</span>
-                <span v-if="p.text" class="truncate text-muted-foreground">{{ p.text }}</span>
+                <span class="truncate font-mono">{{ pickLabel(g.pick) }}</span>
+                <span v-if="g.pick.text" class="truncate text-muted-foreground">{{ g.pick.text }}</span>
+                <span v-else-if="g.pick.kind === 'region'" class="truncate text-muted-foreground">{{ t("Wilayah pada halaman", "Region on the page") }}</span>
+                <span v-else-if="g.pick.kind === 'draw'" class="truncate text-muted-foreground">{{ t("Coretan di atas halaman", "Drawing on the page") }}</span>
               </span>
-              <Button type="button" size="icon-xs" variant="secondary" class="absolute -top-1.5 -right-1.5 size-4.5 rounded-full border border-border bg-card text-muted-foreground shadow-xs hover:bg-accent hover:text-foreground" :aria-label="t('Lepas elemen', 'Remove element')" @click="picks.splice(i, 1)"><X class="size-2.5" /></Button>
+              <Badge v-if="g.count > 1" class="absolute -top-1.5 -right-1.5 z-10 size-4 rounded-full px-0 text-[10px]" :aria-label="t(`${g.count} pointing sama`, `${g.count} identical pointings`)">{{ g.count }}</Badge>
+              <Button type="button" size="icon-xs" variant="secondary" class="absolute -top-1.5 -right-1.5 size-4.5 rounded-full border border-border bg-card text-muted-foreground shadow-xs hover:bg-accent hover:text-foreground" :class="g.count > 1 && 'translate-x-4'" :aria-label="t('Lepas elemen', 'Remove element')" @click="removePicks(g.indexes)"><X class="size-2.5" /></Button>
             </div>
           </AppTooltip>
         </div>
@@ -1818,41 +1975,23 @@ onUnmounted(() => {
         />
         <div class="mt-1.5 flex items-center gap-1">
           <AppTooltip :text="t('Lampirkan file atau gambar (atau tempel dengan Ctrl+V)', 'Attach files or images (or paste with Ctrl+V)')"><Button size="icon-sm" variant="ghost" class="-ml-1 size-7 rounded-full text-muted-foreground hover:text-foreground" :disabled="!running || workflowWorker" :aria-label="t('Lampirkan file atau gambar', 'Attach files or images')" @click="browse"><Paperclip /></Button></AppTooltip>
-          <div class="ml-auto flex min-w-0 items-center justify-end gap-1" :class="!modelSelect && 'flex-wrap'">
-            <AppTooltip :text="t('Ganti agent; riwayat thread ikut dibawa', 'Switch agent; the thread history carries over')">
-              <Select :model-value="threadMode" :disabled="connecting || busy || workflowWorker" @update:model-value="(value) => emit('switchMode', String(value))">
-                <SelectTrigger size="sm" class="data-[size=sm]:h-6 max-w-32 gap-1.5 border-transparent px-1.5 font-mono text-xs shadow-none hover:bg-accent dark:bg-transparent xl:max-w-48" :aria-label="t('Ganti agent', 'Switch agent')">
-                  <!-- Reka hanya menyalin teks item ke SelectValue, jadi logonya ditaruh di sini. -->
-                  <Layers3 v-if="thread.orchestrator" class="size-3.5 shrink-0" />
-                  <AgentLogo v-else :name="thread.profile.name" :command="thread.profile.command" class="size-3.5 shrink-0" />
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup v-if="teamChoices.length">
-                    <SelectLabel>{{ t("Orkestrator", "Orchestrators") }}</SelectLabel>
-                    <SelectItem v-for="team in teamChoices" :key="team.value" :value="team.value"><Layers3 class="size-4" />{{ team.name }}</SelectItem>
-                  </SelectGroup>
-                  <SelectGroup>
-                    <SelectLabel v-if="teamChoices.length">{{ t("Agent tunggal", "Individual agents") }}</SelectLabel>
-                    <SelectItem v-for="p in agentChoices" :key="p.id" :value="p.id"><AgentLogo :name="p.name" :command="p.command" class="size-4" />{{ p.name }}</SelectItem>
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </AppTooltip>
-            <AgentOption v-for="o in toolbarOptions" :key="o.id"
-              :option="o" :siblings="isModelOption(o) ? selects.filter(s => s.id !== o.id) : undefined"
-              :model-providers="isModelOption(o) ? info?.modelProviders : undefined"
-              :access-label="accessLabel" :can-set-default="isModelOption(o) && !!savedProfile && !workflowWorker" :default-model="savedProfile?.defaultModel"
+          <div class="ml-auto flex min-w-0 items-center justify-end gap-1">
+            <AgentOption
+              :option="pickerOption" :siblings="selects.filter(s => s.id !== pickerOption.id)"
+              :switcher="switcher" :switch-disabled="connecting || busy || workflowWorker" :trigger-disabled="connecting || workflowWorker"
+              :model-providers="isModelOption(pickerOption) ? info?.modelProviders : undefined"
+              :access-label="accessLabel" :can-set-default="isModelOption(pickerOption) && !!savedProfile && !workflowWorker" :default-model="savedProfile?.defaultModel"
               :disabled="!running || changing || workflowWorker"
-              @toggle-default="toggleDefaultModel" @change="changeOption(o, $event)"
+              @toggle-default="toggleDefaultModel" @change="changeOption(pickerOption, $event)"
               @change-sibling="(s: AcpOption, value: string) => changeOption(s, value)"
+              @switch="(value: string) => emit('switchMode', value)"
             />
           </div>
           <AppTooltip v-if="canDictate" :text="isListening ? t('Hentikan dikte', 'Stop dictation') : t('Dikte pesan', 'Dictate message')">
             <Button variant="ghost" size="icon-xs" class="size-7 shrink-0 rounded-full" :class="isListening ? 'bg-accent text-primary' : 'text-muted-foreground'"
               :disabled="connecting || workflowWorker" :aria-label="t('Dikte pesan', 'Dictate message')" :aria-pressed="isListening" @click="speech.toggle()"><Mic /></Button>
           </AppTooltip>
-          <AppTooltip v-if="busy" :text="t('Batalkan giliran ini', 'Cancel this turn')">
+          <AppTooltip v-if="busy" :text="withShortcut(t('Batalkan giliran ini', 'Cancel this turn'), 'chatStop')">
             <Button size="icon-sm" variant="secondary" class="size-7 rounded-full" :aria-label="t('Batalkan giliran ini', 'Cancel this turn')" @click="cancel">
               <Square class="size-3 fill-current" />
             </Button>

@@ -27,7 +27,7 @@ TooltipTarget.inheritAttrs = false;
 </script>
 
 <template>
-  <Tooltip :disabled="!text">
+  <Tooltip :disabled="!text" ignore-non-keyboard-focus>
     <TooltipTrigger as-child>
       <TooltipTarget :active="!!text" :trigger-attrs="$attrs"><slot /></TooltipTarget>
     </TooltipTrigger>

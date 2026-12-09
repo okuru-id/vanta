@@ -4,6 +4,8 @@ import { TooltipProvider } from "reka-ui"
 
 const props = withDefaults(defineProps<TooltipProviderProps>(), {
   delayDuration: 0,
+  // Fokus klik/programatik tidak membuka tooltip; hanya fokus keyboard (:focus-visible).
+  ignoreNonKeyboardFocus: true,
 })
 </script>
 

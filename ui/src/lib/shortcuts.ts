@@ -26,6 +26,7 @@ const definitions = {
   renameConfirm: ["rename", "Enter"],
   renameCancel: ["rename", "Escape"],
   chatSend: ["chat", "Enter"],
+  chatStop: ["chat", "Escape"],
   chatNewline: ["chat", "Shift+Enter"],
   chatUndo: ["chat", `${mod}+Z`],
   chatRedo: ["chat", `${mod}+Shift+Z`, `${mod}+Y`],

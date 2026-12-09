@@ -3,7 +3,7 @@ import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useResizeObserver } from "@vueuse/core";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, Copy, CopyPlus, CornerDownLeft, CornerDownRight, Crosshair, Globe, Maximize2, Minimize2, Plus, RotateCw, X } from "@lucide/vue";
+import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, Copy, CopyPlus, CornerDownLeft, CornerDownRight, Eraser, Globe, Maximize2, Minimize2, MousePointer2, PenLine, Plus, RotateCw, SquareDashed, X } from "@lucide/vue";
 import ContextActions from "@/components/ContextActions.vue";
 import type { MenuEntry } from "@/lib/context-menu";
 import { Button } from "@/components/ui/button";
@@ -20,6 +20,10 @@ export interface BrowserPick {
   html: string;
   styles: string;
   image?: string;
+  /** Mode pointing: select (elemen), region (kotak), draw (coretan bebas). */
+  kind?: "select" | "region" | "draw";
+  /** Kotak region/draw dalam koordinat viewport halaman (untuk AI). */
+  rect?: { x: number; y: number; width: number; height: number };
 }
 export interface BrowserTabs {
   urls: string[];
@@ -42,7 +46,10 @@ function saveTabs() {
   };
 }
 const typed = ref(tab.value.url);
-const picking = ref(false);
+/** Mode pointing aktif; null = tidak pointing. Erase menghapus coretan/region yang sudah dibuat di halaman. */
+type PointMode = "select" | "region" | "draw" | "erase";
+const pointMode = ref<PointMode | null>(null);
+const picking = computed(() => pointMode.value !== null);
 const frames = new Map<string, HTMLIFrameElement>();
 const setFrame = (id: string, el: unknown) => {
   if (el instanceof HTMLIFrameElement) frames.set(id, el);
@@ -60,8 +67,8 @@ let callId = 0;
 const tabLabel = (x: Tab) => x.title || x.url.replace(/^https?:\/\//, "").replace(/\/$/, "") || t("Tab baru", "New tab");
 
 function stopPicking() {
-  if (picking.value) frames.get(activeId.value)?.contentWindow?.postMessage({ vanta: "pick", on: false }, "*");
-  picking.value = false;
+  if (pointMode.value) frames.get(activeId.value)?.contentWindow?.postMessage({ vanta: "pick", on: false }, "*");
+  pointMode.value = null;
 }
 watch(() => props.visible, (visible) => { if (!visible) stopPicking(); });
 /** Strip tab tanpa scrollbar: bila penuh, geser dengan tombol < dan >. */
@@ -204,8 +211,19 @@ async function exec(name: string, args: Record<string, unknown>): Promise<unknow
       await nav;
       return status();
     }
-    case "browser_selected":
-      return lastPick.value ?? t("User belum menunjuk elemen apa pun.", "The user has not pointed at any element.");
+    case "browser_selected": {
+      const p = lastPick.value;
+      if (!p) return t("User belum menunjuk apa pun di browser.", "The user has not pointed at anything in the browser yet.");
+      return {
+        kind: p.kind ?? "select",
+        url: p.url,
+        ...(p.selector && { selector: p.selector }),
+        ...(p.rect && { rect: p.rect }),
+        ...(p.text && { text: p.text }),
+        ...(p.html && { html: p.html }),
+        ...(p.styles && { styles: p.styles }),
+      };
+    }
     case "browser_snapshot": {
       const snap = (await command(target, "snapshot", {})) as { url: string };
       return { ...snap, url: target.url };
@@ -257,20 +275,21 @@ async function go(raw = typed.value, target = tab.value, wait = false) {
   }
 }
 
-function togglePick() {
-  picking.value = !picking.value;
+function togglePick(mode?: PointMode) {
+  const next = mode && pointMode.value !== mode ? mode : null;
+  pointMode.value = next;
   syncPickerKeys();
 }
 
 function syncPickerKeys() {
-  frames.get(activeId.value)?.contentWindow?.postMessage({ vanta: "pick", on: picking.value, cancelKeys: effectiveShortcutKeys("browserCancel") }, "*");
+  frames.get(activeId.value)?.contentWindow?.postMessage({ vanta: "pick", on: !!pointMode.value, mode: pointMode.value, cancelKeys: effectiveShortcutKeys("browserCancel") }, "*");
 }
-watch(() => effectiveShortcutKeys("browserCancel").join(" "), () => { if (picking.value) syncPickerKeys(); });
+watch(() => effectiveShortcutKeys("browserCancel").join(" "), () => { if (pointMode.value) syncPickerKeys(); });
 
 function pickerKey(event: KeyboardEvent) {
-  if (!picking.value || !matchesShortcut("browserCancel", event)) return;
+  if (!pointMode.value || !matchesShortcut("browserCancel", event)) return;
   event.preventDefault();
-  togglePick();
+  stopPicking();
 }
 
 function onMessage(e: MessageEvent) {
@@ -289,11 +308,24 @@ function onMessage(e: MessageEvent) {
   } else if (d.type === "result") {
     const call = calls.get(d.id);
     if (call?.win === e.source) call.finish(d.ok, d.result);
-  } else if (d.type === "pick" && props.visible && from.id === activeId.value && picking.value) {
-    picking.value = false;
-    lastPick.value = { url: from.origin + d.path, selector: d.selector, tag: d.tag, text: d.text, html: d.html, styles: d.styles, image: d.image || undefined };
-    emit("pick", lastPick.value);
-  } else if (d.type === "cancel" && from.id === activeId.value) picking.value = false;
+  } else if (d.type === "pick" && props.visible && from.id === activeId.value && pointMode.value) {
+    const mode = pointMode.value;
+    const kind = (d.kind === "region" || d.kind === "draw") ? d.kind : "select";
+    // Select selesai sekali klik; region/draw tetap aktif agar bisa menggambar lagi atau erase.
+    if (mode === "select") pointMode.value = null;
+    lastPick.value = {
+      url: from.origin + d.path,
+      selector: d.selector,
+      tag: d.tag,
+      text: d.text,
+      html: d.html,
+      styles: d.styles,
+      image: d.image || undefined,
+      kind,
+      rect: d.rect && typeof d.rect === "object" ? d.rect : undefined,
+    };
+    if (mode !== "erase") emit("pick", lastPick.value);
+  } else if (d.type === "cancel" && from.id === activeId.value) pointMode.value = null;
 }
 onMounted(() => {
   window.addEventListener("message", onMessage);
@@ -309,7 +341,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex min-h-0 min-w-0 flex-col bg-card" @keydown="pickerKey">
+  <div class="relative flex min-h-0 min-w-0 flex-col bg-card" @keydown="pickerKey">
     <div class="flex items-center gap-0.5 border-b px-1.5 pt-1">
       <AppTooltip v-if="canLeft || canRight" :text="t('Tab sebelumnya', 'Previous tabs')">
         <Button variant="ghost" size="icon-sm" class="size-7 shrink-0" :disabled="!canLeft" :aria-label="t('Tab sebelumnya', 'Previous tabs')" @click="scrollTabs(-1)">
@@ -389,19 +421,6 @@ onBeforeUnmount(() => {
         @blur="editing = false"
       />
       <AppTooltip :text="t('Buka', 'Go')"><Button type="submit" size="icon-sm" variant="ghost" :aria-label="t('Buka', 'Go')"><CornerDownLeft /></Button></AppTooltip>
-      <AppTooltip :text="picking ? withShortcut(t('Batalkan pemilihan elemen', 'Cancel element picking'), 'browserCancel') : t('Pilih elemen untuk dikirim ke agent', 'Pick an element to send to the agent')">
-        <Button
-          type="button"
-          size="icon-sm"
-          :variant="picking ? 'default' : 'ghost'"
-          :disabled="!tab.src"
-          :aria-pressed="picking"
-          :aria-label="t('Pilih elemen', 'Pick element')"
-          @click="togglePick"
-        >
-          <Crosshair />
-        </Button>
-      </AppTooltip>
       <AppTooltip :text="full ? t('Kembali ke tampilan terbagi', 'Back to split view') : t('Browser selebar halaman, chat melayang', 'Full-width browser, floating chat')">
         <Button
           type="button"
@@ -417,9 +436,35 @@ onBeforeUnmount(() => {
       <AppTooltip :text="t('Tutup browser', 'Close browser')"><Button type="button" size="icon-sm" variant="ghost" :aria-label="t('Tutup browser', 'Close browser')" @click="emit('close')"><X /></Button></AppTooltip>
     </form>
     <p v-if="tab.error" role="alert" class="border-b px-3 py-2 text-xs text-destructive">{{ tab.error }}</p>
-    <p v-if="picking" class="border-b bg-accent px-3 py-1.5 text-xs text-accent-foreground">
-      {{ t("Klik elemen di halaman untuk dikirim ke agent. Esc untuk batal.", "Click an element on the page to send it to the agent. Esc to cancel.") }}
+    <!-- Petunjuk mode pointing melayang di atas halaman, tidak mendorong konten. -->
+    <p v-if="picking" class="pointer-events-none absolute inset-x-3 top-2 z-20 mx-auto w-fit max-w-full truncate rounded-full bg-accent px-3 py-1.5 text-center text-xs text-accent-foreground shadow-md">
+      {{ pointMode === 'region'
+        ? t("Seret kotak di halaman untuk menandai wilayah. Esc untuk batal.", "Drag a box on the page to mark a region. Esc to cancel.")
+        : pointMode === 'draw'
+          ? t("Gambar di atas halaman, lalu lepas untuk mengirim anotasi ke agent. Esc untuk batal.", "Draw on the page, then release to send the annotation to the agent. Esc to cancel.")
+          : pointMode === 'erase'
+            ? t("Klik coretan atau kotak wilayah untuk menghapusnya dari halaman. Esc untuk selesai.", "Click a stroke or region box to erase it from the page. Esc to finish.")
+            : t("Klik elemen di halaman untuk dikirim ke agent. Esc untuk batal.", "Click an element on the page to send it to the agent. Esc to cancel.") }}
     </p>
+    <!-- Toolbar pointing melayang di atas halaman (pojok bawah-tengah). -->
+    <div class="absolute inset-x-0 bottom-3 z-20 flex justify-center" role="group" :aria-label="t('Mode pointing', 'Pointing mode')">
+      <AppTooltip :text="t('Pilih mode pointing: elemen, wilayah, gambar, atau hapus anotasi', 'Choose a pointing mode: element, region, draw, or erase annotations')">
+        <div class="flex items-center gap-0.5 rounded-full border bg-card/90 p-1 shadow-lg backdrop-blur" :class="picking && 'ring-1 ring-primary/40'">
+          <AppTooltip :text="pointMode === 'select' ? withShortcut(t('Batalkan pilih elemen', 'Cancel picking'), 'browserCancel') : t('Pilih elemen untuk dikirim ke agent', 'Pick an element to send to the agent')">
+            <Button type="button" size="icon-xs" :variant="pointMode === 'select' ? 'default' : 'ghost'" class="size-8 rounded-full" :disabled="!tab.src" :aria-pressed="pointMode === 'select'" :aria-label="t('Pilih elemen', 'Pick element')" @click="togglePick('select')"><MousePointer2 class="size-4" /></Button>
+          </AppTooltip>
+          <AppTooltip :text="pointMode === 'region' ? withShortcut(t('Batalkan pilih wilayah', 'Cancel region picking'), 'browserCancel') : t('Seret kotak untuk menandai wilayah', 'Drag a box to mark a region')">
+            <Button type="button" size="icon-xs" :variant="pointMode === 'region' ? 'default' : 'ghost'" class="size-8 rounded-full" :disabled="!tab.src" :aria-pressed="pointMode === 'region'" :aria-label="t('Pilih wilayah', 'Pick region')" @click="togglePick('region')"><SquareDashed class="size-4" /></Button>
+          </AppTooltip>
+          <AppTooltip :text="pointMode === 'draw' ? withShortcut(t('Batalkan gambar', 'Cancel drawing'), 'browserCancel') : t('Gambar bebas di atas halaman untuk ditunjuk ke agent', 'Draw freely on the page to point the agent at it')">
+            <Button type="button" size="icon-xs" :variant="pointMode === 'draw' ? 'default' : 'ghost'" class="size-8 rounded-full" :disabled="!tab.src" :aria-pressed="pointMode === 'draw'" :aria-label="t('Gambar di halaman', 'Draw on the page')" @click="togglePick('draw')"><PenLine class="size-4" /></Button>
+          </AppTooltip>
+          <AppTooltip :text="pointMode === 'erase' ? withShortcut(t('Selesai menghapus anotasi', 'Done erasing annotations'), 'browserCancel') : t('Hapus coretan/wilayah yang sudah dibuat', 'Erase strokes/regions already drawn')">
+            <Button type="button" size="icon-xs" :variant="pointMode === 'erase' ? 'default' : 'ghost'" class="size-8 rounded-full" :disabled="!tab.src" :aria-pressed="pointMode === 'erase'" :aria-label="t('Hapus anotasi', 'Erase annotations')" @click="togglePick('erase')"><Eraser class="size-4" /></Button>
+          </AppTooltip>
+        </div>
+      </AppTooltip>
+    </div>
     <template v-for="x in tabs" :key="x.id + ':' + x.key">
       <iframe
         v-if="x.src && x.id === activeId"

@@ -14,6 +14,8 @@ export interface AgentProfile {
   cwd: string;
   /** ID model ACP untuk sesi baru profil ini. */
   defaultModel?: string;
+  /** Nilai default opsi sesi ACP lain (mode, reasoning, …) per id opsi; diterapkan ke sesi baru profil ini. */
+  defaultOptions?: Record<string, string>;
   /** Nama variabel lingkungan; nilainya disimpan di keyring (lihat `readAgentEnv`). */
   envKeys?: string[];
   /** Akun Antigravity (agy) atau Codex; kosong = akun bawaan. Lihat `agyAccountDir`/`codexAccountDir`. */
@@ -71,7 +73,7 @@ export interface AgentThread {
 }
 
 export type AgentEntry =
-  | { role: "user" | "agent" | "thought" | "system" | "report"; text: string; id?: string; /** Path lampiran pesan user. */ files?: string[]; /** Pratinjau elemen browser per chip pesan user ("" = tanpa gambar). */ picks?: string[]; /** Id profil asal dan tujuan saat ganti agent. */ switch?: [string, string] }
+  | { role: "user" | "agent" | "thought" | "system" | "report"; text: string; id?: string; /** Path lampiran pesan user. */ files?: string[]; /** Pratinjau elemen browser per chip pesan user ("" = tanpa gambar). */ picks?: string[]; /** Id profil asal dan tujuan saat ganti agent. */ switch?: [string, string]; /** Jumlah kemunculan note sistem sama yang digabung. */ repeat?: number }
   | { role: "tool"; tool: AcpToolCall }
   | { role: "plan"; plan: AcpPlanEntry[] };
 

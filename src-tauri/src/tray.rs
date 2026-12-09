@@ -380,7 +380,7 @@ fn refresh(app: &AppHandle) {
             }
         }
         if let Some(tray) = handle.tray_by_id("vanta") {
-            let _ = tray.set_tooltip(Some(format!("Vanta: {text}")));
+            let _ = tray.set_tooltip(Some(format!("{}: {text}", crate::platform::app_name())));
             if let Ok(img) = Image::from_bytes(icon) {
                 let _ = tray.set_icon(Some(img));
             }

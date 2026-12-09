@@ -19,7 +19,7 @@ pub fn vault_value(id: String, action: String, value: Option<String>) -> Result<
         return Err("Invalid vault entry".into());
     }
     let key = format!("vault:{id}");
-    let old = keyring::Entry::new("vanta-vault", &id).ok();
+    let old = keyring::Entry::new(&format!("vanta-vault{}", crate::platform::dev_suffix()), &id).ok();
     match action.as_str() {
         "read" => {
             if let Some(v) = crate::db::secret_get(&key) {
