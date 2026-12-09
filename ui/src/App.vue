@@ -1327,7 +1327,7 @@ async function installUpdate() {
                     size="sm"
                     class="min-w-0 text-[13px] leading-5"
                     :class="[
-                      sidebarMini ? 'mx-auto size-9 justify-center rounded-[9px] px-0' : 'h-8 w-full justify-start gap-2.5 px-2.5 text-left',
+                      sidebarMini ? 'h-9 w-full justify-center px-0' : 'h-8 w-full justify-start gap-2.5 px-2.5 text-left',
                       menu === n.view
                         ? 'bg-accent/65 text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]'
                         : 'text-foreground/85 hover:text-foreground',
