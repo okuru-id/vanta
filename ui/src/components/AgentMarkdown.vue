@@ -40,10 +40,14 @@ async function copyCode(button: HTMLElement) {
 }
 
 function openLink(event: Event) {
-  const copy = (event.target as HTMLElement).closest<HTMLElement>("[data-copy]");
+  const target = event.target as HTMLElement;
+  const copy = target.closest<HTMLElement>("[data-copy]");
   if (copy) return copyCode(copy);
-  const url = (event.target as HTMLElement).closest<HTMLElement>("[data-url]")?.dataset.url;
-  if (url) invoke("open_link", { url });
+  const link = target.closest<HTMLElement>("a[data-url]");
+  if (link) {
+    const url = link.dataset.url;
+    if (url) invoke("open_link", { url });
+  }
 }
 </script>
 
@@ -62,7 +66,7 @@ function openLink(event: Event) {
 .markdown :deep(ol) { list-style: decimal; }
 .markdown :deep(li + li), .markdown :deep(li > :is(ul, ol)) { margin-top: 0.25rem; }
 .markdown :deep(li::marker) { color: var(--label); }
-.markdown :deep(a) { color: var(--success); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.markdown :deep(a) { color: var(--success); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; pointer-events: auto; }
 .markdown :deep(code) { padding: 0.1rem 0.35rem; border-radius: 5px; background: var(--secondary); font-size: 0.85em; }
 .markdown :deep(pre) { overflow-x: auto; padding: 0.75rem 0.9rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--muted); font-size: 0.8rem; line-height: 1.55; }
 .markdown :deep(.code-block) { position: relative; }
