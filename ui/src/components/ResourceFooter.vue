@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { invoke } from "@tauri-apps/api/core";
-import { Cpu, MemoryStick } from "@lucide/vue";
+import { Cpu, GitBranch, MemoryStick } from "@lucide/vue";
+import { Button } from "@/components/ui/button";
 import { computed, onMounted, onUnmounted, shallowRef } from "vue";
 import { lang, t } from "@/lib/i18n";
 import type AgentChat from "./AgentChat.vue";
 import AgentQuota from "./AgentQuota.vue";
 import AgentTasks from "./AgentTasks.vue";
 
-defineProps<{ agent?: InstanceType<typeof AgentChat>["footer"] }>();
+defineProps<{ agent?: InstanceType<typeof AgentChat>["footer"]; branch?: string }>();
+const emit = defineEmits<{ git: [] }>();
 const tasksOpen = defineModel<boolean>("tasksOpen", { required: true });
 
 interface ResourceUsage {
@@ -66,8 +68,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <footer class="grid min-h-6 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 border-t bg-background px-3 text-xs leading-none sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto_auto]">
-    <div class="col-start-1 row-start-1 justify-self-start">
+  <footer class="grid min-h-6 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 border-t bg-background px-3 text-xs leading-none sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+    <div class="col-start-1 row-start-1 flex min-w-0 items-center gap-1 justify-self-start">
       <AgentTasks
         v-model:open="tasksOpen"
         :scope="agent?.scope ?? ''"
@@ -80,13 +82,26 @@ onUnmounted(() => {
         @remove="id => agent?.remove(id)"
         @stop="agent?.stop()"
       />
+      <Button
+        v-if="branch"
+        variant="ghost"
+        size="xs"
+        class="h-5 min-w-0 max-w-40 gap-1 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground"
+        :aria-label="t(`Perubahan git (${branch})`, `Git changes (${branch})`)"
+        :title="t(`Branch ${branch} — buka perubahan git`, `Branch ${branch} — open Git changes`)"
+        @click="emit('git')"
+      >
+        <GitBranch aria-hidden="true" class="size-3 shrink-0" />
+        <span class="truncate">{{ branch }}</span>
+      </Button>
     </div>
-    <div v-if="agent" class="col-span-3 row-start-2 flex max-w-full items-center justify-self-center overflow-x-auto empty:hidden sm:col-span-1 sm:col-start-2 sm:row-start-1">
+    <div v-if="agent" class="col-span-2 row-start-2 flex max-w-full items-center justify-self-center overflow-x-auto empty:hidden sm:col-span-1 sm:col-start-2 sm:row-start-1">
       <AgentQuota :profile="agent.profile" :busy="agent.busy" />
     </div>
+    <div class="col-start-2 row-start-1 flex min-w-0 items-center justify-end gap-x-2 justify-self-end sm:col-start-3">
     <dl
       :aria-label="t('Pemakaian CPU dan RAM Vanta', 'Vanta CPU and RAM usage')"
-      class="col-start-2 row-start-1 flex min-w-0 items-center justify-end gap-x-2.5 justify-self-end whitespace-nowrap tabular-nums sm:col-start-3"
+      class="flex min-w-0 items-center justify-end gap-x-2.5 whitespace-nowrap tabular-nums"
     >
       <div
         :title="t('Penggunaan CPU Vanta dan WebView dalam satuan core logis.', 'Vanta and WebView CPU usage in logical cores.')"
@@ -109,6 +124,7 @@ onUnmounted(() => {
         <dd class="font-medium">{{ memory }}</dd>
       </div>
     </dl>
-    <div class="col-start-3 row-start-1 flex items-center gap-1 justify-self-end border-l pl-2 empty:hidden sm:col-start-4"><slot /></div>
+    <div class="flex items-center gap-1 border-l pl-2 empty:hidden"><slot /></div>
+    </div>
   </footer>
 </template>

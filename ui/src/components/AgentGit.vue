@@ -1,21 +1,19 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen, GitBranch, RotateCw, X } from "@lucide/vue";
+import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen, GitBranch, RotateCw } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
-import { useDb } from "@/lib/db";
-import { gitBranchHeader, gitBranchName } from "@/lib/git";
+import { gitBranchHeader } from "@/lib/git";
 
-/** Perubahan git di folder thread: branch, file berubah, dan diff file yang dipilih. */
+/** Perubahan git di folder thread: branch dan file berubah. Klik file untuk membukanya di editor Thread files. */
 const props = defineProps<{ cwd: string }>();
-const emit = defineEmits<{ close: []; branch: [name: string, cwd: string] }>();
+const emit = defineEmits<{ open: [path: string] }>();
 
 const status = ref("");
 const error = ref("");
 const loading = ref(false);
 const picked = ref("");
-const diff = ref("");
 
 const branch = computed(() => gitBranchHeader(status.value));
 const files = computed(() =>
@@ -74,24 +72,17 @@ async function refresh() {
   try {
     status.value = await invoke<string>("agent_git", { cwd });
     error.value = "";
-    emit("branch", gitBranchName(status.value), cwd);
-    if (picked.value) await show(picked.value);
   } catch (e) {
     status.value = "";
     error.value = String(e);
-    emit("branch", "", cwd);
   } finally {
     loading.value = false;
   }
 }
 
-async function show(path: string) {
+function show(path: string) {
   picked.value = path;
-  try {
-    diff.value = await invoke<string>("agent_git", { cwd: props.cwd, path });
-  } catch (e) {
-    diff.value = String(e);
-  }
+  emit("open", path);
 }
 
 watch(() => props.cwd, () => { picked.value = ""; refresh(); }, { immediate: true });
@@ -99,44 +90,11 @@ watch(() => props.cwd, () => { picked.value = ""; refresh(); }, { immediate: tru
 const timer = setInterval(() => !loading.value && refresh(), 5000);
 onUnmounted(() => clearInterval(timer));
 
-/** Tinggi daftar file (px) saat diff terbuka; 0 = 40% panel. */
-const listHeight = useDb<number>("vanta-agent-git-list", 0);
-const box = ref<HTMLElement>();
-const dragging = ref(false);
-let startY = 0;
-let startH = 0;
-const clampList = (h: number) => Math.round(Math.max(48, Math.min((box.value?.clientHeight ?? 400) - 120, h)));
-const listStyle = computed(() => (picked.value && listHeight.value ? { height: `${listHeight.value}px` } : undefined));
-function grab(e: PointerEvent) {
-  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-  startY = e.clientY;
-  startH = (e.currentTarget as HTMLElement).previousElementSibling?.clientHeight ?? 0;
-  dragging.value = true;
-}
-function drag(e: PointerEvent) {
-  if (!dragging.value || !(e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) return;
-  listHeight.value = clampList(startH + e.clientY - startY);
-}
-function onSeparatorKey(e: KeyboardEvent) {
-  const h = (e.currentTarget as HTMLElement).previousElementSibling?.clientHeight ?? 0;
-  if (e.key === "ArrowUp") listHeight.value = clampList(h - 16);
-  else if (e.key === "ArrowDown") listHeight.value = clampList(h + 16);
-  else if (e.key === "Enter" || e.key === " ") listHeight.value = 0;
-  else return;
-  e.preventDefault();
-}
-
-const lineClass = (line: string) =>
-  line.startsWith("+++") || line.startsWith("---") ? "text-muted-foreground"
-  : line.startsWith("+") ? "bg-success/10 text-success"
-  : line.startsWith("-") ? "bg-destructive/10 text-destructive"
-  : line.startsWith("@@") ? "text-primary"
-  : "";
 </script>
 
 <template>
-  <section ref="box" class="flex min-h-0 flex-col border-l bg-background">
-    <header class="flex h-10 shrink-0 items-center gap-1.5 border-b px-2.5 text-xs">
+  <section class="flex min-h-0 flex-col">
+    <header class="flex h-8 shrink-0 items-center gap-1.5 px-2.5 text-xs">
       <GitBranch class="size-4 shrink-0 text-accent-foreground" />
       <span class="min-w-0 flex-1 truncate font-semibold" :title="branch">{{ branch || "Git" }}</span>
       <Button
@@ -152,15 +110,12 @@ const lineClass = (line: string) =>
       <Button size="icon-xs" variant="ghost" :aria-label="t('Muat ulang', 'Refresh')" :title="t('Muat ulang', 'Refresh')" @click="refresh">
         <RotateCw :class="loading && 'animate-spin'" />
       </Button>
-      <Button size="icon-xs" variant="ghost" :aria-label="t('Tutup', 'Close')" :title="t('Tutup', 'Close')" @click="$emit('close')"><X /></Button>
     </header>
     <p v-if="error" class="p-3 text-xs text-muted-foreground">{{ error }}</p>
     <p v-else-if="!files.length" class="p-3 text-xs text-muted-foreground">{{ t("Tidak ada perubahan.", "No changes.") }}</p>
     <div
       v-else
-      class="overflow-y-auto p-1"
-      :class="!picked ? 'min-h-0 flex-1' : listHeight ? 'shrink-0' : 'max-h-[40%] shrink-0'"
-      :style="listStyle"
+      class="min-h-0 flex-1 overflow-y-auto p-1"
     >
       <template v-for="row in rows" :key="'dir' in row ? 'd:' + row.dir.key : row.file.path">
         <Button
@@ -191,23 +146,5 @@ const lineClass = (line: string) =>
         </Button>
       </template>
     </div>
-    <div
-      v-if="picked && files.length && !error"
-      role="separator"
-      aria-orientation="horizontal"
-      tabindex="0"
-      :aria-label="t('Ubah tinggi daftar file', 'Resize file list')"
-      :title="t('Geser untuk ubah tinggi · Klik 2x untuk reset', 'Drag to resize · Double-click to reset')"
-      class="relative z-10 -my-1 h-2 shrink-0 cursor-row-resize touch-none select-none outline-none before:absolute before:inset-x-0 before:top-1/2 before:h-px before:-translate-y-1/2 before:transition-colors focus-visible:before:h-0.5 focus-visible:before:bg-primary"
-      :class="dragging ? 'before:h-0.5 before:bg-primary' : 'before:bg-border hover:before:h-0.5 hover:before:bg-primary/70'"
-      @mousedown.prevent
-      @pointerdown="grab"
-      @pointermove="drag"
-      @pointerup="dragging = false"
-      @pointercancel="dragging = false"
-      @dblclick="listHeight = 0"
-      @keydown="onSeparatorKey"
-    />
-    <pre v-if="picked" class="min-h-0 flex-1 overflow-auto py-1 font-mono text-[11px] leading-[1.6]"><div v-for="(line, i) in diff.split('\n')" :key="i" class="min-w-max px-3" :class="lineClass(line)">{{ line || " " }}</div></pre>
   </section>
 </template>

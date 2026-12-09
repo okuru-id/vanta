@@ -7,12 +7,11 @@ import { listen } from "@tauri-apps/api/event";
 import { createReusableTemplate, useElementSize } from "@vueuse/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
-import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Ellipsis, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, GitCompareArrows, Globe, GripHorizontal, GripVertical, Layers3, Minus, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
+import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Ellipsis, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, Globe, GripHorizontal, GripVertical, Layers3, Minus, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
 import AgentChat from "./AgentChat.vue";
 import ContextActions from "./ContextActions.vue";
 import AgentLogo from "./AgentLogo.vue";
 import AgentBrowser, { type BrowserTabs } from "./AgentBrowser.vue";
-import AgentGit from "./AgentGit.vue";
 import AgentMap from "./AgentMap.vue";
 import SwitchField from "./SwitchField.vue";
 import { Button } from "@/components/ui/button";
@@ -76,7 +75,6 @@ const opened = reactive(new Set<string>());
 const mountedThreads = computed(() => threads.value.filter(x => opened.has(x.id)));
 const chats = shallowReactive(new Map<string, InstanceType<typeof AgentChat>>());
 const footer = computed(() => chats.get(selected.value)?.footer);
-defineExpose({ footer, compose, focusThreadSearch });
 const states = reactive<Record<string, ThreadState>>({});
 const batches = shallowReactive(new Map<string, string[]>());
 const teamOptions = computed(() => agentOrchestrators.value.flatMap(orchestrator => {
@@ -120,8 +118,8 @@ const browserOpen = computed({
   get: () => !!current.value && !!browserSessions.value?.[current.value.id]?.open,
   set: (open: boolean) => { if (current.value) setBrowserOpen(current.value.id, open); },
 });
-const gitOpen = useDb("vanta-agent-git", false);
 const filesOpen = ref(false);
+const filesSide = ref<"files" | "git">("files");
 const threadEditors = new Map<string, ThreadFileTabs>();
 function editorTabs(id: string) {
   let workspace = threadEditors.get(id);
@@ -152,10 +150,11 @@ const fileWorkspace = computed(() => {
   const thread = current.value;
   return thread ? chats.get(thread.id)?.getWorkspaceDir() || thread.cwd : "";
 });
+/** Footer branch: buka tab Git di Thread files, atau tutup bila sudah terbuka. */
 function toggleGit() {
-  const visible = gitShown.value;
-  filesOpen.value = false;
-  gitOpen.value = !visible;
+  if (filesShown.value && filesSide.value === "git") return void closeFiles();
+  filesSide.value = "git";
+  filesOpen.value = true;
 }
 function toggleBrowser() {
   const visible = browserShown.value;
@@ -169,6 +168,7 @@ async function closeFiles() {
 }
 const gitBranches = reactive<Record<string, string>>({});
 const gitBranch = computed(() => (current.value ? gitBranches[current.value.cwd] ?? "" : ""));
+defineExpose({ footer, compose, focusThreadSearch, gitBranch, toggleGit });
 const gitBranchSeqs = new Map<string, number>();
 let nextGitBranchSeq = 0;
 let gitBranchLoading = false;
@@ -222,12 +222,12 @@ watch(() => (current.value ? states[current.value.id]?.busy : false), (busy, pre
 watch(() => props.active && !!current.value, (monitor, _, onCleanup) => {
   if (!monitor) return;
   const timer = window.setInterval(() => {
-    if (!gitShown.value && !gitBranchLoading && !document.hidden) void refreshGitBranch();
+    if (!gitBranchLoading && !document.hidden) void refreshGitBranch();
   }, 10_000);
   onCleanup(() => window.clearInterval(timer));
 }, { immediate: true });
 const onWindowFocus = () => {
-  if (props.active && !gitShown.value && !gitBranchLoading && current.value) void refreshGitBranch();
+  if (props.active && !gitBranchLoading && current.value) void refreshGitBranch();
 };
 window.addEventListener("focus", onWindowFocus);
 /** Thread di latar yang selesai bekerja ditutup sesudah 1 menit: proses agent berhenti (±480 MiB),
@@ -322,30 +322,14 @@ const FLOAT_HANDLES: [string, string][] = [
   ["se", "right-0 bottom-0 size-3 cursor-nwse-resize"],
 ];
 /** Lebar panel Git (px), bisa digeser lewat garis pemisah. */
-const gitWidth = useDb("vanta-agent-git-width", 420);
-const draggingGit = ref(false);
 /** Sidebar ada di shell; workspaceWidth sudah tidak menghitung panel itu. */
 const panelRoom = () => workspaceWidth.value - 320;
-const clampGit = (w: number) => Math.round(Math.max(260, Math.min(panelRoom() - (browserShown.value ? 320 : 0), w)));
-const clampedGitWidth = computed(() => clampGit(Number(gitWidth.value) || 420));
-const gitShown = computed(() => gitOpen.value && !!current.value && !fullBrowser.value && !filesShown.value);
-let gitStartX = 0;
-let gitStartWidth = 420;
-function grabGit(e: PointerEvent) {
-  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-  gitStartX = e.clientX;
-  gitStartWidth = clampedGitWidth.value;
-  draggingGit.value = true;
-}
-function dragGit(e: PointerEvent) {
-  if (draggingGit.value) gitWidth.value = clampGit(gitStartWidth - (e.clientX - gitStartX));
-}
 
 /** Lebar panel browser (px), bisa digeser lewat garis pemisah dengan chat. */
 const browserWidth = useDb("vanta-agent-browser-width", 520);
 const draggingBrowser = ref(false);
 function clampBrowserWidth(width: number) {
-  const room = panelRoom() - (gitShown.value ? clampedGitWidth.value : 0);
+  const room = panelRoom();
   return Math.round(Math.max(320, Math.min(room, width)));
 }
 const clampedBrowserWidth = computed(() => clampBrowserWidth(Number(browserWidth.value) || 520));
@@ -911,7 +895,7 @@ function stateDot(id: string) {
 </script>
 
 <template>
-  <div class="mx-2 mb-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-card shadow-sm">
+  <div class="mx-2 mb-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-card">
     <DefineThreadButton v-slot="{ thread }">
       <div class="flex min-w-0 flex-1 items-center gap-0.5">
       <ContextActions :items="() => threadMenu(thread)">
@@ -968,22 +952,8 @@ function stateDot(id: string) {
         :aria-controls="filesShown ? 'agent-thread-files' : undefined"
         :aria-label="t('File thread', 'Thread files')"
         :title="t('File thread — folder kerja', 'Thread files — working folder')"
-        @click="filesOpen = !filesOpen"
+        @click="filesSide = 'files'; filesOpen = !filesOpen"
       ><FolderOpen /></Button>
-      <Button
-        v-if="current"
-        :size="gitBranch ? 'xs' : 'icon-sm'"
-        :class="gitBranch ? 'h-7 max-w-32 gap-1.5 has-[>svg]:px-1.5' : 'size-7'"
-        :variant="gitShown ? 'secondary' : 'ghost'"
-        :aria-pressed="gitShown"
-        :aria-label="gitBranch ? t(`Perubahan git (${gitBranch})`, `Git changes (${gitBranch})`) : t('Perubahan git', 'Git changes')"
-        :title="gitBranch ? t(`Perubahan git · ${gitBranch}`, `Git changes · ${gitBranch}`) : t('Perubahan git', 'Git changes')"
-        @click="toggleGit"
-      >
-        <GitBranch v-if="gitBranch" class="size-3.5 shrink-0" />
-        <GitCompareArrows v-else />
-        <span v-if="gitBranch" class="hidden truncate xl:inline">{{ gitBranch }}</span>
-      </Button>
       <Button
         v-if="current"
         size="icon-sm" class="size-7"
@@ -1325,41 +1295,19 @@ function stateDot(id: string) {
           browserFull
             ? (id === selected ? 'min-h-0 flex-1' : 'h-full')
             : ['h-[50vh] md:w-[var(--agent-browser-w)] md:shrink-0', id === selected ? 'md:h-auto' : 'md:h-full'],
-          (draggingBrowser || draggingGit || floatDrag) && '[&_iframe]:pointer-events-none',
+          (draggingBrowser || floatDrag) && '[&_iframe]:pointer-events-none',
         ]"
         :style="{ '--agent-browser-w': `${clampedBrowserWidth}px` }"
         @pick="pick => { if (id === selected) chats.get(id)?.attach(pick); }"
         @close="setBrowserOpen(id, false)"
         @toggle-full="browserFull = !browserFull"
       />
-      <div
-        v-if="gitShown && current"
-        role="separator"
-        aria-orientation="vertical"
-        :aria-label="t('Ubah lebar panel Git', 'Resize Git panel')"
-        :title="t('Geser untuk ubah lebar · Klik 2x untuk reset', 'Drag to resize · Double-click to reset')"
-        class="relative z-10 -mx-1 hidden w-2 shrink-0 cursor-col-resize touch-none select-none before:absolute before:inset-y-0 before:left-1/2 before:w-px before:-translate-x-1/2 before:transition-colors md:block"
-        :class="draggingGit ? 'before:w-0.5 before:bg-primary' : 'before:bg-border hover:before:w-0.5 hover:before:bg-primary/70'"
-        @mousedown.prevent
-        @pointerdown="grabGit"
-        @pointermove="dragGit"
-        @pointerup="draggingGit = false"
-        @pointercancel="draggingGit = false"
-        @dblclick="gitWidth = 420"
-      />
-      <AgentGit
-        v-if="gitShown && current"
-        :cwd="current.cwd"
-        class="h-[50vh] border-t md:h-auto md:w-[var(--agent-git-w)] md:shrink-0 md:border-t-0 md:border-l-0"
-        :style="{ '--agent-git-w': `${clampedGitWidth}px` }"
-        @branch="(name, cwd) => { gitBranches[cwd] = name; }"
-        @close="gitOpen = false"
-      />
       <AgentThreadFiles
         v-if="filesShown && current"
         :key="current.id"
         :cwd="fileWorkspace"
         :workspace="editorTabs(current.id)"
+        v-model:side="filesSide"
         @close="closeFiles"
         @saved="refreshGitBranch()"
       />

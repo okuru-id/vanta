@@ -4,6 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { ArrowUp, Check, CircleAlert, Eye, EyeOff, FileCode, FolderOpen, GitCompareArrows, LoaderCircle, MessageSquare, RefreshCw, Save, Search, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import AgentGit from "@/components/AgentGit.vue";
 import WorkspaceFileIcon from "@/components/WorkspaceFileIcon.vue";
 import { t } from "@/lib/i18n";
 
@@ -14,6 +16,8 @@ const props = defineProps<{ cwd: string; workspace: ThreadFileTabs }>();
 // Keep one root for the lifetime of this panel, even if ACP reports a new cwd while editing.
 const root = props.cwd;
 const emit = defineEmits<{ close: []; saved: [] }>();
+/** Isi sidebar: explorer file atau perubahan Git. */
+const side = defineModel<"files" | "git">("side", { default: "files" });
 const Editor = defineAsyncComponent(() => import("@/components/ThreadCodeEditor.vue"));
 
 interface Item { path: string; name: string; directory: boolean }
@@ -200,8 +204,19 @@ function tabKeys(event: KeyboardEvent, file: ThreadFileTab) {
 function openItem(item: Item) {
   if (loading.value) return;
   if (item.directory) { void browse(item.path); return; }
-  const existing = tabs.value.find(file => file.path === item.path);
-  const file = existing ?? newThreadFileTab(item.path, item.name);
+  openFile(item.path, item.name);
+}
+/** Buka file berubah dari tab Git (path relatif ke root repo) dan langsung tampilkan diff-nya. */
+function openChanged(rel: string) {
+  const sep = root.includes("\\") ? "\\" : "/";
+  const file = openFile(root.replace(/[\\/]+$/, "") + sep + rel.split("/").join(sep), rel.split("/").pop() || rel);
+  focusFromExplorer = "";
+  diffVisible.value = true;
+  void loadDiff(file);
+}
+function openFile(path: string, name: string) {
+  const existing = tabs.value.find(file => file.path === path);
+  const file = existing ?? newThreadFileTab(path, name);
   if (!existing) tabs.value.push(file);
   selectTab(file);
   focusFromExplorer = file.path;
@@ -211,6 +226,7 @@ function openItem(item: Item) {
     else tabButton(file.path)?.focus();
   });
   if (!existing) void loadFile(file);
+  return file;
 }
 function focusCodeEditor() {
   const path = focusFromExplorer;
@@ -343,6 +359,14 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
           @click="emit('close')"
         ><MessageSquare /></Button>
       </header>
+      <Tabs v-model="side" class="shrink-0 px-2 pt-2">
+        <TabsList class="h-7 w-full">
+          <TabsTrigger value="files" class="text-xs"><FolderOpen />{{ t("File", "Files") }}</TabsTrigger>
+          <TabsTrigger value="git" class="text-xs"><GitCompareArrows />Git</TabsTrigger>
+        </TabsList>
+      </Tabs>
+      <AgentGit v-if="side === 'git'" :cwd="root" class="min-h-0 flex-1" @open="openChanged" />
+      <template v-else>
       <div class="flex shrink-0 items-center gap-1.5 p-2">
         <InputGroup class="h-7 min-w-0 flex-1">
           <InputGroupAddon><Search class="size-3" /></InputGroupAddon>
@@ -397,6 +421,7 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
           {{ t("Tampilkan lebih banyak", "Show more") }}
         </Button>
       </div>
+      </template>
     </aside>
 
     <section class="flex min-h-0 min-w-0 flex-1 flex-col bg-background" :aria-label="t('Editor kode', 'Code editor')">

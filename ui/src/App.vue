@@ -319,6 +319,8 @@ const agentWorkspace = ref<{
   footer: InstanceType<typeof AgentWorkspace>["footer"];
   compose: () => void;
   focusThreadSearch: () => void;
+  gitBranch: string;
+  toggleGit: () => void;
 } | null>(null);
 const tasksOpen = ref(false);
 watch(view, async (v) => {
@@ -1240,7 +1242,7 @@ async function installUpdate() {
       id="vanta-sidebar"
       :data-sidebar-mode="sidebarMini ? 'mini' : 'full'"
       :aria-label="t('Ruang kerja Vanta', 'Vanta workspace')"
-      class="my-2 ml-2 flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--window-radius)] border bg-sidebar"
+      class="my-2 ml-2 flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--window-radius)] bg-sidebar"
     >
       <div class="flex h-11 shrink-0 items-stretch" :class="isMac && !sidebarMini ? 'gap-1 px-1' : ''">
         <WindowControls v-if="isMac && !sidebarMini" mac class="[&_button]:size-[28px]" />
@@ -1349,7 +1351,7 @@ async function installUpdate() {
       </div>
 
       <!-- AgentWorkspace owns the list and its state, including when a tool is open. -->
-      <div v-show="!sidebarMini" id="app-thread-sidebar" class="flex min-h-0 flex-1 flex-col overflow-hidden border-t" />
+      <div v-show="!sidebarMini" id="app-thread-sidebar" class="flex min-h-0 flex-1 flex-col overflow-hidden" />
 
       <div
         class="flex shrink-0 items-center gap-1.5 border-t px-2 py-1 text-[11px] text-muted-foreground"
@@ -1402,7 +1404,7 @@ async function installUpdate() {
     <!-- Shared inset surface: contextual toolbar and page content stay in one panel. -->
     <main
       id="vanta-workspace-inset"
-      class="col-start-2 row-start-1 m-2 flex min-h-0 min-w-0 flex-col overflow-clip rounded-xl border bg-background shadow-sm"
+      class="col-start-2 row-start-1 m-2 flex min-h-0 min-w-0 flex-col overflow-clip rounded-xl bg-background"
     >
       <!-- Jendela tanpa frame bawaan: header ini jadi area geser + tombol jendela. -->
       <header
@@ -2106,6 +2108,8 @@ async function installUpdate() {
     <ResourceFooter
       v-model:tasks-open="tasksOpen"
       :agent="agentWorkspace?.footer"
+      :branch="view === 'agent' ? agentWorkspace?.gitBranch : ''"
+      @git="agentWorkspace?.toggleGit()"
       class="col-span-full row-start-2"
     >
       <Button
