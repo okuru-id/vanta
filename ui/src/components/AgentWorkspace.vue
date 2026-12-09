@@ -89,8 +89,7 @@ const teamOptions = computed(() => agentOrchestrators.value.flatMap(orchestrator
   return [{ value: `orchestrator:${orchestrator.id}`, orchestrator, coordinator }];
 }));
 const dialog = ref(false);
-const lastSelectedProfile = useDb("vanta-agent-last-selected-profile", "");
-const profileId = ref(lastSelectedProfile.value || profiles.value[0]?.id || "");
+const profileId = ref("");
 const folder = ref("");
 const worktree = ref(false);
 const mapOpen = ref(false);
@@ -637,9 +636,8 @@ function compose(dir?: string, separate?: boolean) {
   emit("activate");
   if (separate !== undefined) worktree.value = separate;
   const currentTeam = teamOptions.value.find(option => option.orchestrator.id === current.value?.orchestrator?.id);
-  profileId.value = currentTeam?.value ?? lastSelectedProfile.value ?? profiles.value[0]?.id ?? "";
-  if (profileId.value && profileId.value !== currentTeam?.value) lastSelectedProfile.value = profileId.value;
-  folder.value = dir || current.value?.cwd || profiles.value[0]?.cwd || "";
+  profileId.value = currentTeam?.value ?? "";
+  folder.value = dir || current.value?.cwd || "";
   task.value = "";
   dialog.value = true;
 }
@@ -775,7 +773,6 @@ async function browse() {
 
 function selectThreadProfile(id: unknown) {
   if (current.value) return;
-  if (typeof id === "string") lastSelectedProfile.value = id;
   folder.value = teamOptions.value.find(option => option.value === id)?.coordinator.cwd
     ?? profiles.value.find(profile => profile.id === id)?.cwd ?? "";
 }
