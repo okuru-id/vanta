@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
 import { computed } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Button } from "@/components/ui/button";
@@ -22,22 +23,21 @@ const buttons = computed(() => {
 
 <template>
   <div class="group flex shrink-0 items-center gap-0.5 px-[3px]">
-    <Button
-      v-for="b in buttons"
-      :key="b.label"
-      type="button"
-      variant="ghost"
-      size="icon"
-      class="size-7 rounded-full p-0 hover:bg-current/5 focus-visible:ring-[1.5px] dark:hover:bg-current/5"
-      :aria-label="b.label"
-      :title="b.label"
-      @click="b.run"
-    >
-      <svg class="size-4" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-        <circle cx="8" cy="8" r="7.5" :fill="b.color" stroke="black" stroke-opacity=".22" />
-        <path :d="b.path" fill="none" stroke="#26221f" stroke-width="2" stroke-linejoin="round"
-          class="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100" />
-      </svg>
-    </Button>
+    <AppTooltip v-for="b in buttons" :key="b.label" :text="b.label">
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        class="size-7 rounded-full p-0 hover:bg-current/5 focus-visible:ring-[1.5px] dark:hover:bg-current/5"
+        :aria-label="b.label"
+        @click="b.run"
+      >
+        <svg class="size-4" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="8" cy="8" r="7.5" :fill="b.color" stroke="black" stroke-opacity=".22" />
+          <path :d="b.path" fill="none" stroke="#26221f" stroke-width="2" stroke-linejoin="round"
+            class="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100" />
+        </svg>
+      </Button>
+    </AppTooltip>
   </div>
 </template>

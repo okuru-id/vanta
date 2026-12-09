@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, nextTick, ref, shallowRef, useId } from "vue";
 import { useElementSize } from "@vueuse/core";
 import { GitBranch, Grip, Minus, Plus, Workflow } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { t } from "@/lib/i18n";
+import { matchesShortcut } from "@/lib/shortcuts";
 
 interface DiagramNode {
   id: string;
@@ -156,19 +158,21 @@ function endDrag(event: PointerEvent) {
   gesture = null;
   draftPosition.value = null;
 }
+const moves = [
+  ["diagramLeft", "diagramFineLeft", -1, 0], ["diagramRight", "diagramFineRight", 1, 0],
+  ["diagramUp", "diagramFineUp", 0, -1], ["diagramDown", "diagramFineDown", 0, 1],
+] as const;
 function moveWithKeys(node: PositionedNode, event: KeyboardEvent) {
-  if (event.ctrlKey || event.metaKey || event.altKey || !stage.value) return;
-  const arrows: Record<string, [number, number]> = {
-    ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
-  };
-  const direction = arrows[event.key];
+  if (!stage.value) return;
+  const direction = moves.find(([normal, fine]) => matchesShortcut(normal, event) || matchesShortcut(fine, event));
   if (!direction) return;
+  const [, fine, dx, dy] = direction;
+  const step = matchesShortcut(fine, event) ? 4 : 16;
   event.preventDefault();
   event.stopPropagation();
   selectedId.value = node.id;
-  const step = event.shiftKey ? 4 : 16;
-  const x = bound(node.x + direction[0] * step, stage.value.clientWidth, WIDTH);
-  const y = bound(node.y + direction[1] * step, stage.value.clientHeight, HEIGHT);
+  const x = bound(node.x + dx * step, stage.value.clientWidth, WIDTH);
+  const y = bound(node.y + dy * step, stage.value.clientHeight, HEIGHT);
   if (x === node.x && y === node.y) return;
   emit("move", node.id, x, y);
   // Keep the moved item visible in long workflows without scrolling the editor itself.
@@ -197,9 +201,9 @@ function setPrerequisite(prerequisiteId: string, enabled: boolean) {
       <div v-if="nodes.length" class="flex items-center gap-2.5">
         <span class="text-[11px] text-muted-foreground">{{ t(`${edges.length} dependensi`, `${edges.length} dependencies`) }}</span>
         <div class="flex shrink-0 items-center rounded-md border bg-card p-0.5" role="group" :aria-label="t('Zoom diagram', 'Diagram zoom')">
-          <Button type="button" variant="ghost" size="icon-xs" :disabled="zoom <= MIN_ZOOM" :aria-label="t('Perkecil diagram', 'Zoom out')" :title="t('Perkecil diagram', 'Zoom out')" @click="setZoom(zoom - ZOOM_STEP)"><Minus /></Button>
-          <Button type="button" variant="ghost" size="xs" class="min-w-12 tabular-nums" :aria-label="t(`Zoom ${zoom}%, kembali ke 100%`, `Zoom ${zoom}%, reset to 100%`)" :title="t('Kembali ke 100%', 'Reset to 100%')" @click="setZoom(100)">{{ zoom }}%</Button>
-          <Button type="button" variant="ghost" size="icon-xs" :disabled="zoom >= MAX_ZOOM" :aria-label="t('Perbesar diagram', 'Zoom in')" :title="t('Perbesar diagram', 'Zoom in')" @click="setZoom(zoom + ZOOM_STEP)"><Plus /></Button>
+          <AppTooltip :text="t('Perkecil diagram', 'Zoom out')"><Button type="button" variant="ghost" size="icon-xs" :disabled="zoom <= MIN_ZOOM" :aria-label="t('Perkecil diagram', 'Zoom out')" @click="setZoom(zoom - ZOOM_STEP)"><Minus /></Button></AppTooltip>
+          <AppTooltip :text="t('Kembali ke 100%', 'Reset to 100%')"><Button type="button" variant="ghost" size="xs" class="min-w-12 tabular-nums" :aria-label="t(`Zoom ${zoom}%, kembali ke 100%`, `Zoom ${zoom}%, reset to 100%`)" @click="setZoom(100)">{{ zoom }}%</Button></AppTooltip>
+          <AppTooltip :text="t('Perbesar diagram', 'Zoom in')"><Button type="button" variant="ghost" size="icon-xs" :disabled="zoom >= MAX_ZOOM" :aria-label="t('Perbesar diagram', 'Zoom in')" @click="setZoom(zoom + ZOOM_STEP)"><Plus /></Button></AppTooltip>
           <output class="sr-only" aria-live="polite">{{ t(`Zoom diagram ${zoom}%`, `Diagram zoom ${zoom}%`) }}</output>
         </div>
       </div>
@@ -239,30 +243,29 @@ function setPrerequisite(prerequisiteId: string, enabled: boolean) {
                   stroke-width="1.5"
                 />
               </svg>
-              <button
-                v-for="node in positioned"
-                :key="node.id"
-                type="button"
-                class="workflow-node absolute flex touch-none cursor-grab items-center gap-2 rounded-lg border px-2.5 text-left outline-none select-none hover:border-ring/65 focus-visible:z-30 focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
-                :class="node.id === selected?.id ? 'z-20 border-ring bg-accent text-accent-foreground' : 'z-10 bg-card text-card-foreground'"
-                :style="{ left: node.x + 'px', top: node.y + 'px', width: WIDTH + 'px', height: HEIGHT + 'px' }"
-                :aria-pressed="node.id === selected?.id"
-                :aria-describedby="instructionsId"
-                :title="[node.name, node.role].filter(Boolean).join(' · ')"
-                @click="selectedId = node.id"
-                @pointerdown="startDrag(node, $event)"
-                @pointermove="drag"
-                @pointerup="endDrag"
-                @pointercancel="endDrag"
-                @lostpointercapture="endDrag"
-                @keydown="moveWithKeys(node, $event)"
-              >
-                <Grip class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                <span class="min-w-0 flex-1">
-                  <span class="block truncate text-xs font-semibold">{{ node.name }}</span>
-                  <span class="block truncate text-[11px] text-muted-foreground">{{ node.role || t("Worker", "Worker") }}</span>
-                </span>
-              </button>
+              <AppTooltip v-for="node in positioned" :key="node.id" :text="[node.name, node.role].filter(Boolean).join(' · ')">
+                <button
+                  type="button"
+                  class="workflow-node absolute flex touch-none cursor-grab items-center gap-2 rounded-lg border px-2.5 text-left outline-none select-none hover:border-ring/65 focus-visible:z-30 focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
+                  :class="node.id === selected?.id ? 'z-20 border-ring bg-accent text-accent-foreground' : 'z-10 bg-card text-card-foreground'"
+                  :style="{ left: node.x + 'px', top: node.y + 'px', width: WIDTH + 'px', height: HEIGHT + 'px' }"
+                  :aria-pressed="node.id === selected?.id"
+                  :aria-describedby="instructionsId"
+                  @click="selectedId = node.id"
+                  @pointerdown="startDrag(node, $event)"
+                  @pointermove="drag"
+                  @pointerup="endDrag"
+                  @pointercancel="endDrag"
+                  @lostpointercapture="endDrag"
+                  @keydown="moveWithKeys(node, $event)"
+                >
+                  <Grip class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span class="min-w-0 flex-1">
+                    <span class="block truncate text-xs font-semibold">{{ node.name }}</span>
+                    <span class="block truncate text-[11px] text-muted-foreground">{{ node.role || t("Worker", "Worker") }}</span>
+                  </span>
+                </button>
+              </AppTooltip>
             </div>
           </div>
         </div>
@@ -273,23 +276,24 @@ function setPrerequisite(prerequisiteId: string, enabled: boolean) {
             {{ t("Prasyarat", "Prerequisites") }}
           </legend>
           <div v-if="selected" class="grid gap-1.5">
-            <p class="truncate px-0.5 text-xs text-muted-foreground" :title="selected.name">
-              {{ t(`${selected.name} menunggu:`, `${selected.name} waits for:`) }}
-            </p>
+            <AppTooltip :text="selected.name">
+              <p class="truncate px-0.5 text-xs text-muted-foreground">
+                {{ t(`${selected.name} menunggu:`, `${selected.name} waits for:`) }}
+              </p>
+            </AppTooltip>
             <div v-if="otherNodes.length" class="grid max-h-32 gap-0.5 overflow-auto [scrollbar-width:thin]">
-              <label
-                v-for="node in otherNodes"
-                :key="node.id"
-                class="flex min-w-0 cursor-pointer items-center gap-2 rounded px-1 py-1 text-xs hover:bg-muted"
-                :title="node.name"
-              >
-                <Checkbox
-                  :model-value="selected.dependsOn?.includes(node.id) ?? false"
-                  :aria-label="t(`${selected.name} menunggu ${node.name}`, `${selected.name} waits for ${node.name}`)"
-                  @update:model-value="checked => setPrerequisite(node.id, checked === true)"
-                />
-                <span class="truncate">{{ node.name }}</span>
-              </label>
+              <AppTooltip v-for="node in otherNodes" :key="node.id" :text="node.name">
+                <label
+                  class="flex min-w-0 cursor-pointer items-center gap-2 rounded px-1 py-1 text-xs hover:bg-muted"
+                >
+                  <Checkbox
+                    :model-value="selected.dependsOn?.includes(node.id) ?? false"
+                    :aria-label="t(`${selected.name} menunggu ${node.name}`, `${selected.name} waits for ${node.name}`)"
+                    @update:model-value="checked => setPrerequisite(node.id, checked === true)"
+                  />
+                  <span class="truncate">{{ node.name }}</span>
+                </label>
+              </AppTooltip>
             </div>
             <p v-else class="px-0.5 text-xs text-muted-foreground">{{ t("Tambahkan worker lain untuk membuat dependensi.", "Add another worker to create a dependency.") }}</p>
           </div>

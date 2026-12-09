@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, onMounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -117,9 +118,11 @@ async function removePet(pet: PetInfo) {
         <Button variant="outline" size="sm" @click="invoke('open_link', { url: CODEX_PETS_URL })">
           <ExternalLink />codex-pets.net
         </Button>
-        <Button variant="ghost" size="sm" :aria-label="t('Muat ulang daftar pet', 'Reload the pet list')" :title="t('Muat ulang daftar pet', 'Reload the pet list')" @click="loadPets">
-          <RefreshCw />
-        </Button>
+        <AppTooltip :text="t('Muat ulang daftar pet', 'Reload the pet list')">
+          <Button variant="ghost" size="sm" :aria-label="t('Muat ulang daftar pet', 'Reload the pet list')" @click="loadPets">
+            <RefreshCw />
+          </Button>
+        </AppTooltip>
         <Button v-if="selected?.removable" variant="ghost" size="sm" class="text-destructive hover:text-destructive" @click="removePet(selected)">
           <Trash2 />{{ t("Hapus", "Remove") }}
         </Button>

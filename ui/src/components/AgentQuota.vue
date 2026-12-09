@@ -44,6 +44,7 @@ function requestQuota(profile: AgentProfile, key: string, force = false): Promis
 </script>
 
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, onUnmounted, ref, watch } from "vue";
 import { LoaderCircle, RefreshCw, ShieldAlert } from "@lucide/vue";
 import AgentLogo from "@/components/AgentLogo.vue";
@@ -53,7 +54,7 @@ import { Button } from "@/components/ui/button";
 import { agentQuotaSource, agyVerificationUrl, claudeQuota, isClaude, verifyAgyAccount } from "@/lib/agentThreads";
 import { t } from "@/lib/i18n";
 
-const props = defineProps<{ profile: AgentProfile; busy?: boolean; refresh?: unknown; dash?: boolean }>();
+const props = defineProps<{ profile: AgentProfile; busy?: boolean; refresh?: unknown; dash?: boolean; embedded?: boolean }>();
 const emit = defineEmits<{ verify: [url: string] }>();
 const verifying = ref(false);
 const key = computed(() => agentQuotaSource(props.profile)?.key);
@@ -124,72 +125,75 @@ const tone = (v: number) => (v < 0.15 ? "bg-destructive" : v < 0.4 ? "bg-amber-5
 </script>
 
 <template>
-  <span
-    v-if="list.length"
-    class="inline-flex shrink-0 items-center gap-2.5 rounded-md bg-secondary px-2 py-0.5 text-xs text-secondary-foreground"
-    :title="[profile.name, ...list.map((q) => `${q.label}: ${Math.round(left(q) * 100)}% ${t('tersisa', 'left')}, ${until(q)}`), ...(failed ? [t('Pembaruan kuota terakhir gagal.', 'The last quota refresh failed.')] : [])].join('\n')"
-  >
-    <AgentLogo :name="profile.name" :command="profile.command" class="size-3.5 shrink-0" />
-    <span v-for="q in list" :key="q.label" class="flex items-center gap-1.5">
-      <span class="text-muted-foreground">{{ q.label.split(" · ").pop() }}</span>
-      <span class="h-1.5 w-10 overflow-hidden rounded-full bg-background/70">
-        <span class="block h-full rounded-full" :class="tone(left(q))" :style="{ width: `${left(q) * 100}%` }" />
-      </span>
-      <span class="font-medium tabular-nums">{{ Math.round(left(q) * 100) }}%</span>
-      <span v-if="short(q)" class="text-muted-foreground tabular-nums">↻ {{ short(q) }}</span>
-    </span>
-    <Button
-      v-if="key"
-      type="button"
-      variant="ghost"
-      size="icon-xs"
-      class="-mr-1 size-5 shrink-0 text-muted-foreground hover:text-foreground"
-      :disabled="loading"
-      :aria-label="t('Muat ulang kuota', 'Reload quota')"
-      :title="t('Muat ulang kuota', 'Reload quota')"
-      @click="load(true)"
+  <AppTooltip v-if="list.length" :text="[profile.name, ...list.map((q) => `${q.label}: ${Math.round(left(q) * 100)}% ${t('tersisa', 'left')}, ${until(q)}`), ...(failed ? [t('Pembaruan kuota terakhir gagal.', 'The last quota refresh failed.')] : [])].join('\n')">
+    <span
+      class="inline-flex shrink-0 items-center gap-2.5 text-xs text-secondary-foreground"
+      :class="embedded ? 'px-1.5' : 'rounded-md bg-secondary px-2 py-0.5'"
     >
-      <RefreshCw :class="loading && 'animate-spin'" />
-    </Button>
-  </span>
+      <AgentLogo :name="profile.name" :command="profile.command" class="size-3.5 shrink-0" />
+      <span v-for="q in list" :key="q.label" class="flex items-center gap-1.5">
+        <span class="text-muted-foreground">{{ q.label.split(" · ").pop() }}</span>
+        <span class="h-1.5 w-10 overflow-hidden rounded-full bg-background/70">
+          <span class="block h-full rounded-full" :class="tone(left(q))" :style="{ width: `${left(q) * 100}%` }" />
+        </span>
+        <span class="font-medium tabular-nums">{{ Math.round(left(q) * 100) }}%</span>
+        <span v-if="short(q)" class="text-muted-foreground tabular-nums">↻ {{ short(q) }}</span>
+      </span>
+      <AppTooltip v-if="key" :text="t('Muat ulang kuota', 'Reload quota')">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          class="-mr-1 size-5 shrink-0 text-muted-foreground hover:text-foreground"
+          :disabled="loading"
+          :aria-label="t('Muat ulang kuota', 'Reload quota')"
+          @click="load(true)"
+        >
+          <RefreshCw :class="loading && 'animate-spin'" />
+        </Button>
+      </AppTooltip>
+    </span>
+  </AppTooltip>
   <span v-else-if="loading" class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
     <LoaderCircle class="size-3.5 animate-spin" />{{ t("Membaca kuota…", "Reading quota…") }}
   </span>
-  <Badge
-    v-else-if="verifyUrl && dash"
-    variant="outline"
-    class="border-amber-500/40 text-amber-600 dark:text-amber-400"
-    :title="failed"
-  >
-    <ShieldAlert />{{ t("Perlu verifikasi", "Needs verification") }}
-  </Badge>
-  <Button
-    v-else-if="verifyUrl"
-    variant="outline"
-    size="xs"
-    class="border-amber-500/40 text-amber-600 hover:text-amber-700 dark:text-amber-400"
-    :disabled="verifying"
-    :title="failed"
-    @click="verifyNow"
-  >
-    <LoaderCircle v-if="verifying" class="animate-spin" />
-    <ShieldAlert v-else />
-    {{ t("Verifikasi", "Verify") }}
-  </Button>
-  <span v-else-if="failed || dash" class="inline-flex items-center gap-1" :title="failed || (isClaude(profile.command) ? t('Kuota Claude muncul setelah sesi pertama berjalan', 'Claude quota appears after the first session runs') : t('Agent ini tidak menyediakan info kuota', 'This agent does not report quota'))">
-    <span class="text-muted-foreground">—</span>
-    <Button
-      v-if="key && failed"
-      type="button"
-      variant="ghost"
-      size="icon-xs"
-      class="size-5 shrink-0 text-muted-foreground hover:text-foreground"
-      :disabled="loading"
-      :aria-label="t('Muat ulang kuota', 'Reload quota')"
-      :title="t('Muat ulang kuota', 'Reload quota')"
-      @click="load(true)"
+  <AppTooltip v-else-if="verifyUrl && dash" :text="failed">
+    <Badge
+      variant="outline"
+      class="border-amber-500/40 text-amber-600 dark:text-amber-400"
     >
-      <RefreshCw :class="loading && 'animate-spin'" />
+      <ShieldAlert />{{ t("Perlu verifikasi", "Needs verification") }}
+    </Badge>
+  </AppTooltip>
+  <AppTooltip v-else-if="verifyUrl" :text="failed">
+    <Button
+      variant="outline"
+      size="xs"
+      class="border-amber-500/40 text-amber-600 hover:text-amber-700 dark:text-amber-400"
+      :disabled="verifying"
+      @click="verifyNow"
+    >
+      <LoaderCircle v-if="verifying" class="animate-spin" />
+      <ShieldAlert v-else />
+      {{ t("Verifikasi", "Verify") }}
     </Button>
-  </span>
+  </AppTooltip>
+  <AppTooltip v-else-if="failed || dash" :text="failed || (isClaude(profile.command) ? t('Kuota Claude muncul setelah sesi pertama berjalan', 'Claude quota appears after the first session runs') : t('Agent ini tidak menyediakan info kuota', 'This agent does not report quota'))">
+    <span class="inline-flex items-center gap-1">
+      <span class="text-muted-foreground">—</span>
+      <AppTooltip v-if="key && failed" :text="t('Muat ulang kuota', 'Reload quota')">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          class="size-5 shrink-0 text-muted-foreground hover:text-foreground"
+          :disabled="loading"
+          :aria-label="t('Muat ulang kuota', 'Reload quota')"
+          @click="load(true)"
+        >
+          <RefreshCw :class="loading && 'animate-spin'" />
+        </Button>
+      </AppTooltip>
+    </span>
+  </AppTooltip>
 </template>

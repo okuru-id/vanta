@@ -1,14 +1,16 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
+import { matchesShortcut, withShortcut } from "@/lib/shortcuts";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { agentProfiles, launchCommand, nextRun, readAgentEnv, readDelegation, delegationInstructions, rememberAgentModels, updateClaudeQuota, validateDelegation, workflowNode, workflowTaskError, type AgentThread, type AgentEntry, type AgentProfile, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
-import { readUsage, recordContext, recordUsage } from "@/lib/tokenUsage";
-import { useDebouncedRefHistory, useResizeObserver } from "@vueuse/core";
+import { flushTokenUsage, readPromptUsage, readUsage, trackTokenSession, type RecordTurnUsage } from "@/lib/tokenUsage";
+import { useDebouncedRefHistory, useResizeObserver, useSpeechRecognition } from "@vueuse/core";
 import { useDb } from "@/lib/db";
-import { ArrowDown, ArrowRight, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, ImageIcon, Paperclip, Hourglass, ListTodo, Pencil, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Star, Trash2, Workflow, Wrench, X } from "@lucide/vue";
+import { ArrowDown, ArrowRight, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, GitBranch, Mic, ImageIcon, Paperclip, Hourglass, ListTodo, Pencil, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Trash2, Workflow, Wrench, X } from "@lucide/vue";
 import AgentOption from "@/components/AgentOption.vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import type { BrowserPick } from "@/components/AgentBrowser.vue";
@@ -19,10 +21,10 @@ import AgentMarkdown from "@/components/AgentMarkdown.vue";
 import AgentToolDetail from "@/components/AgentToolDetail.vue";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
-import type { AcpCommand, AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, AcpPlanEntry, AcpTokenUsage, AcpToolCall, AgentSkill, AgentTask, AgentTaskStatus } from "@/types";
+import type { AcpCommand, AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, AcpPlanEntry, AcpPromptResult, AcpToolCall, AgentSkill, AgentTask, AgentTaskStatus } from "@/types";
 
 /** `compact`: tampilan rapat untuk chat yang melayang di atas browser. */
-const props = defineProps<{ thread: AgentThread; profiles: AgentProfile[]; workers?: AgentProfile[]; delegating?: boolean; workflowWorker?: boolean; waitingForPrerequisites?: boolean; visible: boolean; compact?: boolean; tasksOpen?: boolean }>();
+const props = defineProps<{ thread: AgentThread; profiles: AgentProfile[]; workers?: AgentProfile[]; delegating?: boolean; workflowWorker?: boolean; waitingForPrerequisites?: boolean; visible: boolean; compact?: boolean; branch?: string; tasksOpen?: boolean }>();
 const emit = defineEmits<{
   state: [state: ThreadState];
   failure: [];
@@ -43,10 +45,34 @@ const info = ref<AcpInfo | null>(null);
 /** Pengaturan sesi dari agent, menurut urutannya. */
 const options = ref<AcpOption[]>([]);
 const selects = computed(() => options.value.filter((o) => o.type === "select" && o.options?.length && (!managedPolicy.value || !permissionOption(o))));
+const modelSelect = computed(() => selects.value.find(isModelOption));
+const toolbarOptions = computed(() => modelSelect.value ? [modelSelect.value] : selects.value);
+const accessLabel = computed(() => {
+  if (managedPolicy.value) return managedPolicy.value === "deny" ? t("Tolak permintaan izin", "Deny permission requests") : t("Tanya sebelum mengizinkan", "Ask for approval");
+  const option = selects.value.find(o => /permission|approval|sandbox|access/i.test([o.id, o.category, o.name].join(" ")) || FULL_ACCESS.includes(o.currentValue));
+  const values = option?.options?.flatMap(o => "options" in o ? o.options : [o]);
+  return values?.find(v => v.value === option?.currentValue)?.name ?? (option?.currentValue || (live.value.bypass
+    ? t("Izinkan otomatis", "Auto-approve requests") : t("Tanya sebelum mengizinkan", "Ask for approval")));
+});
+const directory = computed(() => info.value?.cwd || props.thread.cwd);
 /** Pengaturan sedang diganti. */
 const changing = ref(false);
 const error = ref("");
 const draft = ref("");
+const speech = useSpeechRecognition({ continuous: false, interimResults: false, lang: computed(() => t("id-ID", "en-US")) });
+const { isSupported: canDictate, isListening } = speech;
+speech.recognition?.addEventListener("result", event => {
+  const result = event.results[event.resultIndex];
+  if (result.isFinal && props.visible && !props.workflowWorker && !connecting.value) {
+    draft.value += (draft.value && !/\s$/.test(draft.value) ? " " : "") + result[0].transcript;
+  }
+});
+watch(() => props.visible && !props.workflowWorker && !connecting.value, available => {
+  if (!available && isListening.value) speech.recognition?.abort();
+});
+watch(speech.error, issue => {
+  if (issue && !("error" in issue && issue.error === "aborted")) error.value = t("Dikte gagal. ", "Dictation failed. ") + ("error" in issue ? issue.error : issue.message);
+});
 // Undo/redo sendiri: isi kotak tulis sering diganti kode (riwayat, @file, /perintah), dan undo
 // bawaan WebKit tidak mengikutinya.
 const draftHistory = useDebouncedRefHistory(draft, { debounce: 400, capacity: 200 });
@@ -210,22 +236,17 @@ function handleListKey(
   onPick: () => boolean | void,
   onDismiss: () => void,
 ) {
-  if (!count || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
-  switch (event.key) {
-    case "ArrowDown":
-      setIndex((index + 1) % count);
-      return true;
-    case "ArrowUp":
-      setIndex((index - 1 + count) % count);
-      return true;
-    case "Escape":
-      onDismiss();
-      return true;
-    case "Enter":
-    case "Tab":
-      return onPick() !== false;
+  if (!count) return false;
+  const next = matchesShortcut("suggestionNext", event);
+  if (next || matchesShortcut("suggestionPrevious", event)) {
+    setIndex((index + (next ? 1 : -1) + count) % count);
+    return true;
   }
-  return false;
+  if (matchesShortcut("suggestionDismiss", event)) {
+    onDismiss();
+    return true;
+  }
+  return matchesShortcut("suggestionAccept", event) && onPick() !== false;
 }
 function onFileKey(event: KeyboardEvent) {
   return handleListKey(
@@ -302,6 +323,7 @@ function toggleEntry(index: number, event: Event) {
 const stick = ref(true);
 /** Nomor agent yang sedang dipakai; kejadian dan jawaban milik nomor lain diabaikan. */
 let run = 0;
+let sessionUsage: ReturnType<typeof trackTokenSession> | undefined;
 let unlisten: (() => void) | null = null;
 let unmounted = false;
 
@@ -486,6 +508,8 @@ function handle(e: AcpEvent) {
       if (!running.value) return;
       const exited = run;
       run = 0;
+      sessionUsage = undefined;
+      void flushTokenUsage();
       void invoke("acp_stop", { run: exited }).catch(() => {});
       reports.length = 0;
       running.value = busy.value = false;
@@ -519,14 +543,10 @@ function handle(e: AcpEvent) {
   const rateLimit = update?._meta?.["_claude/rateLimit"];
   if (rateLimit) updateClaudeQuota(live.value.id, rateLimit);
   const metaUsage = readUsage(update?._meta?.usage);
-  if (metaUsage) recordUsage(props.thread.id, live.value.id, String(activeTurn?.id ?? 0), metaUsage);
+  if (metaUsage && activeTurn?.submitted && activeTurn.run === e.run) activeTurn.recordUsage(metaUsage);
   switch (update?.sessionUpdate) {
     case "usage_update":
-      return recordContext(props.thread.id, live.value.id, {
-        contextUsed: update.used,
-        contextSize: update.size,
-        cost: update.cost?.amount,
-      });
+      return sessionUsage?.recordContext(update);
     case "agent_message_chunk":
       return chunk("agent", update.content?.text ?? "", update.messageId);
     case "agent_thought_chunk":
@@ -686,6 +706,7 @@ async function start(approved?: ApprovedWorkerProfile) {
   startupQuota = false;
   requiredWorkerModel = approved ? approved.modelId : props.thread.workerModelId;
   sessionProfile.value = approved?.profile;
+  sessionUsage = trackTokenSession(props.thread.id, live.value.id);
   error.value = "";
   logs.value = [];
   turnStart = entries.value.length;
@@ -755,12 +776,14 @@ async function stop() {
   for (const q of queue.value.splice(0)) finishTask(q.task, "cancelled");
   const previous = run;
   run = 0;
+  sessionUsage = undefined;
   reports.length = 0;
   if (running.value) note(t("Agent dihentikan.", "Agent stopped."));
   sessionProfile.value = undefined;
   connecting.value = running.value = busy.value = changing.value = false;
   interrupt();
   if (previous) await invoke("acp_stop", { run: previous }).catch(() => {});
+  await flushTokenUsage();
 }
 
 function stopNote(reason?: string) {
@@ -786,7 +809,7 @@ type PrerequisiteOutput = { worker: string; output: string };
 type WorkerInput = { prerequisites: PrerequisiteOutput[]; finish: (outcome: WorkerOutcome) => void };
 
 async function send(text = draft.value.trim(), report = false, files: Attachment[] = [], task?: TaskRef, worker?: WorkerInput): Promise<string> {
-  if (!text || busy.value || !running.value) return "";
+  if (!text || busy.value || !running.value || !sessionUsage) return "";
   // Sesi thread lama masih kosong (riwayat ikut pesan pertama dalam bentuk ringkas), jadi /compact agent pasti gagal.
   if (!report && restoredContext && /^\/compact\b/.test(text)) {
     entries.value.push({ role: "user", text }, { role: "agent", text: t("Riwayat thread ini sudah diringkas otomatis dan dikirim bersama pesan berikutnya, jadi tidak perlu /compact.", "This thread's history is already compacted and sent with your next message, so /compact isn't needed.") });
@@ -799,7 +822,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
   const slashCommand = resolved.slashCommand;
   // Setiap permintaan user jadi task; perintah `/` dan laporan delegasi tidak.
   if (!report && !slashCommand) task ??= addTask(text, "running");
-  const turn: ChatTurn = { task, writes: queued ? finishTask(queued, "running") : Promise.resolve(), submitted: false, cancelled: false, id: ++turnSeq };
+  const turn: ChatTurn = { task, writes: queued ? finishTask(queued, "running") : Promise.resolve(), submitted: false, cancelled: false, run: mine, recordUsage: sessionUsage.startTurn() };
   activeTurn = turn;
   void task?.then((saved) => activeTurn === turn && (runningTask.value = saved?.id));
   let status: AgentTaskStatus = "done";
@@ -846,9 +869,9 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
       : "";
     turn.submitted = true;
     const linkedFiles = report ? [] : [...new Set([...mentioned(text), ...resolved.skillFiles, ...files.filter(f => !inline(f)).map(f => f.path)])];
-    const result = await invoke<{ stopReason?: string; usage?: AcpTokenUsage | null } | null>("acp_prompt", { run: mine, text: prefix + steps + history + resolved.promptText, files: linkedFiles, images: files.filter(inline).map(f => ({ mimeType: f.mime, data: f.data })) });
-    const promptUsage = readUsage(result?.usage);
-    if (promptUsage) recordUsage(props.thread.id, live.value.id, String(turn.id), promptUsage);
+    const result = await invoke<AcpPromptResult | null>("acp_prompt", { run: mine, text: prefix + steps + history + resolved.promptText, files: linkedFiles, images: files.filter(inline).map(f => ({ mimeType: f.mime, data: f.data })) });
+    const promptUsage = readPromptUsage(result);
+    if (promptUsage) turn.recordUsage(promptUsage, true);
     if (mine !== run || (worker && turn.cancelled)) {
       status = "cancelled";
       return "";
@@ -911,6 +934,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
       busy.value = false;
       flushReports();
     }
+    await flushTokenUsage();
   }
 }
 
@@ -943,8 +967,16 @@ function flushReports() {
 
 /** Task di task manager (lihat AgentTasks.vue); scope = folder kerja sesi. */
 type TaskRef = Promise<{ scope: string; id: number } | null>;
-interface ChatTurn { task?: TaskRef; writes: Promise<void>; submitted: boolean; cancelled: boolean; permissionDenied?: boolean; toolSeen?: boolean; /** Nomor giliran untuk memisahkan laporan pemakaian token. */ id: number }
-let turnSeq = 0;
+interface ChatTurn {
+  task?: TaskRef;
+  writes: Promise<void>;
+  submitted: boolean;
+  cancelled: boolean;
+  permissionDenied?: boolean;
+  toolSeen?: boolean;
+  run: number;
+  recordUsage: RecordTurnUsage;
+}
 const taskScope = computed(() => info.value?.taskScope ?? "");
 function addTask(text: string, status: AgentTaskStatus): TaskRef {
   const scope = taskScope.value;
@@ -1242,7 +1274,7 @@ function onMenuKey(event: KeyboardEvent) {
     (i) => (active.value = i),
     () => {
       // Namanya sudah diketik lengkap: kirim.
-      if (event.key === "Enter" && draft.value === `/${command.name}`) return false;
+      if (matchesShortcut("chatSend", event) && draft.value === `/${command.name}`) return false;
       complete(command);
       return true;
     },
@@ -1261,12 +1293,13 @@ const sentHistory = computed(() => {
 });
 let historyAt = -1;
 function onHistoryKey(event: KeyboardEvent) {
-  if ((event.key !== "ArrowUp" && event.key !== "ArrowDown") || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return false;
+  const older = matchesShortcut("historyOlder", event);
+  if (!older && !matchesShortcut("historyNewer", event)) return false;
   const list = sentHistory.value;
   const browsing = historyAt >= 0 && draft.value === list[historyAt];
   if (!browsing) historyAt = -1;
   if (!browsing && draft.value.trim()) return false;
-  const next = historyAt + (event.key === "ArrowUp" ? 1 : -1);
+  const next = historyAt + (older ? 1 : -1);
   if (next >= list.length || (next < 0 && historyAt < 0)) return false;
   historyAt = next;
   setDraft(next < 0 ? "" : list[next]);
@@ -1274,10 +1307,8 @@ function onHistoryKey(event: KeyboardEvent) {
 }
 
 function onUndoKey(event: KeyboardEvent) {
-  if (!(event.ctrlKey || event.metaKey) || event.altKey) return false;
-  const key = event.key.toLowerCase();
-  const redo = key === "y" || (key === "z" && event.shiftKey);
-  if (key !== "z" && !redo) return false;
+  const redo = matchesShortcut("chatRedo", event);
+  if (!redo && !matchesShortcut("chatUndo", event)) return false;
   // Ketikan yang belum tercatat (masih dalam jeda debounce) dicatat dulu agar bisa di-redo.
   if (draftHistory.last.value.snapshot !== draft.value) draftHistory.commit();
   if (redo) draftHistory.redo();
@@ -1290,9 +1321,21 @@ function onKey(event: KeyboardEvent) {
   if (event.isComposing) return;
   if (onUndoKey(event)) return event.preventDefault();
   if (onFileKey(event) || onSkillKey(event) || onMenuKey(event) || onHistoryKey(event)) return event.preventDefault();
-  if (event.key !== "Enter" || event.shiftKey) return;
-  event.preventDefault();
-  submit();
+  if (matchesShortcut("chatSend", event)) {
+    event.preventDefault();
+    submit();
+    return;
+  }
+  if (matchesShortcut("chatNewline", event)) {
+    // Enter is handled by the textarea itself when it is the configured newline key.
+    if (event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey) return;
+    const input = event.currentTarget;
+    if (!(input instanceof HTMLTextAreaElement)) return;
+    event.preventDefault();
+    input.setRangeText("\n", input.selectionStart, input.selectionEnd, "end");
+    draft.value = input.value;
+    syncCaret();
+  }
 }
 
 function setDraft(text: string) {
@@ -1334,30 +1377,28 @@ onUnmounted(() => {
     <Teleport v-if="visible" defer to="#agent-thread-header">
     <div class="flex min-w-0 flex-1 items-center gap-2" data-tauri-drag-region>
       <span class="h-4 w-px shrink-0 bg-border" aria-hidden="true" />
-      <span
-        class="size-1.5 shrink-0 rounded-full"
-        :class="[running ? 'bg-success' : 'bg-label']"
-        :title="[agentName, info?.agent?.version, running ? t('berjalan', 'running') : t('berhenti', 'stopped')].filter(Boolean).join(' · ')"
-      />
+      <AppTooltip :text="[agentName, info?.agent?.version, running ? t('berjalan', 'running') : t('berhenti', 'stopped')].filter(Boolean).join(' · ')">
+        <span
+          class="size-1.5 shrink-0 rounded-full"
+          :class="[running ? 'bg-success' : 'bg-label']"
+        />
+      </AppTooltip>
       <slot name="title"><strong class="truncate text-sm">{{ agentName }}</strong></slot>
-      <span class="hidden min-w-0 max-w-56 items-center gap-1 text-xs text-muted-foreground lg:flex" :title="info?.cwd || thread.cwd">
-        <FolderOpen class="size-3.5 shrink-0" /><span class="translate-y-0.5 truncate font-mono">{{ info?.cwd || thread.cwd || "~" }}</span>
-      </span>
       <div class="ml-auto flex shrink-0 items-center gap-1">
         <slot name="actions" />
-        <Button
-          v-if="logs.length"
-          variant="ghost"
-          size="icon-sm"
-          class="size-7"
-          :aria-pressed="showLogs"
-          :class="showLogs ? 'bg-accent' : 'text-muted-foreground'"
-          :aria-label="t('Log agent', 'Agent log')"
-          :title="t('Log agent', 'Agent log')"
-          @click="showLogs = !showLogs"
-        >
-          <ScrollText />
-        </Button>
+        <AppTooltip v-if="logs.length" :text="t('Log agent', 'Agent log')">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            class="size-7"
+            :aria-pressed="showLogs"
+            :class="showLogs ? 'bg-accent' : 'text-muted-foreground'"
+            :aria-label="t('Log agent', 'Agent log')"
+            @click="showLogs = !showLogs"
+          >
+            <ScrollText />
+          </Button>
+        </AppTooltip>
       </div>
     </div>
     </Teleport>
@@ -1420,7 +1461,7 @@ onUnmounted(() => {
             <template v-if="i >= firstShown">
             <div v-if="entry.role === 'user'" :data-entry="i" class="max-w-[85%] scroll-mt-4 self-end rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-sm break-words text-accent-foreground">
               <div v-if="splitPicks(entry.text).chips.length || entry.files?.some(Boolean)" class="mb-1.5 flex flex-wrap gap-1">
-                <span v-for="f in entry.files?.filter(Boolean)" :key="f" class="inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 text-[11px]" :title="f"><component :is="isImage(f) ? ImageIcon : FileText" class="size-3 shrink-0 text-muted-foreground" /><span class="truncate">{{ baseName(f) }}</span></span>
+                <AppTooltip v-for="f in entry.files?.filter(Boolean)" :key="f" :text="f"><span class="inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 text-[11px]"><component :is="isImage(f) ? ImageIcon : FileText" class="size-3 shrink-0 text-muted-foreground" /><span class="truncate">{{ baseName(f) }}</span></span></AppTooltip>
                 <template v-for="(c, j) in splitPicks(entry.text).chips.map((c, k) => ({ ...c, image: entry.picks?.[k] || c.image }))" :key="j">
                   <Button
                     v-if="c.image"
@@ -1524,10 +1565,12 @@ onUnmounted(() => {
                 <p v-if="workflowOf(item.profileId)?.role" class="break-words text-xs text-muted-foreground">
                   {{ workflowOf(item.profileId)?.role }}
                 </p>
-                <p v-if="thread.orchestrator?.workerBriefs?.[item.profileId]"
-                  class="line-clamp-2 break-words text-xs text-muted-foreground" :title="thread.orchestrator.workerBriefs[item.profileId]">
-                  {{ t("Peran", "Role") }}: {{ thread.orchestrator.workerBriefs[item.profileId] }}
-                </p>
+                <AppTooltip v-if="thread.orchestrator?.workerBriefs?.[item.profileId]" :text="thread.orchestrator.workerBriefs[item.profileId]">
+                  <p
+                    class="line-clamp-2 break-words text-xs text-muted-foreground">
+                    {{ t("Peran", "Role") }}: {{ thread.orchestrator.workerBriefs[item.profileId] }}
+                  </p>
+                </AppTooltip>
                 <p class="whitespace-pre-wrap break-words">{{ item.task }}</p>
                 <p v-if="prerequisitesOf(item.profileId).length" class="text-xs text-muted-foreground">
                   {{ t("Menunggu", "Waits for") }}: {{ prerequisitesOf(item.profileId).map(profileName).join(", ") }}
@@ -1565,18 +1608,18 @@ onUnmounted(() => {
     </div>
 
     <!-- Izin dan kotak tulis: selalu terlihat, di mana pun posisi scroll. -->
-    <div class="relative mx-auto flex w-full max-w-3xl shrink-0 flex-col" :class="compact ? 'gap-2 px-2 pb-2' : 'gap-3 px-3 pb-6 !pr-14'">
-      <Button
-        v-if="!stick"
-        variant="outline"
-        size="icon-sm"
-        class="absolute -top-11 left-1/2 -translate-x-1/2 rounded-full bg-card shadow-md dark:bg-card"
-        :aria-label="t('Ke pesan terbaru', 'Jump to latest')"
-        :title="t('Ke pesan terbaru', 'Jump to latest')"
-        @click="toBottom"
-      >
-        <ArrowDown />
-      </Button>
+    <div class="relative mx-auto flex w-full max-w-3xl shrink-0 flex-col" :class="compact ? 'gap-2 px-2 pb-2' : 'gap-2 pl-3 pr-[max(0.75rem,var(--pet-corner-width,0rem))] pb-3'">
+      <AppTooltip v-if="!stick" :text="t('Ke pesan terbaru', 'Jump to latest')">
+        <Button
+          variant="outline"
+          size="icon-sm"
+          class="absolute -top-11 left-1/2 -translate-x-1/2 rounded-full bg-card shadow-md dark:bg-card"
+          :aria-label="t('Ke pesan terbaru', 'Jump to latest')"
+          @click="toBottom"
+        >
+          <ArrowDown />
+        </Button>
+      </AppTooltip>
 
       <div v-if="request" role="alert" class="max-h-[50vh] overflow-auto rounded-xl border border-warning/50 bg-card p-4 shadow-md">
         <div class="flex items-center gap-2 text-sm font-bold">
@@ -1611,14 +1654,16 @@ onUnmounted(() => {
         class="mx-3 max-h-40 overflow-auto rounded-t-xl border border-b-0 bg-muted/40 p-1 text-xs [scrollbar-width:thin]"
         :class="compact ? '-mb-2' : '-mb-3'"
       >
-        <li v-for="x in shownTasks" :key="x.id" class="group/t flex items-center gap-2 rounded-md px-2 py-1 hover:bg-accent" :title="x.note || x.title">
-          <Circle class="size-3.5 shrink-0 text-muted-foreground" />
-          <span class="min-w-0 flex-1 truncate">{{ x.title }}</span>
-          <template v-if="x.id in queueTexts">
-            <Button v-if="!queueing" size="icon-xs" variant="ghost" :aria-label="t('Kirim sekarang', 'Send now')" :title="t('Kirim sekarang', 'Send now')" @click="sendQueued(queueIndex(x.id))"><ArrowUp /></Button>
-            <Button size="icon-xs" variant="ghost" class="opacity-0 group-hover/t:opacity-100 focus-visible:opacity-100" :aria-label="t('Hapus task', 'Delete task')" @click="removeQueued(x.id)"><X /></Button>
-          </template>
-        </li>
+        <AppTooltip v-for="x in shownTasks" :key="x.id" :text="x.note || x.title">
+          <li class="group/t flex items-center gap-2 rounded-md px-2 py-1 hover:bg-accent">
+            <Circle class="size-3.5 shrink-0 text-muted-foreground" />
+            <span class="min-w-0 flex-1 truncate">{{ x.title }}</span>
+            <template v-if="x.id in queueTexts">
+              <AppTooltip v-if="!queueing" :text="t('Kirim sekarang', 'Send now')"><Button size="icon-xs" variant="ghost" :aria-label="t('Kirim sekarang', 'Send now')" @click="sendQueued(queueIndex(x.id))"><ArrowUp /></Button></AppTooltip>
+              <Button size="icon-xs" variant="ghost" class="opacity-0 group-hover/t:opacity-100 focus-visible:opacity-100" :aria-label="t('Hapus task', 'Delete task')" @click="removeQueued(x.id)"><X /></Button>
+            </template>
+          </li>
+        </AppTooltip>
         <li v-if="pendingTasks.length > 2">
           <Button size="xs" variant="link" class="h-6 px-2 text-muted-foreground" @click="allTasks = !allTasks">
             {{ allTasks ? t("Tampilkan lebih sedikit", "Show less") : t(`Tampilkan ${pendingTasks.length - 2} lagi`, `Show ${pendingTasks.length - 2} more`) }}
@@ -1627,8 +1672,8 @@ onUnmounted(() => {
       </ul>
 
       <div
-        class="relative border border-border bg-background/50 shadow-xs transition-[border-color,box-shadow] focus-within:border-ring focus-within:shadow-sm dark:bg-secondary/25"
-        :class="[compact ? 'rounded-xl px-2 py-1.5' : 'rounded-2xl px-3 pt-2.5 pb-2', connecting && 'opacity-60']"
+        class="relative border border-border bg-muted/55 shadow-xs transition-[border-color,box-shadow] focus-within:border-ring focus-within:shadow-sm dark:bg-secondary/55"
+        :class="[compact ? 'rounded-xl px-2 py-1.5' : 'rounded-2xl px-3 pt-3 pb-2', connecting && 'opacity-60']"
       >
         <!-- Menu file `@`. -->
         <ul
@@ -1662,21 +1707,20 @@ onUnmounted(() => {
           class="absolute inset-x-0 bottom-full z-10 mb-2 max-h-72 overflow-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-md [scrollbar-width:thin]"
           @mousedown.prevent
         >
-          <li
-            v-for="(s, i) in skillMatches"
-            :id="`agent-skill-${thread.id}-${i}`"
-            :key="s.path"
-            role="option"
-            :aria-selected="i === skillIndex"
-            :title="s.description"
-            class="flex cursor-pointer items-baseline gap-2 rounded-md px-2.5 py-1.5 text-sm"
-            :class="i === skillIndex && 'bg-accent text-accent-foreground'"
-            @mousemove="skillActive = i"
-            @click="pickSkill(s)"
-          >
-            <span class="max-w-[50%] shrink-0 truncate font-mono text-xs font-semibold">${{ s.name }}</span>
-            <span class="min-w-0 flex-1 truncate text-xs text-muted-foreground">{{ s.description }}</span>
-          </li>
+          <AppTooltip v-for="(s, i) in skillMatches" :key="s.path" :text="s.description">
+            <li
+              :id="`agent-skill-${thread.id}-${i}`"
+              role="option"
+              :aria-selected="i === skillIndex"
+              class="flex cursor-pointer items-baseline gap-2 rounded-md px-2.5 py-1.5 text-sm"
+              :class="i === skillIndex && 'bg-accent text-accent-foreground'"
+              @mousemove="skillActive = i"
+              @click="pickSkill(s)"
+            >
+              <span class="max-w-[50%] shrink-0 truncate font-mono text-xs font-semibold">${{ s.name }}</span>
+              <span class="min-w-0 flex-1 truncate text-xs text-muted-foreground">{{ s.description }}</span>
+            </li>
+          </AppTooltip>
         </ul>
         <!-- Menu perintah `/`. mousedown.prevent: fokus tetap di kotak tulis. -->
         <ul
@@ -1688,59 +1732,62 @@ onUnmounted(() => {
           @mousedown.prevent
         >
           <!-- mousemove, bukan mouseenter: menggulir dengan tombol panah tidak memindahkan sorotan ke kursor. -->
-          <li
-            v-for="(c, i) in matches"
-            :id="`agent-command-${thread.id}-${i}`"
-            :key="c.name"
-            role="option"
-            :aria-selected="i === activeIndex"
-            :title="c.description"
-            class="flex cursor-pointer items-baseline gap-2 rounded-md px-2.5 py-1.5 text-sm"
-            :class="i === activeIndex && 'bg-accent text-accent-foreground'"
-            @mousemove="active = i"
-            @click="complete(c)"
-          >
-            <span class="max-w-[50%] shrink-0 truncate font-mono text-xs font-semibold">/{{ c.name }}</span>
-            <span v-if="c.skill" class="shrink-0 rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground">skill</span>
-            <span v-if="c.input?.hint" class="max-w-[25%] shrink-0 truncate font-mono text-xs text-label">{{ c.input.hint }}</span>
-            <span class="min-w-0 flex-1 truncate text-xs text-muted-foreground">{{ c.description }}</span>
-          </li>
+          <AppTooltip v-for="(c, i) in matches" :key="c.name" :text="c.description">
+            <li
+              :id="`agent-command-${thread.id}-${i}`"
+              role="option"
+              :aria-selected="i === activeIndex"
+              class="flex cursor-pointer items-baseline gap-2 rounded-md px-2.5 py-1.5 text-sm"
+              :class="i === activeIndex && 'bg-accent text-accent-foreground'"
+              @mousemove="active = i"
+              @click="complete(c)"
+            >
+              <span class="max-w-[50%] shrink-0 truncate font-mono text-xs font-semibold">/{{ c.name }}</span>
+              <span v-if="c.skill" class="shrink-0 rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground">skill</span>
+              <span v-if="c.input?.hint" class="max-w-[25%] shrink-0 truncate font-mono text-xs text-label">{{ c.input.hint }}</span>
+              <span class="min-w-0 flex-1 truncate text-xs text-muted-foreground">{{ c.description }}</span>
+            </li>
+          </AppTooltip>
         </ul>
         <div v-if="attachments.length" class="flex flex-wrap gap-2 px-0.5 pt-1 pb-2">
-          <div v-for="(a, i) in attachments" :key="a.path" class="group/a relative" :title="a.path">
-            <button
-              v-if="a.url"
-              type="button"
-              class="flex max-h-14 min-h-12 min-w-12 max-w-44 items-center justify-center overflow-hidden rounded-lg border border-border/80 bg-muted/40 transition-colors hover:border-ring/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              :aria-label="t('Pratinjau gambar: ', 'Preview image: ') + a.name"
-              @click="previewImage = a"
-            >
-              <img :src="a.url" :alt="a.name" class="block max-h-14 max-w-44 w-auto h-auto object-contain" @error="delete a.url" />
-            </button>
-            <span v-else class="inline-flex h-12 max-w-48 items-center gap-1.5 rounded-lg border border-border/80 bg-secondary/50 px-2.5 text-xs">
-              <FileText class="size-4 shrink-0 text-muted-foreground" /><span class="truncate">{{ a.name }}</span>
-            </span>
-            <Button type="button" size="icon-xs" variant="secondary" class="absolute -top-1.5 -right-1.5 size-4.5 rounded-full border border-border bg-card text-muted-foreground shadow-xs hover:bg-accent hover:text-foreground" :aria-label="t('Lepas lampiran', 'Remove attachment')" @click="attachments.splice(i, 1)"><X class="size-2.5" /></Button>
-          </div>
+          <AppTooltip v-for="(a, i) in attachments" :key="a.path" :text="a.path">
+            <div class="group/a relative">
+              <button
+                v-if="a.url"
+                type="button"
+                class="flex max-h-14 min-h-12 min-w-12 max-w-44 items-center justify-center overflow-hidden rounded-lg border border-border/80 bg-muted/40 transition-colors hover:border-ring/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                :aria-label="t('Pratinjau gambar: ', 'Preview image: ') + a.name"
+                @click="previewImage = a"
+              >
+                <img :src="a.url" :alt="a.name" class="block max-h-14 max-w-44 w-auto h-auto object-contain" @error="delete a.url" />
+              </button>
+              <span v-else class="inline-flex h-12 max-w-48 items-center gap-1.5 rounded-lg border border-border/80 bg-secondary/50 px-2.5 text-xs">
+                <FileText class="size-4 shrink-0 text-muted-foreground" /><span class="truncate">{{ a.name }}</span>
+              </span>
+              <Button type="button" size="icon-xs" variant="secondary" class="absolute -top-1.5 -right-1.5 size-4.5 rounded-full border border-border bg-card text-muted-foreground shadow-xs hover:bg-accent hover:text-foreground" :aria-label="t('Lepas lampiran', 'Remove attachment')" @click="attachments.splice(i, 1)"><X class="size-2.5" /></Button>
+            </div>
+          </AppTooltip>
         </div>
         <div v-if="picks.length" class="flex flex-wrap gap-2 pt-1.5 pr-2 pb-2 pl-0.5">
-          <div v-for="(p, i) in picks" :key="i" class="relative flex max-w-64 items-center gap-2 rounded-lg border border-border/80 bg-secondary/50 p-1 pr-2.5" :title="`${p.selector}\n${p.url}`">
-            <button
-              v-if="p.image"
-              type="button"
-              class="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border/70 bg-background transition-colors hover:border-ring/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              :aria-label="t('Pratinjau elemen: ', 'Preview element: ') + pickLabel(p)"
-              @click="previewImage = { name: pickLabel(p), path: p.selector, url: p.image }"
-            >
-              <img :src="p.image" :alt="pickLabel(p)" class="max-h-12 max-w-12 object-contain" @error="delete p.image" />
-            </button>
-            <span v-else class="flex size-12 shrink-0 items-center justify-center rounded-md border border-border/70 bg-background"><Crosshair class="size-4 text-primary" /></span>
-            <span class="flex min-w-0 flex-col text-[11px] leading-4">
-              <span class="truncate font-mono">{{ pickLabel(p) }}</span>
-              <span v-if="p.text" class="truncate text-muted-foreground">{{ p.text }}</span>
-            </span>
-            <Button type="button" size="icon-xs" variant="secondary" class="absolute -top-1.5 -right-1.5 size-4.5 rounded-full border border-border bg-card text-muted-foreground shadow-xs hover:bg-accent hover:text-foreground" :aria-label="t('Lepas elemen', 'Remove element')" @click="picks.splice(i, 1)"><X class="size-2.5" /></Button>
-          </div>
+          <AppTooltip v-for="(p, i) in picks" :key="i" :text="`${p.selector}\n${p.url}`">
+            <div class="relative flex max-w-64 items-center gap-2 rounded-lg border border-border/80 bg-secondary/50 p-1 pr-2.5">
+              <button
+                v-if="p.image"
+                type="button"
+                class="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border/70 bg-background transition-colors hover:border-ring/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                :aria-label="t('Pratinjau elemen: ', 'Preview element: ') + pickLabel(p)"
+                @click="previewImage = { name: pickLabel(p), path: p.selector, url: p.image }"
+              >
+                <img :src="p.image" :alt="pickLabel(p)" class="max-h-12 max-w-12 object-contain" @error="delete p.image" />
+              </button>
+              <span v-else class="flex size-12 shrink-0 items-center justify-center rounded-md border border-border/70 bg-background"><Crosshair class="size-4 text-primary" /></span>
+              <span class="flex min-w-0 flex-col text-[11px] leading-4">
+                <span class="truncate font-mono">{{ pickLabel(p) }}</span>
+                <span v-if="p.text" class="truncate text-muted-foreground">{{ p.text }}</span>
+              </span>
+              <Button type="button" size="icon-xs" variant="secondary" class="absolute -top-1.5 -right-1.5 size-4.5 rounded-full border border-border bg-card text-muted-foreground shadow-xs hover:bg-accent hover:text-foreground" :aria-label="t('Lepas elemen', 'Remove element')" @click="picks.splice(i, 1)"><X class="size-2.5" /></Button>
+            </div>
+          </AppTooltip>
         </div>
         <Textarea
           ref="composer"
@@ -1751,58 +1798,54 @@ onUnmounted(() => {
           :aria-expanded="matches.length > 0"
           :aria-activedescendant="matches.length ? `agent-command-${thread.id}-${activeIndex}` : undefined"
           :disabled="connecting || workflowWorker"
-          :placeholder="workflowWorker ? t('Worker dalam batch orkestrator…', 'Worker in an orchestrator batch…') : !connecting ? queueing ? t('Enter memasukkan pesan ke antrean…', 'Press Enter to add the message to the queue…') : (slashItems.length ? t('Tulis pesan, / untuk perintah, @ untuk file, $ untuk skill…', 'Write a message, / for commands, @ for files, $ for skills…') : t('Tulis pesan, @ untuk file…', 'Message the agent, @ for files…')) : t('Menghubungkan agent…', 'Connecting to agent…')"
+          :placeholder="workflowWorker ? t('Worker dalam batch orkestrator…', 'Worker in an orchestrator batch…') : !connecting ? queueing ? t('Enter memasukkan pesan ke antrean…', 'Press Enter to add the message to the queue…') : t('Tanyakan apa saja…', 'Ask anything…') : t('Menghubungkan agent…', 'Connecting to agent…')"
           :aria-label="t('Pesan untuk agent', 'Message for the agent')"
           @input="syncCaret"
           @click="syncCaret"
           @keyup="syncCaret"
           @paste="onPaste"
           rows="1"
-          class="block min-h-9 max-h-48 w-full resize-none rounded-none border-0 bg-transparent px-0.5 py-1 text-sm leading-relaxed shadow-none outline-none placeholder:text-muted-foreground focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent"
+          class="block min-h-11 max-h-48 font-mono w-full resize-none rounded-none border-0 bg-transparent px-0.5 py-1 text-[13px] leading-relaxed shadow-none outline-none placeholder:text-muted-foreground focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent"
           @keydown="onKey"
         />
         <div class="mt-1.5 flex items-center gap-1">
-          <Button size="icon-sm" variant="ghost" class="-ml-1 size-7 rounded-full text-muted-foreground hover:text-foreground" :disabled="!running || workflowWorker" :aria-label="t('Lampirkan file atau gambar', 'Attach files or images')" :title="t('Lampirkan file atau gambar (atau tempel dengan Ctrl+V)', 'Attach files or images (or paste with Ctrl+V)')" @click="browse"><Paperclip /></Button>
-          <!-- Satu baris; bila sempit digeser ke samping, tidak turun ke baris baru. -->
-          <div class="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
-            <template v-for="o in selects" :key="o.id">
-              <AgentOption
-                :option="o"
-                :siblings="isModelOption(o) ? selects.filter((s) => s.id !== o.id) : undefined"
-                :model-providers="isModelOption(o) ? info?.modelProviders : undefined"
-                :disabled="!running || changing || workflowWorker"
-                @change="changeOption(o, $event)"
-                @change-sibling="(s: AcpOption, value: string) => changeOption(s, value)"
-              />
-              <Button
-                v-if="savedProfile && !workflowWorker && isModelOption(o) && o.currentValue"
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                class="text-muted-foreground"
-                :disabled="!running || changing"
-                :aria-label="t('Model default profil', 'Profile default model')"
-                :aria-pressed="savedProfile.defaultModel === o.currentValue"
-                :title="savedProfile.defaultModel === o.currentValue ? t('Hapus model default', 'Clear default model') : t('Jadikan model default', 'Set as default model')"
-                @click="toggleDefaultModel(o.currentValue)"
-              ><Star :class="savedProfile.defaultModel === o.currentValue && 'fill-current text-warning'" /></Button>
-            </template>
+          <AppTooltip :text="t('Lampirkan file atau gambar (atau tempel dengan Ctrl+V)', 'Attach files or images (or paste with Ctrl+V)')"><Button size="icon-sm" variant="ghost" class="-ml-1 size-7 rounded-full text-muted-foreground hover:text-foreground" :disabled="!running || workflowWorker" :aria-label="t('Lampirkan file atau gambar', 'Attach files or images')" @click="browse"><Paperclip /></Button></AppTooltip>
+          <div class="ml-auto flex min-w-0 items-center justify-end gap-1" :class="!modelSelect && 'flex-wrap'">
+            <AgentOption v-for="o in toolbarOptions" :key="o.id"
+              :option="o" :siblings="isModelOption(o) ? selects.filter(s => s.id !== o.id) : undefined"
+              :model-providers="isModelOption(o) ? info?.modelProviders : undefined"
+              :access-label="accessLabel" :can-set-default="isModelOption(o) && !!savedProfile && !workflowWorker" :default-model="savedProfile?.defaultModel"
+              :disabled="!running || changing || workflowWorker"
+              @toggle-default="toggleDefaultModel" @change="changeOption(o, $event)"
+              @change-sibling="(s: AcpOption, value: string) => changeOption(s, value)"
+            />
           </div>
-          <Button v-if="busy" size="icon-sm" variant="secondary" class="size-7 rounded-full" :aria-label="t('Batalkan giliran ini', 'Cancel this turn')" :title="t('Batalkan giliran ini', 'Cancel this turn')" @click="cancel">
-            <Square class="size-3 fill-current" />
-          </Button>
-          <Button
-            v-if="!busy || draft.trim() || attachments.length"
-            size="icon-sm"
-            class="size-7 rounded-full"
-            :disabled="connecting || workflowWorker || (!draft.trim() && !picks.length && !attachments.length)"
-            :aria-label="queueing ? t('Masukkan ke antrean', 'Add to queue') : t('Kirim', 'Send')"
-            :title="queueing ? t('Masukkan ke antrean (Enter)', 'Add to queue (Enter)') : t('Kirim (Enter)', 'Send (Enter)')"
-            @click="submit"
-          >
-            <ArrowUp />
-          </Button>
+          <AppTooltip v-if="canDictate" :text="isListening ? t('Hentikan dikte', 'Stop dictation') : t('Dikte pesan', 'Dictate message')">
+            <Button variant="ghost" size="icon-xs" class="size-7 shrink-0 rounded-full" :class="isListening ? 'bg-accent text-primary' : 'text-muted-foreground'"
+              :disabled="connecting || workflowWorker" :aria-label="t('Dikte pesan', 'Dictate message')" :aria-pressed="isListening" @click="speech.toggle()"><Mic /></Button>
+          </AppTooltip>
+          <AppTooltip v-if="busy" :text="t('Batalkan giliran ini', 'Cancel this turn')">
+            <Button size="icon-sm" variant="secondary" class="size-7 rounded-full" :aria-label="t('Batalkan giliran ini', 'Cancel this turn')" @click="cancel">
+              <Square class="size-3 fill-current" />
+            </Button>
+          </AppTooltip>
+          <AppTooltip v-if="!busy || draft.trim() || attachments.length" :text="withShortcut(queueing ? t('Masukkan ke antrean', 'Add to queue') : t('Kirim', 'Send'), 'chatSend')">
+            <Button
+              size="icon-sm"
+              class="size-7 rounded-full"
+              :disabled="connecting || workflowWorker || (!draft.trim() && !picks.length && !attachments.length)"
+              :aria-label="queueing ? t('Masukkan ke antrean', 'Add to queue') : t('Kirim', 'Send')"
+              @click="submit"
+            >
+              <ArrowUp />
+            </Button>
+          </AppTooltip>
         </div>
+      </div>
+      <div v-if="directory || branch || accessLabel" class="flex min-w-0 items-center gap-3 px-2 font-mono text-[10px] text-muted-foreground">
+        <AppTooltip v-if="directory" :text="directory"><span class="mr-auto flex min-w-0 items-center gap-1.5"><FolderOpen class="size-3 shrink-0" /><span class="truncate">{{ directory.split(/[\\/]/).filter(Boolean).at(-1) || directory }}</span></span></AppTooltip>
+        <span v-if="branch" class="flex min-w-0 items-center gap-1"><GitBranch class="size-3 shrink-0" /><span class="truncate">{{ branch }}</span></span>
+        <span v-if="accessLabel" class="flex min-w-0 items-center gap-1"><ShieldAlert class="size-3 shrink-0" /><span class="truncate">{{ accessLabel }}</span></span>
       </div>
       <p v-if="!compact && (matches.length || fileMatches.length || skillMatches.length || awaiting)" class="-mt-1 truncate text-center text-[11px] text-label">
         {{ awaiting && !matches.length && !fileMatches.length && !skillMatches.length ? `/${awaiting.name} ${awaiting.input?.hint}` : t("↑↓ pilih · Enter atau Tab isi · Esc tutup", "↑↓ to select · Enter or Tab to fill in · Esc to close") }}

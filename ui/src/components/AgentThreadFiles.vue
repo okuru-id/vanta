@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
+import { matchesShortcut, shortcutLabel, withShortcut } from "@/lib/shortcuts";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowUp, Check, CircleAlert, Eye, EyeOff, FileCode, FolderOpen, GitCompareArrows, LoaderCircle, MessageSquare, RefreshCw, Save, Search, X } from "@lucide/vue";
@@ -52,7 +54,7 @@ const cursor = ref({ line: 1, column: 1 });
 const language = ref("");
 const codeEditor = ref<{ focus: () => void } | null>(null);
 const maxBytes = 1024 * 1024;
-const shortcut = /mac/i.test(navigator.userAgent) ? "⌘S" : "Ctrl+S";
+const shortcut = computed(() => shortcutLabel("fileSave"));
 const query = ref("");
 const showHidden = ref(false);
 const limit = ref(120);
@@ -189,12 +191,16 @@ function tabButton(path: string) {
   return Array.from(document.querySelectorAll<HTMLElement>("#agent-thread-files [role=tab]")).find(el => el.dataset.path === path);
 }
 function tabKeys(event: KeyboardEvent, file: ThreadFileTab) {
-  if (!["ArrowLeft", "ArrowRight", "Home", "End", "Delete"].includes(event.key)) return;
+  const close = matchesShortcut("editorTabClose", event);
+  const first = matchesShortcut("editorTabFirst", event);
+  const last = matchesShortcut("editorTabLast", event);
+  const previous = matchesShortcut("editorTabPrevious", event);
+  if (!close && !first && !last && !previous && !matchesShortcut("editorTabNext", event)) return;
   event.preventDefault();
-  if (event.key === "Delete") return requestClose(file);
+  if (close) return requestClose(file);
   const index = tabs.value.indexOf(file);
-  const dest = event.key === "Home" ? 0 : event.key === "End" ? tabs.value.length - 1
-    : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.value.length) % tabs.value.length;
+  const dest = first ? 0 : last ? tabs.value.length - 1
+    : (index + (previous ? -1 : 1) + tabs.value.length) % tabs.value.length;
   const next = tabs.value[dest];
   if (next) {
     selectTab(next);
@@ -297,7 +303,7 @@ function requestClose(file: ThreadFileTab) {
   } else closeFile(file);
 }
 function keyboard(event: KeyboardEvent) {
-  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== "s" || event.defaultPrevented) return;
+  if (!matchesShortcut("fileSave", event)) return;
   event.preventDefault();
   event.stopPropagation();
   void save();
@@ -341,23 +347,29 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
         </span>
         <div class="min-w-0 flex-1">
           <h2 class="text-xs font-semibold">{{ t("File thread", "Thread files") }}</h2>
-          <p class="truncate font-mono text-[10px] text-muted-foreground" :title="listing?.path || cwd">{{ folderName }}</p>
+          <AppTooltip :text="listing?.path || cwd"><p class="truncate font-mono text-[10px] text-muted-foreground">{{ folderName }}</p></AppTooltip>
         </div>
-        <Button
-          variant="ghost" size="icon-xs" :disabled="loading || !listing?.parent"
-          :aria-label="t('Folder induk', 'Parent folder')" :title="t('Folder induk', 'Parent folder')"
-          @click="listing?.parent && browse(listing.parent)"
-        ><ArrowUp /></Button>
-        <Button
-          variant="ghost" size="icon-xs" :disabled="loading"
-          :aria-label="t('Segarkan file', 'Refresh files')" :title="t('Segarkan file', 'Refresh files')"
-          @click="refresh"
-        ><RefreshCw /></Button>
-        <Button
-          variant="ghost" size="icon-xs"
-          :aria-label="t('Tutup panel file', 'Close files panel')" :title="t('Tutup panel file', 'Close files panel')"
-          @click="emit('close')"
-        ><MessageSquare /></Button>
+        <AppTooltip :text="t('Folder induk', 'Parent folder')">
+          <Button
+            variant="ghost" size="icon-xs" :disabled="loading || !listing?.parent"
+            :aria-label="t('Folder induk', 'Parent folder')"
+            @click="listing?.parent && browse(listing.parent)"
+          ><ArrowUp /></Button>
+        </AppTooltip>
+        <AppTooltip :text="t('Segarkan file', 'Refresh files')">
+          <Button
+            variant="ghost" size="icon-xs" :disabled="loading"
+            :aria-label="t('Segarkan file', 'Refresh files')"
+            @click="refresh"
+          ><RefreshCw /></Button>
+        </AppTooltip>
+        <AppTooltip :text="t('Tutup panel file', 'Close files panel')">
+          <Button
+            variant="ghost" size="icon-xs"
+            :aria-label="t('Tutup panel file', 'Close files panel')"
+            @click="emit('close')"
+          ><MessageSquare /></Button>
+        </AppTooltip>
       </header>
       <Tabs v-model="side" class="shrink-0 px-2 pt-2">
         <TabsList class="h-7 w-full">
@@ -377,11 +389,13 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
             @input="limit = 120"
           />
         </InputGroup>
-        <Button
-          variant="ghost" size="icon-xs" :aria-pressed="showHidden"
-          :aria-label="t('File tersembunyi', 'Hidden files')" :title="t('File tersembunyi', 'Hidden files')"
-          @click="showHidden = !showHidden; limit = 120"
-        ><Eye v-if="showHidden" /><EyeOff v-else /></Button>
+        <AppTooltip :text="t('File tersembunyi', 'Hidden files')">
+          <Button
+            variant="ghost" size="icon-xs" :aria-pressed="showHidden"
+            :aria-label="t('File tersembunyi', 'Hidden files')"
+            @click="showHidden = !showHidden; limit = 120"
+          ><Eye v-if="showHidden" /><EyeOff v-else /></Button>
+        </AppTooltip>
       </div>
       <p v-if="error" role="alert" class="mx-2 mb-2 rounded-md border border-destructive/30 px-2 py-1.5 text-xs text-destructive">{{ error }}</p>
       <p v-if="loading && !listing" role="status" class="px-3 py-3 text-xs text-muted-foreground">{{ t("Membuka folder…", "Opening folder…") }}</p>
@@ -391,27 +405,29 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
       <div class="min-h-0 flex-1 overflow-y-auto px-2 pb-2 [scrollbar-width:thin]">
         <ul class="space-y-px" :aria-busy="loading">
           <li v-for="item in shown" :key="item.path">
-            <Button
-              :ref="(el) => storeButton(item.path, el)" variant="ghost" size="xs" type="button"
-              class="group/file h-7 w-full min-w-0 justify-start gap-2 text-left font-normal"
-              :title="item.path"
-              :aria-current="editing?.path === item.path ? 'true' : undefined"
-              :class="editing?.path === item.path && 'bg-accent text-accent-foreground'"
-              @click="openItem(item)"
-            >
-              <WorkspaceFileIcon :name="item.name" :directory="item.directory" class="size-4 shrink-0" />
-              <span class="min-w-0 flex-1 truncate">{{ item.name }}</span>
-              <span v-if="tabs.some(tab => tab.path === item.path && tab.dirty)" class="size-1.5 rounded-full bg-amber-500" :aria-label="t('Belum disimpan', 'Unsaved')" />
-              <template v-for="status in [gitEntries.get(item.name)]" :key="status?.code">
-                <span v-if="status"
-                  class="shrink-0 font-mono text-[10px] font-semibold tracking-tight"
-                  :class="status.code === '??' ? 'text-emerald-800 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300'"
-                  :title="status.directory ? t('Berisi perubahan Git', 'Contains Git changes') : gitLabel(status.code)"
-                  :aria-label="status.directory ? t('Berisi perubahan Git', 'Contains Git changes') : gitLabel(status.code)">
-                  {{ status.directory ? '•' : status.code.replace(/ /g, '') }}
-                </span>
-              </template>
-            </Button>
+            <AppTooltip :text="item.path">
+              <Button
+                :ref="(el) => storeButton(item.path, el)" variant="ghost" size="xs" type="button"
+                class="group/file h-7 w-full min-w-0 justify-start gap-2 text-left font-normal"
+                :aria-current="editing?.path === item.path ? 'true' : undefined"
+                :class="editing?.path === item.path && 'bg-accent text-accent-foreground'"
+                @click="openItem(item)"
+              >
+                <WorkspaceFileIcon :name="item.name" :directory="item.directory" class="size-4 shrink-0" />
+                <span class="min-w-0 flex-1 truncate">{{ item.name }}</span>
+                <span v-if="tabs.some(tab => tab.path === item.path && tab.dirty)" class="size-1.5 rounded-full bg-amber-500" :aria-label="t('Belum disimpan', 'Unsaved')" />
+                <template v-for="status in [gitEntries.get(item.name)]" :key="status?.code">
+                  <AppTooltip v-if="status" :text="status.directory ? t('Berisi perubahan Git', 'Contains Git changes') : gitLabel(status.code)">
+                    <span
+                      class="shrink-0 font-mono text-[10px] font-semibold tracking-tight"
+                      :class="status.code === '??' ? 'text-emerald-800 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300'"
+                      :aria-label="status.directory ? t('Berisi perubahan Git', 'Contains Git changes') : gitLabel(status.code)">
+                      {{ status.directory ? '•' : status.code.replace(/ /g, '') }}
+                    </span>
+                  </AppTooltip>
+                </template>
+              </Button>
+            </AppTooltip>
           </li>
         </ul>
         <p v-if="!loading && listing && !filtered.length" class="px-1 py-2 text-xs text-muted-foreground">
@@ -428,31 +444,35 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
       <div v-if="tabs.length" role="tablist" :aria-label="t('File terbuka', 'Open files')" class="flex h-9 shrink-0 overflow-x-auto border-b bg-muted/40 [scrollbar-width:none]">
         <div v-for="(file, index) in tabs" :key="file.path" class="group flex shrink-0 items-stretch border-r"
           :class="editing === file ? 'bg-background shadow-[inset_0_2px_var(--primary)]' : 'text-muted-foreground hover:bg-muted'">
-          <button
-            :id="'thread-file-tab-' + index" type="button" role="tab" :aria-selected="editing === file"
-            :aria-controls="editing === file ? 'thread-file-document' : undefined"
-            :tabindex="editing === file ? 0 : -1" :data-path="file.path" :title="file.path"
-            class="flex max-w-48 min-w-0 items-center gap-2 px-3 text-xs focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-            @click="selectTab(file)" @keydown="tabKeys($event, file)"
-          >
-            <WorkspaceFileIcon :name="file.name" class="size-3.5" />
-            <span class="truncate">{{ file.name }}</span>
-            <span v-if="file.dirty" class="size-1.5 shrink-0 rounded-full bg-amber-500" :aria-label="t('Belum disimpan', 'Unsaved')" />
-          </button>
+          <AppTooltip :text="file.path">
+            <button
+              :id="'thread-file-tab-' + index" type="button" role="tab" :aria-selected="editing === file"
+              :aria-controls="editing === file ? 'thread-file-document' : undefined"
+              :tabindex="editing === file ? 0 : -1" :data-path="file.path"
+              class="flex max-w-48 min-w-0 items-center gap-2 px-3 text-xs focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+              @click="selectTab(file)" @keydown="tabKeys($event, file)"
+            >
+              <WorkspaceFileIcon :name="file.name" class="size-3.5" />
+              <span class="truncate">{{ file.name }}</span>
+              <span v-if="file.dirty" class="size-1.5 shrink-0 rounded-full bg-amber-500" :aria-label="t('Belum disimpan', 'Unsaved')" />
+            </button>
+          </AppTooltip>
           <Button variant="ghost" size="icon-xs" class="self-center mr-1" :disabled="file.saving"
             :aria-label="t('Tutup tab ' + file.name, 'Close tab ' + file.name)" @click="requestClose(file)"><X /></Button>
         </div>
       </div>
       <div v-if="editing" id="thread-file-document" role="tabpanel" :aria-labelledby="'thread-file-tab-' + tabs.indexOf(editing)" class="flex min-h-0 flex-1 flex-col">
         <header class="flex h-9 shrink-0 items-center gap-2 border-b px-3">
-          <span class="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" :title="editing.path">{{ editing.path.split(/[\\/]/).filter(Boolean).join(" › ") }}</span>
+          <AppTooltip :text="editing.path"><span class="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">{{ editing.path.split(/[\\/]/).filter(Boolean).join(" › ") }}</span></AppTooltip>
           <Button v-if="editingInRepo || diffVisible" variant="ghost" size="xs" class="shrink-0"
             :aria-pressed="diffVisible" :disabled="!editing.loaded" @click="toggleDiff(editing)">
             <GitCompareArrows />{{ diffVisible ? t("Kembali ke editor", "Back to editor") : t("Diff Git", "Git diff") }}
           </Button>
-          <Button variant="ghost" size="xs" class="shrink-0" :disabled="!editing.dirty || editing.saving || !!editing.readonly" :title="t('Simpan', 'Save') + ' (' + shortcut + ')'" @click="save">
-            <LoaderCircle v-if="editing.saving" class="animate-spin" /><Save v-else />{{ t("Simpan", "Save") }}
-          </Button>
+          <AppTooltip :text="withShortcut(t('Simpan', 'Save'), 'fileSave')">
+            <Button variant="ghost" size="xs" class="shrink-0" :disabled="!editing.dirty || editing.saving || !!editing.readonly" @click="save">
+              <LoaderCircle v-if="editing.saving" class="animate-spin" /><Save v-else />{{ t("Simpan", "Save") }}
+            </Button>
+          </AppTooltip>
         </header>
         <div v-if="pendingClose === editing.path" role="alert" class="flex flex-wrap items-center gap-2 border-b border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs">
           <span class="flex-1">{{ t("Tutup tab tanpa menyimpan perubahan?", "Close the tab without saving changes?") }}</span>

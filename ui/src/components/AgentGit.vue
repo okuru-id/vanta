@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen, GitBranch, RotateCw } from "@lucide/vue";
@@ -96,20 +97,22 @@ onUnmounted(() => clearInterval(timer));
   <section class="flex min-h-0 flex-col">
     <header class="flex h-8 shrink-0 items-center gap-1.5 px-2.5 text-xs">
       <GitBranch class="size-4 shrink-0 text-accent-foreground" />
-      <span class="min-w-0 flex-1 truncate font-semibold" :title="branch">{{ branch || "Git" }}</span>
-      <Button
-        v-if="dirKeys.length"
-        size="icon-xs"
-        variant="ghost"
-        :aria-label="allClosed ? t('Bentangkan semua', 'Expand all') : t('Ciutkan semua', 'Collapse all')"
-        :title="allClosed ? t('Bentangkan semua', 'Expand all') : t('Ciutkan semua', 'Collapse all')"
-        @click="toggleAll"
-      >
-        <component :is="allClosed ? ChevronsUpDown : ChevronsDownUp" />
-      </Button>
-      <Button size="icon-xs" variant="ghost" :aria-label="t('Muat ulang', 'Refresh')" :title="t('Muat ulang', 'Refresh')" @click="refresh">
-        <RotateCw :class="loading && 'animate-spin'" />
-      </Button>
+      <AppTooltip :text="branch"><span class="min-w-0 flex-1 truncate font-semibold">{{ branch || "Git" }}</span></AppTooltip>
+      <AppTooltip v-if="dirKeys.length" :text="allClosed ? t('Bentangkan semua', 'Expand all') : t('Ciutkan semua', 'Collapse all')">
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          :aria-label="allClosed ? t('Bentangkan semua', 'Expand all') : t('Ciutkan semua', 'Collapse all')"
+          @click="toggleAll"
+        >
+          <component :is="allClosed ? ChevronsUpDown : ChevronsDownUp" />
+        </Button>
+      </AppTooltip>
+      <AppTooltip :text="t('Muat ulang', 'Refresh')">
+        <Button size="icon-xs" variant="ghost" :aria-label="t('Muat ulang', 'Refresh')" @click="refresh">
+          <RotateCw :class="loading && 'animate-spin'" />
+        </Button>
+      </AppTooltip>
     </header>
     <p v-if="error" class="p-3 text-xs text-muted-foreground">{{ error }}</p>
     <p v-else-if="!files.length" class="p-3 text-xs text-muted-foreground">{{ t("Tidak ada perubahan.", "No changes.") }}</p>
@@ -118,32 +121,32 @@ onUnmounted(() => clearInterval(timer));
       class="min-h-0 flex-1 overflow-y-auto p-1"
     >
       <template v-for="row in rows" :key="'dir' in row ? 'd:' + row.dir.key : row.file.path">
-        <Button
-          v-if="'dir' in row"
-          variant="ghost"
-          size="sm"
-          class="h-6 w-full justify-start gap-1 pr-2 text-xs text-foreground/80"
-          :style="{ paddingLeft: `${0.5 + row.depth * 0.75}rem` }"
-          :title="row.dir.key"
-          @click="toggle(row.dir.key)"
-        >
-          <ChevronRight class="size-3 text-muted-foreground transition-transform" :class="!closed.has(row.dir.key) && 'rotate-90'" />
-          <component :is="closed.has(row.dir.key) ? Folder : FolderOpen" class="size-3.5 text-accent-foreground" />
-          <span class="min-w-0 truncate">{{ row.dir.name }}</span>
-        </Button>
-        <Button
-          v-else
-          variant="ghost"
-          size="sm"
-          class="h-6 w-full justify-start gap-1.5 pr-2 text-xs"
-          :class="picked === row.file.path && 'bg-accent text-accent-foreground'"
-          :style="{ paddingLeft: `${1.25 + row.depth * 0.75}rem` }"
-          :title="row.file.path"
-          @click="show(row.file.path)"
-        >
-          <span class="min-w-0 flex-1 truncate text-left">{{ row.file.name }}</span>
-          <span class="w-3 shrink-0 text-center font-mono font-bold" :class="tone(row.file.code)">{{ row.file.code === "??" ? "U" : row.file.code[0] }}</span>
-        </Button>
+        <AppTooltip v-if="'dir' in row" :text="row.dir.key">
+          <Button
+            variant="ghost"
+            size="sm"
+            class="h-6 w-full justify-start gap-1 pr-2 text-xs text-foreground/80"
+            :style="{ paddingLeft: `${0.5 + row.depth * 0.75}rem` }"
+            @click="toggle(row.dir.key)"
+          >
+            <ChevronRight class="size-3 text-muted-foreground transition-transform" :class="!closed.has(row.dir.key) && 'rotate-90'" />
+            <component :is="closed.has(row.dir.key) ? Folder : FolderOpen" class="size-3.5 text-accent-foreground" />
+            <span class="min-w-0 truncate">{{ row.dir.name }}</span>
+          </Button>
+        </AppTooltip>
+        <AppTooltip v-else :text="row.file.path">
+          <Button
+            variant="ghost"
+            size="sm"
+            class="h-6 w-full justify-start gap-1.5 pr-2 text-xs"
+            :class="picked === row.file.path && 'bg-accent text-accent-foreground'"
+            :style="{ paddingLeft: `${1.25 + row.depth * 0.75}rem` }"
+            @click="show(row.file.path)"
+          >
+            <span class="min-w-0 flex-1 truncate text-left">{{ row.file.name }}</span>
+            <span class="w-3 shrink-0 text-center font-mono font-bold" :class="tone(row.file.code)">{{ row.file.code === "??" ? "U" : row.file.code[0] }}</span>
+          </Button>
+        </AppTooltip>
       </template>
     </div>
   </section>

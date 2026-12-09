@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, ref, watch } from "vue";
 import { useResizeObserver } from "@vueuse/core";
 import { feature } from "topojson-client";
@@ -110,31 +111,31 @@ const arc = (p: Place) => {
       </template>
     </svg>
 
-    <button
-      v-if="hub"
-      type="button"
-      class="absolute z-10 grid size-11 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 border-[#7bcdff] bg-[#101422] text-[#7bcdff] shadow-[0_0_20px_-4px_#7bcdff]"
-      :style="at(hub)"
-      :title="t(`Lokasi Anda: ${hub.city}`, `Your location: ${hub.city}`)"
-      @click="emit('go', 'connections')"
-    >
-      <Laptop class="size-5" />
-    </button>
+    <AppTooltip v-if="hub" :text="t(`Lokasi Anda: ${hub.city}`, `Your location: ${hub.city}`)">
+      <button
+        type="button"
+        class="absolute z-10 grid size-11 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full border-2 border-[#7bcdff] bg-[#101422] text-[#7bcdff] shadow-[0_0_20px_-4px_#7bcdff]"
+        :style="at(hub)"
+        :aria-label="t(`Lokasi Anda: ${hub.city}`, `Your location: ${hub.city}`)"
+        @click="emit('go', 'connections')"
+      >
+        <Laptop class="size-5" />
+      </button>
+    </AppTooltip>
 
-    <button
-      v-for="g in groups.pins"
-      :key="g.place.city + g.place.country"
-      type="button"
-      class="absolute flex -translate-x-[7px] -translate-y-1/2 items-center gap-2 text-xs font-semibold whitespace-nowrap text-white"
-      :style="at(g.place)"
-      :title="g.names.join(', ')"
-      @click="emit('go', 'connections')"
-    >
-      <span class="size-3.5 rounded-full border-2 border-[#101422]" :class="g.on ? 'bg-[#44db9d] shadow-[0_0_10px_#44db9d]' : 'bg-[#7a8aa0]'" />
-      <span class="rounded-full border border-[#28334e] bg-[#10162bd9] px-2.5 py-1 backdrop-blur">
-        {{ g.place.city }} <span class="text-[#bfcae2]">{{ g.on }}/{{ g.total }}</span>
-      </span>
-    </button>
+    <AppTooltip v-for="g in groups.pins" :key="g.place.city + g.place.country" :text="g.names.join(', ')">
+      <button
+        type="button"
+        class="absolute flex -translate-x-[7px] -translate-y-1/2 items-center gap-2 text-xs font-semibold whitespace-nowrap text-white"
+        :style="at(g.place)"
+        @click="emit('go', 'connections')"
+      >
+        <span class="size-3.5 rounded-full border-2 border-[#101422]" :class="g.on ? 'bg-[#44db9d] shadow-[0_0_10px_#44db9d]' : 'bg-[#7a8aa0]'" />
+        <span class="rounded-full border border-[#28334e] bg-[#10162bd9] px-2.5 py-1 backdrop-blur">
+          {{ g.place.city }} <span class="text-[#bfcae2]">{{ g.on }}/{{ g.total }}</span>
+        </span>
+      </button>
+    </AppTooltip>
 
     <span v-if="groups.privat.total" class="absolute bottom-3 left-3 flex items-center gap-1.5 rounded-full border border-[#28334e] bg-[#10162bd9] px-2.5 py-1 text-xs text-white">
       <Lock class="size-3 text-[#bfcae2]" />{{ t("Privat / mesh", "Private / mesh") }}

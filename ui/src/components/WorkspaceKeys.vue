@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
 import { useDb } from "@/lib/db";
 import { ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
@@ -149,7 +150,7 @@ async function manage(mode: "generate" | "import" | "deploy", key?: PublicKey) {
               <strong class="truncate">{{ k.path.split(/[\\/]/).pop() }}</strong>
               <Badge v-if="preferred === k.path" variant="outline" class="bg-success/10 text-success">Default</Badge>
             </span>
-            <code class="truncate text-xs text-muted-foreground" :title="k.fingerprint">{{ k.fingerprint }}</code>
+            <AppTooltip :text="k.fingerprint"><code class="truncate text-xs text-muted-foreground">{{ k.fingerprint }}</code></AppTooltip>
           </div>
           <div class="flex items-center gap-1.5">
             <Button variant="ghost" size="sm" @click="preferred = preferred === k.path ? '' : k.path">
@@ -167,9 +168,13 @@ async function manage(mode: "generate" | "import" | "deploy", key?: PublicKey) {
                 <DropdownMenuItem @select="act.run(k, true)">Private key</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-            <Button size="sm" :disabled="busy || !server" :title="!server ? t('Pilih server dulu', 'Choose a server first') : undefined" @click="manage('deploy', k)">
-              <Upload />{{ t("Pasang", "Deploy") }}
-            </Button>
+            <AppTooltip :text="!server ? t('Pilih server dulu', 'Choose a server first') : undefined">
+              <span class="inline-flex rounded-md" :tabindex="server ? undefined : 0">
+                <Button size="sm" :disabled="busy || !server" @click="manage('deploy', k)">
+                  <Upload />{{ t("Pasang", "Deploy") }}
+                </Button>
+              </span>
+            </AppTooltip>
           </div>
         </li>
       </ul>

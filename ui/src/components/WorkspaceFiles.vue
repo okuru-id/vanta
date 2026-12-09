@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
+import { matchesShortcut, shortcutLabel, withShortcut } from "@/lib/shortcuts";
 import { computed, defineAsyncComponent, nextTick, reactive, ref, shallowRef, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "vue-sonner";
@@ -249,37 +251,51 @@ function onKey(side: Side, e: KeyboardEvent) {
   const p = panes[side];
   const at = list.findIndex((i) => i.path === p.anchor);
   const scrollTo = (path: string) => (e.currentTarget as HTMLElement).querySelector(`[data-path="${CSS.escape(path)}"]`)?.scrollIntoView({ block: "nearest" });
-  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+  const extendDown = matchesShortcut("filesExtendDown", e);
+  const extendUp = matchesShortcut("filesExtendUp", e);
+  const down = extendDown || matchesShortcut("filesDown", e);
+  if (down || extendUp || matchesShortcut("filesUp", e)) {
     e.preventDefault();
-    const step = e.key === "ArrowDown" ? 1 : -1;
+    const step = down ? 1 : -1;
     // Tanpa jangkar: mulai dari item pertama (bawah) atau terakhir (atas).
     const from = at < 0 ? (step > 0 ? -1 : list.length) : at;
     const next = list[Math.min(list.length - 1, Math.max(0, from + step))];
     if (!next) return;
-    if (e.shiftKey && p.anchor) rangeTo(side, next);
+    if ((extendDown || extendUp) && p.anchor) rangeTo(side, next);
     else {
       p.selected = [next.path];
       p.anchor = next.path;
     }
     scrollTo(next.path);
-  } else if (e.key === "Enter" && list[at]) {
+  } else if (matchesShortcut("filesOpen", e) && list[at]) {
     e.preventDefault();
     open(side, list[at]);
-  } else if (e.key === " " && list[at]) {
+  } else if (matchesShortcut("filesToggle", e) && list[at]) {
     e.preventDefault();
     toggle(side, list[at]);
-  } else if (e.key === "Escape") {
+  } else if (matchesShortcut("filesClear", e)) {
+    e.preventDefault();
     p.selected = [];
     p.anchor = "";
-  } else if (e.key === "a" && (e.ctrlKey || e.metaKey)) {
+  } else if (matchesShortcut("filesSelectAll", e)) {
     e.preventDefault();
     toggleAll(side);
-  } else if (e.key === "Backspace" && p.listing?.parent) {
+  } else if (matchesShortcut("filesParent", e) && p.listing?.parent) {
     e.preventDefault();
     browse(side, p.listing.parent);
-  } else if (e.key === "f" && (e.ctrlKey || e.metaKey)) {
+  } else if (matchesShortcut("filesFind", e)) {
     e.preventDefault();
     searchBox[side]?.$el?.querySelector("input")?.focus();
+  }
+}
+
+function searchKey(side: Side, event: KeyboardEvent) {
+  if (matchesShortcut("fileSearchSubmit", event)) {
+    event.preventDefault();
+    void deepSearch(side);
+  } else if (matchesShortcut("fileSearchClear", event)) {
+    event.preventDefault();
+    clearSearch(side);
   }
 }
 
@@ -404,7 +420,8 @@ const downloadTitle = computed(() => transferTitle("remote", false));
       </Button>
       <Button v-else :disabled="!server" @click="browse('remote')"><Plug /> {{ t("Sambungkan", "Connect") }}</Button>
       <span class="ml-auto hidden text-xs text-muted-foreground lg:block">
-        {{ t("Klik = pilih · Ctrl+klik = tambah · Shift+klik = rentang · Ctrl+A = semua · Seret ke panel seberang untuk transfer", "Click = select · Ctrl+click = add · Shift+click = range · Ctrl+A = all · Drag to the other pane to transfer") }}
+        {{ t("Klik = pilih · Ctrl+klik = tambah · Shift+klik = rentang · Seret ke panel seberang untuk transfer", "Click = select · Ctrl+click = add · Shift+click = range · Drag to the other pane to transfer") }}
+        <template v-if="shortcutLabel('filesSelectAll')"> · {{ t('Pilih semua', 'Select all') }} ({{ shortcutLabel('filesSelectAll') }})</template>
       </span>
     </div>
     <p v-if="!hosts.length" class="text-sm text-muted-foreground">
@@ -415,27 +432,29 @@ const downloadTitle = computed(() => transferTitle("remote", false));
       <template v-for="(side, n) in sides" :key="side">
         <!-- Rel tengah: tombol transfer di antara dua panel. -->
         <div v-if="n === 1" class="flex flex-col items-center justify-center gap-2">
-          <Button
-            size="icon"
-            class="rounded-full"
-            :disabled="!!busy || !selectedItems('local').length || !panes.remote.listing"
-            :aria-label="t('Unggah ke server', 'Upload to server')"
-            :title="uploadTitle"
-            @click="transfer(true)"
-          >
-            <LoaderCircle v-if="busy === 'upload'" class="animate-spin" /><ArrowRight v-else />
-          </Button>
-          <Button
-            size="icon"
-            variant="outline"
-            class="rounded-full"
-            :disabled="!!busy || !selectedItems('remote').length || !panes.local.listing"
-            :aria-label="t('Unduh ke komputer', 'Download to computer')"
-            :title="downloadTitle"
-            @click="transfer(false)"
-          >
-            <LoaderCircle v-if="busy === 'download'" class="animate-spin" /><ArrowLeft v-else />
-          </Button>
+          <AppTooltip :text="uploadTitle">
+            <Button
+              size="icon"
+              class="rounded-full"
+              :disabled="!!busy || !selectedItems('local').length || !panes.remote.listing"
+              :aria-label="t('Unggah ke server', 'Upload to server')"
+              @click="transfer(true)"
+            >
+              <LoaderCircle v-if="busy === 'upload'" class="animate-spin" /><ArrowRight v-else />
+            </Button>
+          </AppTooltip>
+          <AppTooltip :text="downloadTitle">
+            <Button
+              size="icon"
+              variant="outline"
+              class="rounded-full"
+              :disabled="!!busy || !selectedItems('remote').length || !panes.local.listing"
+              :aria-label="t('Unduh ke komputer', 'Download to computer')"
+              @click="transfer(false)"
+            >
+              <LoaderCircle v-if="busy === 'download'" class="animate-spin" /><ArrowLeft v-else />
+            </Button>
+          </AppTooltip>
         </div>
 
         <section
@@ -453,66 +472,71 @@ const downloadTitle = computed(() => transferTitle("remote", false));
               <div class="text-[10px] font-semibold tracking-[.14em] text-muted-foreground uppercase">{{ side === "local" ? t("Lokal", "Local") : "SFTP" }}</div>
               <div class="truncate text-sm font-semibold">{{ label(side) }}</div>
             </div>
-            <Button
-              v-if="side === 'local'"
-              size="xs"
-              variant="outline"
-              :disabled="!localEditItem"
-              :title="t('Edit file teks lokal (Enter)', 'Edit local text file (Enter)')"
-              @click="edit(localEditItem)"
-            >
-              <Pencil />{{ t("Edit", "Edit") }}
-            </Button>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              :class="panes[side].hidden && 'text-primary'"
-              :disabled="!ready(side)"
-              :aria-pressed="panes[side].hidden"
-              :aria-label="t('Tampilkan file tersembunyi', 'Show hidden files')"
-              :title="t('Tampilkan file tersembunyi', 'Show hidden files')"
-              @click="panes[side].hidden = !panes[side].hidden"
-            >
-              <component :is="panes[side].hidden ? Eye : EyeOff" />
-            </Button>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              :disabled="!ready(side)"
-              :aria-label="t('Muat ulang', 'Refresh')"
-              :title="t('Muat ulang', 'Refresh')"
-              @click="browse(side, panes[side].listing?.path, panes[side].selected)"
-            >
-              <RefreshCw :class="panes[side].loading && 'animate-spin'" />
-            </Button>
+            <AppTooltip v-if="side === 'local'" :text="withShortcut(t('Edit file teks lokal', 'Edit local text file'), 'filesOpen')">
+              <Button
+                size="xs"
+                variant="outline"
+                :disabled="!localEditItem"
+                @click="edit(localEditItem)"
+              >
+                <Pencil />{{ t("Edit", "Edit") }}
+              </Button>
+            </AppTooltip>
+            <AppTooltip :text="t('Tampilkan file tersembunyi', 'Show hidden files')">
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                :class="panes[side].hidden && 'text-primary'"
+                :disabled="!ready(side)"
+                :aria-pressed="panes[side].hidden"
+                :aria-label="t('Tampilkan file tersembunyi', 'Show hidden files')"
+                @click="panes[side].hidden = !panes[side].hidden"
+              >
+                <component :is="panes[side].hidden ? Eye : EyeOff" />
+              </Button>
+            </AppTooltip>
+            <AppTooltip :text="t('Muat ulang', 'Refresh')">
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                :disabled="!ready(side)"
+                :aria-label="t('Muat ulang', 'Refresh')"
+                @click="browse(side, panes[side].listing?.path, panes[side].selected)"
+              >
+                <RefreshCw :class="panes[side].loading && 'animate-spin'" />
+              </Button>
+            </AppTooltip>
           </header>
 
           <!-- Remah roti path + naik satu folder. -->
           <nav class="flex min-h-9 items-center gap-0.5 border-b px-2 font-mono text-xs" :aria-label="t('Lokasi', 'Location')">
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              class="shrink-0"
-              :disabled="!panes[side].listing?.parent"
-              :aria-label="t('Folder induk', 'Parent folder')"
-              :title="t('Folder induk (Backspace)', 'Parent folder (Backspace)')"
-              @click="browse(side, panes[side].listing?.parent || '')"
-            >
-              <CornerLeftUp />
-            </Button>
-            <div class="flex min-w-0 flex-1 items-center overflow-x-auto [scrollbar-width:none]" :title="panes[side].listing?.path">
-              <template v-for="(c, i) in crumbs(panes[side].listing?.path)" :key="c.path">
-                <ChevronRight v-if="i > 0 && crumbs(panes[side].listing?.path)[i - 1].name !== '/'" class="size-3 shrink-0 text-muted-foreground/60" />
-                <button
-                  type="button"
-                  class="shrink-0 rounded px-1 py-0.5 hover:bg-accent hover:text-foreground"
-                  :class="i === crumbs(panes[side].listing?.path).length - 1 ? 'font-semibold text-foreground' : 'text-muted-foreground'"
-                  @click="browse(side, c.path)"
-                >
-                  {{ c.name }}
-                </button>
-              </template>
-            </div>
+            <AppTooltip :text="withShortcut(t('Folder induk', 'Parent folder'), 'filesParent')">
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                class="shrink-0"
+                :disabled="!panes[side].listing?.parent"
+                :aria-label="t('Folder induk', 'Parent folder')"
+                @click="browse(side, panes[side].listing?.parent || '')"
+              >
+                <CornerLeftUp />
+              </Button>
+            </AppTooltip>
+            <AppTooltip :text="panes[side].listing?.path">
+              <div class="flex min-w-0 flex-1 items-center overflow-x-auto [scrollbar-width:none]">
+                <template v-for="(c, i) in crumbs(panes[side].listing?.path)" :key="c.path">
+                  <ChevronRight v-if="i > 0 && crumbs(panes[side].listing?.path)[i - 1].name !== '/'" class="size-3 shrink-0 text-muted-foreground/60" />
+                  <button
+                    type="button"
+                    class="shrink-0 rounded px-1 py-0.5 hover:bg-accent hover:text-foreground"
+                    :class="i === crumbs(panes[side].listing?.path).length - 1 ? 'font-semibold text-foreground' : 'text-muted-foreground'"
+                    @click="browse(side, c.path)"
+                  >
+                    {{ c.name }}
+                  </button>
+                </template>
+              </div>
+            </AppTooltip>
           </nav>
 
           <div class="border-b p-2">
@@ -521,10 +545,9 @@ const downloadTitle = computed(() => transferTitle("remote", false));
               <InputGroupInput
                 v-model="panes[side].filter"
                 :disabled="!ready(side)"
-                :placeholder="t('Cari di folder ini… (Enter = semua subfolder)', 'Search this folder… (Enter = all subfolders)')"
+                :placeholder="t('Cari di folder ini…', 'Search this folder…')"
                 :aria-label="t('Cari file', 'Search files')"
-                @keydown.enter.prevent="deepSearch(side)"
-                @keydown.esc.prevent="clearSearch(side)"
+                @keydown="searchKey(side, $event)"
               />
               <InputGroupAddon align="inline-end">
                 <InputGroupButton
@@ -535,16 +558,17 @@ const downloadTitle = computed(() => transferTitle("remote", false));
                 >
                   <X />
                 </InputGroupButton>
-                <InputGroupButton
-                  size="xs"
-                  :variant="panes[side].results ? 'default' : 'ghost'"
-                  :disabled="!panes[side].filter.trim() || panes[side].searching"
-                  :title="t('Cari di semua subfolder (Enter)', 'Search all subfolders (Enter)')"
-                  @click="deepSearch(side)"
-                >
-                  <LoaderCircle v-if="panes[side].searching" class="animate-spin" /><FolderSearch v-else />
-                  {{ t("Subfolder", "Subfolders") }}
-                </InputGroupButton>
+                <AppTooltip :text="withShortcut(t('Cari di semua subfolder', 'Search all subfolders'), 'fileSearchSubmit')">
+                  <InputGroupButton
+                    size="xs"
+                    :variant="panes[side].results ? 'default' : 'ghost'"
+                    :disabled="!panes[side].filter.trim() || panes[side].searching"
+                    @click="deepSearch(side)"
+                  >
+                    <LoaderCircle v-if="panes[side].searching" class="animate-spin" /><FolderSearch v-else />
+                    {{ t("Subfolder", "Subfolders") }}
+                  </InputGroupButton>
+                </AppTooltip>
               </InputGroupAddon>
             </InputGroup>
           </div>
@@ -575,15 +599,15 @@ const downloadTitle = computed(() => transferTitle("remote", false));
                 <TableRow class="border-0 hover:bg-transparent">
                   <TableHead v-for="col in (['name', 'size', 'modified'] as SortKey[])" :key="col" class="h-8 px-0" :class="col === 'name' ? 'w-auto' : col === 'size' ? 'w-20 text-right' : 'w-32'">
                     <div class="flex h-8 items-center" :class="col === 'size' && 'justify-end'">
-                      <Checkbox
-                        v-if="col === 'name'"
-                        :model-value="allSelected(side)"
-                        :disabled="!view[side].length"
-                        class="ml-3 size-3.5 shrink-0"
-                        :aria-label="t('Pilih semua', 'Select all')"
-                        :title="t('Pilih semua (Ctrl+A)', 'Select all (Ctrl+A)')"
-                        @update:model-value="toggleAll(side)"
-                      />
+                      <AppTooltip v-if="col === 'name'" :text="withShortcut(t('Pilih semua', 'Select all'), 'filesSelectAll')">
+                        <Checkbox
+                          :model-value="allSelected(side)"
+                          :disabled="!view[side].length"
+                          class="ml-3 size-3.5 shrink-0"
+                          :aria-label="t('Pilih semua', 'Select all')"
+                          @update:model-value="toggleAll(side)"
+                        />
+                      </AppTooltip>
                       <button
                         type="button"
                         class="inline-flex h-8 min-w-0 flex-1 items-center gap-1 px-3 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase hover:text-foreground"
@@ -598,41 +622,40 @@ const downloadTitle = computed(() => transferTitle("remote", false));
                 </TableRow>
               </TableHeader>
               <TableBody>
-                <TableRow
-                  v-for="item in view[side]"
-                  :key="item.path"
-                  :data-path="item.path"
-                  :data-state="isSelected(side, item.path) ? 'selected' : undefined"
-                  :aria-selected="isSelected(side, item.path)"
-                  class="files-row group cursor-default border-0 select-none data-[state=selected]:bg-primary/12 data-[state=selected]:text-foreground"
-                  draggable="true"
-                  :title="item.path"
-                  @click="pick(side, item, $event)"
-                  @dblclick="open(side, item)"
-                  @dragstart="(dragFrom = side), dragStart(side, item, $event)"
-                  @dragend="(dragFrom = ''), (dropTarget = '')"
-                >
-                  <TableCell class="py-1.5 pl-3">
-                    <div class="flex min-w-0 items-center gap-2">
-                      <Checkbox
-                        :model-value="isSelected(side, item.path)"
-                        class="size-3.5 shrink-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 data-[state=checked]:opacity-100"
-                        :aria-label="`${t('Pilih', 'Select')} ${item.name}`"
-                        @click.stop
-                        @mousedown.stop
-                        @dblclick.stop
-                        @update:model-value="toggle(side, item)"
-                      />
-                      <WorkspaceFileIcon :name="item.name" :directory="item.directory" />
-                      <div class="min-w-0">
-                        <div class="truncate" :class="item.name.startsWith('.') && 'text-muted-foreground'">{{ item.name }}</div>
-                        <div v-if="panes[side].results && relative(side, item)" class="truncate font-mono text-[10px] text-muted-foreground">{{ relative(side, item) }}</div>
+                <AppTooltip v-for="item in view[side]" :key="item.path" :text="item.path">
+                  <TableRow
+                    :data-path="item.path"
+                    :data-state="isSelected(side, item.path) ? 'selected' : undefined"
+                    :aria-selected="isSelected(side, item.path)"
+                    class="files-row group cursor-default border-0 select-none data-[state=selected]:bg-primary/12 data-[state=selected]:text-foreground"
+                    draggable="true"
+                    @click="pick(side, item, $event)"
+                    @dblclick="open(side, item)"
+                    @dragstart="(dragFrom = side), dragStart(side, item, $event)"
+                    @dragend="(dragFrom = ''), (dropTarget = '')"
+                  >
+                    <TableCell class="py-1.5 pl-3">
+                      <div class="flex min-w-0 items-center gap-2">
+                        <Checkbox
+                          :model-value="isSelected(side, item.path)"
+                          class="size-3.5 shrink-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 data-[state=checked]:opacity-100"
+                          :aria-label="`${t('Pilih', 'Select')} ${item.name}`"
+                          @click.stop
+                          @mousedown.stop
+                          @dblclick.stop
+                          @update:model-value="toggle(side, item)"
+                        />
+                        <WorkspaceFileIcon :name="item.name" :directory="item.directory" />
+                        <div class="min-w-0">
+                          <div class="truncate" :class="item.name.startsWith('.') && 'text-muted-foreground'">{{ item.name }}</div>
+                          <div v-if="panes[side].results && relative(side, item)" class="truncate font-mono text-[10px] text-muted-foreground">{{ relative(side, item) }}</div>
+                        </div>
                       </div>
-                    </div>
-                  </TableCell>
-                  <TableCell class="py-1.5 text-right font-mono text-xs text-muted-foreground tabular-nums">{{ item.directory ? "" : size(item.size) }}</TableCell>
-                  <TableCell class="truncate py-1.5 pr-3 text-xs text-muted-foreground tabular-nums">{{ when(item.modified) }}</TableCell>
-                </TableRow>
+                    </TableCell>
+                    <TableCell class="py-1.5 text-right font-mono text-xs text-muted-foreground tabular-nums">{{ item.directory ? "" : size(item.size) }}</TableCell>
+                    <TableCell class="truncate py-1.5 pr-3 text-xs text-muted-foreground tabular-nums">{{ when(item.modified) }}</TableCell>
+                  </TableRow>
+                </AppTooltip>
               </TableBody>
             </Table>
             <div

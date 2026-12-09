@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { AgentThread } from "@/lib/agentThreads";
 import { t } from "@/lib/i18n";
+import { matchesShortcut } from "@/lib/shortcuts";
 
 /** Peta batch orkestrator: koordinator (kiri) terhubung ke worker (kanan). Garis worker yang
  *  sedang bekerja berdenyut; klik node untuk melihat tugasnya. */
@@ -36,6 +37,12 @@ function move(step: number) {
   if (!next) return;
   selected.value = next.id;
   document.getElementById(`agent-map-${next.id}`)?.focus();
+}
+function onKey(event: KeyboardEvent) {
+  const next = matchesShortcut("workerNext", event);
+  if (!next && !matchesShortcut("workerPrevious", event)) return;
+  event.preventDefault();
+  move(next ? 1 : -1);
 }
 </script>
 
@@ -68,7 +75,7 @@ function move(step: number) {
       </svg>
 
       <div class="grid min-w-0" :style="{ gap: GAP + 'px' }" role="listbox" :aria-label="t('Worker', 'Workers')"
-        @keydown.down.prevent="move(1)" @keydown.up.prevent="move(-1)">
+        @keydown="onKey">
         <button v-for="w in workers" :id="`agent-map-${w.id}`" :key="w.id" type="button" role="option" :aria-selected="w.id === selected"
           class="flex min-w-0 items-center gap-2 rounded-md border bg-background px-2 text-left outline-none transition-colors hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/50"
           :class="w.id === selected && 'border-primary/60 bg-accent/40'" :style="{ height: ROW + 'px' }" @click="selected = w.id">

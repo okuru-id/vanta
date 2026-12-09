@@ -35,6 +35,7 @@ watch(folded, (v) => {
 </script>
 
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
 import { dbGet, dbSet, useDb } from "@/lib/db";
 import { computed, ref, watch } from "vue";
 import { toast } from "vue-sonner";
@@ -186,16 +187,17 @@ function rowMenu(p: Profile): MenuEntry[] {
           <TableHead class="hidden md:table-cell">
             <span class="inline-flex items-center gap-1">
               Endpoint
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                :aria-pressed="hideEndpoints"
-                :aria-label="hideEndpoints ? t('Tampilkan endpoint dan login', 'Show endpoints and logins') : t('Sensor endpoint dan login', 'Hide endpoints and logins')"
-                :title="hideEndpoints ? t('Tampilkan endpoint dan login', 'Show endpoints and logins') : t('Sensor endpoint dan login', 'Hide endpoints and logins')"
-                @click="hideEndpoints = !hideEndpoints"
-              >
-                <component :is="hideEndpoints ? EyeOff : Eye" />
-              </Button>
+              <AppTooltip :text="hideEndpoints ? t('Tampilkan endpoint dan login', 'Show endpoints and logins') : t('Sensor endpoint dan login', 'Hide endpoints and logins')">
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  :aria-pressed="hideEndpoints"
+                  :aria-label="hideEndpoints ? t('Tampilkan endpoint dan login', 'Show endpoints and logins') : t('Sensor endpoint dan login', 'Hide endpoints and logins')"
+                  @click="hideEndpoints = !hideEndpoints"
+                >
+                  <component :is="hideEndpoints ? EyeOff : Eye" />
+                </Button>
+              </AppTooltip>
             </span>
           </TableHead>
           <TableHead v-if="!ssh">Status</TableHead>
@@ -238,16 +240,17 @@ function rowMenu(p: Profile): MenuEntry[] {
           <TableCell class="hidden max-w-56 text-muted-foreground md:table-cell">
             <div class="flex items-center gap-1">
               <span class="truncate" :class="hideEndpoints && 'tracking-widest select-none'">{{ hideEndpoints ? MASK : endpoint(p) || "—" }}</span>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                class="shrink-0 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100"
-                :aria-label="t('Salin konfigurasi', 'Copy config')"
-                :title="t('Salin konfigurasi', 'Copy config')"
-                @click.stop="copyConfig(p)"
-              >
-                <Copy />
-              </Button>
+              <AppTooltip :text="t('Salin konfigurasi', 'Copy config')">
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  class="shrink-0 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100"
+                  :aria-label="t('Salin konfigurasi', 'Copy config')"
+                  @click.stop="copyConfig(p)"
+                >
+                  <Copy />
+                </Button>
+              </AppTooltip>
             </div>
           </TableCell>
           <TableCell v-if="!ssh" class="text-xs" :class="STATUS_TEXT[phaseOf(p)]">{{ p.kind === "ssh" ? "—" : "● " + PHASE_TEXT[phaseOf(p)] }}</TableCell>
@@ -266,27 +269,28 @@ function rowMenu(p: Profile): MenuEntry[] {
               >
                 {{ p.kind === 'ssh' ? t("Buka terminal", "Open terminal") : "Connect" }}
               </Button>
-              <Button
-                v-if="p.kind === 'ssh'"
-                size="icon"
-                variant="ghost"
-                class="size-8 text-muted-foreground"
-                :aria-label="`${t('Transfer file', 'Transfer files')} ${p.name}`"
-                :title="t('Transfer file (SCP)', 'Transfer files (SCP)')"
-                @click="emit('transfer', p)"
-              >
-                <ArrowUpDown class="size-3.5" />
-              </Button>
-              <Button
-                size="icon"
-                variant="ghost"
-                class="size-8 text-muted-foreground"
-                :aria-label="`Edit ${p.name}`"
-                :title="`Edit ${p.name}`"
-                @click="emit('open', p)"
-              >
-                <Pencil class="size-3.5" />
-              </Button>
+              <AppTooltip v-if="p.kind === 'ssh'" :text="t('Transfer file (SCP)', 'Transfer files (SCP)')">
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  class="size-8 text-muted-foreground"
+                  :aria-label="`${t('Transfer file', 'Transfer files')} ${p.name}`"
+                  @click="emit('transfer', p)"
+                >
+                  <ArrowUpDown class="size-3.5" />
+                </Button>
+              </AppTooltip>
+              <AppTooltip :text="`Edit ${p.name}`">
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  class="size-8 text-muted-foreground"
+                  :aria-label="`Edit ${p.name}`"
+                  @click="emit('open', p)"
+                >
+                  <Pencil class="size-3.5" />
+                </Button>
+              </AppTooltip>
               <Button v-if="workspace" size="icon-sm" variant="ghost" :aria-pressed="favorites?.includes(p.id)" :aria-label="t('Favorit', 'Favorite') + ' ' + p.name" @click="emit('favorite', p.id)">
                 <Star :class="favorites?.includes(p.id) && 'fill-amber-400 text-amber-400'" />
               </Button>

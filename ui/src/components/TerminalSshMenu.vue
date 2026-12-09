@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, ref } from "vue";
 import { ChevronDown, Server, Settings2 } from "@lucide/vue";
 import type { ClassValue } from "clsx";
@@ -44,17 +45,19 @@ function manage() {
 <template>
   <Combobox :model-value="null" :open="open" @update:open="setOpen" @update:model-value="pick">
     <ComboboxAnchor as-child class="w-auto">
-      <ComboboxTrigger as-child :aria-label="label" :title="label">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          :class="['w-9 gap-0 text-muted-foreground hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-accent-foreground', triggerClass]"
-        >
-          <Server class="size-3.5" aria-hidden="true" />
-          <ChevronDown class="size-2 opacity-70" aria-hidden="true" />
-        </Button>
-      </ComboboxTrigger>
+      <AppTooltip :text="label">
+        <ComboboxTrigger as-child :aria-label="label">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            :class="['w-9 gap-0 text-muted-foreground hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-accent-foreground', triggerClass]"
+          >
+            <Server class="size-3.5" aria-hidden="true" />
+            <ChevronDown class="size-2 opacity-70" aria-hidden="true" />
+          </Button>
+        </ComboboxTrigger>
+      </AppTooltip>
     </ComboboxAnchor>
     <ComboboxList
       align="end"
@@ -76,20 +79,19 @@ function manage() {
         <ComboboxEmpty class="px-2 py-4 text-xs text-muted-foreground" role="status">
           {{ profiles.length ? t("Tidak ada server SSH yang cocok.", "No matching SSH servers.") : t("Belum ada profil SSH.", "No saved SSH profiles.") }}
         </ComboboxEmpty>
-        <ComboboxItem
-          v-for="profile in profiles"
-          :key="profile.id"
-          :value="profile.id"
-          :text-value="`${profileName(profile)} ${profileDetail(profile)}`"
-          :title="profileDetail(profile)"
-          class="cursor-pointer"
-        >
-          <Server class="size-4" aria-hidden="true" />
-          <span class="grid min-w-0 flex-1 gap-0.5">
-            <span class="truncate font-medium">{{ profileName(profile) }}</span>
-            <span v-if="profileDetail(profile)" class="truncate text-xs text-muted-foreground">{{ profileDetail(profile) }}</span>
-          </span>
-        </ComboboxItem>
+        <AppTooltip v-for="profile in profiles" :key="profile.id" :text="profileDetail(profile)">
+          <ComboboxItem
+            :value="profile.id"
+            :text-value="`${profileName(profile)} ${profileDetail(profile)}`"
+            class="cursor-pointer"
+          >
+            <Server class="size-4" aria-hidden="true" />
+            <span class="grid min-w-0 flex-1 gap-0.5">
+              <span class="truncate font-medium">{{ profileName(profile) }}</span>
+              <span v-if="profileDetail(profile)" class="truncate text-xs text-muted-foreground">{{ profileDetail(profile) }}</span>
+            </span>
+          </ComboboxItem>
+        </AppTooltip>
       </ComboboxViewport>
       <div class="shrink-0 border-t p-1">
         <Button

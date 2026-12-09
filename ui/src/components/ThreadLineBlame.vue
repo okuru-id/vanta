@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { GitCommitHorizontal, LoaderCircle, X } from "@lucide/vue";
@@ -61,18 +62,19 @@ defineExpose({ check });
 
 <template>
   <div class="flex shrink-0 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-t bg-card px-3 py-1 text-xs">
-    <Button variant="ghost" size="xs" class="shrink-0"
-      :title="t('Cek siapa yang terakhir mengubah baris aktif', 'See who last changed the active line')"
-      @click="check()"><GitCommitHorizontal /> Git Blame</Button>
+    <AppTooltip :text="t('Cek siapa yang terakhir mengubah baris aktif', 'See who last changed the active line')">
+      <Button variant="ghost" size="xs" class="shrink-0"
+        @click="check()"><GitCommitHorizontal /> Git Blame</Button>
+    </AppTooltip>
     <div v-if="shown" role="status" class="flex min-w-0 flex-1 items-center gap-2 text-muted-foreground">
       <span class="shrink-0 font-mono text-[10px]">{{ t("Baris", "Line") }} {{ shownLine }}</span>
       <LoaderCircle v-if="loading" class="size-3.5 shrink-0 animate-spin" :aria-label="t('Memuat Git Blame', 'Loading Git Blame')" />
-      <span v-else-if="error" class="min-w-0" :title="error">{{ error }}</span>
+      <AppTooltip v-else-if="error" :text="error"><span class="min-w-0">{{ error }}</span></AppTooltip>
       <template v-else-if="result?.kind === 'committed'">
-        <span class="min-w-0 truncate font-medium text-foreground" :title="result.author">{{ result.author }}</span>
-        <code class="shrink-0 text-[10px]" :title="result.commit">{{ result.commit.slice(0, 8) }}</code>
+        <AppTooltip :text="result.author"><span class="min-w-0 truncate font-medium text-foreground">{{ result.author }}</span></AppTooltip>
+        <AppTooltip :text="result.commit"><code class="shrink-0 text-[10px]">{{ result.commit.slice(0, 8) }}</code></AppTooltip>
         <span class="shrink-0">{{ formattedDate }}</span>
-        <span class="min-w-0 truncate" :title="result.summary">{{ result.summary }}</span>
+        <AppTooltip :text="result.summary"><span class="min-w-0 truncate">{{ result.summary }}</span></AppTooltip>
       </template>
       <span v-else-if="result?.kind === 'uncommitted'">{{ t("Belum masuk commit.", "Not committed yet.") }}</span>
       <span v-else-if="result?.kind === 'untracked'">{{ t("File belum dilacak Git.", "File is not tracked by Git.") }}</span>

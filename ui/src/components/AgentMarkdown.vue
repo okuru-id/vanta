@@ -1,7 +1,5 @@
 <script lang="ts">
 import MarkdownIt from "markdown-it";
-import { buttonVariants } from "@/components/ui/button";
-import { t } from "@/lib/i18n";
 
 // Teks agent tidak tepercaya: HTML tidak dirender dan gambar (bisa membocorkan data lewat URL-nya) dimatikan.
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true }).disable("image");
@@ -10,27 +8,55 @@ md.linkify.set({ fuzzyLink: false, fuzzyEmail: false });
 // Tanpa href, supaya klik apa pun (termasuk klik tengah dan menu klik kanan) tidak memindahkan halaman aplikasi.
 md.renderer.rules.link_open = (tokens, i) => {
   const url = md.utils.escapeHtml(String(tokens[i].attrGet("href") ?? ""));
-  return `<a role="link" tabindex="0" title="${url}" data-url="${url}">`;
+  return `<a role="link" tabindex="0" data-url="${url}">`;
 };
-// Blok kode (perintah) diberi tombol salin; ikon Copy/Check dari lucide.
-const svg = (d: string) => `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
-const copyIcon = svg('<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>');
-const checkIcon = svg('<path d="M20 6 9 17l-5-5"/>');
+// Sisakan tempat untuk tombol Vue di setiap blok kode.
 for (const rule of ["fence", "code_block"] as const) {
   const render = md.renderer.rules[rule]!;
-  md.renderer.rules[rule] = (...args) => {
-    const label = t("Salin", "Copy");
-    return `<div class="code-block">${render(...args)}<button type="button" data-copy class="${buttonVariants({ variant: "ghost", size: "icon-xs" })}" aria-label="${label}" title="${label}">${copyIcon}${checkIcon}</button></div>`;
-  };
+  md.renderer.rules[rule] = (...args) => `<div class="code-block">${render(...args)}<button data-copy></button></div>`;
 }
 </script>
 
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, h, type VNodeChild } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import { Check, Copy } from "@lucide/vue";
+import AppTooltip from "@/components/AppTooltip.vue";
+import { Button } from "@/components/ui/button";
+import { t } from "@/lib/i18n";
 
 const props = defineProps<{ text: string }>();
-const html = computed(() => md.render(props.text));
+const nodes = computed(() => {
+  const template = document.createElement("template");
+  template.innerHTML = md.render(props.text);
+  return Array.from(template.content.childNodes, renderNode);
+});
+const MarkdownContent = () => nodes.value;
+
+function renderNode(node: Node): VNodeChild {
+  if (node instanceof Text) return node.data;
+  if (!(node instanceof HTMLElement)) return null;
+
+  if (node.hasAttribute("data-copy")) {
+    const label = t("Salin", "Copy");
+    return h(AppTooltip, { text: label }, () => h(Button, {
+      type: "button", variant: "ghost", size: "icon-xs", "aria-label": label, "data-copy": "",
+    }, () => [h(Copy), h(Check)]));
+  }
+
+  const children = Array.from(node.childNodes, renderNode);
+  const url = node.dataset.url;
+  if (node.localName === "a" && url !== undefined) {
+    return h(AppTooltip, { text: url }, () => h("a", { role: "link", tabindex: 0, "data-url": url }, children));
+  }
+
+  const attrs: Record<string, string> = {};
+  for (const name of ["class", "start", "style"]) {
+    const value = node.getAttribute(name);
+    if (value !== null) attrs[name] = value;
+  }
+  return h(node.localName, attrs, children);
+}
 
 async function copyCode(button: HTMLElement) {
   const code = button.parentElement?.querySelector("pre")?.textContent ?? "";
@@ -52,7 +78,9 @@ function openLink(event: Event) {
 </script>
 
 <template>
-  <div class="markdown text-sm leading-relaxed break-words" @click="openLink" @keydown.enter="openLink" v-html="html" />
+  <div class="markdown text-sm leading-relaxed break-words" @click="openLink" @keydown.enter="openLink">
+    <MarkdownContent />
+  </div>
 </template>
 
 <style scoped>

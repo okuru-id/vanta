@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, nextTick, ref, watch } from "vue";
 import { ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, Pencil, Plus, Search, Trash2, UsersRound, X } from "@lucide/vue";
 import { toast } from "vue-sonner";
@@ -434,7 +435,7 @@ async function remove(orchestrator: AgentOrchestrator) {
                   <CardHeader class="items-center gap-2 px-3">
                     <CardTitle class="flex min-w-0 items-center gap-2 text-sm">
                       <AgentLogo :name="worker.name" :command="worker.command" class="size-4 shrink-0" />
-                      <span class="truncate" :title="worker.name">{{ worker.name }}</span>
+                      <AppTooltip :text="worker.name"><span class="truncate">{{ worker.name }}</span></AppTooltip>
                     </CardTitle>
                     <CardAction>
                       <Button type="button" size="icon-xs" variant="ghost" class="shrink-0 text-muted-foreground" :disabled="saving"

@@ -400,7 +400,10 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
         return { ...info, models: { currentModelId: "auto", availableModels: ["auto", "pro", "flash"].map((modelId) => ({ modelId, name: `Gemini ${modelId}` })) } };
       }
       acp.model = "model-1";
-      return { ...info, configOptions: acpOptions(acp) };
+      // seperti agent jcode: katalog rute memberi nama provider untuk setiap model.
+      const providers = ["Anthropic", "OpenAI", "Google", "OpenRouter"];
+      const modelProviders = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`model-${i + 1}`, [providers[i % 4], ...(i % 5 === 0 ? [providers[(i + 1) % 4]] : [])]]));
+      return { ...info, configOptions: acpOptions(acp), modelProviders };
     },
     acp_set_option: async ({ run, id, value }) => {
       const acp = agents.get(run);

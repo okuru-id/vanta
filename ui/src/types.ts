@@ -422,6 +422,15 @@ export interface AcpTokenUsage {
   totalTokens?: number | null;
 }
 
+export interface AcpPromptResult {
+  stopReason?: string;
+  usage?: AcpTokenUsage | null;
+  _meta?: {
+    usage?: AcpTokenUsage | null;
+    quota?: { token_count?: unknown } | null;
+  } | null;
+}
+
 /** Satu `session/update`; hanya jenis dan field yang dipakai UI. */
 export type AcpUpdate = (
   | { sessionUpdate: "agent_message_chunk" | "agent_thought_chunk"; content: AcpContent; messageId?: string }

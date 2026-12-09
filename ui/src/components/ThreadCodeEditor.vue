@@ -3,11 +3,12 @@ import { onBeforeUnmount, onMounted, ref } from "vue";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import { bracketMatching, defaultHighlightStyle, indentOnInput, syntaxHighlighting, HighlightStyle } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
-import { EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, type Command } from "@codemirror/view";
+import * as commands from "@codemirror/commands";
 import { t } from "@/lib/i18n";
 import ThreadLineBlame from "@/components/ThreadLineBlame.vue";
 import type { ThreadFileTab } from "@/lib/threadFileTabs";
+import { matchesShortcut, type ShortcutAction } from "@/lib/shortcuts";
 
 const props = defineProps<{ file: ThreadFileTab }>();
 const emit = defineEmits<{ save: []; ready: []; cursor: [line: number, column: number]; language: [name: string] }>();
@@ -15,6 +16,25 @@ const mount = ref<HTMLElement>();
 const activeLine = ref(1);
 const blame = ref<{ check: (line?: number) => Promise<void> }>();
 let view: EditorView | undefined;
+
+const codeCommands: [ShortcutAction, Command][] = [
+  ["codeUndo", commands.undo], ["codeRedo", commands.redo],
+  ["codeUndoSelection", commands.undoSelection], ["codeRedoSelection", commands.redoSelection],
+  ["codeSyntaxLeft", commands.cursorSyntaxLeft], ["codeSyntaxRight", commands.cursorSyntaxRight],
+  ["codeSelectSyntaxLeft", commands.selectSyntaxLeft], ["codeSelectSyntaxRight", commands.selectSyntaxRight],
+  ["codeMoveUp", commands.moveLineUp], ["codeMoveDown", commands.moveLineDown],
+  ["codeCopyUp", commands.copyLineUp], ["codeCopyDown", commands.copyLineDown],
+  ["codeAddCursorUp", commands.addCursorAbove], ["codeAddCursorDown", commands.addCursorBelow],
+  ["codeSimplifySelection", commands.simplifySelection], ["codeBlankLine", commands.insertBlankLine],
+  ["codeSelectLine", commands.selectLine], ["codeSelectParent", commands.selectParentSyntax],
+  ["codeIndentLess", commands.indentLess], ["codeIndentMore", commands.indentMore],
+  ["codeIndent", commands.indentSelection], ["codeDeleteLine", commands.deleteLine],
+  ["codeMatchingBracket", commands.cursorMatchingBracket], ["codeLineComment", commands.toggleComment],
+  ["codeBlockComment", commands.toggleBlockComment], ["codeTabFocus", commands.toggleTabFocusMode],
+];
+const remappable = new Set(codeCommands.map(([, command]) => command));
+const standardBindings = [...commands.defaultKeymap, ...commands.historyKeymap]
+  .filter(binding => !binding.run || !remappable.has(binding.run));
 
 type Grammar = [string, () => Promise<Extension>];
 const definitions: [RegExp, Grammar][] = [
@@ -73,7 +93,14 @@ onMounted(async () => {
         },
       },
     }),
-    keymap.of([{ key: "Mod-s", run: handleSave, preventDefault: true }, ...defaultKeymap, ...historyKeymap]),
+    EditorView.domEventHandlers({
+      keydown(event, editor) {
+        if (matchesShortcut("fileSave", event)) return handleSave();
+        const binding = codeCommands.find(([action]) => matchesShortcut(action, event));
+        return binding ? binding[1](editor) : false;
+      },
+    }),
+    keymap.of(standardBindings),
     EditorView.contentAttributes.of({
       "aria-label": t("Isi file", "File contents"),
       "aria-readonly": String(!!file.readonly),
@@ -97,7 +124,7 @@ onMounted(async () => {
     state = EditorState.create({
       doc: file.initial,
       extensions: [
-        history(), highlightActiveLineGutter(), highlightActiveLine(),
+        commands.history(), highlightActiveLineGutter(), highlightActiveLine(),
         indentOnInput(), bracketMatching(), EditorState.tabSize.of(4), EditorState.readOnly.of(!!file.readonly),
         EditorView.editable.of(!file.readonly), syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
         syntaxHighlighting(palette), language.of([]), callbacks.of(behavior),

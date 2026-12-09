@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -115,9 +116,11 @@ const card = "rounded-[15px] border bg-card";
             <span class="device-icon grid size-14 place-items-center rounded-2xl border border-primary/35 text-accent-foreground"><Laptop class="size-8" /></span>
             <div class="grid max-w-full content-start justify-items-center gap-1.5 pt-2">
               <strong class="text-sm">{{ t("Perangkat ini", "This device") }}</strong>
-              <Button v-if="locals.length" size="sm" variant="outline" class="h-auto max-w-full gap-1 px-2 py-1 text-xs" :title="localApps.join(', ')" @click="emit('go', 'local')">
-                <Terminal /><span class="truncate">{{ locals.length }} {{ t("terminal lokal", locals.length === 1 ? "local terminal" : "local terminals") }}{{ localApps.length ? " · " + localApps.join(", ") : "" }}</span>
-              </Button>
+              <AppTooltip v-if="locals.length" :text="localApps.join(', ')">
+                <Button size="sm" variant="outline" class="h-auto max-w-full gap-1 px-2 py-1 text-xs" @click="emit('go', 'local')">
+                  <Terminal /><span class="truncate">{{ locals.length }} {{ t("terminal lokal", locals.length === 1 ? "local terminal" : "local terminals") }}{{ localApps.length ? " · " + localApps.join(", ") : "" }}</span>
+                </Button>
+              </AppTooltip>
               <Button v-if="agent.running" size="sm" variant="outline" class="h-auto max-w-full gap-1 px-2 py-1 text-xs" @click="emit('go', 'agent')">
                 <component :is="agent.busy ? CirclePlay : Bot" />Agent · {{ agent.busy ? t("bekerja", "working") : t("siap", "ready") }}
               </Button>
@@ -138,7 +141,7 @@ const card = "rounded-[15px] border bg-card";
               @click="emit('detail', p)">
               <ShieldCheck v-if="phaseOf(p) === 'connected'" class="mb-1 size-7 text-accent-foreground" />
               <LoaderCircle v-else class="mb-1 size-7 text-warning motion-safe:animate-spin" />
-              <strong class="w-full truncate text-sm" :title="p.name">{{ p.name }}</strong>
+              <AppTooltip :text="p.name"><strong class="w-full truncate text-sm">{{ p.name }}</strong></AppTooltip>
               <span class="text-xs text-muted-foreground">{{ KINDS[p.kind].label }}</span>
               <span class="text-xs"><span class="mr-1.5 inline-block size-1.5 rounded-full" :class="phaseOf(p) === 'connected' ? 'bg-success' : 'bg-warning'" />{{ PHASE_TEXT[phaseOf(p)] }}</span>
             </Button>
@@ -213,7 +216,7 @@ const card = "rounded-[15px] border bg-card";
         </div>
         <dl class="mt-5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 gap-y-3 text-sm">
           <dt class="text-muted-foreground">{{ t("Tipe", "Type") }}</dt><dd class="truncate">{{ KINDS[hero.kind].label }}</dd>
-          <dt class="text-muted-foreground">Server</dt><dd class="truncate" :title="endpoint(hero)">{{ endpoint(hero) || "—" }}</dd>
+          <dt class="text-muted-foreground">Server</dt><AppTooltip :text="endpoint(hero)"><dd class="truncate">{{ endpoint(hero) || "—" }}</dd></AppTooltip>
           <dt class="text-muted-foreground">IP (VPN)</dt><dd class="truncate">{{ vpnIp(hero) }}</dd>
           <dt class="text-muted-foreground">{{ t("Terhubung", "Connected") }}</dt><dd class="tabular-nums">{{ duration(hero.id) }}</dd>
           <dt class="text-muted-foreground">Transfer</dt>
@@ -262,7 +265,7 @@ const card = "rounded-[15px] border bg-card";
           </span>
           <div class="min-w-0 flex-1">
             <p class="truncate text-sm font-semibold">{{ a.title }}</p>
-            <p class="truncate text-xs text-muted-foreground" :title="a.desc">{{ a.desc }}</p>
+            <AppTooltip :text="a.desc"><p class="truncate text-xs text-muted-foreground">{{ a.desc }}</p></AppTooltip>
           </div>
           <time class="shrink-0 text-[11px] text-muted-foreground">{{ a.time }}</time>
         </li>

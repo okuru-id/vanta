@@ -1,5 +1,6 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useDb } from "@/lib/db";
+import { matchesShortcut } from "@/lib/shortcuts";
 
 const MIN_WIDTH = 206;
 const MAX_WIDTH = 440;
@@ -53,12 +54,13 @@ export function useWorkspaceSidebarWidth() {
   }
 
   function keydown(event: KeyboardEvent) {
-    if (dragging.value || event.altKey || event.ctrlKey || event.metaKey) return;
-    const step = event.shiftKey ? KEY_STEP * 3 : KEY_STEP;
-    const next = event.key === "ArrowLeft" ? width.value - step
-      : event.key === "ArrowRight" ? width.value + step
-      : event.key === "Home" ? MIN_WIDTH
-      : event.key === "End" ? maxWidth.value : null;
+    if (dragging.value) return;
+    const next = matchesShortcut("sidebarNarrower", event) ? width.value - KEY_STEP
+      : matchesShortcut("sidebarWider", event) ? width.value + KEY_STEP
+      : matchesShortcut("sidebarNarrowerFast", event) ? width.value - KEY_STEP * 3
+      : matchesShortcut("sidebarWiderFast", event) ? width.value + KEY_STEP * 3
+      : matchesShortcut("sidebarMinimum", event) ? MIN_WIDTH
+      : matchesShortcut("sidebarMaximum", event) ? maxWidth.value : null;
     if (next === null) return;
     event.preventDefault();
     saved.value = clampWidth(next);

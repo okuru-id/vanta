@@ -44,15 +44,8 @@ export const THEMES: Record<string, { label: string; colors: ITheme }> = {
   },
 };
 
-const DEFAULTS = {
-  theme: "vanta",
-  /** Kosong = font monospace sistem. */
-  font: "",
-  fontSize: 14,
-  lineHeight: 1,
-  cursor: "block" as "block" | "bar" | "underline",
-  cursorBlink: true,
-  /** Pintasan seperti "Ctrl+Shift+C"; kosong = nonaktif. */
+/** Pintasan seperti "Ctrl+Shift+C"; kosong = nonaktif. */
+const DEFAULT_SHORTCUTS = {
   copyKey: "Ctrl+Shift+C",
   pasteKey: "Ctrl+Shift+V",
   splitRightKey: "Ctrl+Shift+ArrowRight",
@@ -63,12 +56,24 @@ const DEFAULTS = {
   focusUpKey: "Ctrl+ArrowUp",
   focusDownKey: "Ctrl+ArrowDown",
   nextPaneKey: "Ctrl+Shift+N",
+};
+export type TerminalShortcutKey = keyof typeof DEFAULT_SHORTCUTS;
+
+const DEFAULT_SETTINGS = {
+  theme: "vanta",
+  /** Kosong = font monospace sistem. */
+  font: "",
+  fontSize: 14,
+  lineHeight: 1,
+  cursor: "block" as "block" | "bar" | "underline",
+  cursorBlink: true,
   copyOnSelect: false,
   rightClickPaste: false,
   scrollback: 1000,
   closeOnExit: true,
   vimHelp: true,
 };
+const DEFAULTS = { ...DEFAULT_SETTINGS, ...DEFAULT_SHORTCUTS };
 
 function load(): typeof DEFAULTS {
   const cfg: Record<string, unknown> = { ...DEFAULTS };
@@ -92,8 +97,12 @@ watch(termConfig, (cfg) => {
   }
 });
 
-export function resetTermConfig() {
-  Object.assign(termConfig, DEFAULTS);
+export function resetTermSettings() {
+  Object.assign(termConfig, DEFAULT_SETTINGS);
+}
+
+export function resetTermShortcuts() {
+  Object.assign(termConfig, DEFAULT_SHORTCUTS);
 }
 
 export function fontFamily() {

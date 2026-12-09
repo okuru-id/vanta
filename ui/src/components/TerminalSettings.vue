@@ -6,11 +6,9 @@ import { FieldGroup } from "@/components/ui/field";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import SettingRow from "@/components/SettingRow.vue";
-import ShortcutInput from "@/components/ShortcutInput.vue";
 import { lang, t } from "@/lib/i18n";
-import { THEMES, fontFamily, resetTermConfig, termConfig as c } from "@/lib/terminal";
+import { THEMES, fontFamily, resetTermSettings, termConfig as c } from "@/lib/terminal";
 
-defineProps<{shortcutsOnly?:boolean}>();
 const fonts = ref<string[]>([]);
 invoke<string[]>("mono_fonts").then((v) => (fonts.value = v)).catch(() => {});
 /** Select tidak menerima nilai kosong, jadi font sistem ditandai "system". */
@@ -31,17 +29,11 @@ const cursorStyle = computed(() => {
   }[c.cursor];
 });
 
-const KEYS = [
-  "copyKey", "pasteKey", "splitRightKey", "splitDownKey", "closePaneKey",
-  "focusLeftKey", "focusRightKey", "focusUpKey", "focusDownKey", "nextPaneKey",
-] as const;
-const taken = (self: (typeof KEYS)[number]) => KEYS.filter((k) => k !== self).map((k) => c[k]);
-
 const section = "rounded-[15px] border bg-card p-6";
 </script>
 
 <template>
-  <section v-if="!shortcutsOnly" :class="section">
+  <section :class="section">
     <h2 class="mb-5 text-xl font-bold">{{ t("Tampilan", "Appearance") }}</h2>
     <FieldGroup class="gap-5">
       <div
@@ -114,19 +106,9 @@ const section = "rounded-[15px] border bg-card p-6";
     </FieldGroup>
   </section>
 
-  <section v-if="!shortcutsOnly" :class="section">
+  <section :class="section">
     <h2 class="mb-5 text-xl font-bold">{{ t("Salin & tempel", "Copy & paste") }}</h2>
     <FieldGroup class="gap-5">
-      <SettingRow
-        id="t-copy"
-        :label="t('Tombol salin', 'Copy shortcut')"
-        :description="t('Ctrl+C tetap menghentikan proses bila tidak ada teks yang dipilih.', 'Ctrl+C still interrupts the running process when no text is selected.')"
-      >
-        <ShortcutInput id="t-copy" v-model="c.copyKey" :taken="taken('copyKey')" />
-      </SettingRow>
-      <SettingRow id="t-paste" :label="t('Tombol tempel', 'Paste shortcut')">
-        <ShortcutInput id="t-paste" v-model="c.pasteKey" :taken="taken('pasteKey')" />
-      </SettingRow>
       <SettingRow id="t-select" :label="t('Salin otomatis saat teks dipilih', 'Copy automatically when text is selected')">
         <Switch id="t-select" v-model="c.copyOnSelect" />
       </SettingRow>
@@ -141,48 +123,6 @@ const section = "rounded-[15px] border bg-card p-6";
   </section>
 
   <section :class="section">
-    <h2 class="mb-5 text-xl font-bold">{{ t("Bagi terminal", "Split terminal") }}</h2>
-    <FieldGroup class="gap-5">
-      <SettingRow
-        id="t-right-split"
-        :label="t('Bagi ke kanan', 'Split right')"
-        :description="t('Di terminal SSH, panel baru membuka sesi baru ke server yang sama.', 'In an SSH terminal, a new pane opens a new session to the same server.')"
-      >
-        <ShortcutInput id="t-right-split" v-model="c.splitRightKey" :taken="taken('splitRightKey')" />
-      </SettingRow>
-      <SettingRow id="t-down-split" :label="t('Bagi ke bawah', 'Split down')">
-        <ShortcutInput id="t-down-split" v-model="c.splitDownKey" :taken="taken('splitDownKey')" />
-      </SettingRow>
-      <SettingRow
-        id="t-close-pane"
-        :label="t('Tutup panel yang aktif', 'Close the active pane')"
-        :description="t('Hanya saat terminal dibagi. Kalau tidak, tombolnya dikirim ke terminal.', 'Only while the terminal is split. Otherwise the keys go to the terminal.')"
-      >
-        <ShortcutInput id="t-close-pane" v-model="c.closePaneKey" :taken="taken('closePaneKey')" />
-      </SettingRow>
-      <SettingRow
-        id="t-focus-left"
-        :label="t('Pindah ke panel kiri', 'Go to the left pane')"
-        :description="t('Pintasan pindah arah juga hanya berlaku saat terminal dibagi.', 'The directional shortcuts also work only while the terminal is split.')"
-      >
-        <ShortcutInput id="t-focus-left" v-model="c.focusLeftKey" :taken="taken('focusLeftKey')" />
-      </SettingRow>
-      <SettingRow id="t-focus-right" :label="t('Pindah ke panel kanan', 'Go to the right pane')">
-        <ShortcutInput id="t-focus-right" v-model="c.focusRightKey" :taken="taken('focusRightKey')" />
-      </SettingRow>
-      <SettingRow id="t-focus-up" :label="t('Pindah ke panel atas', 'Go to the pane above')">
-        <ShortcutInput id="t-focus-up" v-model="c.focusUpKey" :taken="taken('focusUpKey')" />
-      </SettingRow>
-      <SettingRow id="t-focus-down" :label="t('Pindah ke panel bawah', 'Go to the pane below')">
-        <ShortcutInput id="t-focus-down" v-model="c.focusDownKey" :taken="taken('focusDownKey')" />
-      </SettingRow>
-      <SettingRow id="t-next" :label="t('Pindah ke panel berikutnya', 'Go to the next pane')">
-        <ShortcutInput id="t-next" v-model="c.nextPaneKey" :taken="taken('nextPaneKey')" />
-      </SettingRow>
-    </FieldGroup>
-  </section>
-
-  <section v-if="!shortcutsOnly" :class="section">
     <h2 class="mb-5 text-xl font-bold">{{ t("Sesi", "Session") }}</h2>
     <FieldGroup class="gap-5">
       <SettingRow
@@ -207,6 +147,6 @@ const section = "rounded-[15px] border bg-card p-6";
 
   <div class="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
     <span class="mr-auto">{{ t("Perubahan langsung tersimpan dan berlaku untuk semua terminal.", "Changes are saved right away and apply to all terminals.") }}</span>
-    <Button variant="outline" @click="resetTermConfig">{{ t("Kembalikan ke bawaan", "Reset to defaults") }}</Button>
+    <Button variant="outline" @click="resetTermSettings">{{ t("Kembalikan ke bawaan", "Reset to defaults") }}</Button>
   </div>
 </template>

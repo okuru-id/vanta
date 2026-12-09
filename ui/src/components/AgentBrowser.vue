@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useResizeObserver } from "@vueuse/core";
 import { invoke } from "@tauri-apps/api/core";
@@ -8,6 +9,7 @@ import type { MenuEntry } from "@/lib/context-menu";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/i18n";
+import { effectiveShortcutKeys, matchesShortcut, withShortcut } from "@/lib/shortcuts";
 
 /** Elemen yang dipilih di halaman (lihat src-tauri/src/browser_picker.js). */
 export interface BrowserPick {
@@ -257,7 +259,18 @@ async function go(raw = typed.value, target = tab.value, wait = false) {
 
 function togglePick() {
   picking.value = !picking.value;
-  frames.get(activeId.value)?.contentWindow?.postMessage({ vanta: "pick", on: picking.value }, "*");
+  syncPickerKeys();
+}
+
+function syncPickerKeys() {
+  frames.get(activeId.value)?.contentWindow?.postMessage({ vanta: "pick", on: picking.value, cancelKeys: effectiveShortcutKeys("browserCancel") }, "*");
+}
+watch(() => effectiveShortcutKeys("browserCancel").join(" "), () => { if (picking.value) syncPickerKeys(); });
+
+function pickerKey(event: KeyboardEvent) {
+  if (!picking.value || !matchesShortcut("browserCancel", event)) return;
+  event.preventDefault();
+  togglePick();
 }
 
 function onMessage(e: MessageEvent) {
@@ -296,11 +309,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex min-h-0 min-w-0 flex-col bg-card">
+  <div class="flex min-h-0 min-w-0 flex-col bg-card" @keydown="pickerKey">
     <div class="flex items-center gap-0.5 border-b px-1.5 pt-1">
-      <Button v-if="canLeft || canRight" variant="ghost" size="icon-sm" class="size-7 shrink-0" :disabled="!canLeft" :aria-label="t('Tab sebelumnya', 'Previous tabs')" :title="t('Tab sebelumnya', 'Previous tabs')" @click="scrollTabs(-1)">
-        <ChevronLeft />
-      </Button>
+      <AppTooltip v-if="canLeft || canRight" :text="t('Tab sebelumnya', 'Previous tabs')">
+        <Button variant="ghost" size="icon-sm" class="size-7 shrink-0" :disabled="!canLeft" :aria-label="t('Tab sebelumnya', 'Previous tabs')" @click="scrollTabs(-1)">
+          <ChevronLeft />
+        </Button>
+      </AppTooltip>
       <div ref="strip" class="flex min-w-0 items-center gap-0.5 overflow-x-hidden" role="tablist" :aria-label="t('Tab browser', 'Browser tabs')" @scroll="updateArrows">
       <ContextActions v-for="x in tabs" :key="x.id" :items="() => tabMenu(x)">
       <div
@@ -309,48 +324,60 @@ onBeforeUnmount(() => {
         @pointerdown.left="dragId = x.id"
         @pointerenter="dragOver(x.id)"
       >
-        <Button
-          variant="ghost"
-          size="sm"
-          role="tab"
-          class="h-7 min-w-0 flex-1 justify-start gap-1.5 rounded-none rounded-tl-md px-2 text-xs font-normal hover:bg-transparent"
-          :aria-selected="x.id === activeId"
-          :title="x.url"
-          @click="selectTab(x.id)"
-          @auxclick.prevent="$event.button === 1 && closeTab(x.id)"
-        >
-          <Globe class="size-3.5 shrink-0" /><span class="truncate">{{ tabLabel(x) }}</span>
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          class="mr-0.5 size-5 shrink-0 opacity-60 hover:opacity-100"
-          :aria-label="t('Tutup tab', 'Close tab')"
-          :title="t('Tutup tab', 'Close tab')"
-          @click="closeTab(x.id)"
-        >
-          <X class="size-3" />
-        </Button>
+        <AppTooltip :text="x.url">
+          <Button
+            variant="ghost"
+            size="sm"
+            role="tab"
+            class="h-7 min-w-0 flex-1 justify-start gap-1.5 rounded-none rounded-tl-md px-2 text-xs font-normal hover:bg-transparent"
+            :aria-selected="x.id === activeId"
+            @click="selectTab(x.id)"
+            @auxclick.prevent="$event.button === 1 && closeTab(x.id)"
+          >
+            <Globe class="size-3.5 shrink-0" /><span class="truncate">{{ tabLabel(x) }}</span>
+          </Button>
+        </AppTooltip>
+        <AppTooltip :text="t('Tutup tab', 'Close tab')">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            class="mr-0.5 size-5 shrink-0 opacity-60 hover:opacity-100"
+            :aria-label="t('Tutup tab', 'Close tab')"
+            @click="closeTab(x.id)"
+          >
+            <X class="size-3" />
+          </Button>
+        </AppTooltip>
       </div>
       </ContextActions>
       </div>
-      <Button v-if="canLeft || canRight" variant="ghost" size="icon-sm" class="size-7 shrink-0" :disabled="!canRight" :aria-label="t('Tab berikutnya', 'Next tabs')" :title="t('Tab berikutnya', 'Next tabs')" @click="scrollTabs(1)">
-        <ChevronRight />
-      </Button>
-      <Button variant="ghost" size="icon-sm" class="size-7 shrink-0" :aria-label="t('Tab baru', 'New tab')" :title="t('Tab baru', 'New tab')" @click="addTab">
-        <Plus />
-      </Button>
+      <AppTooltip v-if="canLeft || canRight" :text="t('Tab berikutnya', 'Next tabs')">
+        <Button variant="ghost" size="icon-sm" class="size-7 shrink-0" :disabled="!canRight" :aria-label="t('Tab berikutnya', 'Next tabs')" @click="scrollTabs(1)">
+          <ChevronRight />
+        </Button>
+      </AppTooltip>
+      <AppTooltip :text="t('Tab baru', 'New tab')">
+        <Button variant="ghost" size="icon-sm" class="size-7 shrink-0" :aria-label="t('Tab baru', 'New tab')" @click="addTab">
+          <Plus />
+        </Button>
+      </AppTooltip>
     </div>
     <form class="flex items-center gap-1 border-b px-2 py-1.5" @submit.prevent="go()">
-      <Button type="button" size="icon-sm" variant="ghost" :disabled="!tab.src" :aria-label="t('Kembali', 'Back')" :title="t('Kembali', 'Back')" @click="navHistory(-1)">
-        <ArrowLeft />
-      </Button>
-      <Button type="button" size="icon-sm" variant="ghost" :disabled="!tab.src" :aria-label="t('Maju', 'Forward')" :title="t('Maju', 'Forward')" @click="navHistory(1)">
-        <ArrowRight />
-      </Button>
-      <Button type="button" size="icon-sm" variant="ghost" :disabled="!tab.src" :aria-label="t('Muat ulang', 'Reload')" :title="t('Muat ulang', 'Reload')" @click="tab.key++">
-        <RotateCw />
-      </Button>
+      <AppTooltip :text="t('Kembali', 'Back')">
+        <Button type="button" size="icon-sm" variant="ghost" :disabled="!tab.src" :aria-label="t('Kembali', 'Back')" @click="navHistory(-1)">
+          <ArrowLeft />
+        </Button>
+      </AppTooltip>
+      <AppTooltip :text="t('Maju', 'Forward')">
+        <Button type="button" size="icon-sm" variant="ghost" :disabled="!tab.src" :aria-label="t('Maju', 'Forward')" @click="navHistory(1)">
+          <ArrowRight />
+        </Button>
+      </AppTooltip>
+      <AppTooltip :text="t('Muat ulang', 'Reload')">
+        <Button type="button" size="icon-sm" variant="ghost" :disabled="!tab.src" :aria-label="t('Muat ulang', 'Reload')" @click="tab.key++">
+          <RotateCw />
+        </Button>
+      </AppTooltip>
       <Input
         ref="input"
         v-model="typed"
@@ -361,31 +388,33 @@ onBeforeUnmount(() => {
         @focus="editing = true"
         @blur="editing = false"
       />
-      <Button type="submit" size="icon-sm" variant="ghost" :aria-label="t('Buka', 'Go')" :title="t('Buka', 'Go')"><CornerDownLeft /></Button>
-      <Button
-        type="button"
-        size="icon-sm"
-        :variant="picking ? 'default' : 'ghost'"
-        :disabled="!tab.src"
-        :aria-pressed="picking"
-        :aria-label="t('Pilih elemen', 'Pick element')"
-        :title="t('Pilih elemen untuk dikirim ke agent (Esc batal)', 'Pick an element to send to the agent (Esc cancels)')"
-        @click="togglePick"
-      >
-        <Crosshair />
-      </Button>
-      <Button
-        type="button"
-        size="icon-sm"
-        variant="ghost"
-        :aria-pressed="full"
-        :aria-label="full ? t('Kembali ke tampilan terbagi', 'Back to split view') : t('Browser selebar halaman', 'Full-width browser')"
-        :title="full ? t('Kembali ke tampilan terbagi', 'Back to split view') : t('Browser selebar halaman, chat melayang', 'Full-width browser, floating chat')"
-        @click="emit('toggleFull')"
-      >
-        <Minimize2 v-if="full" /><Maximize2 v-else />
-      </Button>
-      <Button type="button" size="icon-sm" variant="ghost" :aria-label="t('Tutup browser', 'Close browser')" :title="t('Tutup browser', 'Close browser')" @click="emit('close')"><X /></Button>
+      <AppTooltip :text="t('Buka', 'Go')"><Button type="submit" size="icon-sm" variant="ghost" :aria-label="t('Buka', 'Go')"><CornerDownLeft /></Button></AppTooltip>
+      <AppTooltip :text="picking ? withShortcut(t('Batalkan pemilihan elemen', 'Cancel element picking'), 'browserCancel') : t('Pilih elemen untuk dikirim ke agent', 'Pick an element to send to the agent')">
+        <Button
+          type="button"
+          size="icon-sm"
+          :variant="picking ? 'default' : 'ghost'"
+          :disabled="!tab.src"
+          :aria-pressed="picking"
+          :aria-label="t('Pilih elemen', 'Pick element')"
+          @click="togglePick"
+        >
+          <Crosshair />
+        </Button>
+      </AppTooltip>
+      <AppTooltip :text="full ? t('Kembali ke tampilan terbagi', 'Back to split view') : t('Browser selebar halaman, chat melayang', 'Full-width browser, floating chat')">
+        <Button
+          type="button"
+          size="icon-sm"
+          variant="ghost"
+          :aria-pressed="full"
+          :aria-label="full ? t('Kembali ke tampilan terbagi', 'Back to split view') : t('Browser selebar halaman', 'Full-width browser')"
+          @click="emit('toggleFull')"
+        >
+          <Minimize2 v-if="full" /><Maximize2 v-else />
+        </Button>
+      </AppTooltip>
+      <AppTooltip :text="t('Tutup browser', 'Close browser')"><Button type="button" size="icon-sm" variant="ghost" :aria-label="t('Tutup browser', 'Close browser')" @click="emit('close')"><X /></Button></AppTooltip>
     </form>
     <p v-if="tab.error" role="alert" class="border-b px-3 py-2 text-xs text-destructive">{{ tab.error }}</p>
     <p v-if="picking" class="border-b bg-accent px-3 py-1.5 text-xs text-accent-foreground">

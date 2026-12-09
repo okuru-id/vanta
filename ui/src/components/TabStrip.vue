@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
 import { nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { ChevronLeft, ChevronRight } from "@lucide/vue";
 import { t } from "@/lib/i18n";
@@ -54,17 +55,17 @@ const button =
 <template>
   <!-- mousedown.prevent: fokus tetap di terminal. -->
   <div class="flex min-w-0 gap-1" @mousedown.prevent>
-    <button
-      v-if="left || right"
-      type="button"
-      :class="button"
-      :disabled="!left"
-      :aria-label="t('Geser tab ke kiri', 'Scroll tabs left')"
-      :title="t('Geser tab ke kiri', 'Scroll tabs left')"
-      @click="scroll(-1)"
-    >
-      <ChevronLeft class="size-3" />
-    </button>
+    <AppTooltip v-if="left || right" :text="t('Geser tab ke kiri', 'Scroll tabs left')">
+      <button
+        type="button"
+        :class="button"
+        :disabled="!left"
+        :aria-label="t('Geser tab ke kiri', 'Scroll tabs left')"
+        @click="scroll(-1)"
+      >
+        <ChevronLeft class="size-3" />
+      </button>
+    </AppTooltip>
     <div
       ref="strip"
       class="min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
@@ -73,16 +74,16 @@ const button =
     >
       <div ref="list" class="flex w-max gap-1"><slot /></div>
     </div>
-    <button
-      v-if="left || right"
-      type="button"
-      :class="button"
-      :disabled="!right"
-      :aria-label="t('Geser tab ke kanan', 'Scroll tabs right')"
-      :title="t('Geser tab ke kanan', 'Scroll tabs right')"
-      @click="scroll(1)"
-    >
-      <ChevronRight class="size-3" />
-    </button>
+    <AppTooltip v-if="left || right" :text="t('Geser tab ke kanan', 'Scroll tabs right')">
+      <button
+        type="button"
+        :class="button"
+        :disabled="!right"
+        :aria-label="t('Geser tab ke kanan', 'Scroll tabs right')"
+        @click="scroll(1)"
+      >
+        <ChevronRight class="size-3" />
+      </button>
+    </AppTooltip>
   </div>
 </template>

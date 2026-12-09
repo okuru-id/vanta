@@ -14,6 +14,11 @@ import pi from "@lobehub/icons-static-svg/icons/pi.svg?raw";
 import qoder from "@lobehub/icons-static-svg/icons/qoder-color.svg?raw";
 import mistral from "@lobehub/icons-static-svg/icons/mistral-color.svg?raw";
 import qwen from "@lobehub/icons-static-svg/icons/qwen-color.svg?raw";
+import openai from "@lobehub/icons-static-svg/icons/openai.svg?raw";
+import anthropic from "@lobehub/icons-static-svg/icons/anthropic.svg?raw";
+import deepseek from "@lobehub/icons-static-svg/icons/deepseek-color.svg?raw";
+import zai from "@lobehub/icons-static-svg/icons/zai.svg?raw";
+import openrouter from "@lobehub/icons-static-svg/icons/openrouter.svg?raw";
 import jcode from "@/assets/jcode.svg?url"; // https://jcode.sh/favicon.svg
 
 const props = defineProps<{ name: string; command: string }>();
@@ -22,6 +27,11 @@ const props = defineProps<{ name: string; command: string }>();
 const LOGOS: [RegExp, string][] = [
   [/(?:^|[\s/\\"'])jcode(?:\.exe)?(?=$|[\s"'])/i, jcode],
   [/claude/i, claude],
+  [/openai|^gpt-/i, openai],
+  [/anthropic/i, anthropic],
+  [/deepseek/i, deepseek],
+  [/^z\.?ai$|^glm-/i, zai],
+  [/openrouter/i, openrouter],
   [/codex/i, codex],
   [/gemini/i, gemini],
   [/qwen/i, qwen],

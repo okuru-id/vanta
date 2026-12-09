@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
 import { dbGet, dbSet, useDb } from "@/lib/db";
 import { useWorkspaceSidebarWidth } from "@/lib/workspaceSidebarWidth";
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
@@ -89,6 +90,8 @@ import SshForm from "@/components/SshForm.vue";
 import SplitTerminal from "@/components/SplitTerminal.vue";
 import TabStrip from "@/components/TabStrip.vue";
 import TerminalSettings from "@/components/TerminalSettings.vue";
+import ShortcutSettings from "@/components/ShortcutSettings.vue";
+import { isRecordingShortcut, matchesShortcut, shortcutAria, shortcutLabel } from "@/lib/shortcuts";
 import TransferForm from "@/components/TransferForm.vue";
 import WireguardForm from "@/components/WireguardForm.vue";
 import OpenvpnForm from "@/components/OpenvpnForm.vue";
@@ -259,9 +262,9 @@ function searchPage() {
 }
 // Menu bawaan WebKit (Back, Reload, dll) tidak dipakai, juga di luar area yang punya menu sendiri.
 useEventListener(window, "contextmenu", (e) => e.preventDefault());
-/** Ctrl+` bolak-balik Agent ↔ terminal terakhir; capture supaya juga jalan dari dalam terminal. */
+/** Beralih Agent ↔ terminal terakhir; capture supaya juga jalan dari dalam terminal. */
 useEventListener(window, "keydown", (event: KeyboardEvent) => {
-  if (event.code !== "Backquote" || !event.ctrlKey || event.shiftKey || event.altKey || event.metaKey || locked.value) return;
+  if (locked.value || isRecordingShortcut(event) || !matchesShortcut("switchWorkspace", event)) return;
   if (document.querySelector("[data-vanta-file-editor]") || (event.target instanceof HTMLElement && event.target.closest("[data-thread-code-editor]"))) return;
   event.preventDefault();
   event.stopPropagation();
@@ -278,12 +281,10 @@ function focusSidebarSearch() {
   });
 }
 useEventListener(window, "keydown", (event: KeyboardEvent) => {
-  if (event.target instanceof HTMLElement && event.target.closest(".xterm")) return;
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-    if (document.querySelector("[data-vanta-file-editor]") || (event.target instanceof HTMLElement && event.target.closest("[data-thread-code-editor]"))) return;
-    event.preventDefault();
-    focusSidebarSearch();
-  }
+  if (locked.value || isRecordingShortcut(event) || !matchesShortcut("sidebarSearch", event)) return;
+  if (document.querySelector("[data-vanta-file-editor]") || (event.target instanceof HTMLElement && event.target.closest(".xterm,[data-thread-code-editor]"))) return;
+  event.preventDefault();
+  focusSidebarSearch();
 });
 const profiles = ref<Profile[]>([]);
 const selectedId = ref("");
@@ -996,6 +997,12 @@ function renameTab(x: TermTab, done = true) {
   if (!done || !x.name.trim()) x.name = oldName;
   renaming.value = 0;
 }
+function renameTabKey(event: KeyboardEvent, tab: TermTab) {
+  const confirm = matchesShortcut("renameConfirm", event);
+  if (!confirm && !matchesShortcut("renameCancel", event)) return;
+  event.preventDefault();
+  renameTab(tab, confirm);
+}
 function tabMenu(x: TermTab): MenuEntry[] {
   const others = terms.value.filter((y) => y !== x && termKind(y) === termKind(x));
   const i = terms.value.indexOf(x);
@@ -1237,7 +1244,10 @@ async function installUpdate() {
     @keydown.capture="onPetKeydown"
     class="grid h-screen grid-rows-[minmax(0,1fr)_auto] overflow-hidden bg-sidebar"
     :class="resizingSidebar ? 'cursor-col-resize select-none' : !sidebarMini && 'motion-safe:transition-[grid-template-columns] duration-200'"
-    :style="{ gridTemplateColumns: `${sidebarMini ? 56 : sidebarWidth}px minmax(0,1fr)` }"
+    :style="{
+      gridTemplateColumns: `${sidebarMini ? 56 : sidebarWidth}px minmax(0,1fr)`,
+      '--pet-corner-width': petShown && !petPosition ? `${(PET_SIZES[petSize]?.rem ?? 6) + 1}rem` : '0rem',
+    }"
   >
     <aside
       id="vanta-sidebar"
@@ -1249,35 +1259,37 @@ async function installUpdate() {
     >
       <div class="flex h-11 shrink-0 items-stretch" :class="sidebarMini ? 'w-full' : isMac && 'gap-1 px-1'">
         <WindowControls v-if="isMac && !sidebarMini" mac class="[&_button]:size-[28px]" />
-        <div
-          data-tauri-drag-region
-          title="VPN, Agent and Terminal"
-          class="flex min-w-0 flex-1 items-center gap-2 *:pointer-events-none"
-          :class="sidebarMini ? 'justify-center' : isMac ? 'pr-2' : 'px-3'"
-        >
-          <span aria-hidden="true" class="vanta-mark shrink-0" style="width: 24px; height: 24px" />
-          <span v-show="!sidebarMini" class="truncate font-display text-base font-bold">Vanta</span>
-        </div>
+        <AppTooltip text="VPN, Agent and Terminal" side="right">
+          <div
+            data-tauri-drag-region
+            class="flex min-w-0 flex-1 items-center gap-2 *:pointer-events-none"
+            :class="sidebarMini ? 'justify-center' : isMac ? 'pr-2' : 'px-3'"
+          >
+            <span aria-hidden="true" class="vanta-mark shrink-0" style="width: 24px; height: 24px" />
+            <span v-show="!sidebarMini" class="truncate font-display text-base font-bold">Vanta</span>
+          </div>
+        </AppTooltip>
       </div>
 
       <div class="flex flex-col pb-1.5" :class="sidebarMini ? 'w-full min-h-0 flex-1' : 'shrink-0 px-2'">
-        <Button
-          variant="secondary"
-          class="shrink-0 text-[13px]"
-          :class="sidebarMini ? 'mx-auto size-9 justify-center rounded-[9px] px-0' : 'min-h-9 w-full justify-start gap-2.5 px-3'"
-          :aria-label="t('Thread baru', 'New thread')"
-          :title="t('Thread baru', 'New thread')"
-          @click="agentWorkspace?.compose()"
-        >
-          <Pencil class="size-4" aria-hidden="true" />
-          <span v-if="!sidebarMini">{{ t("Thread baru", "New thread") }}</span>
-        </Button>
+        <AppTooltip :text="t('Thread baru', 'New thread')" side="right">
+          <Button
+            variant="secondary"
+            class="shrink-0 text-[13px]"
+            :class="sidebarMini ? 'mx-auto size-9 justify-center rounded-[9px] px-0' : 'min-h-9 w-full justify-start gap-2.5 px-3'"
+            :aria-label="t('Thread baru', 'New thread')"
+            @click="agentWorkspace?.compose()"
+          >
+            <Pencil class="size-4" aria-hidden="true" />
+            <span v-if="!sidebarMini">{{ t("Thread baru", "New thread") }}</span>
+          </Button>
+        </AppTooltip>
 
         <div v-if="!sidebarMini && view !== 'agent'" class="mt-2">
           <label class="workspace-search">
             <Search class="size-3.5 shrink-0" aria-hidden="true" />
-            <input ref="searchBox" v-model="search" type="search" :aria-label="t('Cari', 'Search')" :aria-keyshortcuts="isMac ? 'Meta+K' : 'Control+K'" :placeholder="searchHint" @input="searchPage" />
-            <kbd class="shrink-0" aria-hidden="true">{{ isMac ? '⌘' : 'Ctrl' }} K</kbd>
+            <input ref="searchBox" v-model="search" type="search" :aria-label="t('Cari', 'Search')" :aria-keyshortcuts="shortcutAria('sidebarSearch')" :placeholder="searchHint" @input="searchPage" />
+            <kbd v-if="shortcutLabel('sidebarSearch')" class="shrink-0" aria-hidden="true">{{ shortcutLabel('sidebarSearch') }}</kbd>
           </label>
         </div>
 
@@ -1321,27 +1333,28 @@ async function installUpdate() {
                 ]"
               >
                 <li v-for="n in workspaceTools" :key="n.view" class="flex">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    class="min-w-0 text-[13px] leading-5"
-                    :class="[
-                      sidebarMini ? 'h-9 w-full justify-center px-0' : 'h-8 w-full justify-start gap-2.5 px-2.5 text-left',
-                      menu === n.view
-                        ? sidebarMini
-                          ? 'relative isolate text-accent-foreground hover:bg-transparent before:pointer-events-none before:absolute before:top-1/2 before:left-0 before:h-4 before:w-1 before:-translate-y-1/2 before:rounded-r-full before:bg-primary after:pointer-events-none after:absolute after:inset-y-0 after:left-1/2 after:w-9 after:-translate-x-1/2 after:rounded-[9px] after:bg-accent after:-z-10'
-                          : 'bg-accent/65 text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]'
-                        : 'text-foreground/85 hover:text-foreground',
-                    ]"
-                    :aria-label="title(n.view)"
-                    :aria-current="menu === n.view ? 'page' : undefined"
-                    :title="title(n.view)"
-                    @click="openMenu(n.view)"
-                  >
-                    <component :is="n.icon" class="shrink-0" :class="sidebarMini ? 'size-[18px]' : 'size-4'" aria-hidden="true" />
-                    <span v-if="!sidebarMini" class="min-w-0 flex-1 truncate">{{ title(n.view) }}</span>
-                  </Button>
+                  <AppTooltip :text="title(n.view)" side="right">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      class="min-w-0 text-[13px] leading-5"
+                      :class="[
+                        sidebarMini ? 'h-9 w-full justify-center px-0' : 'h-8 w-full justify-start gap-2.5 px-2.5 text-left',
+                        menu === n.view
+                          ? sidebarMini
+                            ? 'relative isolate text-accent-foreground hover:bg-transparent before:pointer-events-none before:absolute before:top-1/2 before:left-0 before:h-4 before:w-1 before:-translate-y-1/2 before:rounded-r-full before:bg-primary after:pointer-events-none after:absolute after:inset-y-0 after:left-1/2 after:w-9 after:-translate-x-1/2 after:rounded-[9px] after:bg-accent after:-z-10'
+                            : 'bg-accent/65 text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]'
+                          : 'text-foreground/85 hover:text-foreground',
+                      ]"
+                      :aria-label="title(n.view)"
+                      :aria-current="menu === n.view ? 'page' : undefined"
+                      @click="openMenu(n.view)"
+                    >
+                      <component :is="n.icon" class="shrink-0" :class="sidebarMini ? 'size-[18px]' : 'size-4'" aria-hidden="true" />
+                      <span v-if="!sidebarMini" class="min-w-0 flex-1 truncate">{{ title(n.view) }}</span>
+                    </Button>
+                  </AppTooltip>
                 </li>
               </ul>
             </CollapsibleContent>
@@ -1352,32 +1365,34 @@ async function installUpdate() {
       <!-- AgentWorkspace owns the list and its state, including when a tool is open. -->
       <div id="app-thread-sidebar" class="flex min-h-0 flex-col" :class="sidebarMini ? 'shrink-0' : 'flex-1 overflow-hidden'" />
 
-      <div
-        class="flex shrink-0 items-center gap-1.5 border-t px-2 py-1 text-[11px] text-muted-foreground"
-        :class="sidebarMini && 'w-full flex-col py-2'"
-        :title="sidebarMini ? (connectedCount ? t(`${connectedCount} VPN aktif`, `${connectedCount} VPN active`) : t('Tidak ada VPN aktif', 'No active VPN')) : undefined"
-      >
-        <component
-          :is="connectedCount ? ShieldCheck : ShieldOff"
-          class="size-4 shrink-0"
-          :class="connectedCount ? 'text-success' : undefined"
-          aria-hidden="true"
-        />
-        <span :class="sidebarMini ? 'sr-only' : 'min-w-0 flex-1 truncate'" role="status">
-          {{ connectedCount ? t(`${connectedCount} VPN aktif`, `${connectedCount} VPN active`) : t("Tidak ada VPN aktif", "No active VPN") }}
-        </span>
-        <span v-if="!sidebarMini" class="shrink-0 tabular-nums">v{{ appVersion }}</span>
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          :disabled="checking || updating !== null"
-          :aria-label="t('Cek pembaruan', 'Check for updates')"
-          :title="t('Cek pembaruan', 'Check for updates')"
-          @click="manualCheck"
+      <AppTooltip :text="sidebarMini ? (connectedCount ? t(`${connectedCount} VPN aktif`, `${connectedCount} VPN active`) : t('Tidak ada VPN aktif', 'No active VPN')) : undefined">
+        <div
+          class="flex shrink-0 items-center gap-1.5 border-t px-2 py-1 text-[11px] text-muted-foreground"
+          :class="sidebarMini && 'w-full flex-col py-2'"
         >
-          <RefreshCw :class="checking && 'animate-spin'" />
-        </Button>
-      </div>
+          <component
+            :is="connectedCount ? ShieldCheck : ShieldOff"
+            class="size-4 shrink-0"
+            :class="connectedCount ? 'text-success' : undefined"
+            aria-hidden="true"
+          />
+          <span :class="sidebarMini ? 'sr-only' : 'min-w-0 flex-1 truncate'" role="status">
+            {{ connectedCount ? t(`${connectedCount} VPN aktif`, `${connectedCount} VPN active`) : t("Tidak ada VPN aktif", "No active VPN") }}
+          </span>
+          <span v-if="!sidebarMini" class="shrink-0 tabular-nums">v{{ appVersion }}</span>
+          <AppTooltip :text="t('Cek pembaruan', 'Check for updates')">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              :disabled="checking || updating !== null"
+              :aria-label="t('Cek pembaruan', 'Check for updates')"
+              @click="manualCheck"
+            >
+              <RefreshCw :class="checking && 'animate-spin'" />
+            </Button>
+          </AppTooltip>
+        </div>
+      </AppTooltip>
     </aside>
 
     <div
@@ -1413,19 +1428,20 @@ async function installUpdate() {
         :class="[isMac ? 'pr-4' : 'pr-2', isMac && sidebarMini ? 'pl-1' : 'pl-3', 'border-b']"
       >
         <WindowControls v-if="isMac && sidebarMini" mac />
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          class="shrink-0 text-muted-foreground"
-          :aria-label="sidebarMini ? t('Bentangkan sidebar', 'Expand sidebar') : t('Ciutkan sidebar', 'Collapse sidebar')"
-          :title="sidebarMini ? t('Bentangkan sidebar', 'Expand sidebar') : t('Ciutkan sidebar', 'Collapse sidebar')"
-          :aria-expanded="!sidebarMini"
-          aria-controls="vanta-sidebar"
-          @click="sidebarMini = !sidebarMini"
-        >
-          <component :is="sidebarMini ? PanelLeftOpen : PanelLeftClose" class="size-[18px]" />
-        </Button>
+        <AppTooltip :text="sidebarMini ? t('Bentangkan sidebar', 'Expand sidebar') : t('Ciutkan sidebar', 'Collapse sidebar')">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            class="shrink-0 text-muted-foreground"
+            :aria-label="sidebarMini ? t('Bentangkan sidebar', 'Expand sidebar') : t('Ciutkan sidebar', 'Collapse sidebar')"
+            :aria-expanded="!sidebarMini"
+            aria-controls="vanta-sidebar"
+            @click="sidebarMini = !sidebarMini"
+          >
+            <component :is="sidebarMini ? PanelLeftOpen : PanelLeftClose" class="size-[18px]" />
+          </Button>
+        </AppTooltip>
         <!-- Kedua target tetap terpasang agar sesi Agent tidak perlu dibuat ulang saat pindah halaman. -->
         <div v-show="view === 'agent'" class="flex min-w-0 flex-1 items-center gap-2">
           <Sparkles class="pointer-events-none hidden size-3.5 shrink-0 text-accent-foreground sm:block" />
@@ -1437,19 +1453,20 @@ async function installUpdate() {
           <span class="min-w-0 truncate text-sm font-semibold">{{ title(menu) }}</span>
         </div>
         <div v-if="newVersion" class="flex shrink-0 items-center gap-0.5">
-          <Button
-            variant="secondary"
-            size="xs"
-            class="h-7"
-            :disabled="updating !== null"
-            :aria-label="t(`Perbarui ke ${newVersion}`, `Update to ${newVersion}`)"
-            :title="t(`Perbarui ke ${newVersion}`, `Update to ${newVersion}`)"
-            @click="installUpdate"
-          >
-            <LoaderCircle v-if="updating !== null" class="animate-spin" />
-            <Download v-else />
-            <span class="hidden xl:inline">{{ updating === null ? newVersion : updating < 100 ? `${updating}%` : t("Memasang…", "Installing…") }}</span>
-          </Button>
+          <AppTooltip :text="t(`Perbarui ke ${newVersion}`, `Update to ${newVersion}`)">
+            <Button
+              variant="secondary"
+              size="xs"
+              class="h-7"
+              :disabled="updating !== null"
+              :aria-label="t(`Perbarui ke ${newVersion}`, `Update to ${newVersion}`)"
+              @click="installUpdate"
+            >
+              <LoaderCircle v-if="updating !== null" class="animate-spin" />
+              <Download v-else />
+              <span class="hidden xl:inline">{{ updating === null ? newVersion : updating < 100 ? `${updating}%` : t("Memasang…", "Installing…") }}</span>
+            </Button>
+          </AppTooltip>
         </div>
         <WindowControls v-if="!isMac" :mac="false" />
       </header>
@@ -1475,89 +1492,92 @@ async function installUpdate() {
               class="ml-2 h-5 w-36 rounded border bg-background px-1 text-xs outline-none focus:border-primary"
               :aria-label="t('Nama tab', 'Tab name')"
               @vue:mounted="({ el }: { el: HTMLInputElement }) => nextTick(() => el.select())"
-              @keydown.enter="renameTab(x)"
-              @keydown.esc="renameTab(x, false)"
+              @keydown="renameTabKey($event, x)"
               @blur="(e: FocusEvent) => renaming === x.key && !(e.relatedTarget as Element | null)?.closest('[role=menu]') && renameTab(x)"
             />
             <button v-else type="button" class="flex h-full items-center gap-1.5 pl-2" @click="openTab(x.key)">
-              <component :is="!x.id ? Terminal : !x.transfer ? SquareTerminal : x.transfer.upload ? Upload : Download" class="size-3 shrink-0" /><span class="max-w-40 truncate" :title="tabTitle(x)">{{ tabTitle(x) }}</span>
+              <component :is="!x.id ? Terminal : !x.transfer ? SquareTerminal : x.transfer.upload ? Upload : Download" class="size-3 shrink-0" /><AppTooltip :text="tabTitle(x)"><span class="max-w-40 truncate">{{ tabTitle(x) }}</span></AppTooltip>
             </button>
-            <button
-              type="button"
-              class="mx-0.5 grid size-5 place-items-center rounded hover:bg-current/10"
-              :aria-label="`${t('Tutup terminal', 'Close terminal')} ${tabTitle(x)}`"
-              :title="t('Tutup terminal', 'Close terminal')"
-              @mousedown.prevent
-              @click="closeTerm(x.key)"
-            >
-              <X class="size-3" />
-            </button>
+            <AppTooltip :text="t('Tutup terminal', 'Close terminal')">
+              <button
+                type="button"
+                class="mx-0.5 grid size-5 place-items-center rounded hover:bg-current/10"
+                :aria-label="`${t('Tutup terminal', 'Close terminal')} ${tabTitle(x)}`"
+                @mousedown.prevent
+                @click="closeTerm(x.key)"
+              >
+                <X class="size-3" />
+              </button>
+            </AppTooltip>
           </div>
           </ContextActions>
         </TabStrip>
-        <button
-          v-if="showTerm || view === 'local'"
-          type="button"
-          :class="[termTab, termTabTone(false)]"
-          class="w-6 justify-center"
-          :aria-label="t('Tab baru', 'New tab')"
-          :title="t('Tab baru', 'New tab')"
-          @click="openLocal"
-        >
-          <Plus class="size-3" />
-        </button>
+        <AppTooltip v-if="showTerm || view === 'local'" :text="t('Tab baru', 'New tab')">
+          <button
+            type="button"
+            :class="[termTab, termTabTone(false)]"
+            class="w-6 justify-center"
+            :aria-label="t('Tab baru', 'New tab')"
+            @click="openLocal"
+          >
+            <Plus class="size-3" />
+          </button>
+        </AppTooltip>
         <!-- mousedown.prevent: fokus tetap di terminal. -->
         <div role="group" :aria-label="t('Kontrol terminal', 'Terminal controls')" class="ml-auto flex shrink-0 items-center gap-1 border-l border-current/15 pl-2" @mousedown.prevent>
           <TerminalSshMenu :hosts="sshHosts" :trigger-class="[termAction, 'w-8']" @connect="openTerm" @manage="openMenu('ssh')" />
-          <button
-            v-if="shownHost"
-            type="button"
-            :class="termAction"
-            :aria-label="t('Transfer file (SCP)', 'Transfer files (SCP)')"
-            :title="t('Transfer file (SCP)', 'Transfer files (SCP)')"
-            @click="openTransfer(shownHost)"
-          >
-            <ArrowUpDown class="size-4" aria-hidden="true" />
-          </button>
+          <AppTooltip v-if="shownHost" :text="t('Transfer file (SCP)', 'Transfer files (SCP)')">
+            <button
+              type="button"
+              :class="termAction"
+              :aria-label="t('Transfer file (SCP)', 'Transfer files (SCP)')"
+              @click="openTransfer(shownHost)"
+            >
+              <ArrowUpDown class="size-4" aria-hidden="true" />
+            </button>
+          </AppTooltip>
           <template v-if="shownTerm && !shownTerm.transfer">
-            <button
-              v-if="typeof shownTerm.root !== 'number'"
-              type="button"
-              :class="termAction"
-              :aria-label="t('Tutup panel yang aktif', 'Close the active pane')"
-              :title="withKey(t('Tutup panel yang aktif', 'Close the active pane'), termConfig.closePaneKey)"
-              @click="closePane(shownTerm, shownTerm.pane)"
-            >
-              <SquareX class="size-4" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              :class="termAction"
-              :aria-label="t('Bagi ke kanan', 'Split right')"
-              :title="withKey(t('Bagi ke kanan', 'Split right'), termConfig.splitRightKey)"
-              @click="splitPane(shownTerm, true)"
-            >
-              <Columns2 class="size-4" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              :class="termAction"
-              :aria-label="t('Bagi ke bawah', 'Split down')"
-              :title="withKey(t('Bagi ke bawah', 'Split down'), termConfig.splitDownKey)"
-              @click="splitPane(shownTerm, false)"
-            >
-              <Rows2 class="size-4" aria-hidden="true" />
-            </button>
+            <AppTooltip v-if="typeof shownTerm.root !== 'number'" :text="withKey(t('Tutup panel yang aktif', 'Close the active pane'), termConfig.closePaneKey)">
+              <button
+                type="button"
+                :class="termAction"
+                :aria-label="t('Tutup panel yang aktif', 'Close the active pane')"
+                @click="closePane(shownTerm, shownTerm.pane)"
+              >
+                <SquareX class="size-4" aria-hidden="true" />
+              </button>
+            </AppTooltip>
+            <AppTooltip :text="withKey(t('Bagi ke kanan', 'Split right'), termConfig.splitRightKey)">
+              <button
+                type="button"
+                :class="termAction"
+                :aria-label="t('Bagi ke kanan', 'Split right')"
+                @click="splitPane(shownTerm, true)"
+              >
+                <Columns2 class="size-4" aria-hidden="true" />
+              </button>
+            </AppTooltip>
+            <AppTooltip :text="withKey(t('Bagi ke bawah', 'Split down'), termConfig.splitDownKey)">
+              <button
+                type="button"
+                :class="termAction"
+                :aria-label="t('Bagi ke bawah', 'Split down')"
+                @click="splitPane(shownTerm, false)"
+              >
+                <Rows2 class="size-4" aria-hidden="true" />
+              </button>
+            </AppTooltip>
           </template>
-          <button
-            type="button"
-            :class="termAction"
-            :aria-label="t('Pengaturan terminal', 'Terminal settings')"
-            :title="t('Pengaturan terminal', 'Terminal settings')"
-            @click="openTermSettings"
-          >
-            <Settings2 class="size-4" aria-hidden="true" />
-          </button>
+          <AppTooltip :text="t('Pengaturan terminal', 'Terminal settings')">
+            <button
+              type="button"
+              :class="termAction"
+              :aria-label="t('Pengaturan terminal', 'Terminal settings')"
+              @click="openTermSettings"
+            >
+              <Settings2 class="size-4" aria-hidden="true" />
+            </button>
+          </AppTooltip>
         </div>
       </div>
       <!-- v-show, bukan v-if: terminal tetap hidup saat tidak tampil. -->
@@ -1644,7 +1664,7 @@ async function installUpdate() {
                     : view === "local"
                       ? t("Jalankan perintah di komputer ini.", "Run commands on this computer.")
                     : view === "terminal"
-                      ? t("Atur tampilan, tombol, dan perilaku terminal.", "Adjust how terminals look, their shortcuts and their behavior.")
+                      ? t("Atur tampilan dan perilaku terminal.", "Adjust how terminals look and behave.")
                       : view === "transfer"
                         ? t(`Kirim file ke ${transferHost?.name}, atau ambil file dari sana.`, `Send files to ${transferHost?.name}, or get files from it.`)
                       : t("Kelola, pantau, dan amankan semua koneksi VPN di satu tempat.", "Manage, monitor and secure all your VPN connections in one place.")
@@ -1726,7 +1746,7 @@ async function installUpdate() {
                 </div>
                 <div>
                   <dt class="text-[11px] text-label uppercase">Info</dt>
-                  <dd class="mt-1 truncate font-semibold" :title="messageOf(hero)">{{ messageOf(hero) || "—" }}</dd>
+                  <AppTooltip :text="messageOf(hero)"><dd class="mt-1 truncate font-semibold">{{ messageOf(hero) || "—" }}</dd></AppTooltip>
                 </div>
               </dl>
               <div class="mt-7 flex gap-2.5">
@@ -1804,7 +1824,10 @@ async function installUpdate() {
           </Tabs>
           <!-- Panel preferensi: tiap panel punya key, jadi transisi berjalan saat tab berganti. -->
           <Transition name="tab-panel" mode="out-in">
-            <TerminalSettings v-if="preferenceTab === 'terminal' || preferenceTab === 'shortcuts'" :key="preferenceTab" :shortcuts-only="preferenceTab === 'shortcuts'" />
+            <div v-if="preferenceTab === 'terminal'" key="terminal" class="grid gap-5">
+              <TerminalSettings />
+            </div>
+            <ShortcutSettings v-else-if="preferenceTab === 'shortcuts'" key="shortcuts" />
             <AgentSettings v-else-if="preferenceTab === 'agent'" key="agent" @open="openMenu('agent')" @run="(command) => runSnippet(0, command)" />
             <div v-else :key="preferenceTab" class="rounded-[15px] border bg-card p-6">
             <FieldGroup class="gap-6">
@@ -2115,60 +2138,61 @@ async function installUpdate() {
       class="col-span-full row-start-2"
     >
       <template #left>
+        <AppTooltip :text="title(preferencesNav.view)">
+          <Button
+            variant="ghost"
+            size="icon"
+            class="size-7 shrink-0 rounded-md hover:bg-accent/60 focus-visible:ring-2"
+            :class="menu === preferencesNav.view ? 'text-primary' : 'text-muted-foreground hover:text-foreground'"
+            :aria-pressed="menu === preferencesNav.view"
+            :aria-label="title(preferencesNav.view)"
+            @click="openMenu(preferencesNav.view)"
+          >
+            <component :is="preferencesNav.icon" class="size-3.5" />
+          </Button>
+        </AppTooltip>
+      </template>
+      <AppTooltip v-for="n in footerNav" :key="n.view" :text="withKey(title(n.view), shortcutLabel('switchWorkspace'))">
         <Button
           variant="ghost"
           size="icon"
           class="size-7 shrink-0 rounded-md hover:bg-accent/60 focus-visible:ring-2"
-          :class="menu === preferencesNav.view ? 'text-primary' : 'text-muted-foreground hover:text-foreground'"
-          :aria-pressed="menu === preferencesNav.view"
-          :aria-label="title(preferencesNav.view)"
-          :title="title(preferencesNav.view)"
-          @click="openMenu(preferencesNav.view)"
+          :class="menu === n.view ? 'text-primary' : 'text-muted-foreground hover:text-foreground'"
+          :aria-pressed="menu === n.view"
+          :aria-label="title(n.view)"
+          @click="openMenu(n.view)"
         >
-          <component :is="preferencesNav.icon" class="size-3.5" />
+          <component :is="n.icon" class="size-3.5" />
         </Button>
-      </template>
-      <Button
-        v-for="n in footerNav"
-        :key="n.view"
-        variant="ghost"
-        size="icon"
-        class="size-7 shrink-0 rounded-md hover:bg-accent/60 focus-visible:ring-2"
-        :class="menu === n.view ? 'text-primary' : 'text-muted-foreground hover:text-foreground'"
-        :aria-pressed="menu === n.view"
-        :aria-label="title(n.view)"
-        :title="`${title(n.view)} (Ctrl+\`)`"
-        @click="openMenu(n.view)"
-      >
-        <component :is="n.icon" class="size-3.5" />
-      </Button>
+      </AppTooltip>
     </ResourceFooter>
 
     <ContextActions v-if="petShown" :items="petMenu">
-    <button
-      type="button"
-      class="pet-button fixed z-40 flex touch-none select-none items-center justify-center rounded-lg bg-transparent"
-      :class="{ 'pet-still': !petAnimate }"
-      :style="{
-        '--pet-size': `${PET_SIZES[petSize]?.rem ?? 6}rem`,
-        '--pet-speed': petRate,
-        ...(petPosition ? {
-          left: `clamp(0px, ${petPosition.x}px, calc(100vw - var(--pet-size)))`,
-          top: `clamp(0px, ${petPosition.y}px, calc(100vh - var(--pet-size)))`,
-        } : { right: '1rem', bottom: '1rem' }),
-      }"
-      @pointerdown="startPetDrag"
-      @pointermove="movePet"
-      @lostpointercapture="endPetDrag"
-      @click="petClick"
-      @dblclick="petDoubleClick"
-      :title="t('Geser untuk memindah, klik dua kali untuk melompat, klik kanan untuk pengaturan', 'Drag to move, double-click to jump, right-click for settings')"
-      aria-hidden="true"
-      tabindex="-1"
-    >
-      <span v-if="builtInPetSleeping" aria-hidden="true" class="pet-nap size-full" :class="{ 'robot-nap': robotPet }" />
-      <CodexPetSprite v-else :sheet="displayedPetSheet" :pose="codexPose" :animate="petAnimate" :speed="petRate" />
-    </button>
+    <AppTooltip :text="t('Geser untuk memindah, klik dua kali untuk melompat, klik kanan untuk pengaturan', 'Drag to move, double-click to jump, right-click for settings')">
+      <button
+        type="button"
+        class="pet-button fixed z-40 flex touch-none select-none items-center justify-center rounded-lg bg-transparent"
+        :class="{ 'pet-still': !petAnimate }"
+        :style="{
+          '--pet-size': `${PET_SIZES[petSize]?.rem ?? 6}rem`,
+          '--pet-speed': petRate,
+          ...(petPosition ? {
+            left: `clamp(0px, ${petPosition.x}px, calc(100vw - var(--pet-size)))`,
+            top: `clamp(0px, ${petPosition.y}px, calc(100vh - var(--pet-size)))`,
+          } : { right: '1rem', bottom: '1rem' }),
+        }"
+        @pointerdown="startPetDrag"
+        @pointermove="movePet"
+        @lostpointercapture="endPetDrag"
+        @click="petClick"
+        @dblclick="petDoubleClick"
+        aria-hidden="true"
+        tabindex="-1"
+      >
+        <span v-if="builtInPetSleeping" aria-hidden="true" class="pet-nap size-full" :class="{ 'robot-nap': robotPet }" />
+        <CodexPetSprite v-else :sheet="displayedPetSheet" :pose="codexPose" :animate="petAnimate" :speed="petRate" />
+      </button>
+    </AppTooltip>
     </ContextActions>
   </div>
   </ContextActions>

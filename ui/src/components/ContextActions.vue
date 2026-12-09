@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Context menu (klik kanan) untuk elemen di slot. Isinya dibuat saat dibuka, jadi selalu sesuai keadaan terbaru.
 import { ref, shallowRef } from "vue";
+import AppTooltip from "@/components/AppTooltip.vue";
 import {
   ContextMenu,
   ContextMenuContent,
@@ -58,10 +59,12 @@ function closed(e: Event) {
           <ContextMenuSubContent class="max-h-80 max-w-72 overflow-y-auto">
             <template v-for="(y, j) in x.children" :key="j">
               <ContextMenuSeparator v-if="y === '-'" />
-              <ContextMenuItem v-else :disabled="y.disabled" :title="y.shortcut" @select="pick(y)">
-                <component :is="y.icon" v-if="y.icon" />
-                <span class="truncate">{{ y.label }}</span>
-              </ContextMenuItem>
+              <AppTooltip v-else :text="y.shortcut" side="right">
+                <ContextMenuItem :disabled="y.disabled" @select="pick(y)">
+                  <component :is="y.icon" v-if="y.icon" />
+                  <span class="truncate">{{ y.label }}</span>
+                </ContextMenuItem>
+              </AppTooltip>
             </template>
           </ContextMenuSubContent>
         </ContextMenuSub>

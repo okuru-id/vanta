@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, ref, useId, watch } from "vue";
 import { ChevronsUpDown, Sparkles } from "@lucide/vue";
 import AgentLogo from "@/components/AgentLogo.vue";
@@ -90,7 +91,7 @@ function generate() {
             <SelectItem value="default">{{ t("Default profil", "Profile default") }}{{ profileDefaultModel ? ` · ${profileDefaultModel}` : "" }}</SelectItem>
             <SelectGroup v-if="knownModels?.length">
               <SelectLabel>{{ t("Terakhir terdeteksi dari provider", "Last detected from provider") }}</SelectLabel>
-              <SelectItem v-for="item in knownModels" :key="item.id" :value="`known:${item.id}`"><span class="truncate" :title="item.label || item.id">{{ item.label || item.id }}</span></SelectItem>
+              <SelectItem v-for="item in knownModels" :key="item.id" :value="`known:${item.id}`"><AppTooltip :text="item.label || item.id"><span class="truncate">{{ item.label || item.id }}</span></AppTooltip></SelectItem>
             </SelectGroup>
             <SelectItem value="custom">{{ t("ID model kustom", "Custom model ID") }}</SelectItem>
           </SelectContent>

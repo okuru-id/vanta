@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
 import { useDb } from "@/lib/db";
 import { computed, ref, watch } from "vue";
 import { Braces, Pencil, Play, Plus, Star, Trash2, X } from "@lucide/vue";
@@ -148,7 +149,7 @@ async function remove(s: Snippet) {
               <strong class="truncate">{{ s.name }}</strong>
               <Badge v-if="s.tag" variant="outline">{{ s.tag }}</Badge>
             </span>
-            <code class="truncate text-xs text-muted-foreground" :title="s.command">{{ s.command }}</code>
+            <AppTooltip :text="s.command"><code class="truncate text-xs text-muted-foreground">{{ s.command }}</code></AppTooltip>
           </div>
           <div class="flex items-center gap-1.5">
             <Button variant="outline" size="sm" @click="selected = s"><Play />{{ t("Siapkan", "Prepare") }}</Button>

@@ -4,6 +4,7 @@
   if (window.__vantaPicker || window.parent === window) return;
   window.__vantaPicker = true;
   let on = false;
+  let cancelKeys = ["Escape"];
   let box = null;
   let tip = null;
   const send = (msg) => window.parent.postMessage({ vanta: true, ...msg }, "*");
@@ -18,11 +19,16 @@
     if (e.source !== window.parent || e.data?.vanta !== "pick") return;
     if (e.data.on) {
       on = true;
+      cancelKeys = Array.isArray(e.data.cancelKeys) ? e.data.cancelKeys : ["Escape"];
       document.documentElement.style.cursor = "crosshair";
     } else stop();
   });
   window.addEventListener("keydown", (e) => {
-    if (on && e.key === "Escape") {
+    if (!on || e.isComposing || e.getModifierState("AltGraph")) return;
+    const key = e.key === " " ? "Space" : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+    const binding = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", e.metaKey && "Super", key].filter(Boolean).join("+");
+    if (cancelKeys.includes(binding)) {
+      e.preventDefault();
       stop();
       send({ type: "cancel" });
     }

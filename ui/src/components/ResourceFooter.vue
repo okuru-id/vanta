@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
 import { invoke } from "@tauri-apps/api/core";
 import { Cpu, GitBranch, MemoryStick } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -84,48 +85,56 @@ onUnmounted(() => {
         @remove="id => agent?.remove(id)"
         @stop="agent?.stop()"
       />
-      <Button
-        v-if="branch"
-        variant="ghost"
-        size="xs"
-        class="h-5 min-w-0 max-w-40 gap-1 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground"
-        :aria-label="t(`Perubahan git (${branch})`, `Git changes (${branch})`)"
-        :title="t(`Branch ${branch} — buka perubahan git`, `Branch ${branch} — open Git changes`)"
-        @click="emit('git')"
-      >
-        <GitBranch aria-hidden="true" class="size-3 shrink-0" />
-        <span class="truncate">{{ branch }}</span>
-      </Button>
+      <AppTooltip v-if="branch" :text="t(`Branch ${branch} — buka perubahan git`, `Branch ${branch} — open Git changes`)">
+        <Button
+          variant="ghost"
+          size="xs"
+          class="h-5 min-w-0 max-w-40 gap-1 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground"
+          :aria-label="t(`Perubahan git (${branch})`, `Git changes (${branch})`)"
+          @click="emit('git')"
+        >
+          <GitBranch aria-hidden="true" class="size-3 shrink-0" />
+          <span class="truncate">{{ branch }}</span>
+        </Button>
+      </AppTooltip>
     </div>
-    <div class="col-span-2 row-start-2 flex max-w-full items-center justify-self-center gap-2 overflow-x-auto empty:hidden sm:col-span-1 sm:col-start-2 sm:row-start-1">
-      <AgentQuota v-if="agent" :profile="agent.profile" :busy="agent.busy" />
-      <AgentTokenUsage class="shrink-0" />
+    <div class="col-span-2 row-start-2 flex max-w-full justify-self-center overflow-x-auto sm:col-span-1 sm:col-start-2 sm:row-start-1">
+      <div
+        role="group"
+        :aria-label="t('Kuota dan pemakaian token agent', 'Agent quota and token usage')"
+        class="flex shrink-0 items-center gap-1 rounded-md bg-secondary px-0.5 py-0.5 whitespace-nowrap"
+      >
+        <AgentQuota v-if="agent" :profile="agent.profile" :busy="agent.busy" embedded />
+        <AgentTokenUsage />
+      </div>
     </div>
     <div class="col-start-2 row-start-1 flex min-w-0 items-center justify-end gap-x-2 justify-self-end sm:col-start-3">
     <dl
       :aria-label="t('Pemakaian CPU dan RAM Vanta', 'Vanta CPU and RAM usage')"
       class="flex min-w-0 items-center justify-end gap-x-2.5 whitespace-nowrap tabular-nums"
     >
-      <div
-        :title="t('Penggunaan CPU Vanta dan WebView dalam satuan core logis.', 'Vanta and WebView CPU usage in logical cores.')"
-        class="flex items-center gap-0.5"
-      >
-        <dt class="flex items-center gap-0.5 text-muted-foreground">
-          <Cpu aria-hidden="true" class="size-3" />
-          CPU
-        </dt>
-        <dd class="font-medium">{{ cpu }}</dd>
-      </div>
-      <div
-        :title="usage ? memoryDescription : t('Data RAM belum tersedia', 'RAM data is unavailable')"
-        class="flex items-center gap-0.5"
-      >
-        <dt class="flex items-center gap-0.5 text-muted-foreground">
-          <MemoryStick aria-hidden="true" class="size-3" />
-          RAM
-        </dt>
-        <dd class="font-medium">{{ memory }}</dd>
-      </div>
+      <AppTooltip :text="t('Penggunaan CPU Vanta dan WebView dalam satuan core logis.', 'Vanta and WebView CPU usage in logical cores.')">
+        <div
+          class="flex items-center gap-0.5"
+        >
+          <dt class="flex items-center gap-0.5 text-muted-foreground">
+            <Cpu aria-hidden="true" class="size-3" />
+            CPU
+          </dt>
+          <dd class="font-medium">{{ cpu }}</dd>
+        </div>
+      </AppTooltip>
+      <AppTooltip :text="usage ? memoryDescription : t('Data RAM belum tersedia', 'RAM data is unavailable')">
+        <div
+          class="flex items-center gap-0.5"
+        >
+          <dt class="flex items-center gap-0.5 text-muted-foreground">
+            <MemoryStick aria-hidden="true" class="size-3" />
+            RAM
+          </dt>
+          <dd class="font-medium">{{ memory }}</dd>
+        </div>
+      </AppTooltip>
     </dl>
     <div class="flex items-center gap-1 border-l pl-2 empty:hidden"><slot /></div>
     </div>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
+import { matchesShortcut } from "@/lib/shortcuts";
 import { dbDelete, dbGet, flushDb, useDb } from "@/lib/db";
 import { confirm } from "@/lib/confirm";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, shallowReactive, watch } from "vue";
@@ -394,9 +396,9 @@ function dragBrowser(e: PointerEvent) {
   browserWidth.value = clampBrowserWidth(browserStartWidth - (e.clientX - browserStartX));
 }
 function onBrowserSeparatorKey(e: KeyboardEvent) {
-  if (e.key === "ArrowLeft") browserWidth.value = clampBrowserWidth(clampedBrowserWidth.value + 16);
-  else if (e.key === "ArrowRight") browserWidth.value = clampBrowserWidth(clampedBrowserWidth.value - 16);
-  else if (e.key === "Enter" || e.key === " ") browserWidth.value = 520;
+  if (matchesShortcut("panelWider", e)) browserWidth.value = clampBrowserWidth(clampedBrowserWidth.value + 16);
+  else if (matchesShortcut("panelNarrower", e)) browserWidth.value = clampBrowserWidth(clampedBrowserWidth.value - 16);
+  else if (matchesShortcut("panelReset", e)) browserWidth.value = 520;
   else return;
   e.preventDefault();
 }
@@ -421,9 +423,9 @@ function dragChatDock(e: PointerEvent) {
   chatDockWidth.value = clampChatDockWidth(chatDockStartWidth - (e.clientX - chatDockStartX));
 }
 function onChatDockSeparatorKey(e: KeyboardEvent) {
-  if (e.key === "ArrowLeft") chatDockWidth.value = clampChatDockWidth(clampedChatDockWidth.value + 16);
-  else if (e.key === "ArrowRight") chatDockWidth.value = clampChatDockWidth(clampedChatDockWidth.value - 16);
-  else if (e.key === "Enter" || e.key === " ") chatDockWidth.value = 440;
+  if (matchesShortcut("panelWider", e)) chatDockWidth.value = clampChatDockWidth(clampedChatDockWidth.value + 16);
+  else if (matchesShortcut("panelNarrower", e)) chatDockWidth.value = clampChatDockWidth(clampedChatDockWidth.value - 16);
+  else if (matchesShortcut("panelReset", e)) chatDockWidth.value = 440;
   else return;
   e.preventDefault();
 }
@@ -435,6 +437,12 @@ const projectSearchInput = ref<InstanceType<typeof InputGroupInput>>();
 function clearProjectSearch() {
   projectSearch.value = "";
   projectSearchInput.value?.$el.focus();
+}
+function dismissByKey(event: KeyboardEvent, dismiss: () => void) {
+  if (!matchesShortcut("threadDismiss", event)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  dismiss();
 }
 function focusThreadSearch() {
   const input = projectSearchInput.value?.$el as HTMLInputElement | undefined;
@@ -1201,48 +1209,50 @@ function stateDot(id: string) {
     <DefineThreadButton v-slot="{ thread, label, compact, delegationCount }">
       <div :class="compact ? 'flex items-center justify-center' : 'flex min-w-0 flex-1 items-center gap-0.5'">
       <ContextActions :items="() => threadMenu(thread)">
-        <Button
-          variant="ghost"
-          :size="compact ? 'icon-xs' : 'xs'"
-          :class="[
-            compact ? 'h-8 w-8' : 'w-full min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left has-[>svg]:px-2',
-            !compact && (thread.id === selected ? 'bg-accent text-accent-foreground hover:bg-accent' : 'hover:bg-accent/50')
-          ]"
-          :aria-current="thread.id === selected ? 'page' : undefined"
-          :title="`${label || thread.title} · ${agentLabel(thread)} · ${stateText(thread.id)}`"
-          @click="emit('activate'); selectThread(thread)"
-        >
-          <span class="grid shrink-0 place-items-center" aria-hidden="true">
-            <span class="size-1.5 rounded-full" :class="stateDot(thread.id)" />
-          </span>
-          <span v-if="!compact" class="min-w-0 flex-1 truncate font-medium text-[13px]">{{ label || thread.title }}</span>
-          <span v-if="!compact" class="sr-only">{{ agentLabel(thread) }} · {{ stateText(thread.id) }}</span>
-          <ShieldAlert v-if="!compact && states[thread.id]?.permission" class="size-3 shrink-0 text-warning" aria-hidden="true" />
-          <span v-if="!compact" class="flex shrink-0 -space-x-1" aria-hidden="true">
-            <span
-              v-for="(a, i) in stack(thread)"
-              :key="a.id"
-              class="grid size-4 place-items-center rounded-full bg-card ring-1 ring-card"
-              :style="{ zIndex: i }"
-              :title="a.name"
-            >
-              <AgentLogo :name="a.name" :command="a.command" class="size-3" />
+        <AppTooltip :text="`${label || thread.title} · ${agentLabel(thread)} · ${stateText(thread.id)}`" side="right">
+          <Button
+            variant="ghost"
+            :size="compact ? 'icon-xs' : 'xs'"
+            :class="[
+              compact ? 'h-8 w-8' : 'w-full min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left has-[>svg]:px-2',
+              !compact && (thread.id === selected ? 'bg-accent text-accent-foreground hover:bg-accent' : 'hover:bg-accent/50')
+            ]"
+            :aria-current="thread.id === selected ? 'page' : undefined"
+            :aria-label="compact ? `${label || thread.title} · ${agentLabel(thread)} · ${stateText(thread.id)}` : undefined"
+            @click="emit('activate'); selectThread(thread)"
+          >
+            <span class="grid shrink-0 place-items-center" aria-hidden="true">
+              <span class="size-1.5 rounded-full" :class="stateDot(thread.id)" />
             </span>
-          </span>
-        </Button>
+            <span v-if="!compact" class="min-w-0 flex-1 truncate font-medium text-[13px]">{{ label || thread.title }}</span>
+            <span v-if="!compact" class="sr-only">{{ agentLabel(thread) }} · {{ stateText(thread.id) }}</span>
+            <ShieldAlert v-if="!compact && states[thread.id]?.permission" class="size-3 shrink-0 text-warning" aria-hidden="true" />
+            <span v-if="!compact" class="flex shrink-0 -space-x-1" aria-hidden="true">
+              <AppTooltip v-for="(a, i) in stack(thread)" :key="a.id" :text="a.name">
+                <span
+                  class="grid size-4 place-items-center rounded-full bg-card ring-1 ring-card"
+                  :style="{ zIndex: i }"
+                >
+                  <AgentLogo :name="a.name" :command="a.command" class="size-3" />
+                </span>
+              </AppTooltip>
+            </span>
+          </Button>
+        </AppTooltip>
       </ContextActions>
       <DropdownMenu>
         <DropdownMenuTrigger as-child>
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            class="shrink-0 text-muted-foreground opacity-75 hover:opacity-100 focus-visible:opacity-100"
-            :class="compact ? 'size-5' : 'size-7'"
-            :data-thread-delegation-trigger="delegationCount ? thread.id : undefined"
-            :aria-label="t(`Opsi thread: ${label || thread.title}`, `Thread options: ${label || thread.title}`)"
-            :title="t('Opsi thread', 'Thread options')"
-          ><Ellipsis /></Button>
+          <AppTooltip :text="t('Opsi thread', 'Thread options')">
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              class="shrink-0 text-muted-foreground opacity-75 hover:opacity-100 focus-visible:opacity-100"
+              :class="compact ? 'size-5' : 'size-7'"
+              :data-thread-delegation-trigger="delegationCount ? thread.id : undefined"
+              :aria-label="t(`Opsi thread: ${label || thread.title}`, `Thread options: ${label || thread.title}`)"
+            ><Ellipsis /></Button>
+          </AppTooltip>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" @close-auto-focus="event => focusHistoryAfterMenu(event, thread.id)">
           <DropdownMenuItem v-if="delegationCount" @select="openDelegationHistory(thread)">
@@ -1255,28 +1265,28 @@ function stateDot(id: string) {
       </div>
     </DefineThreadButton>
     <Teleport defer to="#agent-toolbar-actions">
-      <Button
-        v-if="current"
-        ref="filePanelButton"
-        size="icon-sm" class="size-7"
-        :variant="filesShown && !historyParent ? 'secondary' : 'ghost'"
-        :aria-expanded="filesShown && !historyParent"
-        :aria-controls="filesShown && !historyParent ? 'agent-thread-files' : undefined"
-        :aria-label="t('File thread', 'Thread files')"
-        :title="t('File thread — folder kerja', 'Thread files — working folder')"
-        @click="toggleFiles"
-      ><FolderOpen /></Button>
-      <Button
-        v-if="current"
-        size="icon-sm" class="size-7"
-        :variant="browserShown && !historyParent ? 'secondary' : 'ghost'"
-        :aria-pressed="browserShown && !historyParent"
-        :aria-label="t('Browser frontend', 'Frontend browser')"
-        :title="t('Browser frontend: tunjuk elemen ke agent', 'Frontend browser: point the agent at elements')"
-        @click="toggleBrowser"
-      >
-        <Globe />
-      </Button>
+      <AppTooltip v-if="current" :text="t('File thread — folder kerja', 'Thread files — working folder')">
+        <Button
+          ref="filePanelButton"
+          size="icon-sm" class="size-7"
+          :variant="filesShown && !historyParent ? 'secondary' : 'ghost'"
+          :aria-expanded="filesShown && !historyParent"
+          :aria-controls="filesShown && !historyParent ? 'agent-thread-files' : undefined"
+          :aria-label="t('File thread', 'Thread files')"
+          @click="toggleFiles"
+        ><FolderOpen /></Button>
+      </AppTooltip>
+      <AppTooltip v-if="current" :text="t('Browser frontend: tunjuk elemen ke agent', 'Frontend browser: point the agent at elements')">
+        <Button
+          size="icon-sm" class="size-7"
+          :variant="browserShown && !historyParent ? 'secondary' : 'ghost'"
+          :aria-pressed="browserShown && !historyParent"
+          :aria-label="t('Browser frontend', 'Frontend browser')"
+          @click="toggleBrowser"
+        >
+          <Globe />
+        </Button>
+      </AppTooltip>
     </Teleport>
     <p v-if="storageError" role="alert" class="px-4 py-2 text-sm text-destructive">{{ t("Penyimpanan lokal penuh atau tidak tersedia.", "Local storage is full or unavailable.") }}</p>
     <Teleport defer to="#app-thread-sidebar">
@@ -1284,7 +1294,7 @@ function stateDot(id: string) {
         :class="sidebarMini ? 'flex shrink-0' : 'flex min-h-0 flex-1'"
         @mouseenter="cancelThreadListClose()"
         @mouseleave="sidebarMini && threadListOpen && scheduleThreadListClose()"
-        @keydown.esc="sidebarMini && threadListOpen && closeThreadList(true)"
+        @keydown="sidebarMini && threadListOpen && dismissByKey($event, () => closeThreadList(true))"
       >
         <div v-if="sidebarMini" class="flex w-full shrink-0 justify-center pt-1">
           <Button
@@ -1312,28 +1322,29 @@ function stateDot(id: string) {
             <h2 id="agent-thread-list-title" class="flex-1 text-xs font-semibold tracking-wide text-label uppercase">
               {{ t("Thread Agent", "Agent threads") }}
             </h2>
-            <Button
-              v-if="projects.size && !filteringProjects"
-              size="icon-xs"
-              variant="ghost"
-              class="text-muted-foreground"
-              :aria-label="anyOpen ? t('Ciutkan semua', 'Collapse all') : t('Bentangkan semua', 'Expand all')"
-              :title="anyOpen ? t('Ciutkan semua', 'Collapse all') : t('Bentangkan semua', 'Expand all')"
-              @click="setAll(!anyOpen)"
-            >
-              <ChevronsDownUp v-if="anyOpen" /><ChevronsUpDown v-else />
-            </Button>
+            <AppTooltip v-if="projects.size && !filteringProjects" :text="anyOpen ? t('Ciutkan semua', 'Collapse all') : t('Bentangkan semua', 'Expand all')">
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                class="text-muted-foreground"
+                :aria-label="anyOpen ? t('Ciutkan semua', 'Collapse all') : t('Bentangkan semua', 'Expand all')"
+                @click="setAll(!anyOpen)"
+              >
+                <ChevronsDownUp v-if="anyOpen" /><ChevronsUpDown v-else />
+              </Button>
+            </AppTooltip>
             <Dialog v-model:open="archiveOpen" @update:open="(open) => { if (!open) archiveSearch = '' }">
               <DialogTrigger as-child>
-                <Button
-                  ref="archiveButton"
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost"
-                  class="text-muted-foreground"
-                  :aria-label="t('Arsip thread', 'Archived threads')"
-                  :title="t('Arsip thread', 'Archived threads')"
-                ><Archive /></Button>
+                <AppTooltip :text="t('Arsip thread', 'Archived threads')">
+                  <Button
+                    ref="archiveButton"
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    class="text-muted-foreground"
+                    :aria-label="t('Arsip thread', 'Archived threads')"
+                  ><Archive /></Button>
+                </AppTooltip>
               </DialogTrigger>
               <DialogContent class="w-[calc(100%-2rem)] sm:max-w-md">
                 <DialogHeader>
@@ -1350,8 +1361,8 @@ function stateDot(id: string) {
                 <ul v-if="shownArchivedThreads.length" class="max-h-[50vh] space-y-1 overflow-y-auto">
                   <li v-for="thread in shownArchivedThreads" :key="thread.id" class="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent/40">
                     <div class="min-w-0 flex-1">
-                      <p class="truncate text-sm font-medium" :title="thread.title">{{ thread.title }}</p>
-                      <p class="truncate text-xs text-muted-foreground" :title="thread.cwd">{{ thread.profile.name }} · {{ projectName(projectPath(thread)) }}</p>
+                      <AppTooltip :text="thread.title"><p class="truncate text-sm font-medium">{{ thread.title }}</p></AppTooltip>
+                      <AppTooltip :text="thread.cwd"><p class="truncate text-xs text-muted-foreground">{{ thread.profile.name }} · {{ projectName(projectPath(thread)) }}</p></AppTooltip>
                     </div>
                     <Button
                       type="button"
@@ -1378,7 +1389,7 @@ function stateDot(id: string) {
               class="h-full min-w-0 text-[13px] [&::-webkit-search-cancel-button]:appearance-none"
               :aria-label="t('Cari thread', 'Search threads')"
               :placeholder="t('Cari thread…', 'Search threads…')"
-              @keydown.esc.stop.prevent="clearProjectSearch"
+              @keydown="dismissByKey($event, clearProjectSearch)"
             />
             <InputGroupAddon v-if="projectSearch" align="inline-end" class="pr-2">
               <InputGroupButton size="icon-xs" :aria-label="t('Hapus pencarian thread', 'Clear thread search')" @click="clearProjectSearch"><X /></InputGroupButton>
@@ -1404,43 +1415,45 @@ function stateDot(id: string) {
               <ContextActions :items="() => projectMenu(path)">
                 <div class="flex min-w-0 items-center gap-0.5">
                   <CollapsibleTrigger as-child>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      class="min-h-8 min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left text-xs font-semibold text-foreground/90 hover:bg-accent/50 has-[>svg]:px-2"
-                      :title="path || '~'"
-                    >
-                      <component
-                        :is="isOpen('p:' + path) ? FolderOpen : Folder"
-                        class="size-4 shrink-0 text-accent-foreground"
-                      />
-                      <span class="min-w-0 flex-1 truncate text-[13px]">{{ projectName(path) }}</span>
-                      <span class="ml-auto shrink-0 rounded bg-secondary/80 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
-                        {{ projectCount(families) }}
-                      </span>
-                      <ChevronRight
-                        class="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150"
-                        aria-hidden="true"
-                        :class="isOpen('p:' + path) && 'rotate-90'"
-                      />
-                    </Button>
+                    <AppTooltip :text="path || '~'">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        class="min-h-8 min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left text-xs font-semibold text-foreground/90 hover:bg-accent/50 has-[>svg]:px-2"
+                      >
+                        <component
+                          :is="isOpen('p:' + path) ? FolderOpen : Folder"
+                          class="size-4 shrink-0 text-accent-foreground"
+                        />
+                        <span class="min-w-0 flex-1 truncate text-[13px]">{{ projectName(path) }}</span>
+                        <span class="ml-auto shrink-0 rounded bg-secondary/80 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+                          {{ projectCount(families) }}
+                        </span>
+                        <ChevronRight
+                          class="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150"
+                          aria-hidden="true"
+                          :class="isOpen('p:' + path) && 'rotate-90'"
+                        />
+                      </Button>
+                    </AppTooltip>
                   </CollapsibleTrigger>
                   <DropdownMenu v-if="projects.size > 1">
                     <DropdownMenuTrigger as-child>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        class="shrink-0 cursor-grab touch-none select-none text-muted-foreground active:cursor-grabbing"
-                        :aria-label="t(`Atur urutan ${projectName(path)}`, `Reorder ${projectName(path)}`)"
-                        :title="t('Seret atau klik untuk mengatur urutan', 'Drag or click to reorder')"
-                        @pointerdown="startProjectDrag($event, path)"
-                        @pointermove="trackProjectDrag"
-                        @pointerup="finishProjectDrag($event, true)"
-                        @pointercancel="finishProjectDrag"
-                        @lostpointercapture="finishProjectDrag"
-                        @click.capture="preventClickAfterDrag"
-                      ><GripVertical class="size-3.5" /></Button>
+                      <AppTooltip :text="t('Seret atau klik untuk mengatur urutan', 'Drag or click to reorder')">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          class="shrink-0 cursor-grab touch-none select-none text-muted-foreground active:cursor-grabbing"
+                          :aria-label="t(`Atur urutan ${projectName(path)}`, `Reorder ${projectName(path)}`)"
+                          @pointerdown="startProjectDrag($event, path)"
+                          @pointermove="trackProjectDrag"
+                          @pointerup="finishProjectDrag($event, true)"
+                          @pointercancel="finishProjectDrag"
+                          @lostpointercapture="finishProjectDrag"
+                          @click.capture="preventClickAfterDrag"
+                        ><GripVertical class="size-3.5" /></Button>
+                      </AppTooltip>
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
                       <DropdownMenuItem :disabled="index === 0" @select="moveProjectBy(path, -1)"><ArrowUp />{{ t("Pindah ke atas", "Move up") }}</DropdownMenuItem>
@@ -1462,7 +1475,7 @@ function stateDot(id: string) {
       id="vanta-delegation-history"
       aria-labelledby="vanta-delegation-history-title"
       class="flex min-h-0 min-w-0 flex-1 flex-col bg-background"
-      @keydown.esc.stop.prevent="closeDelegationHistory"
+      @keydown="dismissByKey($event, closeDelegationHistory)"
     >
       <header class="flex shrink-0 flex-wrap items-start justify-between gap-2 border-b px-4 py-3">
         <div class="min-w-0">
@@ -1497,51 +1510,52 @@ function stateDot(id: string) {
     </section>
     <div v-show="!historyParent" ref="workspace" class="relative flex min-h-0 min-w-0 flex-1 flex-col md:flex-row md:overflow-hidden"
       :style="{ '--agent-chat-dock-w': `${clampedChatDockWidth}px` }">
-      <Button
-        v-if="fullBrowser && chatHidden"
-        variant="outline"
-        class="absolute right-4 bottom-4 z-20 h-11 gap-2 rounded-full border bg-card pr-4 pl-1.5 text-card-foreground shadow-xl transition-transform hover:-translate-y-0.5 hover:bg-accent hover:text-accent-foreground active:translate-y-0 dark:bg-card dark:hover:bg-accent"
-        :aria-label="t('Buka chat agent', 'Open the agent chat')"
-        :title="t('Buka chat agent', 'Open the agent chat')"
-        @click="chatHidden = false"
-      >
-        <span class="relative grid size-8 place-items-center rounded-full bg-primary text-primary-foreground">
-          <MessageSquare class="size-4" />
-          <span v-if="chatStatus" class="absolute -top-0.5 -right-0.5 flex size-2.5">
-            <span class="absolute inline-flex size-full animate-ping rounded-full opacity-75" :class="chatStatus === 'ask' ? 'bg-warning' : 'bg-primary'" />
-            <span class="relative inline-flex size-2.5 rounded-full ring-2 ring-card" :class="chatStatus === 'ask' ? 'bg-warning' : 'bg-primary'" />
+      <AppTooltip v-if="fullBrowser && chatHidden" :text="t('Buka chat agent', 'Open the agent chat')">
+        <Button
+          variant="outline"
+          class="absolute right-4 bottom-4 z-20 h-11 gap-2 rounded-full border bg-card pr-4 pl-1.5 text-card-foreground shadow-xl transition-transform hover:-translate-y-0.5 hover:bg-accent hover:text-accent-foreground active:translate-y-0 dark:bg-card dark:hover:bg-accent"
+          :aria-label="t('Buka chat agent', 'Open the agent chat')"
+          @click="chatHidden = false"
+        >
+          <span class="relative grid size-8 place-items-center rounded-full bg-primary text-primary-foreground">
+            <MessageSquare class="size-4" />
+            <span v-if="chatStatus" class="absolute -top-0.5 -right-0.5 flex size-2.5">
+              <span class="absolute inline-flex size-full animate-ping rounded-full opacity-75" :class="chatStatus === 'ask' ? 'bg-warning' : 'bg-primary'" />
+              <span class="relative inline-flex size-2.5 rounded-full ring-2 ring-card" :class="chatStatus === 'ask' ? 'bg-warning' : 'bg-primary'" />
+            </span>
           </span>
-        </span>
-        {{ chatStatus === "ask" ? t("Butuh izin", "Needs approval") : chatStatus === "work" ? t("Bekerja…", "Working…") : "Chat" }}
-      </Button>
+          {{ chatStatus === "ask" ? t("Butuh izin", "Needs approval") : chatStatus === "work" ? t("Bekerja…", "Working…") : "Chat" }}
+        </Button>
+      </AppTooltip>
       <section
         v-show="!(fullBrowser && chatHidden) && (!filesShown || chatDocked)"
         class="flex min-h-0 min-w-0 flex-col"
         :class="fullBrowser ? 'absolute z-20 overflow-hidden rounded-xl border bg-card shadow-2xl' : filesShown ? 'flex-1 md:order-3 md:w-[var(--agent-chat-dock-w)] md:flex-none md:shrink-0 md:border-l' : 'flex-1'"
         :style="fullBrowser ? { left: `${floatRect.x}px`, top: `${floatRect.y}px`, width: `${floatRect.w}px`, height: `${floatRect.h}px` } : undefined"
       >
-        <div
-          v-if="fullBrowser"
-          class="relative flex h-5 shrink-0 cursor-grab touch-none items-center justify-center border-b bg-secondary/50 text-muted-foreground select-none active:cursor-grabbing"
-          :title="t('Geser untuk memindah · Klik 2x ke pojok kanan bawah', 'Drag to move · Double-click to dock bottom-right')"
-          @pointerdown="grabFloat('move', $event)"
-          @pointermove="dragFloat"
-          @pointerup="floatDrag = null"
-          @pointercancel="floatDrag = null"
-          @dblclick="floatBox = { ...floatBox, x: -1, y: -1 }"
-        >
-          <GripHorizontal class="size-4" />
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            class="absolute top-0 right-1 size-5"
-            :aria-label="t('Ciutkan chat', 'Minimize chat')"
-            :title="t('Ciutkan chat', 'Minimize chat')"
-            @pointerdown.stop
-            @dblclick.stop
-            @click="chatHidden = true"
-          ><Minus class="size-3.5" /></Button>
-        </div>
+        <AppTooltip v-if="fullBrowser" :text="t('Geser untuk memindah · Klik 2x ke pojok kanan bawah', 'Drag to move · Double-click to dock bottom-right')">
+          <div
+            class="relative flex h-5 shrink-0 cursor-grab touch-none items-center justify-center border-b bg-secondary/50 text-muted-foreground select-none active:cursor-grabbing"
+            @pointerdown="grabFloat('move', $event)"
+            @pointermove="dragFloat"
+            @pointerup="floatDrag = null"
+            @pointercancel="floatDrag = null"
+            @dblclick="floatBox = { ...floatBox, x: -1, y: -1 }"
+          >
+            <GripHorizontal class="size-4" />
+            <AppTooltip :text="t('Ciutkan chat', 'Minimize chat')">
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                class="absolute top-0 right-1 size-5"
+                :aria-label="t('Ciutkan chat', 'Minimize chat')"
+                @pointerdown.stop
+                @dblclick.stop
+                @click="chatHidden = true"
+              ><Minus class="size-3.5" /></Button>
+            </AppTooltip>
+          </div>
+        </AppTooltip>
         <div
           v-for="[dir, place] in fullBrowser ? FLOAT_HANDLES : []"
           :key="dir"
@@ -1554,16 +1568,16 @@ function stateDot(id: string) {
         />
         <AgentChat v-for="item in mountedThreads" v-show="selected === item.id" :key="item.id"
           :ref="el => { if (el) chats.set(item.id, el as InstanceType<typeof AgentChat>); else chats.delete(item.id); }"
-          :thread="item" :profiles="profiles" :visible="selected === item.id && !historyParent && (!filesShown || chatDocked)" :compact="fullBrowser" :tasks-open="tasksOpen"
+          :thread="item" :profiles="profiles" :branch="gitBranches[item.cwd]" :visible="selected === item.id && !historyParent && (!filesShown || chatDocked)" :compact="fullBrowser" :tasks-open="tasksOpen"
           :workers="teamWorkers(item.orchestrator)" :delegating="batches.has(item.id)" :workflow-worker="flowStates.has(item.id) && inActiveBatch(item.id)" :waiting-for-prerequisites="flowStates.get(item.id) === 'waiting'"
           @start-session="startThread(item)" @title="item.title = $event" @state="states[item.id] = $event" @failure="emit('failure')"
           @delegate="(tasks, cwd) => delegate(item, tasks, cwd)">
           <template #title>
-            <Button v-if="item.parentId" size="icon-xs" variant="ghost" :aria-label="t('Ke thread induk', 'Go to parent thread')" :title="t('Ke thread induk', 'Go to parent thread')" @click="selectThreadById(item.parentId)"><CornerDownRight /></Button>
-            <strong class="min-w-0 truncate text-sm" :title="item.title">{{ item.title }}</strong>
+            <AppTooltip v-if="item.parentId" :text="t('Ke thread induk', 'Go to parent thread')"><Button size="icon-xs" variant="ghost" :aria-label="t('Ke thread induk', 'Go to parent thread')" @click="selectThreadById(item.parentId)"><CornerDownRight /></Button></AppTooltip>
+            <AppTooltip :text="item.title"><strong class="min-w-0 truncate text-sm">{{ item.title }}</strong></AppTooltip>
           </template>
           <template #actions>
-            <Button v-if="item.orchestrator" variant="ghost" size="icon-sm" class="size-7" :aria-label="t('Peta agent', 'Agent map')" :title="t('Peta agent', 'Agent map')" @click="mapOpen = true"><Network /></Button>
+            <AppTooltip v-if="item.orchestrator" :text="t('Peta agent', 'Agent map')"><Button variant="ghost" size="icon-sm" class="size-7" :aria-label="t('Peta agent', 'Agent map')" @click="mapOpen = true"><Network /></Button></AppTooltip>
             <Dialog v-if="item.orchestrator" v-model:open="mapOpen">
               <DialogContent class="gap-0 overflow-hidden p-0 sm:max-w-xl">
                 <DialogTitle class="sr-only">{{ t("Peta agent", "Agent map") }}</DialogTitle>
@@ -1573,19 +1587,23 @@ function stateDot(id: string) {
               </DialogContent>
             </Dialog>
             <Select :model-value="threadMode(item)" :disabled="states[item.id]?.busy || states[item.id]?.connecting || inActiveBatch(item.id)" @update:model-value="async (id) => { if (await switchMode(item, String(id))) startThread(item); }">
-              <SelectTrigger size="sm" class="data-[size=sm]:h-7 max-w-32 gap-1.5 border-transparent px-1.5 shadow-none hover:bg-accent dark:bg-transparent xl:max-w-48" :aria-label="t('Ganti agent', 'Switch agent')" :title="t('Ganti agent; riwayat thread ikut dibawa', 'Switch agent; the thread history carries over')">
-                <!-- Reka hanya menyalin teks item ke SelectValue, jadi logonya ditaruh di sini. -->
-                <span v-if="item.orchestrator" class="flex min-w-0 items-center gap-1.5 overflow-hidden" :title="agentLabel(item)">
-                  <Layers3 class="size-4 shrink-0" /><span class="truncate">{{ item.orchestrator.name }}</span>
-                  <span class="text-muted-foreground">·</span>
-                  <AgentLogo v-if="!batches.has(item.id)" :name="item.profile.name" :command="item.profile.command" class="size-4" />
-                  <span class="hidden max-w-28 truncate 2xl:inline">{{ workingAgents(item) }}</span>
-                </span>
-                <template v-else>
-                  <AgentLogo :name="item.profile.name" :command="item.profile.command" class="size-4" />
-                  <SelectValue />
-                </template>
-              </SelectTrigger>
+              <AppTooltip :text="t('Ganti agent; riwayat thread ikut dibawa', 'Switch agent; the thread history carries over')">
+                <SelectTrigger size="sm" class="data-[size=sm]:h-7 max-w-32 gap-1.5 border-transparent px-1.5 shadow-none hover:bg-accent dark:bg-transparent xl:max-w-48" :aria-label="t('Ganti agent', 'Switch agent')">
+                  <!-- Reka hanya menyalin teks item ke SelectValue, jadi logonya ditaruh di sini. -->
+                  <AppTooltip v-if="item.orchestrator" :text="agentLabel(item)">
+                    <span class="flex min-w-0 items-center gap-1.5 overflow-hidden">
+                      <Layers3 class="size-4 shrink-0" /><span class="truncate">{{ item.orchestrator.name }}</span>
+                      <span class="text-muted-foreground">·</span>
+                      <AgentLogo v-if="!batches.has(item.id)" :name="item.profile.name" :command="item.profile.command" class="size-4" />
+                      <span class="hidden max-w-28 truncate 2xl:inline">{{ workingAgents(item) }}</span>
+                    </span>
+                  </AppTooltip>
+                  <template v-else>
+                    <AgentLogo :name="item.profile.name" :command="item.profile.command" class="size-4" />
+                    <SelectValue />
+                  </template>
+                </SelectTrigger>
+              </AppTooltip>
               <SelectContent>
                 <SelectGroup v-if="teamOptions.length && !item.parentId">
                   <SelectLabel>{{ t("Orkestrator", "Orchestrators") }}</SelectLabel>
@@ -1612,42 +1630,42 @@ function stateDot(id: string) {
           <Button variant="outline" @click="compose()"><Plus />{{ t("Buat thread", "Create thread") }}</Button>
         </div>
       </section>
-      <div
-        v-if="chatDocked && !fullBrowser"
-        role="separator"
-        aria-orientation="vertical"
-        tabindex="0"
-        :aria-label="t('Ubah lebar chat', 'Resize chat')"
-        :aria-valuenow="clampedChatDockWidth"
-        :title="t('Geser untuk ubah lebar · Klik 2x untuk reset', 'Drag to resize · Double-click to reset')"
-        class="relative z-10 -mx-1 hidden w-2 shrink-0 cursor-col-resize touch-none select-none outline-none before:absolute before:inset-y-0 before:left-1/2 before:w-px before:-translate-x-1/2 before:transition-colors focus-visible:before:w-0.5 focus-visible:before:bg-ring md:order-2 md:block"
-        :class="draggingChatDock ? 'before:w-0.5 before:bg-primary' : 'before:bg-border hover:before:w-0.5 hover:before:bg-primary/70'"
-        @mousedown.prevent
-        @pointerdown="grabChatDock"
-        @pointermove="dragChatDock"
-        @pointerup="draggingChatDock = false"
-        @pointercancel="draggingChatDock = false"
-        @dblclick="chatDockWidth = 440"
-        @keydown="onChatDockSeparatorKey"
-      />
-      <div
-        v-if="browserShown && !fullBrowser"
-        role="separator"
-        aria-orientation="vertical"
-        tabindex="0"
-        :aria-label="t('Ubah lebar browser', 'Resize browser')"
-        :aria-valuenow="clampedBrowserWidth"
-        :title="t('Geser untuk ubah lebar · Klik 2x untuk reset', 'Drag to resize · Double-click to reset')"
-        class="relative z-10 -mx-1 hidden w-2 shrink-0 cursor-col-resize touch-none select-none outline-none before:absolute before:inset-y-0 before:left-1/2 before:w-px before:-translate-x-1/2 before:transition-colors focus-visible:before:w-0.5 focus-visible:before:bg-ring md:block"
-        :class="draggingBrowser ? 'before:w-0.5 before:bg-primary' : 'before:bg-border hover:before:w-0.5 hover:before:bg-primary/70'"
-        @mousedown.prevent
-        @pointerdown="grabBrowser"
-        @pointermove="dragBrowser"
-        @pointerup="draggingBrowser = false"
-        @pointercancel="draggingBrowser = false"
-        @dblclick="browserWidth = 520"
-        @keydown="onBrowserSeparatorKey"
-      />
+      <AppTooltip v-if="chatDocked && !fullBrowser" :text="t('Geser untuk ubah lebar · Klik 2x untuk reset', 'Drag to resize · Double-click to reset')">
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          tabindex="0"
+          :aria-label="t('Ubah lebar chat', 'Resize chat')"
+          :aria-valuenow="clampedChatDockWidth"
+          class="relative z-10 -mx-1 hidden w-2 shrink-0 cursor-col-resize touch-none select-none outline-none before:absolute before:inset-y-0 before:left-1/2 before:w-px before:-translate-x-1/2 before:transition-colors focus-visible:before:w-0.5 focus-visible:before:bg-ring md:order-2 md:block"
+          :class="draggingChatDock ? 'before:w-0.5 before:bg-primary' : 'before:bg-border hover:before:w-0.5 hover:before:bg-primary/70'"
+          @mousedown.prevent
+          @pointerdown="grabChatDock"
+          @pointermove="dragChatDock"
+          @pointerup="draggingChatDock = false"
+          @pointercancel="draggingChatDock = false"
+          @dblclick="chatDockWidth = 440"
+          @keydown="onChatDockSeparatorKey"
+        />
+      </AppTooltip>
+      <AppTooltip v-if="browserShown && !fullBrowser" :text="t('Geser untuk ubah lebar · Klik 2x untuk reset', 'Drag to resize · Double-click to reset')">
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          tabindex="0"
+          :aria-label="t('Ubah lebar browser', 'Resize browser')"
+          :aria-valuenow="clampedBrowserWidth"
+          class="relative z-10 -mx-1 hidden w-2 shrink-0 cursor-col-resize touch-none select-none outline-none before:absolute before:inset-y-0 before:left-1/2 before:w-px before:-translate-x-1/2 before:transition-colors focus-visible:before:w-0.5 focus-visible:before:bg-ring md:block"
+          :class="draggingBrowser ? 'before:w-0.5 before:bg-primary' : 'before:bg-border hover:before:w-0.5 hover:before:bg-primary/70'"
+          @mousedown.prevent
+          @pointerdown="grabBrowser"
+          @pointermove="dragBrowser"
+          @pointerup="draggingBrowser = false"
+          @pointercancel="draggingBrowser = false"
+          @dblclick="browserWidth = 520"
+          @keydown="onBrowserSeparatorKey"
+        />
+      </AppTooltip>
       <!-- Pertahankan viewport tab di latar belakang agar tool browser tetap dapat membaca halaman. -->
       <AgentBrowser
         v-for="{ id, session } in mountedBrowsers"

@@ -1,8 +1,9 @@
-import { createApp } from "vue";
+import { createApp, h } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./style.css";
 import "vue-sonner/style.css";
 import App from "./App.vue";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { applyTheme } from "./lib/theme";
 import { lang, setLang } from "./lib/i18n";
 import "./lib/notify";
@@ -16,4 +17,6 @@ syncMaximized();
 win.onResized(syncMaximized).catch(() => {});
 setLang(lang.value);
 
-createApp(App).mount("#app");
+createApp({
+  render: () => h(TooltipProvider, { delayDuration: 350 }, { default: () => h(App) }),
+}).mount("#app");

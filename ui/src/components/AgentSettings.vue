@@ -16,6 +16,7 @@ const updating = ref("");
 </script>
 
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -240,15 +241,15 @@ async function remove(p: AgentProfile) {
         </p>
       </div>
       <Button variant="ghost" @click="emit('open')"><Sparkles />{{ t("Buka Agent", "Open Agent") }}</Button>
-      <Button
-        v-if="profiles.length"
-        variant="ghost"
-        size="icon"
-        :disabled="checkingVersions.size > 0 || !!updating"
-        :aria-label="t('Cek pembaruan agent', 'Check for agent updates')"
-        :title="t('Cek pembaruan agent', 'Check for agent updates')"
-        @click="refreshVersions"
-      ><RefreshCw :class="checkingVersions.size > 0 && 'animate-spin'" /></Button>
+      <AppTooltip v-if="profiles.length" :text="t('Cek pembaruan agent', 'Check for agent updates')">
+        <Button
+          variant="ghost"
+          size="icon"
+          :disabled="checkingVersions.size > 0 || !!updating"
+          :aria-label="t('Cek pembaruan agent', 'Check for agent updates')"
+          @click="refreshVersions"
+        ><RefreshCw :class="checkingVersions.size > 0 && 'animate-spin'" /></Button>
+      </AppTooltip>
       <DropdownMenu>
         <DropdownMenuTrigger as-child>
           <Button variant="outline">{{ t("Dari preset", "From preset") }}<ChevronDown class="opacity-60" /></Button>
@@ -285,24 +286,28 @@ async function remove(p: AgentProfile) {
         <TableRow v-for="{ p, command, version } in rows" :key="p.id">
           <TableCell class="pl-4 whitespace-normal">
             <span class="flex items-center gap-3">
-              <span class="grid size-8 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground" :class="{ 'opacity-50 grayscale': version && !version.installed }" :title="version && !version.installed ? t('Belum terpasang', 'Not installed') : undefined"><AgentLogo :name="p.name" :command="p.command" class="size-[18px]" /></span>
+              <AppTooltip :text="version && !version.installed ? t('Belum terpasang', 'Not installed') : undefined"><span class="grid size-8 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground" :class="{ 'opacity-50 grayscale': version && !version.installed }"><AgentLogo :name="p.name" :command="p.command" class="size-[18px]" /></span></AppTooltip>
               <span class="grid min-w-0 gap-1">
                 <strong class="truncate">{{ p.name }}</strong>
-                <span v-if="p.cwd" class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground" :title="t('Folder kerja', 'Working folder') + ': ' + p.cwd">
-                  <FolderOpen class="size-3.5 shrink-0" /><span class="truncate font-mono">{{ p.cwd }}</span>
-                </span>
-                <span v-if="p.defaultModel" class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground" :title="t('Model default', 'Default model') + ': ' + p.defaultModel">
-                  <Star class="size-3.5 shrink-0" /><span class="truncate font-mono">{{ p.defaultModel }}</span>
-                </span>
+                <AppTooltip v-if="p.cwd" :text="t('Folder kerja', 'Working folder') + ': ' + p.cwd">
+                  <span class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+                    <FolderOpen class="size-3.5 shrink-0" /><span class="truncate font-mono">{{ p.cwd }}</span>
+                  </span>
+                </AppTooltip>
+                <AppTooltip v-if="p.defaultModel" :text="t('Model default', 'Default model') + ': ' + p.defaultModel">
+                  <span class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+                    <Star class="size-3.5 shrink-0" /><span class="truncate font-mono">{{ p.defaultModel }}</span>
+                  </span>
+                </AppTooltip>
                 <span v-if="(p.account && hasAccount(p.command)) || p.bypass || p.envKeys?.length" class="flex flex-wrap gap-1">
                   <Badge v-if="p.account && hasAccount(p.command)" variant="outline"><CircleUser />{{ p.account }}</Badge>
-                  <Badge v-if="p.envKeys?.length" variant="outline" :title="t('Variabel lingkungan', 'Environment variables') + ': ' + p.envKeys.join(', ')"><KeyRound />{{ p.envKeys.length }} env</Badge>
-                  <Badge v-if="p.bypass" variant="outline" class="border-amber-500/40 text-amber-600 dark:text-amber-400" :title="t('Semua aksi diizinkan otomatis', 'All actions auto-approved')"><ShieldOff />Bypass</Badge>
+                  <AppTooltip v-if="p.envKeys?.length" :text="t('Variabel lingkungan', 'Environment variables') + ': ' + p.envKeys.join(', ')"><Badge variant="outline"><KeyRound />{{ p.envKeys.length }} env</Badge></AppTooltip>
+                  <AppTooltip v-if="p.bypass" :text="t('Semua aksi diizinkan otomatis', 'All actions auto-approved')"><Badge variant="outline" class="border-amber-500/40 text-amber-600 dark:text-amber-400"><ShieldOff />Bypass</Badge></AppTooltip>
                 </span>
               </span>
             </span>
           </TableCell>
-          <TableCell class="max-w-64 truncate font-mono text-xs text-muted-foreground" :title="p.command">{{ p.command }}</TableCell>
+          <AppTooltip :text="p.command"><TableCell class="max-w-64 truncate font-mono text-xs text-muted-foreground">{{ p.command }}</TableCell></AppTooltip>
           <TableCell>
             <div class="grid justify-items-start gap-1 text-xs" aria-live="polite">
               <span v-if="version?.installed" class="font-mono tabular-nums">{{ version.installed }}</span>
@@ -333,19 +338,19 @@ async function remove(p: AgentProfile) {
           <TableCell><AgentQuota :profile="p" :refresh="refreshKey[p.id]" dash @verify="(url) => setVerify(p.id, url)" /></TableCell>
           <TableCell class="pr-4">
             <div class="flex justify-end gap-1">
-              <Button
-                v-if="verifyUrls[p.id]"
-                variant="outline"
-                size="sm"
-                class="border-amber-500/40 text-amber-600 hover:text-amber-700 dark:text-amber-400"
-                :disabled="verifying === p.id"
-                :title="t('Buka tautan verifikasi akun Google di browser', 'Open Google account verification link in browser')"
-                @click="verify(p)"
-              >
-                <LoaderCircle v-if="verifying === p.id" class="animate-spin" />
-                <ShieldAlert v-else />
-                {{ t("Verifikasi", "Verify") }}
-              </Button>
+              <AppTooltip v-if="verifyUrls[p.id]" :text="t('Buka tautan verifikasi akun Google di browser', 'Open Google account verification link in browser')">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  class="border-amber-500/40 text-amber-600 hover:text-amber-700 dark:text-amber-400"
+                  :disabled="verifying === p.id"
+                  @click="verify(p)"
+                >
+                  <LoaderCircle v-if="verifying === p.id" class="animate-spin" />
+                  <ShieldAlert v-else />
+                  {{ t("Verifikasi", "Verify") }}
+                </Button>
+              </AppTooltip>
               <Button v-if="isAgy(p.command) || (p.account && hasAccount(p.command)) || isVibe(p.command)" variant="outline" size="sm"
                 :aria-label="t(`Login ${p.name}`, `Sign in to ${p.name}`)" @click="login(p)"><LogIn />Login</Button>
               <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${p.name}`" @click="edit(p)"><Pencil /></Button>

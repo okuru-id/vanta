@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
+import { matchesShortcut, shortcutLabel, withShortcut } from "@/lib/shortcuts";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, CircleAlert, LoaderCircle, Save, X } from "@lucide/vue";
@@ -26,7 +28,7 @@ const readonly = ref("");
 const mixedEndings = ref(false);
 const discard = ref(false);
 const dirty = ref(false);
-const keyboardSave = computed(() => /mac/i.test(navigator.userAgent) ? "⌘S" : "Ctrl+S");
+const keyboardSave = computed(() => shortcutLabel("fileSave"));
 
 
 async function load() {
@@ -92,10 +94,18 @@ function close() {
 }
 
 function keyboard(event: KeyboardEvent) {
-  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== "s") return;
+  const closing = matchesShortcut("localEditorClose", event);
+  if (!closing && !matchesShortcut("fileSave", event)) return;
   event.preventDefault();
   event.stopPropagation();
-  void save();
+  if (closing) close();
+  else void save();
+}
+
+function escapeEditor(event: KeyboardEvent) {
+  const closing = matchesShortcut("localEditorClose", event);
+  event.preventDefault();
+  if (closing) close();
 }
 
 function beforeUnload(event: BeforeUnloadEvent) {
@@ -120,7 +130,7 @@ onUnmounted(() => {
       data-vanta-file-editor
       :show-close-button="false"
       class="flex h-[min(80dvh,46rem)] w-[calc(100%-2rem)] max-w-4xl flex-col overflow-hidden p-0 sm:max-w-4xl"
-      @escape-key-down.prevent="close"
+      @escape-key-down="escapeEditor"
       @pointer-down-outside.prevent
       @keydown="keyboard"
     >
@@ -133,16 +143,17 @@ onUnmounted(() => {
             {{ name }}
             <span v-if="dirty" class="ml-1 inline-block size-2 rounded-full bg-amber-500" :aria-label="t('Belum disimpan', 'Unsaved')" />
           </DialogTitle>
-          <DialogDescription class="truncate font-mono text-[11px] text-muted-foreground" :title="path">{{ path }}</DialogDescription>
+          <AppTooltip :text="path"><DialogDescription class="truncate font-mono text-[11px] text-muted-foreground">{{ path }}</DialogDescription></AppTooltip>
         </div>
-        <Button
-          size="sm"
-          :disabled="!loaded || !dirty || saving || !!readonly"
-          :title="t('Simpan', 'Save') + ' (' + keyboardSave + ')'"
-          @click="save"
-        >
-          <LoaderCircle v-if="saving" class="animate-spin" /><Save v-else />{{ t("Simpan", "Save") }}
-        </Button>
+        <AppTooltip :text="withShortcut(t('Simpan', 'Save'), 'fileSave')">
+          <Button
+            size="sm"
+            :disabled="!loaded || !dirty || saving || !!readonly"
+            @click="save"
+          >
+            <LoaderCircle v-if="saving" class="animate-spin" /><Save v-else />{{ t("Simpan", "Save") }}
+          </Button>
+        </AppTooltip>
         <Button size="icon-sm" variant="ghost" :disabled="saving" :aria-label="t('Tutup editor', 'Close editor')" @click="close"><X /></Button>
       </header>
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, ref } from "vue";
 import { ChevronDown, ChevronUp, X } from "@lucide/vue";
 import { toast } from "vue-sonner";
@@ -35,28 +36,30 @@ const button = "grid size-6 shrink-0 place-items-center rounded-md text-muted-fo
       <ul class="flex flex-wrap gap-x-4 overflow-hidden" :class="all ? 'max-h-36 overflow-y-auto' : 'h-6'">
         <li v-for="[key, label] in keys" :key="key" class="flex h-6 max-w-full items-center gap-1.5">
           <kbd class="shrink-0 rounded border bg-secondary px-1.5 font-mono">{{ key }}</kbd>
-          <span class="truncate text-muted-foreground" :title="label">{{ label }}</span>
+          <AppTooltip :text="label"><span class="truncate text-muted-foreground">{{ label }}</span></AppTooltip>
         </li>
       </ul>
     </div>
-    <button
-      type="button"
-      :class="button"
-      :aria-expanded="all"
-      :aria-label="all ? t('Ringkas bantuan Vim', 'Show less Vim help') : t('Semua bantuan Vim', 'Show all Vim help')"
-      :title="all ? t('Ringkas', 'Show less') : t('Tampilkan semua', 'Show all')"
-      @click="all = !all"
-    >
-      <component :is="all ? ChevronDown : ChevronUp" class="size-3.5" />
-    </button>
-    <button
-      type="button"
-      :class="button"
-      :aria-label="t('Matikan bantuan Vim', 'Turn off Vim help')"
-      :title="t('Matikan bantuan Vim', 'Turn off Vim help')"
-      @click="hide"
-    >
-      <X class="size-3.5" />
-    </button>
+    <AppTooltip :text="all ? t('Ringkas', 'Show less') : t('Tampilkan semua', 'Show all')">
+      <button
+        type="button"
+        :class="button"
+        :aria-expanded="all"
+        :aria-label="all ? t('Ringkas bantuan Vim', 'Show less Vim help') : t('Semua bantuan Vim', 'Show all Vim help')"
+        @click="all = !all"
+      >
+        <component :is="all ? ChevronDown : ChevronUp" class="size-3.5" />
+      </button>
+    </AppTooltip>
+    <AppTooltip :text="t('Matikan bantuan Vim', 'Turn off Vim help')">
+      <button
+        type="button"
+        :class="button"
+        :aria-label="t('Matikan bantuan Vim', 'Turn off Vim help')"
+        @click="hide"
+      >
+        <X class="size-3.5" />
+      </button>
+    </AppTooltip>
   </div>
 </template>

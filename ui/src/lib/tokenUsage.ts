@@ -1,52 +1,79 @@
-// Pemakaian token agent, dijumlahkan per thread lalu ditampilkan di footer.
-// Sumbernya hanya laporan agent sendiri (`session/update` jenis `usage_update`,
-// `_meta.usage`, atau `usage` di hasil prompt). Agent yang tidak melaporkan
-// tidak dikira-kira: nilainya tetap 0 dan UI menandainya belum ada data.
-import { computed } from "vue";
-import { useDb } from "@/lib/db";
-import type { AcpTokenUsage } from "@/types";
+import { computed, nextTick } from "vue";
+import { flushDb, useDb } from "@/lib/db";
+import type { AcpPromptResult } from "@/types";
 
-export interface ThreadTokens {
-  /** Id profil agent yang terakhir melaporkan. */
+interface LegacyThreadTokens {
   agent: string;
   input: number;
   output: number;
   cacheRead: number;
   cacheWrite: number;
-  /** Snapshot context window terakhir; 0 bila agent tidak melaporkannya. */
   contextUsed: number;
   contextSize: number;
-  /** Biaya kumulatif dalam USD bila agent melaporkannya. */
   cost: number;
-  /** Jumlah giliran yang melaporkan pemakaian. */
   turns: number;
-  /** Waktu laporan terakhir (ms). */
   updated: number;
 }
 
-export const threadTokens = useDb<Record<string, ThreadTokens>>("vanta-agent-token-usage", {});
+interface AgentUsage {
+  tokens: number;
+  turns: number;
+  cost: number;
+  contextUsed: number;
+  contextSize: number;
+  contextUpdated: number;
+}
+interface ThreadUsage { agents: Record<string, AgentUsage> }
+type StoredThreadUsage = ThreadUsage | LegacyThreadTokens;
+const KEY = "vanta-agent-token-usage";
+const savedUsage = useDb<Record<string, StoredThreadUsage>>(KEY, {});
 
-const empty = (agent: string): ThreadTokens => ({
-  agent, input: 0, output: 0, cacheRead: 0, cacheWrite: 0,
-  contextUsed: 0, contextSize: 0, cost: 0, turns: 0, updated: 0,
-});
+function agentsOf(usage: StoredThreadUsage | undefined): Record<string, AgentUsage> {
+  if (!usage) return {};
+  if ("agents" in usage) return usage.agents;
+  // Data lama hanya punya satu profil. Pertahankan angka dan atribusi yang tersimpan.
+  return { [usage.agent]: {
+    tokens: usage.input + usage.output + usage.cacheRead + usage.cacheWrite,
+    turns: usage.turns,
+    cost: usage.cost,
+    contextUsed: usage.contextUsed,
+    contextSize: usage.contextSize,
+    contextUpdated: usage.contextSize > 0 ? usage.updated : 0,
+  } };
+}
+
+function agentUsage(thread: string, agent: string): AgentUsage {
+  const saved = savedUsage.value[thread];
+  if (!saved || !("agents" in saved)) savedUsage.value[thread] = { agents: agentsOf(saved) };
+  const usage = savedUsage.value[thread] as ThreadUsage;
+  if (!Object.prototype.hasOwnProperty.call(usage.agents, agent)) {
+    usage.agents = { ...usage.agents, [agent]: { tokens: 0, turns: 0, cost: 0, contextUsed: 0, contextSize: 0, contextUpdated: 0 } };
+  }
+  return usage.agents[agent];
+}
+
+export const usageByThread = computed(() => Object.entries(savedUsage.value).flatMap(([id, usage]) => {
+  const agents = Object.entries(agentsOf(usage))
+    .filter(([, agent]) => agent.tokens > 0 || agent.cost > 0 || agent.contextSize > 0)
+    .map(([agent, data]) => ({ agent, ...data }))
+    .sort((a, b) => b.tokens - a.tokens);
+  return agents.length ? [{ id, agents, tokens: agents.reduce((sum, agent) => sum + agent.tokens, 0) }] : [];
+}));
 
 /** Angka mentah dari agent, apa adanya. */
 export interface UsageReport {
+  total?: number;
   input?: number;
   output?: number;
   cacheRead?: number;
   cacheWrite?: number;
-  contextUsed?: number;
-  contextSize?: number;
-  cost?: number;
+  thought?: number;
 }
 
 const num = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined;
 
-const pick = (source: Record<string, unknown> | null | undefined, names: string[]) => {
-  if (!source) return undefined;
+const pick = (source: Record<string, unknown>, names: string[]) => {
   for (const name of names) {
     const value = num(source[name]);
     if (value !== undefined) return value;
@@ -55,85 +82,108 @@ const pick = (source: Record<string, unknown> | null | undefined, names: string[
 };
 
 /** Baca pemakaian dari bentuk apa pun yang dikirim agent (Anthropic, OpenAI, ACP). */
-export function readUsage(usage: AcpTokenUsage | Record<string, unknown> | null | undefined): UsageReport | undefined {
+export function readUsage(usage: unknown): UsageReport | undefined {
   if (!usage || typeof usage !== "object") return undefined;
   const source = usage as Record<string, unknown>;
   const report: UsageReport = {
+    total: pick(source, ["totalTokens", "total_tokens"]),
     input: pick(source, ["inputTokens", "input_tokens", "promptTokens", "prompt_tokens"]),
     output: pick(source, ["outputTokens", "output_tokens", "completionTokens", "completion_tokens"]),
-    cacheRead: pick(source, ["cacheReadTokens", "cache_read_input_tokens", "cachedTokens", "cached_tokens", "cacheRead"]),
-    cacheWrite: pick(source, ["cacheWriteTokens", "cache_creation_input_tokens", "cacheWrite"]),
+    cacheRead: pick(source, ["cachedReadTokens", "cacheReadTokens", "cached_read_tokens", "cache_read_input_tokens", "cachedTokens", "cached_tokens", "cacheRead"]),
+    cacheWrite: pick(source, ["cachedWriteTokens", "cacheWriteTokens", "cached_write_tokens", "cache_creation_input_tokens", "cacheWrite"]),
+    thought: pick(source, ["thoughtTokens", "thought_tokens"]),
   };
   return Object.values(report).some((value) => value !== undefined) ? report : undefined;
 }
 
-/** Satu permintaan model bisa dilaporkan berkali-kali dengan angka kumulatif;
- *  simpan angka terakhir per giliran supaya penjumlahannya tidak dobel. */
-const turnSnapshots = new Map<string, UsageReport>();
-
-export function recordUsage(threadId: string, agent: string, turnKey: string, report: UsageReport) {
-  const snapKey = `${threadId}#${turnKey}`;
-  const previous = turnSnapshots.get(snapKey) ?? {};
-  const delta: UsageReport = {};
-  let grows = false;
-  for (const field of ["input", "output", "cacheRead", "cacheWrite"] as const) {
-    const next = report[field];
-    if (next === undefined) continue;
-    const before = previous[field] ?? 0;
-    // Angka mundur berarti giliran baru memakai kunci yang sama: hitung ulang dari nol.
-    const step = next >= before ? next - before : next;
-    if (step > 0) grows = true;
-    delta[field] = step;
-  }
-  turnSnapshots.set(snapKey, { ...previous, ...report });
-  if (turnSnapshots.size > 400) turnSnapshots.delete(turnSnapshots.keys().next().value as string);
-  if (!grows) return;
-  const usage = (threadTokens.value[threadId] ??= empty(agent));
-  usage.agent = agent;
-  usage.input += delta.input ?? 0;
-  usage.output += delta.output ?? 0;
-  usage.cacheRead += delta.cacheRead ?? 0;
-  usage.cacheWrite += delta.cacheWrite ?? 0;
-  usage.turns += 1;
-  usage.updated = Date.now();
+export function readPromptUsage(result: AcpPromptResult | null) {
+  return readUsage(result?.usage) ?? readUsage(result?._meta?.usage) ?? readUsage(result?._meta?.quota?.token_count);
 }
 
-/** Snapshot context window dan biaya: bukan angka kumulatif, jadi ditimpa. */
-export function recordContext(threadId: string, agent: string, report: UsageReport) {
-  if (report.contextUsed === undefined && report.contextSize === undefined && report.cost === undefined) return;
-  const usage = (threadTokens.value[threadId] ??= empty(agent));
-  usage.agent = agent;
-  if (report.contextUsed !== undefined) usage.contextUsed = report.contextUsed;
-  if (report.contextSize !== undefined) usage.contextSize = report.contextSize;
-  if (report.cost !== undefined) usage.cost = report.cost;
-  usage.updated = Date.now();
-}
+const usageFields = ["total", "input", "output", "cacheRead", "cacheWrite", "thought"] as const;
+export type RecordTurnUsage = (report: UsageReport, final?: boolean) => void;
 
-export const total = (usage: ThreadTokens) => usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+/** Setiap sesi ACP punya snapshot konteks dan biaya kumulatif sendiri. */
+export function trackTokenSession(thread: string, agent: string) {
+  let used = 0;
+  let size = 0;
+  let cost = 0;
+  return {
+    recordContext(report: { used?: number; size?: number; cost?: { amount?: number; currency?: string } | null }) {
+      const usedNow = num(report.used);
+      const sizeNow = num(report.size);
+      const amount = report.cost?.amount;
+      const nextCost = report.cost?.currency === "USD" && typeof amount === "number" && Number.isFinite(amount) ? Math.max(cost, amount) : cost;
+      const costDelta = nextCost - cost;
+      cost = nextCost;
+      if (usedNow === undefined && sizeNow === undefined && !costDelta) return;
+      const usage = agentUsage(thread, agent);
+      usage.cost += costDelta;
+      if (usedNow === undefined && sizeNow === undefined) return;
+      used = usedNow ?? used;
+      size = sizeNow ?? size;
+      usage.contextUsed = used;
+      usage.contextSize = size;
+      usage.contextUpdated = Date.now();
+    },
+
+    startTurn(): RecordTurnUsage {
+      const snapshot: UsageReport = {};
+      let previousTotal = 0;
+      let recorded = 0;
+      let recordedIn: AgentUsage | undefined;
+      return (report, final = false) => {
+        for (const field of usageFields) {
+          const value = report[field];
+          if (value !== undefined) snapshot[field] = final ? value : Math.max(value, snapshot[field] ?? 0);
+        }
+        // Preferensi total eksplisit menghindari penjumlahan ulang cache atau thought yang sudah termasuk.
+        const total = snapshot.total ?? (
+          (snapshot.input ?? 0) + (snapshot.output ?? 0) + (snapshot.cacheRead ?? 0) + (snapshot.cacheWrite ?? 0) + (snapshot.thought ?? 0)
+        );
+        const delta = total - previousTotal;
+        previousTotal = total;
+        if (!delta) return;
+        const usage = agentUsage(thread, agent);
+        const before = recordedIn === usage ? recorded : 0;
+        // Reset saat agent bekerja tidak memasukkan kembali token yang sudah dilaporkan.
+        recorded = Math.max(0, before + delta);
+        recordedIn = usage;
+        usage.tokens += recorded - before;
+        usage.turns += Number(recorded > 0) - Number(before > 0);
+      };
+    },
+  };
+}
 
 /** Total gabungan semua thread dan semua agent. */
 export const tokenTotals = computed(() => {
-  const byAgent = new Map<string, number>();
+  const byAgent = new Map<string, { agent: string; tokens: number }>();
   let sum = 0;
   let turns = 0;
   let cost = 0;
-  let threads = 0;
-  for (const usage of Object.values(threadTokens.value)) {
-    const tokens = total(usage);
-    if (!tokens && !usage.cost) continue;
-    threads += 1;
-    sum += tokens;
-    turns += usage.turns;
-    cost += usage.cost;
-    byAgent.set(usage.agent, (byAgent.get(usage.agent) ?? 0) + tokens);
+  for (const thread of usageByThread.value) {
+    for (const usage of thread.agents) {
+      sum += usage.tokens;
+      turns += usage.turns;
+      cost += usage.cost;
+      const agent = byAgent.get(usage.agent) ?? { agent: usage.agent, tokens: 0 };
+      agent.tokens += usage.tokens;
+      byAgent.set(usage.agent, agent);
+    }
   }
-  const agents = [...byAgent].map(([agent, tokens]) => ({ agent, tokens })).sort((a, b) => b.tokens - a.tokens);
-  return { tokens: sum, turns, cost, threads, agents };
+  const agents = [...byAgent.values()].sort((a, b) => b.tokens - a.tokens);
+  return { tokens: sum, turns, cost, threads: usageByThread.value.length, agents };
 });
 
+export async function flushTokenUsage() {
+  await nextTick();
+  await flushDb(KEY);
+}
+
 export function resetTokenUsage() {
-  turnSnapshots.clear();
-  threadTokens.value = {};
+  savedUsage.value = {};
+  return flushTokenUsage();
 }
 
 const formatters = new Map<string, Intl.NumberFormat>();
