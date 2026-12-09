@@ -1410,7 +1410,7 @@ async function installUpdate() {
         @mousedown="moveWindowFromTopBar"
         aria-label="Toolbar Vanta"
         class="flex h-11 min-w-0 shrink-0 items-center gap-1.5"
-        :class="[isMac ? 'pr-4' : 'pr-2', isMac && sidebarMini ? 'pl-1' : 'pl-3', view === 'orchestrators' && 'border-b']"
+        :class="[isMac ? 'pr-4' : 'pr-2', isMac && sidebarMini ? 'pl-1' : 'pl-3', 'border-b']"
       >
         <WindowControls v-if="isMac && sidebarMini" mac />
         <Button
