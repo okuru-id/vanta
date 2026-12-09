@@ -1768,9 +1768,11 @@ onUnmounted(() => {
             <template v-for="o in selects" :key="o.id">
               <AgentOption
                 :option="o"
+                :siblings="isModelOption(o) ? selects.filter((s) => s.id !== o.id) : undefined"
                 :model-providers="isModelOption(o) ? info?.modelProviders : undefined"
                 :disabled="!running || changing || workflowWorker"
                 @change="changeOption(o, $event)"
+                @change-sibling="(s: AcpOption, value: string) => changeOption(s, value)"
               />
               <Button
                 v-if="savedProfile && !workflowWorker && isModelOption(o) && o.currentValue"
