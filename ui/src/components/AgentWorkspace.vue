@@ -1366,13 +1366,13 @@ function stateDot(id: string) {
         </div>
       </section>
       <!-- Compact thread list untuk sidebar mini -->
-      <section v-else-if="sidebarMini" aria-label="Active threads" class="flex min-h-0 flex-1 flex-col overflow-hidden gap-1">
-        <ul class="flex flex-col min-h-0 flex-1 gap-1 overflow-y-auto">
-          <li v-if="!activeThreads.length" class="flex items-center justify-center py-4 text-muted-foreground text-xs">
-            {{ t("Belum ada", "No threads") }}
-          </li>
+      <section v-else-if="sidebarMini" aria-label="Active threads" class="flex min-h-0 flex-1 flex-col overflow-hidden gap-1 px-1 py-1">
+        <div v-if="!activeThreads.length" class="flex items-center justify-center py-4 text-muted-foreground text-xs">
+          {{ t("Belum ada", "No threads") }}
+        </div>
+        <ul v-else class="flex flex-col min-h-0 flex-1 gap-1 overflow-y-auto [scrollbar-width:thin] [scrollbar-color:transparent_transparent] hover:[scrollbar-color:var(--border)_transparent]">
           <li v-for="thread in activeThreads" :key="thread.id" class="flex">
-            <ThreadButton :thread="thread" :delegation-count="0" />
+            <ThreadButton :thread="thread" compact :delegation-count="0" />
           </li>
         </ul>
       </section>
