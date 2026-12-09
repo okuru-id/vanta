@@ -1286,7 +1286,7 @@ function stateDot(id: string) {
         @mouseleave="sidebarMini && threadListOpen && scheduleThreadListClose()"
         @keydown.esc="sidebarMini && threadListOpen && closeThreadList(true)"
       >
-        <div v-if="sidebarMini" class="flex w-[60px] shrink-0 justify-center pt-1">
+        <div v-if="sidebarMini" class="flex w-[48px] shrink-0 justify-center pt-1">
           <Button
             ref="threadListButton"
             type="button"
