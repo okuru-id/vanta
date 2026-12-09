@@ -1325,7 +1325,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card">
+  <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-t-xl bg-card">
   <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
     <!-- Detail thread aktif ditampilkan di satu toolbar Vanta. -->
     <Teleport v-if="visible" defer to="#agent-thread-header">
