@@ -1391,7 +1391,7 @@ onUnmounted(() => {
 
     <!-- Ruang scrollbar di kedua sisi: percakapan tetap sejajar dengan kotak tulis. -->
     <div ref="body" class="min-h-0 flex-1 overflow-auto" :class="compact ? '[scrollbar-gutter:stable]' : '[scrollbar-gutter:stable_both-edges]'" @scroll.passive="onScroll">
-      <div ref="content" class="mx-auto flex min-h-full w-full max-w-3xl flex-col" :class="[compact ? 'gap-2.5 px-3 py-3 text-[13px]' : 'gap-4 px-3 py-6', marks.length > 1 && '!pr-10']">
+      <div ref="content" class="mx-auto flex min-h-full w-full max-w-3xl flex-col" :class="[compact ? 'gap-2.5 px-3 py-3 text-[13px]' : 'gap-4 px-3 py-6', marks.length > 1 && '!pr-14']">
           <p v-if="thread.pendingTask && !running" class="rounded-lg bg-secondary/50 p-3 text-sm whitespace-pre-wrap">{{ thread.pendingTask }}</p>
           <p v-if="waitingForPrerequisites" role="status" class="rounded-lg bg-secondary/50 p-3 text-sm">{{ t("Menunggu hasil agent prasyarat dalam batch ini.", "Waiting for prerequisite workers in this batch.") }}</p>
           <div v-else-if="!entries.length && !thread.pendingTask" class="my-auto text-center">
