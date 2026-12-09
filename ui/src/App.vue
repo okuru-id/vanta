@@ -1281,7 +1281,7 @@ async function installUpdate() {
           </label>
         </div>
 
-        <nav :aria-label="t('Alat ruang kerja', 'Workspace tools')" class="mt-2" :class="sidebarMini && 'min-h-0 flex-1 overflow-hidden'">
+        <nav :aria-label="t('Alat ruang kerja', 'Workspace tools')" class="mt-2" :class="sidebarMini && 'w-14 min-h-0 flex-1 overflow-hidden'">
           <Collapsible
             :open="sidebarMini || workspaceToolsOpen"
             :class="sidebarMini && 'flex h-full min-h-0 flex-col'"
@@ -1315,7 +1315,7 @@ async function installUpdate() {
                 class="grid list-none overflow-y-auto overscroll-contain py-1"
                 :class="[
                   sidebarMini
-                    ? 'max-h-full gap-1 [scrollbar-width:none]'
+                    ? 'max-h-full grid-cols-[minmax(0,3rem)] gap-1 [scrollbar-width:thin] [scrollbar-color:var(--border)_transparent]'
                     : 'gap-0.5 px-1 [scrollbar-width:thin] [scrollbar-color:transparent_transparent] hover:[scrollbar-color:var(--border)_transparent] focus-within:[scrollbar-color:var(--border)_transparent]',
                   !sidebarMini && (view === 'agent' ? 'max-h-[clamp(8rem,calc(100dvh_-_21rem),27rem)]' : 'max-h-[clamp(8rem,calc(100dvh_-_23.5rem),27rem)]')
                 ]"
@@ -1350,7 +1350,7 @@ async function installUpdate() {
       </div>
 
       <!-- AgentWorkspace owns the list and its state, including when a tool is open. -->
-      <div id="app-thread-sidebar" class="flex min-h-0 flex-1 flex-col" :class="!sidebarMini && 'overflow-hidden'" />
+      <div id="app-thread-sidebar" class="flex min-h-0 flex-col" :class="sidebarMini ? 'shrink-0' : 'flex-1 overflow-hidden'" />
 
       <div
         class="flex shrink-0 items-center gap-1.5 border-t px-2 py-1 text-[11px] text-muted-foreground"
@@ -1403,7 +1403,7 @@ async function installUpdate() {
     <!-- Shared inset surface: contextual toolbar and page content stay in one panel. -->
     <main
       id="vanta-workspace-inset"
-      class="col-start-2 row-start-1 mt-2 flex min-h-0 min-w-0 flex-col overflow-clip rounded-t-xl bg-background"
+      class="col-start-2 row-start-1 flex min-h-0 min-w-0 flex-col overflow-clip rounded-t-xl bg-background"
     >
       <!-- Jendela tanpa frame bawaan: header ini jadi area geser + tombol jendela. -->
       <header

@@ -37,6 +37,7 @@
   --success: #3f9d2a;
   --warning: #c98a12;
   --sidebar: #f4f4f4;
+  --sidebar-tint: 60%;
   --label: #7a8aa0;
   --hero-from: #daf3c5;
   --hero-to: #f4f4f4;
@@ -67,6 +68,7 @@
   --success: #44db9d;
   --warning: #f2c45a;
   --sidebar: #1b223c;
+  --sidebar-tint: 8%;
   --label: #91a2c2;
   --hero-from: #23437c;
   --hero-to: #1e2642;
@@ -128,7 +130,7 @@
   --color-ring: var(--ring);
   --color-success: var(--success);
   --color-warning: var(--warning);
-  --color-sidebar: var(--sidebar);
+  --color-sidebar: color-mix(in oklab, var(--sidebar), white var(--sidebar-tint));
   --color-label: var(--label);
   --font-sans: var(--app-font, "DM Sans Variable"), system-ui, sans-serif;
   --font-display: var(--app-display, "Space Grotesk Variable", "DM Sans Variable"), sans-serif;
