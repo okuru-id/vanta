@@ -379,6 +379,15 @@ const authChecks = new Map<string, Promise<void>>();
 const AUTH_INTERVAL = 30_000;
 
 export const claudeAuthStatus = (profileId: string) => claudeAuth.value[profileId];
+/** Agent yang diketahui belum login tidak bisa dipakai untuk thread baru atau pergantian agent. */
+export const isSignedOut = (p: AgentProfile) => {
+  const auth = claudeAuthStatus(p.id);
+  return !!auth?.supported && !auth.loggedIn;
+};
+/** Profil yang bisa dipilih. `keep` = profil thread yang sedang aktif, tetap ditampilkan supaya
+ *  nama agent aktif di header tidak hilang. */
+export const selectableProfiles = (list: AgentProfile[], keep?: string) =>
+  list.filter((p) => p.id === keep || !isSignedOut(p));
 /** Perintah terminal untuk login langganan Claude. */
 export const claudeLoginCommand = () => "claude auth login";
 

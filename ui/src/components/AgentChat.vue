@@ -5,12 +5,13 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { agentProfiles, launchCommand, nextRun, readAgentEnv, readDelegation, delegationInstructions, rememberAgentModels, updateClaudeQuota, validateDelegation, workflowNode, workflowTaskError, type AgentThread, type AgentEntry, type AgentProfile, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
+import { agentProfiles, launchCommand, nextRun, readAgentEnv, readDelegation, delegationInstructions, rememberAgentModels, selectableProfiles, updateClaudeQuota, validateDelegation, workflowNode, workflowTaskError, type AgentThread, type AgentEntry, type AgentProfile, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
 import { flushTokenUsage, readPromptUsage, readUsage, trackTokenSession, type RecordTurnUsage } from "@/lib/tokenUsage";
 import { useDebouncedRefHistory, useResizeObserver, useSpeechRecognition } from "@vueuse/core";
 import { useDb } from "@/lib/db";
-import { ArrowDown, ArrowRight, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, GitBranch, Mic, ImageIcon, Paperclip, Hourglass, ListTodo, Pencil, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Trash2, Workflow, Wrench, X } from "@lucide/vue";
+import { ArrowDown, ArrowRight, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, GitBranch, Layers3, Mic, ImageIcon, Paperclip, Hourglass, ListTodo, Pencil, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Trash2, Workflow, Wrench, X } from "@lucide/vue";
 import AgentOption from "@/components/AgentOption.vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import type { BrowserPick } from "@/components/AgentBrowser.vue";
@@ -24,14 +25,21 @@ import { t } from "@/lib/i18n";
 import type { AcpCommand, AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, AcpPlanEntry, AcpPromptResult, AcpToolCall, AgentSkill, AgentTask, AgentTaskStatus } from "@/types";
 
 /** `compact`: tampilan rapat untuk chat yang melayang di atas browser. */
-const props = defineProps<{ thread: AgentThread; profiles: AgentProfile[]; workers?: AgentProfile[]; delegating?: boolean; workflowWorker?: boolean; waitingForPrerequisites?: boolean; visible: boolean; compact?: boolean; branch?: string; tasksOpen?: boolean }>();
+const props = defineProps<{ thread: AgentThread; profiles: AgentProfile[]; workers?: AgentProfile[]; teams?: { value: string; name: string; signedOut?: boolean }[]; delegating?: boolean; workflowWorker?: boolean; waitingForPrerequisites?: boolean; visible: boolean; compact?: boolean; branch?: string; tasksOpen?: boolean }>();
 const emit = defineEmits<{
   state: [state: ThreadState];
   failure: [];
   title: [title: string];
   delegate: [tasks: DelegatedTask[], cwd: string];
   startSession: [];
+  switchMode: [value: string];
 }>();
+
+/** Agent atau orkestrator yang menjalankan thread ini; agent yang belum login tidak ditawarkan,
+ *  kecuali agent yang sedang dipakai thread (namanya harus tetap terlihat di chip). */
+const threadMode = computed(() => props.thread.orchestrator ? `orchestrator:${props.thread.orchestrator.id}` : props.thread.profile.id);
+const teamChoices = computed(() => (props.teams ?? []).filter((team) => team.value === threadMode.value || !team.signedOut));
+const agentChoices = computed(() => selectableProfiles(props.profiles, props.thread.profile.id));
 
 const TOOL_ICONS: Record<string, typeof Wrench> = {
   read: FileText, edit: Pencil, delete: Trash2, move: FolderInput, search: Search, execute: SquareTerminal, think: Brain, fetch: Globe,
@@ -1811,6 +1819,26 @@ onUnmounted(() => {
         <div class="mt-1.5 flex items-center gap-1">
           <AppTooltip :text="t('Lampirkan file atau gambar (atau tempel dengan Ctrl+V)', 'Attach files or images (or paste with Ctrl+V)')"><Button size="icon-sm" variant="ghost" class="-ml-1 size-7 rounded-full text-muted-foreground hover:text-foreground" :disabled="!running || workflowWorker" :aria-label="t('Lampirkan file atau gambar', 'Attach files or images')" @click="browse"><Paperclip /></Button></AppTooltip>
           <div class="ml-auto flex min-w-0 items-center justify-end gap-1" :class="!modelSelect && 'flex-wrap'">
+            <AppTooltip :text="t('Ganti agent; riwayat thread ikut dibawa', 'Switch agent; the thread history carries over')">
+              <Select :model-value="threadMode" :disabled="connecting || busy || workflowWorker" @update:model-value="(value) => emit('switchMode', String(value))">
+                <SelectTrigger size="sm" class="data-[size=sm]:h-6 max-w-32 gap-1.5 border-transparent px-1.5 font-mono text-xs shadow-none hover:bg-accent dark:bg-transparent xl:max-w-48" :aria-label="t('Ganti agent', 'Switch agent')">
+                  <!-- Reka hanya menyalin teks item ke SelectValue, jadi logonya ditaruh di sini. -->
+                  <Layers3 v-if="thread.orchestrator" class="size-3.5 shrink-0" />
+                  <AgentLogo v-else :name="thread.profile.name" :command="thread.profile.command" class="size-3.5 shrink-0" />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup v-if="teamChoices.length">
+                    <SelectLabel>{{ t("Orkestrator", "Orchestrators") }}</SelectLabel>
+                    <SelectItem v-for="team in teamChoices" :key="team.value" :value="team.value"><Layers3 class="size-4" />{{ team.name }}</SelectItem>
+                  </SelectGroup>
+                  <SelectGroup>
+                    <SelectLabel v-if="teamChoices.length">{{ t("Agent tunggal", "Individual agents") }}</SelectLabel>
+                    <SelectItem v-for="p in agentChoices" :key="p.id" :value="p.id"><AgentLogo :name="p.name" :command="p.command" class="size-4" />{{ p.name }}</SelectItem>
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </AppTooltip>
             <AgentOption v-for="o in toolbarOptions" :key="o.id"
               :option="o" :siblings="isModelOption(o) ? selects.filter(s => s.id !== o.id) : undefined"
               :model-providers="isModelOption(o) ? info?.modelProviders : undefined"

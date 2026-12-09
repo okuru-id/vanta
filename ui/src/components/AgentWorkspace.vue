@@ -6,7 +6,7 @@ import { confirm } from "@/lib/confirm";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, shallowReactive, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { createReusableTemplate, useElementSize, useTimeoutFn } from "@vueuse/core";
+import { createReusableTemplate, useElementSize, useEventListener, useTimeoutFn } from "@vueuse/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
 import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Ellipsis, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, Globe, GripHorizontal, GripVertical, History, Layers3, Minus, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
@@ -20,12 +20,12 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Field, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { agentOrchestrators, agentProfiles, orchestratorWorkers, validateDelegation, workflowNode, workflowTaskError, type AgentOrchestrator, type AgentProfile, type AgentThread, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
+import { agentOrchestrators, agentProfiles, checkClaudeAuth, isSignedOut, orchestratorWorkers, selectableProfiles, validateDelegation, workflowNode, workflowTaskError, type AgentOrchestrator, type AgentProfile, type AgentThread, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
 import type { MenuEntry } from "@/lib/context-menu";
 import { gitBranchName } from "@/lib/git";
 import { t } from "@/lib/i18n";
@@ -90,6 +90,19 @@ const teamOptions = computed(() => agentOrchestrators.value.flatMap(orchestrator
   if (!coordinator || !orchestratorWorkers(orchestrator, profiles.value).length) return [];
   return [{ value: `orchestrator:${orchestrator.id}`, orchestrator, coordinator }];
 }));
+// Agent yang belum login disembunyikan dari pilihan; orkestrator ikut bila koordinatornya belum login.
+const newThreadTeams = computed(() => teamOptions.value.filter((option) => !isSignedOut(option.coordinator)));
+const newThreadProfiles = computed(() => selectableProfiles(profiles.value));
+// Pemilih agent ada di chatbox (lihat AgentChat); tim yang koordinatornya belum login tidak ditawarkan.
+const teamChoices = computed(() => teamOptions.value.map((option) => ({ value: option.value, name: option.orchestrator.name, signedOut: isSignedOut(option.coordinator) })));
+watch(() => profiles.value.map((p) => p.id), () => {
+  for (const p of profiles.value) void checkClaudeAuth(p);
+}, { immediate: true });
+// Login dilakukan di terminal, jadi statusnya diperiksa ulang saat pengguna kembali ke Vanta.
+useEventListener(window, "focus", () => {
+  for (const p of profiles.value) void checkClaudeAuth(p, true);
+});
+
 const dialog = ref(false);
 const profileId = ref("");
 const folder = ref("");
@@ -705,7 +718,7 @@ function compose(dir?: string, separate?: boolean) {
   emit("activate");
   if (separate !== undefined) worktree.value = separate;
   const currentTeam = teamOptions.value.find(option => option.orchestrator.id === current.value?.orchestrator?.id);
-  profileId.value = currentTeam?.value ?? "";
+  profileId.value = currentTeam && !isSignedOut(currentTeam.coordinator) ? currentTeam.value : "";
   folder.value = dir || current.value?.cwd || "";
   task.value = "";
   dialog.value = true;
@@ -1569,9 +1582,10 @@ function stateDot(id: string) {
         <AgentChat v-for="item in mountedThreads" v-show="selected === item.id" :key="item.id"
           :ref="el => { if (el) chats.set(item.id, el as InstanceType<typeof AgentChat>); else chats.delete(item.id); }"
           :thread="item" :profiles="profiles" :branch="gitBranches[item.cwd]" :visible="selected === item.id && !historyParent && (!filesShown || chatDocked)" :compact="fullBrowser" :tasks-open="tasksOpen"
-          :workers="teamWorkers(item.orchestrator)" :delegating="batches.has(item.id)" :workflow-worker="flowStates.has(item.id) && inActiveBatch(item.id)" :waiting-for-prerequisites="flowStates.get(item.id) === 'waiting'"
+          :workers="teamWorkers(item.orchestrator)" :teams="teamChoices" :delegating="batches.has(item.id)" :workflow-worker="flowStates.has(item.id) && inActiveBatch(item.id)" :waiting-for-prerequisites="flowStates.get(item.id) === 'waiting'"
           @start-session="startThread(item)" @title="item.title = $event" @state="states[item.id] = $event" @failure="emit('failure')"
-          @delegate="(tasks, cwd) => delegate(item, tasks, cwd)">
+          @delegate="(tasks, cwd) => delegate(item, tasks, cwd)"
+          @switch-mode="async (id) => { if (await switchMode(item, id)) startThread(item); }">
           <template #title>
             <AppTooltip v-if="item.parentId" :text="t('Ke thread induk', 'Go to parent thread')"><Button size="icon-xs" variant="ghost" :aria-label="t('Ke thread induk', 'Go to parent thread')" @click="selectThreadById(item.parentId)"><CornerDownRight /></Button></AppTooltip>
             <AppTooltip :text="item.title"><strong class="min-w-0 truncate text-sm">{{ item.title }}</strong></AppTooltip>
@@ -1586,35 +1600,6 @@ function stateDot(id: string) {
                   @open="thread => { mapOpen = false; selectThread(thread); }" />
               </DialogContent>
             </Dialog>
-            <Select :model-value="threadMode(item)" :disabled="states[item.id]?.busy || states[item.id]?.connecting || inActiveBatch(item.id)" @update:model-value="async (id) => { if (await switchMode(item, String(id))) startThread(item); }">
-              <AppTooltip :text="t('Ganti agent; riwayat thread ikut dibawa', 'Switch agent; the thread history carries over')">
-                <SelectTrigger size="sm" class="data-[size=sm]:h-7 max-w-32 gap-1.5 border-transparent px-1.5 shadow-none hover:bg-accent dark:bg-transparent xl:max-w-48" :aria-label="t('Ganti agent', 'Switch agent')">
-                  <!-- Reka hanya menyalin teks item ke SelectValue, jadi logonya ditaruh di sini. -->
-                  <AppTooltip v-if="item.orchestrator" :text="agentLabel(item)">
-                    <span class="flex min-w-0 items-center gap-1.5 overflow-hidden">
-                      <Layers3 class="size-4 shrink-0" /><span class="truncate">{{ item.orchestrator.name }}</span>
-                      <span class="text-muted-foreground">·</span>
-                      <AgentLogo v-if="!batches.has(item.id)" :name="item.profile.name" :command="item.profile.command" class="size-4" />
-                      <span class="hidden max-w-28 truncate 2xl:inline">{{ workingAgents(item) }}</span>
-                    </span>
-                  </AppTooltip>
-                  <template v-else>
-                    <AgentLogo :name="item.profile.name" :command="item.profile.command" class="size-4" />
-                    <SelectValue />
-                  </template>
-                </SelectTrigger>
-              </AppTooltip>
-              <SelectContent>
-                <SelectGroup v-if="teamOptions.length && !item.parentId">
-                  <SelectLabel>{{ t("Orkestrator", "Orchestrators") }}</SelectLabel>
-                  <SelectItem v-for="option in teamOptions" :key="option.value" :value="option.value"><Layers3 class="size-4" />{{ option.orchestrator.name }}</SelectItem>
-                </SelectGroup>
-                <SelectGroup>
-                  <SelectLabel v-if="teamOptions.length && !item.parentId">{{ t("Agent tunggal", "Individual agents") }}</SelectLabel>
-                  <SelectItem v-for="p in profiles" :key="p.id" :value="p.id"><AgentLogo :name="p.name" :command="p.command" class="size-4" />{{ p.name }}</SelectItem>
-                </SelectGroup>
-              </SelectContent>
-            </Select>
           </template>
           <template #delegation>
             <div class="grid gap-2">
@@ -1714,18 +1699,21 @@ function stateDot(id: string) {
             <Select v-model="profileId" @update:model-value="selectThreadProfile">
               <SelectTrigger id="thread-agent" class="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
-                <SelectGroup v-if="teamOptions.length">
+                <SelectGroup v-if="newThreadTeams.length">
                   <SelectLabel>{{ t("Orkestrator", "Orchestrators") }}</SelectLabel>
-                  <SelectItem v-for="option in teamOptions" :key="option.value" :value="option.value"><Layers3 class="size-4" />{{ option.orchestrator.name }}</SelectItem>
+                  <SelectItem v-for="option in newThreadTeams" :key="option.value" :value="option.value"><Layers3 class="size-4" />{{ option.orchestrator.name }}</SelectItem>
                 </SelectGroup>
                 <SelectGroup>
-                  <SelectLabel v-if="teamOptions.length">{{ t("Agent tunggal", "Individual agents") }}</SelectLabel>
-                  <SelectItem v-for="p in profiles" :key="p.id" :value="p.id">
+                  <SelectLabel v-if="newThreadTeams.length">{{ t("Agent tunggal", "Individual agents") }}</SelectLabel>
+                  <SelectItem v-for="p in newThreadProfiles" :key="p.id" :value="p.id">
                     <AgentLogo :name="p.name" :command="p.command" class="size-4" />{{ p.name }}
                   </SelectItem>
                 </SelectGroup>
               </SelectContent>
             </Select>
+            <FieldDescription v-if="!newThreadTeams.length && !newThreadProfiles.length" class="text-xs">
+              {{ t("Belum ada agent yang bisa dipakai. Login dulu di Preferensi → Agent.", "No usable agent yet. Sign in first in Preferences → Agent.") }}
+            </FieldDescription>
           </Field>
           <Field class="gap-1.5"><FieldLabel for="thread-folder">{{ t("Folder kerja", "Working folder") }}</FieldLabel>
             <div class="flex gap-2">
