@@ -1329,7 +1329,9 @@ async function installUpdate() {
                     :class="[
                       sidebarMini ? 'h-9 w-full justify-center px-0' : 'h-8 w-full justify-start gap-2.5 px-2.5 text-left',
                       menu === n.view
-                        ? 'bg-accent/65 text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]'
+                        ? sidebarMini
+                          ? 'relative bg-accent text-accent-foreground before:pointer-events-none before:absolute before:top-1/2 before:left-0 before:h-4 before:w-1 before:-translate-y-1/2 before:rounded-r-full before:bg-primary'
+                          : 'bg-accent/65 text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]'
                         : 'text-foreground/85 hover:text-foreground',
                     ]"
                     :aria-label="title(n.view)"
