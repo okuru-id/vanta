@@ -212,6 +212,7 @@ fn main() {
             acp::agent_quota,
             agent_versions::agent_version,
             agent_versions::agent_install_update,
+            agent_versions::agent_auth_status,
             acp::agent_files,
             acp::agent_skills,
             acp::agent_git,

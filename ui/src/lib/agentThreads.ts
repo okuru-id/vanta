@@ -364,6 +364,55 @@ const claudeWindows = useDb<Record<string, Record<string, ClaudeRateLimitWindow>
 const CLAUDE_LABELS: Record<string, string> = { five_hour: "5h", seven_day: "7d", seven_day_opus: "7d Opus", seven_day_sonnet: "7d Sonnet" };
 export const isClaude = (command: string) => /claude/i.test(command);
 
+/** Status login agent. Hanya Claude yang menyediakannya (`claude auth status --json`). */
+export interface AgentAuthStatus {
+  supported: boolean;
+  loggedIn: boolean;
+  authMethod?: string | null;
+  expiresAt?: string | null;
+}
+
+/** Status login Claude per profil; `supported: false` = CLI tidak bisa memberitahu. */
+const claudeAuth = ref<Record<string, AgentAuthStatus>>({});
+const authCheckedAt = new Map<string, number>();
+const authChecks = new Map<string, Promise<void>>();
+const AUTH_INTERVAL = 30_000;
+
+export const claudeAuthStatus = (profileId: string) => claudeAuth.value[profileId];
+/** Perintah terminal untuk login langganan Claude. */
+export const claudeLoginCommand = () => "claude auth login";
+
+/** Cek status login Claude. Kuota dari sesi lama dihapus bila ternyata belum login, supaya angka
+ *  lama tidak ditampilkan sebagai sisa kuota. */
+export function checkClaudeAuth(p: AgentProfile, force = false): Promise<void> {
+  if (!isClaude(p.command)) return Promise.resolve();
+  if (!force && Date.now() - (authCheckedAt.get(p.id) ?? 0) < AUTH_INTERVAL) return Promise.resolve();
+  const running = authChecks.get(p.id);
+  if (running && !force) return running;
+  const request = (async () => {
+    try {
+      const saved = await readAgentEnv(p.id);
+      // Hanya variabel yang menentukan cara login yang diteruskan ke pengecekan.
+      const env = Object.fromEntries(Object.entries(saved).filter(([key, value]) => value && /^(ANTHROPIC_|CLAUDE_CODE_)/.test(key)));
+      const status = await invoke<AgentAuthStatus | null>("agent_auth_status", { bin: "claude", env });
+      if (!status) return;
+      claudeAuth.value = { ...claudeAuth.value, [p.id]: status };
+      if (status.supported && !status.loggedIn && claudeWindows.value[p.id]) {
+        const next = { ...claudeWindows.value };
+        delete next[p.id];
+        claudeWindows.value = next;
+      }
+    } catch {
+      // Status terakhir tetap dipakai; pengecekan berikutnya mencoba lagi.
+    } finally {
+      authCheckedAt.set(p.id, Date.now());
+      authChecks.delete(p.id);
+    }
+  })();
+  authChecks.set(p.id, request);
+  return request;
+}
+
 export function updateClaudeQuota(profileId: string, rateLimit: ClaudeRateLimit) {
   const { rateLimitType, utilization, resetsAt, unifiedWindows } = rateLimit;
   const previous = claudeWindows.value[profileId] ?? {};
@@ -378,6 +427,8 @@ export function updateClaudeQuota(profileId: string, rateLimit: ClaudeRateLimit)
 }
 
 export function claudeQuota(profileId: string): AgentQuota[] {
+  const auth = claudeAuth.value[profileId];
+  if (auth?.supported && !auth.loggedIn) return [];
   return Object.entries(claudeWindows.value[profileId] ?? {}).map(([type, window]) => ({
     label: CLAUDE_LABELS[type] ?? type,
     remaining: 1 - (window.utilization > 1 ? window.utilization / 100 : window.utilization),

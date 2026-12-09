@@ -3,6 +3,8 @@
 use crate::{acp::shell, i18n::tr};
 use semver::Version;
 use serde::Serialize;
+use serde_json::Value;
+use std::collections::HashMap;
 use sha2::{Digest, Sha512};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -253,6 +255,84 @@ impl VersionInfo {
             latest: latest.map(|v| v.to_string()),
             update_available,
             installable: false,
+        }
+    }
+}
+
+/// Status login agent. Hanya Claude yang punya `claude auth status --json`; CLI lain atau
+/// versi lama tanpa subcommand itu menghasilkan `supported: false` (status tidak diketahui).
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthStatus {
+    supported: bool,
+    logged_in: bool,
+    auth_method: Option<String>,
+    expires_at: Option<String>,
+}
+
+const AUTH_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// `bin` dibatasi ke CLI yang dikenal, jadi perintah dari UI tidak bisa menjalankan apa saja.
+/// `env` = variabel lingkungan profil yang memengaruhi login (mis. `ANTHROPIC_API_KEY`).
+#[tauri::command]
+pub async fn agent_auth_status(bin: String, env: Option<HashMap<String, String>>) -> AuthStatus {
+    if bin != "claude" {
+        return AuthStatus::default();
+    }
+    // Keluar dengan kode 1 saat belum login, jadi keluarannya tetap dibaca.
+    probe(&format!("{bin} auth status --json"), env.unwrap_or_default())
+        .await
+        .map(|out| parse_auth_status(&out))
+        .unwrap_or_default()
+}
+
+fn parse_auth_status(stdout: &str) -> AuthStatus {
+    // Shell login bisa mencetak teks lain sebelum JSON; ambil objek JSON terluar.
+    let (Some(start), Some(end)) = (stdout.find('{'), stdout.rfind('}')) else {
+        return AuthStatus::default();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&stdout[start..=end]) else {
+        return AuthStatus::default();
+    };
+    let Some(logged_in) = value["loggedIn"].as_bool() else {
+        return AuthStatus::default();
+    };
+    AuthStatus {
+        supported: true,
+        logged_in,
+        auth_method: value["authMethod"].as_str().map(str::to_string),
+        expires_at: value["loginExpiresAt"].as_str().map(str::to_string),
+    }
+}
+
+/// stdout perintah singkat, apa pun kode keluarnya; `None` bila gagal atau melewati batas waktu.
+async fn probe(command: &str, env: HashMap<String, String>) -> Option<String> {
+    let mut process = shell(command);
+    if let Some(home) = dirs::home_dir() {
+        process.current_dir(home);
+    }
+    // Lewat lingkungan proses, bukan argumen, supaya nilainya tidak terlihat di daftar proses.
+    process.envs(env);
+    let child = Command::from(process)
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    #[cfg(unix)]
+    let pid = child.id();
+    match timeout(AUTH_TIMEOUT, child.wait_with_output()).await {
+        Ok(Ok(out)) => Some(String::from_utf8_lossy(&out.stdout).into_owned()),
+        Ok(Err(_)) => None,
+        Err(_) => {
+            #[cfg(unix)]
+            if let Some(pid) = pid {
+                unsafe {
+                    libc::kill(-(pid as i32), libc::SIGKILL);
+                }
+            }
+            None
         }
     }
 }
@@ -561,5 +641,27 @@ mod tests {
             qoder_update_version("Update available: 1.1.95 -> 1.1.106"),
             read_version("1.1.106")
         );
+    }
+
+    #[test]
+    fn reads_login_state_from_claude_auth_status() {
+        let out = parse_auth_status(
+            "noise from login shell\n{\n  \"loggedIn\": false,\n  \"authMethod\": \"none\",\n  \"loginExpiresAt\": null\n}\n",
+        );
+        assert!(out.supported);
+        assert!(!out.logged_in);
+        assert_eq!(out.auth_method.as_deref(), Some("none"));
+
+        let key = parse_auth_status(
+            "{\"loggedIn\": true, \"authMethod\": \"api_key\", \"loginExpiresAt\": \"2026-01-01T00:00:00Z\"}",
+        );
+        assert!(key.supported && key.logged_in);
+        assert_eq!(key.auth_method.as_deref(), Some("api_key"));
+        assert_eq!(key.expires_at.as_deref(), Some("2026-01-01T00:00:00Z"));
+
+        // CLI lama tanpa subcommand itu, atau keluaran yang tidak berisi status login.
+        assert!(!parse_auth_status("error: unknown command 'auth'").supported);
+        assert!(!parse_auth_status("{\"projectsDirectory\": \"/home/x\"}").supported);
+        assert!(!parse_auth_status("").supported);
     }
 }

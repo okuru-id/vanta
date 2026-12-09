@@ -290,6 +290,12 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       }
       emit("tasks-changed", scope);
     },
+    // Setel `localStorage.mock-claude-logged-in = "0"` di preview untuk meniru langganan habis.
+    agent_auth_status: async () => {
+      await sleep(150);
+      const loggedIn = localStorage.getItem("mock-claude-logged-in") !== "0";
+      return { supported: true, loggedIn, authMethod: loggedIn ? "oauth" : "none", expiresAt: null };
+    },
     agent_version: async ({ command }) => {
       await sleep(200);
       return agentVersion(command);

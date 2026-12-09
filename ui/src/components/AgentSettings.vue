@@ -33,7 +33,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { agentProfiles as profiles, agyLoginCommand, agyNamedAccountMessage, agyNamedAccountsSupported, catalog, codexLoginCommand, isAgy, isCodex, isVibe, readAgentEnv, vibeLoginCommand, verifyAgyAccount, writeAgentEnv, type AgentProfile } from "@/lib/agentThreads";
+import { agentProfiles as profiles, agyLoginCommand, agyNamedAccountMessage, agyNamedAccountsSupported, catalog, checkClaudeAuth, claudeAuthStatus, claudeLoginCommand, codexLoginCommand, isAgy, isClaude, isCodex, isVibe, readAgentEnv, vibeLoginCommand, verifyAgyAccount, writeAgentEnv, type AgentProfile } from "@/lib/agentThreads";
 import { confirm } from "@/lib/confirm";
 import { t } from "@/lib/i18n";
 
@@ -84,7 +84,18 @@ watch(commands, (current) => {
 
 function refreshVersions() {
   for (const command of commands.value) void checkVersion(command);
+  for (const p of profiles.value) void checkClaudeAuth(p, true);
 }
+
+// Status login hanya diketahui untuk agent yang menyediakannya (Claude).
+const needsLogin = (p: AgentProfile) => {
+  const auth = claudeAuthStatus(p.id);
+  return !!auth?.supported && !auth.loggedIn;
+};
+
+watch(() => profiles.value.map((p) => p.id), () => {
+  for (const p of profiles.value) void checkClaudeAuth(p);
+}, { immediate: true });
 
 async function updateAgent(profile: AgentProfile, command: string) {
   const version = versions.get(command);
@@ -112,7 +123,11 @@ function setVerify(id: string, url: string) {
 // Setelah user menyelesaikan login atau verifikasi di browser/terminal, cek ulang saat kembali ke Vanta.
 useEventListener(window, "focus", () => {
   if (!pendingRefresh.size) return;
-  for (const id of pendingRefresh) refreshKey[id] = (refreshKey[id] ?? 0) + 1;
+  for (const id of pendingRefresh) {
+    refreshKey[id] = (refreshKey[id] ?? 0) + 1;
+    const p = profiles.value.find((x) => x.id === id);
+    if (p) void checkClaudeAuth(p, true);
+  }
   pendingRefresh.clear();
 });
 
@@ -185,6 +200,11 @@ async function login(p: AgentProfile) {
     return;
   }
   pendingRefresh.add(p.id);
+  if (isClaude(p.command)) {
+    emit("run", claudeLoginCommand());
+    toast.info(t("Login Claude di terminal; Vanta memeriksa ulang saat Anda kembali ke jendela ini.", "Sign in to Claude in the terminal; Vanta checks again when you return to this window."));
+    return;
+  }
   if (isCodex(p.command)) {
     emit("run", await codexLoginCommand(p.account || ""));
     toast.info(t("Login ChatGPT di terminal; Codex keluar sendiri setelah selesai.", "Sign in with ChatGPT in the terminal; Codex exits by itself when done."));
@@ -313,6 +333,7 @@ async function remove(p: AgentProfile) {
               <span v-if="version?.installed" class="font-mono tabular-nums">{{ version.installed }}</span>
               <span v-else-if="checkingVersions.has(command)" class="flex items-center gap-1.5 text-muted-foreground"><LoaderCircle class="size-3 animate-spin" />{{ t("Memeriksa…", "Checking…") }}</span>
               <span v-else class="text-muted-foreground">{{ version ? t("Belum terpasang", "Not installed") : t("Tidak tersedia", "Unavailable") }}</span>
+              <Badge v-if="needsLogin(p)" variant="outline" class="border-amber-500/40 text-amber-600 dark:text-amber-400"><ShieldAlert />{{ t("Belum login", "Not signed in") }}</Badge>
               <Button
                 v-if="version?.updateAvailable || updating === command"
                 variant="outline"
@@ -351,7 +372,7 @@ async function remove(p: AgentProfile) {
                   {{ t("Verifikasi", "Verify") }}
                 </Button>
               </AppTooltip>
-              <Button v-if="isAgy(p.command) || (p.account && hasAccount(p.command)) || isVibe(p.command)" variant="outline" size="sm"
+              <Button v-if="isAgy(p.command) || (p.account && hasAccount(p.command)) || isVibe(p.command) || needsLogin(p)" variant="outline" size="sm"
                 :aria-label="t(`Login ${p.name}`, `Sign in to ${p.name}`)" @click="login(p)"><LogIn />Login</Button>
               <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${p.name}`" @click="edit(p)"><Pencil /></Button>
               <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${p.name}`, `Delete ${p.name}`)" @click="remove(p)"><Trash2 /></Button>

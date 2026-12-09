@@ -51,7 +51,7 @@ import AgentLogo from "@/components/AgentLogo.vue";
 import { toast } from "vue-sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { agentQuotaSource, agyVerificationUrl, claudeQuota, isClaude, verifyAgyAccount } from "@/lib/agentThreads";
+import { agentQuotaSource, agyVerificationUrl, checkClaudeAuth, claudeAuthStatus, claudeQuota, isClaude, verifyAgyAccount } from "@/lib/agentThreads";
 import { t } from "@/lib/i18n";
 
 const props = defineProps<{ profile: AgentProfile; busy?: boolean; refresh?: unknown; dash?: boolean; embedded?: boolean }>();
@@ -66,6 +66,15 @@ const list = computed(() => {
   if (isClaude(props.profile.command)) return claudeQuota(props.profile.id);
   return verifyUrl.value ? [] : reading.value?.list ?? [];
 });
+
+/** Claude yang belum login tidak punya sisa kuota; angka dari sesi lama tidak ditampilkan. */
+const signedOut = computed(() => {
+  const auth = claudeAuthStatus(props.profile.id);
+  return isClaude(props.profile.command) && !!auth?.supported && !auth.loggedIn;
+});
+watch(() => [props.profile.id, props.refresh] as [string, unknown], ([, refresh], previous) => {
+  void checkClaudeAuth(props.profile, !!previous && refresh !== previous[1]);
+}, { immediate: true });
 
 function load(force = false) {
   return key.value ? requestQuota(props.profile, key.value, force) : Promise.resolve();
@@ -178,7 +187,7 @@ const tone = (v: number) => (v < 0.15 ? "bg-destructive" : v < 0.4 ? "bg-amber-5
       {{ t("Verifikasi", "Verify") }}
     </Button>
   </AppTooltip>
-  <AppTooltip v-else-if="failed || dash" :text="failed || (isClaude(profile.command) ? t('Kuota Claude muncul setelah sesi pertama berjalan', 'Claude quota appears after the first session runs') : t('Agent ini tidak menyediakan info kuota', 'This agent does not report quota'))">
+  <AppTooltip v-else-if="failed || dash" :text="failed || (signedOut ? t('Claude belum login, jadi sisa kuota tidak ditampilkan', 'Claude is not signed in, so no quota is shown') : isClaude(profile.command) ? t('Kuota Claude muncul setelah sesi pertama berjalan', 'Claude quota appears after the first session runs') : t('Agent ini tidak menyediakan info kuota', 'This agent does not report quota'))">
     <span class="inline-flex items-center gap-1">
       <span class="text-muted-foreground">—</span>
       <AppTooltip v-if="key && failed" :text="t('Muat ulang kuota', 'Reload quota')">
