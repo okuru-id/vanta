@@ -7,6 +7,7 @@ import { lang, t } from "@/lib/i18n";
 import type AgentChat from "./AgentChat.vue";
 import AgentQuota from "./AgentQuota.vue";
 import AgentTasks from "./AgentTasks.vue";
+import AgentTokenUsage from "./AgentTokenUsage.vue";
 
 defineProps<{ agent?: InstanceType<typeof AgentChat>["footer"]; branch?: string }>();
 const emit = defineEmits<{ git: [] }>();
@@ -96,8 +97,9 @@ onUnmounted(() => {
         <span class="truncate">{{ branch }}</span>
       </Button>
     </div>
-    <div v-if="agent" class="col-span-2 row-start-2 flex max-w-full items-center justify-self-center overflow-x-auto empty:hidden sm:col-span-1 sm:col-start-2 sm:row-start-1">
-      <AgentQuota :profile="agent.profile" :busy="agent.busy" />
+    <div class="col-span-2 row-start-2 flex max-w-full items-center justify-self-center gap-2 overflow-x-auto empty:hidden sm:col-span-1 sm:col-start-2 sm:row-start-1">
+      <AgentQuota v-if="agent" :profile="agent.profile" :busy="agent.busy" />
+      <AgentTokenUsage class="shrink-0" />
     </div>
     <div class="col-start-2 row-start-1 flex min-w-0 items-center justify-end gap-x-2 justify-self-end sm:col-start-3">
     <dl

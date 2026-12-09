@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { agentProfiles, launchCommand, nextRun, readAgentEnv, readDelegation, delegationInstructions, rememberAgentModels, updateClaudeQuota, validateDelegation, workflowNode, workflowTaskError, type AgentThread, type AgentEntry, type AgentProfile, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
+import { readUsage, recordContext, recordUsage } from "@/lib/tokenUsage";
 import { useDebouncedRefHistory, useResizeObserver } from "@vueuse/core";
 import { useDb } from "@/lib/db";
 import { ArrowDown, ArrowRight, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, ImageIcon, Paperclip, Hourglass, ListTodo, Pencil, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Star, Trash2, Workflow, Wrench, X } from "@lucide/vue";
@@ -18,7 +19,7 @@ import AgentMarkdown from "@/components/AgentMarkdown.vue";
 import AgentToolDetail from "@/components/AgentToolDetail.vue";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
-import type { AcpCommand, AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, AcpPlanEntry, AcpToolCall, AgentSkill, AgentTask, AgentTaskStatus } from "@/types";
+import type { AcpCommand, AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, AcpPlanEntry, AcpTokenUsage, AcpToolCall, AgentSkill, AgentTask, AgentTaskStatus } from "@/types";
 
 /** `compact`: tampilan rapat untuk chat yang melayang di atas browser. */
 const props = defineProps<{ thread: AgentThread; profiles: AgentProfile[]; workers?: AgentProfile[]; delegating?: boolean; workflowWorker?: boolean; waitingForPrerequisites?: boolean; visible: boolean; compact?: boolean; tasksOpen?: boolean }>();
@@ -517,7 +518,15 @@ function handle(e: AcpEvent) {
   const update = e.params?.update;
   const rateLimit = update?._meta?.["_claude/rateLimit"];
   if (rateLimit) updateClaudeQuota(live.value.id, rateLimit);
+  const metaUsage = readUsage(update?._meta?.usage);
+  if (metaUsage) recordUsage(props.thread.id, live.value.id, String(activeTurn?.id ?? 0), metaUsage);
   switch (update?.sessionUpdate) {
+    case "usage_update":
+      return recordContext(props.thread.id, live.value.id, {
+        contextUsed: update.used,
+        contextSize: update.size,
+        cost: update.cost?.amount,
+      });
     case "agent_message_chunk":
       return chunk("agent", update.content?.text ?? "", update.messageId);
     case "agent_thought_chunk":
@@ -790,7 +799,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
   const slashCommand = resolved.slashCommand;
   // Setiap permintaan user jadi task; perintah `/` dan laporan delegasi tidak.
   if (!report && !slashCommand) task ??= addTask(text, "running");
-  const turn: ChatTurn = { task, writes: queued ? finishTask(queued, "running") : Promise.resolve(), submitted: false, cancelled: false };
+  const turn: ChatTurn = { task, writes: queued ? finishTask(queued, "running") : Promise.resolve(), submitted: false, cancelled: false, id: ++turnSeq };
   activeTurn = turn;
   void task?.then((saved) => activeTurn === turn && (runningTask.value = saved?.id));
   let status: AgentTaskStatus = "done";
@@ -837,7 +846,9 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
       : "";
     turn.submitted = true;
     const linkedFiles = report ? [] : [...new Set([...mentioned(text), ...resolved.skillFiles, ...files.filter(f => !inline(f)).map(f => f.path)])];
-    const result = await invoke<{ stopReason?: string } | null>("acp_prompt", { run: mine, text: prefix + steps + history + resolved.promptText, files: linkedFiles, images: files.filter(inline).map(f => ({ mimeType: f.mime, data: f.data })) });
+    const result = await invoke<{ stopReason?: string; usage?: AcpTokenUsage | null } | null>("acp_prompt", { run: mine, text: prefix + steps + history + resolved.promptText, files: linkedFiles, images: files.filter(inline).map(f => ({ mimeType: f.mime, data: f.data })) });
+    const promptUsage = readUsage(result?.usage);
+    if (promptUsage) recordUsage(props.thread.id, live.value.id, String(turn.id), promptUsage);
     if (mine !== run || (worker && turn.cancelled)) {
       status = "cancelled";
       return "";
@@ -932,7 +943,8 @@ function flushReports() {
 
 /** Task di task manager (lihat AgentTasks.vue); scope = folder kerja sesi. */
 type TaskRef = Promise<{ scope: string; id: number } | null>;
-interface ChatTurn { task?: TaskRef; writes: Promise<void>; submitted: boolean; cancelled: boolean; permissionDenied?: boolean; toolSeen?: boolean }
+interface ChatTurn { task?: TaskRef; writes: Promise<void>; submitted: boolean; cancelled: boolean; permissionDenied?: boolean; toolSeen?: boolean; /** Nomor giliran untuk memisahkan laporan pemakaian token. */ id: number }
+let turnSeq = 0;
 const taskScope = computed(() => info.value?.taskScope ?? "");
 function addTask(text: string, status: AgentTaskStatus): TaskRef {
   const scope = taskScope.value;

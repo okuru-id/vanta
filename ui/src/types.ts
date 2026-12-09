@@ -413,6 +413,15 @@ export interface ClaudeRateLimit {
   resetsAt?: number;
 }
 
+/** Pemakaian token satu permintaan model. Nama field asalnya berbeda antar agent. */
+export interface AcpTokenUsage {
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  cacheReadTokens?: number | null;
+  cacheWriteTokens?: number | null;
+  totalTokens?: number | null;
+}
+
 /** Satu `session/update`; hanya jenis dan field yang dipakai UI. */
 export type AcpUpdate = (
   | { sessionUpdate: "agent_message_chunk" | "agent_thought_chunk"; content: AcpContent; messageId?: string }
@@ -420,8 +429,8 @@ export type AcpUpdate = (
   | { sessionUpdate: "plan"; entries: AcpPlanEntry[] }
   | { sessionUpdate: "config_option_update"; configOptions: AcpOption[] }
   | { sessionUpdate: "available_commands_update"; availableCommands: AcpCommand[] }
-  | { sessionUpdate: "usage_update" }
-) & { _meta?: { "_claude/rateLimit"?: ClaudeRateLimit } };
+  | { sessionUpdate: "usage_update"; used?: number; size?: number; cost?: { amount?: number; currency?: string } | null }
+) & { _meta?: { "_claude/rateLimit"?: ClaudeRateLimit; usage?: AcpTokenUsage | null } };
 
 /** Perintah `/` milik agent, dikirim sebagai pesan biasa (`/nama isian`). Namanya bisa berisi spasi. */
 export interface AcpCommand {

@@ -488,6 +488,14 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       update({ sessionUpdate: "tool_call_update", toolCallId: run.toolCallId, status: ok(first), content: [{ type: "content", content: { type: "text", text: " M config.toml\n" } }] });
       update({ sessionUpdate: "tool_call_update", toolCallId: edit.toolCallId, status: ok(second) });
       plan("completed", "completed", "in_progress");
+      // Laporan pemakaian token seperti agent sungguhan: snapshot context window plus angka per permintaan.
+      update({
+        sessionUpdate: "usage_update",
+        used: 12000 + n * 2600,
+        size: 200000,
+        cost: { amount: 0.0042 * n, currency: "USD" },
+        _meta: { usage: { inputTokens: 1400 + n * 180, outputTokens: 260 + n * 30, cacheReadTokens: 3200, cacheWriteTokens: 150 } },
+      });
       await stream("agent_message_chunk", "## Ringkasan\n\nPort di `config.toml` **diubah** ke 8080:\n\n- Perubahan lain tidak ada\n- Lihat [dokumentasi](https://example.com/docs)\n\n```toml\n[server]\nport = 8080\n```\n\n| Kunci | Nilai |\n| --- | --- |\n| port | 8080 |");
       if (me.cancelled) return { stopReason: "cancelled" };
       plan("completed", "completed", "completed");
