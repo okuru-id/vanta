@@ -45,7 +45,7 @@ function requestQuota(profile: AgentProfile, key: string, force = false): Promis
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
-import { LoaderCircle, ShieldAlert } from "@lucide/vue";
+import { LoaderCircle, RefreshCw, ShieldAlert } from "@lucide/vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import { toast } from "vue-sonner";
 import { Badge } from "@/components/ui/badge";
@@ -138,6 +138,19 @@ const tone = (v: number) => (v < 0.15 ? "bg-destructive" : v < 0.4 ? "bg-amber-5
       <span class="font-medium tabular-nums">{{ Math.round(left(q) * 100) }}%</span>
       <span v-if="short(q)" class="text-muted-foreground tabular-nums">↻ {{ short(q) }}</span>
     </span>
+    <Button
+      v-if="key"
+      type="button"
+      variant="ghost"
+      size="icon-xs"
+      class="-mr-1 size-5 shrink-0 text-muted-foreground hover:text-foreground"
+      :disabled="loading"
+      :aria-label="t('Muat ulang kuota', 'Reload quota')"
+      :title="t('Muat ulang kuota', 'Reload quota')"
+      @click="load(true)"
+    >
+      <RefreshCw :class="loading && 'animate-spin'" />
+    </Button>
   </span>
   <span v-else-if="loading" class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
     <LoaderCircle class="size-3.5 animate-spin" />{{ t("Membaca kuota…", "Reading quota…") }}
@@ -163,5 +176,20 @@ const tone = (v: number) => (v < 0.15 ? "bg-destructive" : v < 0.4 ? "bg-amber-5
     <ShieldAlert v-else />
     {{ t("Verifikasi", "Verify") }}
   </Button>
-  <span v-else-if="failed || dash" class="text-muted-foreground" :title="failed || (isClaude(profile.command) ? t('Kuota Claude muncul setelah sesi pertama berjalan', 'Claude quota appears after the first session runs') : t('Agent ini tidak menyediakan info kuota', 'This agent does not report quota'))">—</span>
+  <span v-else-if="failed || dash" class="inline-flex items-center gap-1" :title="failed || (isClaude(profile.command) ? t('Kuota Claude muncul setelah sesi pertama berjalan', 'Claude quota appears after the first session runs') : t('Agent ini tidak menyediakan info kuota', 'This agent does not report quota'))">
+    <span class="text-muted-foreground">—</span>
+    <Button
+      v-if="key && failed"
+      type="button"
+      variant="ghost"
+      size="icon-xs"
+      class="size-5 shrink-0 text-muted-foreground hover:text-foreground"
+      :disabled="loading"
+      :aria-label="t('Muat ulang kuota', 'Reload quota')"
+      :title="t('Muat ulang kuota', 'Reload quota')"
+      @click="load(true)"
+    >
+      <RefreshCw :class="loading && 'animate-spin'" />
+    </Button>
+  </span>
 </template>
