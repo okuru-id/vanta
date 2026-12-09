@@ -285,6 +285,16 @@ fn error_text(err: &Value) -> String {
     if let Some(detail) = [data, &data["details"], &data["message"]].into_iter().find_map(Value::as_str) {
         text = format!("{text}: {detail}");
     }
+    // JSON-RPC's numeric code alone (including HTTP 429) does not distinguish
+    // exhausted account quota from throttling. Preserve explicit provider codes.
+    let provider = &data["error"];
+    if [&err["code"], &err["type"], &data["code"], &data["type"], &provider["code"], &provider["type"]]
+        .iter()
+        .filter_map(|value| value.as_str())
+        .any(|code| matches!(code, "insufficient_quota" | "quota_exceeded" | "quota_exhausted" | "usage_limit_reached" | "billing_hard_limit_reached"))
+    {
+        text = format!("[ACP_QUOTA_EXHAUSTED] {text}");
+    }
     // -32000 = auth_required di ACP.
     if err["code"] == -32000 {
         text.push_str(tr(
@@ -1144,6 +1154,11 @@ done
     #[test]
     fn kesalahan_agent_memuat_rincian() {
         assert_eq!(error_text(&json!({ "message": "Internal error", "data": { "details": "kuota habis" } })), "Internal error: kuota habis");
+        assert_eq!(
+            error_text(&json!({ "message": "Request failed", "data": { "error": { "code": "insufficient_quota" } } })),
+            "[ACP_QUOTA_EXHAUSTED] Request failed"
+        );
+        assert_eq!(error_text(&json!({ "code": 429, "message": "Rate limited" })), "Rate limited");
         assert!(error_text(&json!({ "code": -32000, "message": "Authentication required" })).contains('\n'));
     }
 

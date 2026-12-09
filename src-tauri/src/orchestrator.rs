@@ -11,12 +11,41 @@ const PROFILES_KEY: &str = "vanta-agent-profiles";
 const ORCHESTRATORS_KEY: &str = "vanta-agent-orchestrators";
 const CHANGED: &str = "agent-orchestrators-changed";
 const BRIEF_LIMIT: usize = 600;
+const ROLE_LIMIT: usize = 80;
+const MODEL_ID_LIMIT: usize = 200;
+const POSITION_LIMIT: u16 = 10_000;
 pub const INSTRUCTIONS: &str = "Buat dan atur orkestrator Vanta untuk pengguna. Pakai orchestrator_profiles untuk mengambil ID profil, lalu orchestrator_create atau orchestrator_update. Orkestrator yang disimpan muncul di Alat ruang kerja → Orkestrator dan dapat dipilih saat membuat thread proyek. Pengguna menyetujui delegasi dari thread proyek.";
 
 #[derive(Deserialize, Serialize)]
 struct Profile {
     id: String,
     name: String,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum Permission {
+    Ask,
+    Deny,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkflowNode {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    role: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    depends_on: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    x: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    y: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permission: Option<Permission>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failover_profile_id: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -30,6 +59,8 @@ pub struct Orchestrator {
     coordinator_brief: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     worker_briefs: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    workflow: BTreeMap<String, WorkflowNode>,
 }
 
 #[derive(Deserialize)]
@@ -40,6 +71,7 @@ pub struct Changes {
     worker_ids: Option<Vec<String>>,
     coordinator_brief: Option<String>,
     worker_briefs: Option<BTreeMap<String, String>>,
+    workflow: Option<BTreeMap<String, WorkflowNode>>,
 }
 
 fn load<T: DeserializeOwned>(conn: &Connection, key: &str) -> Result<Vec<T>, String> {
@@ -73,6 +105,68 @@ fn validate(item: &Orchestrator, profiles: &[Profile]) -> Result<(), String> {
                 "Profil harus unik dalam satu orkestrator: {worker}"
             ));
         }
+    }
+    Ok(())
+}
+
+fn validate_workflow(item: &Orchestrator, workers: &HashSet<&str>, profiles: &[Profile]) -> Result<(), String> {
+    let profiles: HashSet<_> = profiles.iter().map(|profile| profile.id.as_str()).collect();
+    let mut remaining = BTreeMap::new();
+    let mut unlocks: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for id in workers {
+        let deps = item.workflow.get(*id).map(|node| node.depends_on.len()).unwrap_or(0);
+        remaining.insert(*id, deps);
+    }
+    for (id, node) in &item.workflow {
+        let id = id.as_str();
+        let is_worker = workers.contains(id);
+        if !is_worker && id != item.coordinator_id {
+            return Err("Workflow hanya boleh memuat anggota tim.".into());
+        }
+        if !is_worker && (!node.depends_on.is_empty() || node.x.is_some() || node.y.is_some()
+            || node.model_id.is_some() || node.failover_profile_id.is_some())
+        {
+            return Err("Dependensi, posisi, model, dan cadangan hanya untuk worker.".into());
+        }
+        if node.model_id.as_ref().is_some_and(|id| {
+            id.chars().count() > MODEL_ID_LIMIT || id.chars().any(char::is_control)
+        }) {
+            return Err("ID model worker tidak valid.".into());
+        }
+        if let Some(fallback) = node.failover_profile_id.as_deref() {
+            if fallback == item.coordinator_id || workers.contains(fallback) || !profiles.contains(fallback) {
+                return Err("Cadangan harus profil yang tersedia di luar anggota tim.".into());
+            }
+        }
+        if node.role.chars().count() > ROLE_LIMIT
+            || node.x.is_some_and(|x| x > POSITION_LIMIT)
+            || node.y.is_some_and(|y| y > POSITION_LIMIT)
+        {
+            return Err("Role atau posisi workflow melewati batas.".into());
+        }
+        let mut unique = HashSet::new();
+        for dependency in &node.depends_on {
+            let dependency = dependency.as_str();
+            if dependency == id || !workers.contains(dependency) || !unique.insert(dependency) {
+                return Err("Dependensi worker tidak valid.".into());
+            }
+            unlocks.entry(dependency).or_default().push(id);
+        }
+    }
+    let mut ready: Vec<_> = remaining.iter().filter(|(_, n)| **n == 0).map(|(&id, _)| id).collect();
+    let mut count = 0;
+    while let Some(id) = ready.pop() {
+        count += 1;
+        for dependent in unlocks.remove(id).unwrap_or_default() {
+            let pending = remaining.get_mut(dependent).expect("validated worker");
+            *pending -= 1;
+            if *pending == 0 {
+                ready.push(dependent);
+            }
+        }
+    }
+    if count != workers.len() {
+        return Err("Dependensi workflow membentuk siklus.".into());
     }
     Ok(())
 }
@@ -111,6 +205,7 @@ fn save(conn: &mut Connection, id: Option<&str>, changes: Changes) -> Result<Orc
                 worker_ids: Vec::new(),
                 coordinator_brief: String::new(),
                 worker_briefs: BTreeMap::new(),
+                workflow: BTreeMap::new(),
             });
         if let Some(name) = changes.name {
             item.name = name.trim().into();
@@ -129,12 +224,39 @@ fn save(conn: &mut Connection, id: Option<&str>, changes: Changes) -> Result<Orc
         }
         let workers: HashSet<_> = item.worker_ids.iter().map(String::as_str).collect();
         item.worker_briefs.retain(|id, brief| workers.contains(id.as_str()) && !brief.is_empty());
+        if let Some(workflow) = changes.workflow {
+            item.workflow = workflow;
+            for node in item.workflow.values_mut() {
+                node.role = node.role.trim().to_owned();
+                node.model_id = node.model_id.take().and_then(|value| {
+                    (!value.trim().is_empty()).then(|| value.trim().to_owned())
+                });
+            }
+        } else {
+            let coordinator_id = item.coordinator_id.as_str();
+            item.workflow.retain(|id, node| {
+                node.depends_on.retain(|dep| workers.contains(dep.as_str()));
+                if id == coordinator_id {
+                    node.depends_on.clear();
+                    node.x = None;
+                    node.y = None;
+                    node.model_id = None;
+                    node.failover_profile_id = None;
+                    true
+                } else {
+                    workers.contains(id.as_str())
+                }
+            });
+        }
+        item.workflow.retain(|_, node| *node != WorkflowNode::default());
+        let profiles = load(tx, PROFILES_KEY)?;
+        validate(&item, &profiles)?;
+        validate_workflow(&item, &workers, &profiles)?;
         if item.coordinator_brief.chars().count() > BRIEF_LIMIT
             || item.worker_briefs.values().any(|brief| brief.chars().count() > BRIEF_LIMIT)
         {
             return Err("Arahan per peran maksimal 600 karakter.".into());
         }
-        validate(&item, &load(tx, PROFILES_KEY)?)?;
         if let Some(index) = index {
             items[index] = item.clone();
         } else {
@@ -145,6 +267,7 @@ fn save(conn: &mut Connection, id: Option<&str>, changes: Changes) -> Result<Orc
                     && existing.worker_ids == item.worker_ids
                     && existing.coordinator_brief == item.coordinator_brief
                     && existing.worker_briefs == item.worker_briefs
+                    && existing.workflow == item.workflow
             }) {
                 return Ok(existing.clone());
             }
@@ -234,8 +357,8 @@ fn execute_tool(conn: &mut Connection, name: &str, args: Value) -> Result<(Value
                 .as_object()
                 .cloned()
                 .ok_or("Argumen orkestrator harus berupa objek.")?;
-            if data.contains_key("coordinatorBrief") || data.contains_key("workerBriefs") {
-                return Err("Arahan per peran hanya dapat disunting melalui Pengaturan Vanta.".into());
+            if ["coordinatorBrief", "workerBriefs", "workflow"].iter().any(|key| data.contains_key(*key)) {
+                return Err("Arahan, alur, dan izin agent hanya dapat disunting melalui Pengaturan Vanta.".into());
             }
             let id = if name == "orchestrator_update" {
                 Some(
@@ -246,7 +369,19 @@ fn execute_tool(conn: &mut Connection, name: &str, args: Value) -> Result<(Value
             } else {
                 None
             };
-            let changes = serde_json::from_value(Value::Object(data)).map_err(|e| e.to_string())?;
+            let changes: Changes = serde_json::from_value(Value::Object(data)).map_err(|e| e.to_string())?;
+            if let Some(id) = id.as_deref() {
+                if changes.coordinator_id.is_some() || changes.worker_ids.is_some() {
+                    let teams = load::<Orchestrator>(conn, ORCHESTRATORS_KEY)?;
+                    if let Some(team) = teams.iter().find(|team| team.id == id && !team.workflow.is_empty()) {
+                        if changes.coordinator_id.as_ref().is_some_and(|value| value != &team.coordinator_id)
+                            || changes.worker_ids.as_ref().is_some_and(|value| value != &team.worker_ids)
+                        {
+                            return Err("Keanggotaan tim dengan workflow atau izin khusus hanya dapat diubah melalui Pengaturan Vanta.".into());
+                        }
+                    }
+                }
+            }
             Ok((mcp_summary(&save(conn, id.as_deref(), changes)?), true))
         }
         _ => Err(format!("Tool tidak dikenal: {name}")),
@@ -296,6 +431,69 @@ mod tests {
         let updated = save(&mut conn, Some(&team.id), remove).unwrap();
         assert!(updated.coordinator_brief.is_empty());
         assert!(!updated.worker_briefs.contains_key("C"));
+    }
+
+    #[test]
+    fn workflow_validates_dag_and_keeps_permission_overrides_private() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);").unwrap();
+        kv_write(&conn, PROFILES_KEY, Some(r#"[{"id":"A","name":"Lead"},{"id":"B","name":"PM"},{"id":"C","name":"QA"}]"#)).unwrap();
+        let config = json!({
+            "name": "Team", "coordinatorId": "A", "workerIds": ["B", "C"],
+            "workflow": {"A":{"permission":"ask"}, "B":{"role":" PM ","x":20,"y":10},
+                         "C":{"role":"QA","dependsOn":["B"],"permission":"deny"}}
+        });
+        let saved = save(&mut conn, None, serde_json::from_value(config.clone()).unwrap()).unwrap();
+        let repeat = save(&mut conn, None, serde_json::from_value(config).unwrap()).unwrap();
+        assert_eq!(saved.id, repeat.id);
+        let loaded = load::<Orchestrator>(&conn, ORCHESTRATORS_KEY).unwrap();
+        assert_eq!(serde_json::to_value(&loaded[0]).unwrap()["workflow"]["C"]["permission"], "deny");
+        assert_eq!(loaded[0].workflow["B"].role, "PM");
+        for workflow in [
+            json!({"B":{"dependsOn":["C"]},"C":{"dependsOn":["B"]}}),
+            json!({"B":{"dependsOn":["bogus"]}}),
+            json!({"B":{"dependsOn":["B"]}}),
+            json!({"B":{"dependsOn":["C","C"]}}),
+            json!({"A":{"dependsOn":["B"]}}),
+            json!({"C":{"x":10001}}),
+        ] {
+            let changes = serde_json::from_value(json!({"workflow":workflow})).unwrap();
+            assert!(save(&mut conn, Some(&saved.id), changes).is_err());
+        }
+        assert!(serde_json::from_value::<Changes>(json!({"workflow":{"B":{"permission":"auto"}}})).is_err());
+        assert!(execute_tool(&mut conn, "orchestrator_update", json!({"id": saved.id, "workflow":{}})).is_err());
+        assert!(mcp_summary(&saved).get("workflow").is_none());
+        assert!(execute_tool(&mut conn, "orchestrator_update", json!({"id": saved.id, "workerIds":["B"]})).is_err());
+        let removed = save(&mut conn, Some(&saved.id), serde_json::from_value(json!({"workerIds":["C"]})).unwrap()).unwrap();
+        assert!(!removed.workflow.contains_key("B"));
+        assert!(removed.workflow["C"].depends_on.is_empty());
+    }
+
+    #[test]
+    fn workflow_stores_worker_model_and_validates_quota_failover() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);").unwrap();
+        kv_write(&conn, PROFILES_KEY, Some(r#"[{"id":"A","name":"Lead"},{"id":"B","name":"UI"},{"id":"C","name":"QA"},{"id":"D","name":"Backup"}]"#)).unwrap();
+        let config = serde_json::from_value(json!({
+            "name":"Team","coordinatorId":"A","workerIds":["B","C"],
+            "workflow":{"B":{"modelId":" local/model-v2 ","failoverProfileId":"D"}}
+        })).unwrap();
+        let saved = save(&mut conn, None, config).unwrap();
+        let reloaded = load::<Orchestrator>(&conn, ORCHESTRATORS_KEY).unwrap();
+        assert_eq!(reloaded[0].workflow["B"].model_id.as_deref(), Some("local/model-v2"));
+        assert_eq!(reloaded[0].workflow["B"].failover_profile_id.as_deref(), Some("D"));
+        for workflow in [
+            json!({"B":{"failoverProfileId":"A"}}),
+            json!({"B":{"failoverProfileId":"B"}}),
+            json!({"B":{"failoverProfileId":"C"}}),
+            json!({"B":{"failoverProfileId":"missing"}}),
+            json!({"A":{"modelId":"not-a-worker"}}),
+            json!({"B":{"modelId":"abc\ndef"}}),
+            json!({"B":{"modelId":"x".repeat(201)}}),
+        ] {
+            assert!(save(&mut conn, Some(&saved.id), serde_json::from_value(json!({"workflow":workflow})).unwrap()).is_err());
+        }
+        assert!(mcp_summary(&saved).get("workflow").is_none());
     }
 
     #[test]

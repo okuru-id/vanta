@@ -1793,7 +1793,9 @@ async function installUpdate() {
         <WorkspaceKeys v-if="view === 'keys'" :hosts="sshHosts" />
         <WorkspaceVault v-if="view === 'vault'" :hide-seconds="vaultTimeout" :query="search" />
         <WorkspaceSnippets v-if="view === 'snippets'" :tabs="terms" :query="search" @run="runSnippet" />
-        <AgentOrchestratorSettings v-if="view === 'orchestrators'" />
+        <KeepAlive>
+          <AgentOrchestratorSettings v-if="view === 'orchestrators'" />
+        </KeepAlive>
         <section v-if="view === 'preferences'" class="grid gap-5">
           <Tabs v-model="preferenceTab">
             <AnimatedTabsList class="h-auto flex-wrap justify-start">

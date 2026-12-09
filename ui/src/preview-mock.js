@@ -452,7 +452,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       me.cancelled = false;
       const prompt = text.split("\n\n").pop() || text;
       const profilesLine = text.match(/^Available profiles \(id and name\): (.+)$/m);
-      const parallel = text.includes("runs the approved batch in parallel");
+      const parallel = text.includes("Assign at most one task to each worker per batch.");
       if (parallel && text.includes("Delegated task result. Use this result")) {
         await stream("agent_message_chunk", "Laporan worker sudah diterima dan dirangkum oleh koordinator.");
         return { stopReason: me.cancelled ? "cancelled" : "end_turn" };
