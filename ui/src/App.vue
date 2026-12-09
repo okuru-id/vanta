@@ -1345,10 +1345,12 @@ async function installUpdate() {
       </div>
 
       <!-- AgentWorkspace owns the list and its state, including when a tool is open. -->
-      <div id="app-thread-sidebar" class="flex min-h-0 flex-1 flex-col overflow-hidden" />
-
-      <!-- Second sidebar untuk thread detail saat sidebar mini -->
-      <div id="app-thread-detail-sidebar" class="flex" />
+      <!-- Thread sidebar dengan detail panel (hanya row saat mini) -->
+      <div class="flex min-h-0 flex-1 overflow-hidden" :class="!sidebarMini && 'flex-col'">
+        <div id="app-thread-sidebar" class="flex min-h-0 flex-1 flex-col overflow-hidden" />
+        <!-- Second sidebar untuk thread detail saat sidebar mini -->
+        <div id="app-thread-detail-sidebar" class="flex" />
+      </div>
 
       <div
         class="flex shrink-0 items-center gap-1.5 border-t px-2 py-1 text-[11px] text-muted-foreground"
