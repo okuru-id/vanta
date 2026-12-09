@@ -169,7 +169,8 @@ const NAV: { view: View; icon: typeof LayoutGrid }[] = [
   { view: "logs", icon: ScrollText },
 ];
 const quickNav = [{ view: "agent", icon: Sparkles }, { view: "local", icon: Terminal }] as const;
-const footerNav = [...quickNav, { view: "preferences", icon: Cog }] as const;
+const footerNav = [...quickNav] as const;
+const preferencesNav = { view: "preferences" as View, icon: Cog };
 const workspaceTools = [
   quickNav[0], { view: "orchestrators", icon: Workflow },
   ...NAV.slice(0, 4), quickNav[1], ...NAV.slice(4),
@@ -2113,6 +2114,20 @@ async function installUpdate() {
       @git="agentWorkspace?.toggleGit()"
       class="col-span-full row-start-2"
     >
+      <template #left>
+        <Button
+          variant="ghost"
+          size="icon"
+          class="size-7 shrink-0 rounded-md hover:bg-accent/60 focus-visible:ring-2"
+          :class="menu === preferencesNav.view ? 'text-primary' : 'text-muted-foreground hover:text-foreground'"
+          :aria-pressed="menu === preferencesNav.view"
+          :aria-label="title(preferencesNav.view)"
+          :title="title(preferencesNav.view)"
+          @click="openMenu(preferencesNav.view)"
+        >
+          <component :is="preferencesNav.icon" class="size-3.5" />
+        </Button>
+      </template>
       <Button
         v-for="n in footerNav"
         :key="n.view"
@@ -2122,7 +2137,7 @@ async function installUpdate() {
         :class="menu === n.view ? 'text-primary' : 'text-muted-foreground hover:text-foreground'"
         :aria-pressed="menu === n.view"
         :aria-label="title(n.view)"
-        :title="n.view === 'preferences' ? title(n.view) : `${title(n.view)} (Ctrl+\`)`"
+        :title="`${title(n.view)} (Ctrl+\`)`"
         @click="openMenu(n.view)"
       >
         <component :is="n.icon" class="size-3.5" />

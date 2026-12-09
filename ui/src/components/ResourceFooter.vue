@@ -70,6 +70,7 @@ onUnmounted(() => {
 <template>
   <footer class="grid min-h-6 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 border-t bg-background px-3 text-xs leading-none sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
     <div class="col-start-1 row-start-1 flex min-w-0 items-center gap-1 justify-self-start">
+      <div class="flex items-center gap-1 empty:hidden"><slot name="left" /></div>
       <AgentTasks
         v-model:open="tasksOpen"
         :scope="agent?.scope ?? ''"
