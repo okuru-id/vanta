@@ -1237,7 +1237,7 @@ async function installUpdate() {
     @keydown.capture="onPetKeydown"
     class="grid h-screen grid-rows-[minmax(0,1fr)_auto] overflow-hidden bg-sidebar"
     :class="resizingSidebar ? 'cursor-col-resize select-none' : !sidebarMini && 'motion-safe:transition-[grid-template-columns] duration-200'"
-    :style="{ gridTemplateColumns: `${sidebarMini ? 68 : sidebarWidth}px minmax(0,1fr)` }"
+    :style="{ gridTemplateColumns: `${sidebarMini ? 56 : sidebarWidth}px minmax(0,1fr)` }"
   >
     <aside
       id="vanta-sidebar"
@@ -1247,7 +1247,7 @@ async function installUpdate() {
       :class="sidebarMini ? 'relative' : 'overflow-hidden'"
       :style="sidebarMini ? { '--thread-panel-width': `${sidebarWidth}px` } : undefined"
     >
-      <div class="flex h-11 shrink-0 items-stretch" :class="sidebarMini ? 'w-[60px]' : isMac && 'gap-1 px-1'">
+      <div class="flex h-11 shrink-0 items-stretch" :class="sidebarMini ? 'w-[48px]' : isMac && 'gap-1 px-1'">
         <WindowControls v-if="isMac && !sidebarMini" mac class="[&_button]:size-[28px]" />
         <div
           data-tauri-drag-region
@@ -1260,7 +1260,7 @@ async function installUpdate() {
         </div>
       </div>
 
-      <div class="flex flex-col pb-1.5" :class="sidebarMini ? 'w-[60px] min-h-0 flex-1' : 'shrink-0 px-2'">
+      <div class="flex flex-col pb-1.5" :class="sidebarMini ? 'w-[48px] min-h-0 flex-1' : 'shrink-0 px-2'">
         <Button
           variant="secondary"
           class="shrink-0 text-[13px]"
@@ -1354,7 +1354,7 @@ async function installUpdate() {
 
       <div
         class="flex shrink-0 items-center gap-1.5 border-t px-2 py-1 text-[11px] text-muted-foreground"
-        :class="sidebarMini && 'w-[60px] flex-col py-2'"
+        :class="sidebarMini && 'w-[48px] flex-col py-2'"
         :title="sidebarMini ? (connectedCount ? t(`${connectedCount} VPN aktif`, `${connectedCount} VPN active`) : t('Tidak ada VPN aktif', 'No active VPN')) : undefined"
       >
         <component
