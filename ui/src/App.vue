@@ -1270,19 +1270,13 @@ async function installUpdate() {
           <span v-if="!sidebarMini">{{ t("Thread baru", "New thread") }}</span>
         </Button>
 
-        <Button
-          v-if="sidebarMini"
-          type="button" variant="ghost"
-          class="mx-auto mt-1 size-9 shrink-0 justify-center rounded-[9px] px-0 text-muted-foreground"
-          :aria-label="view === 'agent' ? t('Cari thread', 'Search threads') : t('Cari', 'Search')"
-          :title="view === 'agent' ? t('Cari thread', 'Search threads') : t('Cari', 'Search')"
-          @click="focusSidebarSearch"
-        ><Search class="size-4" aria-hidden="true" /></Button>
-        <label v-else-if="view !== 'agent'" class="workspace-search mt-2">
-          <Search class="size-3.5 shrink-0" aria-hidden="true" />
-          <input ref="searchBox" v-model="search" type="search" :aria-label="t('Cari', 'Search')" :aria-keyshortcuts="isMac ? 'Meta+K' : 'Control+K'" :placeholder="searchHint" @input="searchPage" />
-          <kbd class="shrink-0" aria-hidden="true">{{ isMac ? '⌘' : 'Ctrl' }} K</kbd>
-        </label>
+        <div v-if="!sidebarMini && view !== 'agent'" class="mt-2">
+          <label class="workspace-search">
+            <Search class="size-3.5 shrink-0" aria-hidden="true" />
+            <input ref="searchBox" v-model="search" type="search" :aria-label="t('Cari', 'Search')" :aria-keyshortcuts="isMac ? 'Meta+K' : 'Control+K'" :placeholder="searchHint" @input="searchPage" />
+            <kbd class="shrink-0" aria-hidden="true">{{ isMac ? '⌘' : 'Ctrl' }} K</kbd>
+          </label>
+        </div>
 
         <nav :aria-label="t('Alat ruang kerja', 'Workspace tools')" class="mt-2" :class="sidebarMini && 'min-h-0 flex-1 overflow-hidden'">
           <Collapsible
@@ -1351,7 +1345,7 @@ async function installUpdate() {
       </div>
 
       <!-- AgentWorkspace owns the list and its state, including when a tool is open. -->
-      <div v-show="!sidebarMini" id="app-thread-sidebar" class="flex min-h-0 flex-1 flex-col overflow-hidden" />
+      <div id="app-thread-sidebar" :class="sidebarMini ? 'hidden' : 'flex min-h-0 flex-1 flex-col overflow-hidden'" />
 
       <div
         class="flex shrink-0 items-center gap-1.5 border-t px-2 py-1 text-[11px] text-muted-foreground"
@@ -1580,6 +1574,7 @@ async function installUpdate() {
         v-show="view === 'agent'"
         :active="view === 'agent'"
         :tasks-open="tasksOpen"
+        :sidebar-mini="sidebarMini"
         @state="(running, busy, count, waiting) => Object.assign(agent, { running, busy, count, waiting })"
         @failure="reactToPetFailure"
         @activate="openMenu('agent')"

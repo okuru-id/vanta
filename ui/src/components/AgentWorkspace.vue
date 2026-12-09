@@ -31,7 +31,7 @@ import { newThreadFileTabs, type ThreadFileTabs } from "@/lib/threadFileTabs";
 
 const AgentThreadFiles = defineAsyncComponent(() => import("./AgentThreadFiles.vue"));
 
-const props = defineProps<{ tasksOpen: boolean; active: boolean }>();
+const props = defineProps<{ tasksOpen: boolean; active: boolean; sidebarMini?: boolean }>();
 const emit = defineEmits<{
   state: [running: boolean, busy: boolean, count: number, waiting: boolean];
   failure: [];
@@ -1217,7 +1217,7 @@ function stateDot(id: string) {
     </Teleport>
     <p v-if="storageError" role="alert" class="px-4 py-2 text-sm text-destructive">{{ t("Penyimpanan lokal penuh atau tidak tersedia.", "Local storage is full or unavailable.") }}</p>
     <Teleport defer to="#app-thread-sidebar">
-      <section aria-labelledby="agent-thread-list-title" class="flex min-h-0 flex-1 flex-col overflow-hidden px-2 pt-1">
+      <section v-if="!sidebarMini" aria-labelledby="agent-thread-list-title" class="flex min-h-0 flex-1 flex-col overflow-hidden px-2 pt-1">
         <div class="flex shrink-0 items-center gap-1 pl-2">
           <h2 id="agent-thread-list-title" class="flex-1 text-xs font-semibold tracking-wide text-label uppercase">
             {{ t("Thread Agent", "Agent threads") }}
@@ -1364,6 +1364,17 @@ function stateDot(id: string) {
             </CollapsibleContent>
           </Collapsible>
         </div>
+      </section>
+      <!-- Compact thread list untuk sidebar mini -->
+      <section v-else-if="sidebarMini" aria-label="Active threads" class="flex min-h-0 flex-1 flex-col overflow-hidden gap-1">
+        <ul class="flex flex-col min-h-0 flex-1 gap-1 overflow-y-auto">
+          <li v-if="!activeThreads.length" class="flex items-center justify-center py-4 text-muted-foreground text-xs">
+            {{ t("Belum ada", "No threads") }}
+          </li>
+          <li v-for="thread in activeThreads" :key="thread.id" class="flex">
+            <ThreadButton :thread="thread" :delegation-count="0" />
+          </li>
+        </ul>
       </section>
     </Teleport>
     <section
