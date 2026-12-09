@@ -1144,8 +1144,10 @@ function stateDot(id: string) {
         <Button
           variant="ghost"
           :size="compact ? 'icon-xs' : 'xs'"
-          :class="compact ? 'h-8 w-8' : 'w-full min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left has-[>svg]:px-2'"
-          :class="[!compact && (thread.id === selected ? 'bg-accent text-accent-foreground hover:bg-accent' : 'hover:bg-accent/50')]"
+          :class="[
+            compact ? 'h-8 w-8' : 'w-full min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left has-[>svg]:px-2',
+            !compact && (thread.id === selected ? 'bg-accent text-accent-foreground hover:bg-accent' : 'hover:bg-accent/50')
+          ]"
           :aria-current="thread.id === selected ? 'page' : undefined"
           :title="`${label || thread.title} · ${agentLabel(thread)} · ${stateText(thread.id)}`"
           @click="emit('activate'); selectThread(thread); hoveredThreadId = thread.id"
@@ -1635,7 +1637,7 @@ function stateDot(id: string) {
     </Dialog>
     <!-- Second sidebar untuk thread detail saat sidebar mini dan ada yang di-hover -->
     <Teleport defer to="#app-thread-detail-sidebar">
-      <section v-if="hoveredThreadId && sidebarMini && threadById.get(hoveredThreadId)" class="hidden sidebar-mini:flex flex-col min-h-0 w-48 border-l bg-background overflow-hidden">
+      <section v-if="hoveredThreadId && sidebarMini && threadById.get(hoveredThreadId)" class="flex flex-col min-h-0 w-48 border-l bg-background overflow-hidden">
         <header class="flex shrink-0 items-start justify-between gap-2 border-b px-3 py-2">
           <div class="min-w-0">
             <h2 class="text-xs font-semibold truncate">{{ threadById.get(hoveredThreadId)?.title }}</h2>
