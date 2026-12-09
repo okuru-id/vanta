@@ -1330,7 +1330,7 @@ async function installUpdate() {
                       sidebarMini ? 'h-9 w-full justify-center px-0' : 'h-8 w-full justify-start gap-2.5 px-2.5 text-left',
                       menu === n.view
                         ? sidebarMini
-                          ? 'relative bg-accent text-accent-foreground before:pointer-events-none before:absolute before:top-1/2 before:left-0 before:h-4 before:w-1 before:-translate-y-1/2 before:rounded-r-full before:bg-primary'
+                          ? 'relative isolate text-accent-foreground hover:bg-transparent before:pointer-events-none before:absolute before:top-1/2 before:left-0 before:h-4 before:w-1 before:-translate-y-1/2 before:rounded-r-full before:bg-primary after:pointer-events-none after:absolute after:inset-y-0 after:left-1/2 after:w-9 after:-translate-x-1/2 after:rounded-[9px] after:bg-accent after:-z-10'
                           : 'bg-accent/65 text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]'
                         : 'text-foreground/85 hover:text-foreground',
                     ]"
