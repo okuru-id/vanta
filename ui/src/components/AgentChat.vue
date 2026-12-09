@@ -1562,7 +1562,7 @@ onUnmounted(() => {
     </div>
 
     <!-- Izin dan kotak tulis: selalu terlihat, di mana pun posisi scroll. -->
-    <div class="relative mx-auto flex w-full max-w-3xl shrink-0 flex-col" :class="compact ? 'gap-2 px-2 pb-2' : 'gap-3 px-3 pb-4'">
+    <div class="relative mx-auto flex w-full max-w-3xl shrink-0 flex-col" :class="compact ? 'gap-2 px-2 pb-2' : 'gap-3 px-3 pb-6'">
       <Button
         v-if="!stick"
         variant="outline"
