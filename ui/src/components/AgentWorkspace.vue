@@ -126,6 +126,7 @@ const browserOpen = computed({
 });
 const filesOpen = ref(false);
 const filesSide = ref<"files" | "git">("files");
+const hoveredThreadId = ref<string | null>(null);
 const threadEditors = new Map<string, ThreadFileTabs>();
 function editorTabs(id: string) {
   let workspace = threadEditors.get(id);
@@ -1138,23 +1139,25 @@ function stateDot(id: string) {
 <template>
   <div class="mx-2 mb-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-card">
     <DefineThreadButton v-slot="{ thread, label, compact, delegationCount }">
-      <div class="flex min-w-0 flex-1 items-center gap-0.5">
+      <div :class="compact ? 'flex items-center justify-center' : 'flex min-w-0 flex-1 items-center gap-0.5'">
       <ContextActions :items="() => threadMenu(thread)">
         <Button
           variant="ghost"
-          size="xs"
-          class="w-full min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left has-[>svg]:px-2"
-          :class="[compact ? 'min-h-7' : 'min-h-8', thread.id === selected ? 'bg-accent text-accent-foreground hover:bg-accent' : 'hover:bg-accent/50']"
+          :size="compact ? 'icon-xs' : 'xs'"
+          :class="compact ? 'h-8 w-8' : 'w-full min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left has-[>svg]:px-2'"
+          :class="[!compact && (thread.id === selected ? 'bg-accent text-accent-foreground hover:bg-accent' : 'hover:bg-accent/50')]"
           :aria-current="thread.id === selected ? 'page' : undefined"
           :title="`${label || thread.title} · ${agentLabel(thread)} · ${stateText(thread.id)}`"
-          @click="emit('activate'); selectThread(thread)"
+          @click="emit('activate'); selectThread(thread); hoveredThreadId = thread.id"
+          @mouseenter="compact && (hoveredThreadId = thread.id)"
+          @mouseleave="compact && (hoveredThreadId = null)"
         >
-          <span class="grid shrink-0 place-items-center" :class="compact ? 'w-2' : 'w-4'" aria-hidden="true">
+          <span class="grid shrink-0 place-items-center" aria-hidden="true">
             <span class="size-1.5 rounded-full" :class="stateDot(thread.id)" />
           </span>
-          <span class="min-w-0 flex-1 truncate font-medium" :class="compact ? 'text-xs' : 'text-[13px]'">{{ label || thread.title }}</span>
-          <span class="sr-only">{{ agentLabel(thread) }} · {{ stateText(thread.id) }}</span>
-          <ShieldAlert v-if="states[thread.id]?.permission" class="size-3 shrink-0 text-warning" aria-hidden="true" />
+          <span v-if="!compact" class="min-w-0 flex-1 truncate font-medium text-[13px]">{{ label || thread.title }}</span>
+          <span v-if="!compact" class="sr-only">{{ agentLabel(thread) }} · {{ stateText(thread.id) }}</span>
+          <ShieldAlert v-if="!compact && states[thread.id]?.permission" class="size-3 shrink-0 text-warning" aria-hidden="true" />
           <span v-if="!compact" class="flex shrink-0 -space-x-1" aria-hidden="true">
             <span
               v-for="(a, i) in stack(thread)"
@@ -1630,5 +1633,31 @@ function stateDot(id: string) {
         </form>
       </DialogContent>
     </Dialog>
+    <!-- Second sidebar untuk thread detail saat sidebar mini dan ada yang di-hover -->
+    <Teleport defer to="#app-thread-detail-sidebar">
+      <section v-if="hoveredThreadId && sidebarMini && threadById.get(hoveredThreadId)" class="hidden sidebar-mini:flex flex-col min-h-0 w-48 border-l bg-background overflow-hidden">
+        <header class="flex shrink-0 items-start justify-between gap-2 border-b px-3 py-2">
+          <div class="min-w-0">
+            <h2 class="text-xs font-semibold truncate">{{ threadById.get(hoveredThreadId)?.title }}</h2>
+            <p class="text-[11px] text-muted-foreground">{{ agentLabel(threadById.get(hoveredThreadId)!) }}</p>
+          </div>
+        </header>
+        <div class="min-h-0 flex-1 overflow-auto">
+          <!-- Thread info dan related list -->
+          <div class="p-3 space-y-3">
+            <div class="text-xs space-y-1">
+              <div>
+                <span class="text-muted-foreground">{{ t("Status", "Status") }}:</span>
+                <span class="ml-2">{{ stateText(hoveredThreadId) }}</span>
+              </div>
+              <div>
+                <span class="text-muted-foreground">{{ t("Profil", "Profile") }}:</span>
+                <span class="ml-2">{{ threadById.get(hoveredThreadId)?.profile.name }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </Teleport>
   </div>
 </template>
