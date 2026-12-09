@@ -1460,7 +1460,7 @@ async function installUpdate() {
         :style="showTerm ? { background: THEMES[termConfig.theme].colors.background, color: THEMES[termConfig.theme].colors.foreground } : undefined"
       >
       <!-- Tab terminal lokal, SSH, dan transfer hanya ditampilkan di Terminal. -->
-      <div v-if="tabs.length" class="mb-1.5 flex shrink-0 gap-1 border-b border-current/10 px-2 pb-1.5">
+      <div v-if="tabs.length" class="mb-1.5 flex shrink-0 gap-1 border-b border-current/10 px-2 py-1.5">
         <TabStrip :active="termKey">
           <ContextActions v-for="x in tabs" :key="x.key" :items="() => tabMenu(x)" :disabled="renaming === x.key">
           <div
@@ -1484,7 +1484,7 @@ async function installUpdate() {
             </button>
             <button
               type="button"
-              class="mx-0.5 grid size-5 place-items-center rounded hover:bg-secondary"
+              class="mx-0.5 grid size-5 place-items-center rounded hover:bg-current/10"
               :aria-label="`${t('Tutup terminal', 'Close terminal')} ${tabTitle(x)}`"
               :title="t('Tutup terminal', 'Close terminal')"
               @mousedown.prevent
