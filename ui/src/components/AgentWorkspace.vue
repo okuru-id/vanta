@@ -4,7 +4,7 @@ import { confirm } from "@/lib/confirm";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, shallowReactive, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { createReusableTemplate, useElementSize } from "@vueuse/core";
+import { createReusableTemplate, useElementSize, useTimeoutFn } from "@vueuse/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
 import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Ellipsis, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, Globe, GripHorizontal, GripVertical, History, Layers3, Minus, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
@@ -126,7 +126,32 @@ const browserOpen = computed({
 });
 const filesOpen = ref(false);
 const filesSide = ref<"files" | "git">("files");
-const hoveredThreadId = ref<string | null>(null);
+const threadListButton = ref<InstanceType<typeof Button> | null>(null);
+const threadListOpen = ref(false);
+const threadListPinned = ref(false);
+const { start: scheduleThreadListClose, stop: cancelThreadListClose } = useTimeoutFn(() => {
+  if (!threadListPinned.value && !archiveOpen.value) closeThreadList();
+}, 180, { immediate: false });
+
+function closeThreadList(restoreFocus = false) {
+  cancelThreadListClose();
+  threadListOpen.value = false;
+  threadListPinned.value = false;
+  if (restoreFocus) threadListButton.value?.$el.focus();
+}
+
+function toggleThreadList() {
+  if (threadListPinned.value) {
+    closeThreadList();
+    return;
+  }
+  threadListPinned.value = true;
+  threadListOpen.value = true;
+}
+
+watch(() => props.sidebarMini, (mini) => {
+  if (!mini) closeThreadList();
+});
 const threadEditors = new Map<string, ThreadFileTabs>();
 function editorTabs(id: string) {
   let workspace = threadEditors.get(id);
@@ -1150,9 +1175,7 @@ function stateDot(id: string) {
           ]"
           :aria-current="thread.id === selected ? 'page' : undefined"
           :title="`${label || thread.title} · ${agentLabel(thread)} · ${stateText(thread.id)}`"
-          @click="emit('activate'); selectThread(thread); hoveredThreadId = thread.id"
-          @mouseenter="compact && (hoveredThreadId = thread.id)"
-          @mouseleave="compact && (hoveredThreadId = null)"
+          @click="emit('activate'); selectThread(thread)"
         >
           <span class="grid shrink-0 place-items-center" aria-hidden="true">
             <span class="size-1.5 rounded-full" :class="stateDot(thread.id)" />
@@ -1222,165 +1245,182 @@ function stateDot(id: string) {
     </Teleport>
     <p v-if="storageError" role="alert" class="px-4 py-2 text-sm text-destructive">{{ t("Penyimpanan lokal penuh atau tidak tersedia.", "Local storage is full or unavailable.") }}</p>
     <Teleport defer to="#app-thread-sidebar">
-      <section v-if="!sidebarMini" aria-labelledby="agent-thread-list-title" class="flex min-h-0 flex-1 flex-col overflow-hidden px-2 pt-1">
-        <div class="flex shrink-0 items-center gap-1 pl-2">
-          <h2 id="agent-thread-list-title" class="flex-1 text-xs font-semibold tracking-wide text-label uppercase">
-            {{ t("Thread Agent", "Agent threads") }}
-          </h2>
+      <div
+        :class="sidebarMini ? 'flex shrink-0' : 'flex min-h-0 flex-1'"
+        @mouseenter="cancelThreadListClose()"
+        @mouseleave="sidebarMini && threadListOpen && scheduleThreadListClose()"
+        @keydown.esc="sidebarMini && threadListOpen && closeThreadList(true)"
+      >
+        <div v-if="sidebarMini" class="flex w-[60px] shrink-0 justify-center pt-1">
           <Button
-            v-if="projects.size && !filteringProjects"
-            size="icon-xs"
+            ref="threadListButton"
+            type="button"
             variant="ghost"
-            class="text-muted-foreground"
-            :aria-label="anyOpen ? t('Ciutkan semua', 'Collapse all') : t('Bentangkan semua', 'Expand all')"
-            :title="anyOpen ? t('Ciutkan semua', 'Collapse all') : t('Bentangkan semua', 'Expand all')"
-            @click="setAll(!anyOpen)"
-          >
-            <ChevronsDownUp v-if="anyOpen" /><ChevronsUpDown v-else />
-          </Button>
-          <Dialog v-model:open="archiveOpen" @update:open="(open) => { if (!open) archiveSearch = '' }">
-            <DialogTrigger as-child>
-              <Button
-                ref="archiveButton"
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                class="text-muted-foreground"
-                :aria-label="t('Arsip thread', 'Archived threads')"
-                :title="t('Arsip thread', 'Archived threads')"
-              ><Archive /></Button>
-            </DialogTrigger>
-            <DialogContent class="w-[calc(100%-2rem)] sm:max-w-md">
-              <DialogHeader>
-                <DialogTitle>{{ t("Arsip thread", "Archived threads") }}</DialogTitle>
-                <DialogDescription>{{ t("Riwayat dan worktree tetap tersimpan. Pulihkan thread untuk membukanya lagi.", "History and worktrees are kept. Restore a thread to reopen it.") }}</DialogDescription>
-              </DialogHeader>
-              <Input
-                v-if="archivedThreads.length"
-                v-model="archiveSearch"
-                type="search"
-                :aria-label="t('Cari arsip', 'Search archive')"
-                :placeholder="t('Cari arsip…', 'Search archive…')"
-              />
-              <ul v-if="shownArchivedThreads.length" class="max-h-[50vh] space-y-1 overflow-y-auto">
-                <li v-for="thread in shownArchivedThreads" :key="thread.id" class="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent/40">
-                  <div class="min-w-0 flex-1">
-                    <p class="truncate text-sm font-medium" :title="thread.title">{{ thread.title }}</p>
-                    <p class="truncate text-xs text-muted-foreground" :title="thread.cwd">{{ thread.profile.name }} · {{ projectName(projectPath(thread)) }}</p>
-                  </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    class="h-7 shrink-0"
-                    :aria-label="t(`Pulihkan ${thread.title}`, `Restore ${thread.title}`)"
-                    @click="restoreThread(thread)"
-                  ><ArchiveRestore />{{ t("Pulihkan", "Restore") }}</Button>
-                </li>
-              </ul>
-              <p v-else class="py-3 text-sm text-muted-foreground">
-                {{ archiveSearch.trim() ? t("Tidak ada hasil.", "No results.") : t("Belum ada thread yang diarsipkan.", "No archived threads yet.") }}
-              </p>
-            </DialogContent>
-          </Dialog>
+            size="icon"
+            class="size-9 rounded-[9px]"
+            :class="threadListOpen && 'bg-accent text-accent-foreground'"
+            :aria-label="t('Thread Agent', 'Agent threads')"
+            :aria-expanded="threadListOpen"
+            aria-controls="agent-thread-list"
+            @mouseenter="threadListOpen = true"
+            @click="toggleThreadList"
+          ><MessageSquare class="size-[18px] shrink-0" aria-hidden="true" /></Button>
         </div>
-        <InputGroup v-if="active || projectSearch" class="mb-1.5 h-8 shrink-0 bg-background">
-          <InputGroupAddon class="pl-2"><Search class="size-3.5" /></InputGroupAddon>
-          <InputGroupInput
-            ref="projectSearchInput"
-            v-model="projectSearch"
-            type="search"
-            class="h-full min-w-0 text-[13px] [&::-webkit-search-cancel-button]:appearance-none"
-            :aria-label="t('Cari thread', 'Search threads')"
-            :placeholder="t('Cari thread…', 'Search threads…')"
-            @keydown.esc.stop.prevent="clearProjectSearch"
-          />
-          <InputGroupAddon v-if="projectSearch" align="inline-end" class="pr-2">
-            <InputGroupButton size="icon-xs" :aria-label="t('Hapus pencarian thread', 'Clear thread search')" @click="clearProjectSearch"><X /></InputGroupButton>
-          </InputGroupAddon>
-        </InputGroup>
-        <p class="sr-only" role="status">{{ projectAnnouncement }}</p>
-        <div ref="projectList" class="min-h-0 flex-1 space-y-0.5 overflow-y-auto [scrollbar-width:thin] [scrollbar-color:transparent_transparent] hover:[scrollbar-color:var(--border)_transparent] focus-within:[scrollbar-color:var(--border)_transparent]">
-          <p v-if="!projects.size" class="px-2 py-2 text-xs text-muted-foreground">{{ filteringProjects ? t("Tidak ada hasil.", "No results.") : t("Belum ada thread.", "No threads yet.") }}</p>
-          <Collapsible
-            v-for="([path, families], index) in projects"
-            :key="path"
-            :open="isOpen('p:' + path)"
-            :data-agent-project="path"
-            class="relative"
-            :class="{
-              'opacity-50': draggingProject === path,
-              'before:pointer-events-none before:absolute before:inset-x-0 before:z-10 before:h-0.5 before:rounded-full before:bg-primary': projectDrop?.path === path,
-              'before:top-0': projectDrop?.path === path && !projectDrop.after,
-              'before:bottom-0': projectDrop?.path === path && projectDrop.after,
-            }"
-            @update:open="toggle('p:' + path)"
-          >
-            <ContextActions :items="() => projectMenu(path)">
-              <div class="flex min-w-0 items-center gap-0.5">
-                <CollapsibleTrigger as-child>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    class="min-h-8 min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left text-xs font-semibold text-foreground/90 hover:bg-accent/50 has-[>svg]:px-2"
-                    :title="path || '~'"
-                  >
-                    <component
-                      :is="isOpen('p:' + path) ? FolderOpen : Folder"
-                      class="size-4 shrink-0 text-accent-foreground"
-                    />
-                    <span class="min-w-0 flex-1 truncate text-[13px]">{{ projectName(path) }}</span>
-                    <span class="ml-auto shrink-0 rounded bg-secondary/80 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
-                      {{ projectCount(families) }}
-                    </span>
-                    <ChevronRight
-                      class="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150"
-                      aria-hidden="true"
-                      :class="isOpen('p:' + path) && 'rotate-90'"
-                    />
-                  </Button>
-                </CollapsibleTrigger>
-                <DropdownMenu v-if="projects.size > 1">
-                  <DropdownMenuTrigger as-child>
+        <section
+          v-if="!sidebarMini || threadListOpen"
+          id="agent-thread-list"
+          aria-labelledby="agent-thread-list-title"
+          class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-2 pt-1"
+          :class="sidebarMini && 'absolute inset-y-0 left-full z-20 w-[min(max(280px,var(--thread-panel-width)),calc(100vw-76px))] rounded-r-xl border bg-sidebar py-2 shadow-lg'"
+        >
+          <div class="flex shrink-0 items-center gap-1 pl-2">
+            <h2 id="agent-thread-list-title" class="flex-1 text-xs font-semibold tracking-wide text-label uppercase">
+              {{ t("Thread Agent", "Agent threads") }}
+            </h2>
+            <Button
+              v-if="projects.size && !filteringProjects"
+              size="icon-xs"
+              variant="ghost"
+              class="text-muted-foreground"
+              :aria-label="anyOpen ? t('Ciutkan semua', 'Collapse all') : t('Bentangkan semua', 'Expand all')"
+              :title="anyOpen ? t('Ciutkan semua', 'Collapse all') : t('Bentangkan semua', 'Expand all')"
+              @click="setAll(!anyOpen)"
+            >
+              <ChevronsDownUp v-if="anyOpen" /><ChevronsUpDown v-else />
+            </Button>
+            <Dialog v-model:open="archiveOpen" @update:open="(open) => { if (!open) archiveSearch = '' }">
+              <DialogTrigger as-child>
+                <Button
+                  ref="archiveButton"
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  class="text-muted-foreground"
+                  :aria-label="t('Arsip thread', 'Archived threads')"
+                  :title="t('Arsip thread', 'Archived threads')"
+                ><Archive /></Button>
+              </DialogTrigger>
+              <DialogContent class="w-[calc(100%-2rem)] sm:max-w-md">
+                <DialogHeader>
+                  <DialogTitle>{{ t("Arsip thread", "Archived threads") }}</DialogTitle>
+                  <DialogDescription>{{ t("Riwayat dan worktree tetap tersimpan. Pulihkan thread untuk membukanya lagi.", "History and worktrees are kept. Restore a thread to reopen it.") }}</DialogDescription>
+                </DialogHeader>
+                <Input
+                  v-if="archivedThreads.length"
+                  v-model="archiveSearch"
+                  type="search"
+                  :aria-label="t('Cari arsip', 'Search archive')"
+                  :placeholder="t('Cari arsip…', 'Search archive…')"
+                />
+                <ul v-if="shownArchivedThreads.length" class="max-h-[50vh] space-y-1 overflow-y-auto">
+                  <li v-for="thread in shownArchivedThreads" :key="thread.id" class="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent/40">
+                    <div class="min-w-0 flex-1">
+                      <p class="truncate text-sm font-medium" :title="thread.title">{{ thread.title }}</p>
+                      <p class="truncate text-xs text-muted-foreground" :title="thread.cwd">{{ thread.profile.name }} · {{ projectName(projectPath(thread)) }}</p>
+                    </div>
                     <Button
                       type="button"
+                      size="sm"
+                      variant="outline"
+                      class="h-7 shrink-0"
+                      :aria-label="t(`Pulihkan ${thread.title}`, `Restore ${thread.title}`)"
+                      @click="restoreThread(thread)"
+                    ><ArchiveRestore />{{ t("Pulihkan", "Restore") }}</Button>
+                  </li>
+                </ul>
+                <p v-else class="py-3 text-sm text-muted-foreground">
+                  {{ archiveSearch.trim() ? t("Tidak ada hasil.", "No results.") : t("Belum ada thread yang diarsipkan.", "No archived threads yet.") }}
+                </p>
+              </DialogContent>
+            </Dialog>
+          </div>
+          <InputGroup v-if="active || projectSearch" class="mb-1.5 h-8 shrink-0 bg-background">
+            <InputGroupAddon class="pl-2"><Search class="size-3.5" /></InputGroupAddon>
+            <InputGroupInput
+              ref="projectSearchInput"
+              v-model="projectSearch"
+              type="search"
+              class="h-full min-w-0 text-[13px] [&::-webkit-search-cancel-button]:appearance-none"
+              :aria-label="t('Cari thread', 'Search threads')"
+              :placeholder="t('Cari thread…', 'Search threads…')"
+              @keydown.esc.stop.prevent="clearProjectSearch"
+            />
+            <InputGroupAddon v-if="projectSearch" align="inline-end" class="pr-2">
+              <InputGroupButton size="icon-xs" :aria-label="t('Hapus pencarian thread', 'Clear thread search')" @click="clearProjectSearch"><X /></InputGroupButton>
+            </InputGroupAddon>
+          </InputGroup>
+          <p class="sr-only" role="status">{{ projectAnnouncement }}</p>
+          <div ref="projectList" class="min-h-0 flex-1 space-y-0.5 overflow-y-auto [scrollbar-width:thin] [scrollbar-color:transparent_transparent] hover:[scrollbar-color:var(--border)_transparent] focus-within:[scrollbar-color:var(--border)_transparent]">
+            <p v-if="!projects.size" class="px-2 py-2 text-xs text-muted-foreground">{{ filteringProjects ? t("Tidak ada hasil.", "No results.") : t("Belum ada thread.", "No threads yet.") }}</p>
+            <Collapsible
+              v-for="([path, families], index) in projects"
+              :key="path"
+              :open="isOpen('p:' + path)"
+              :data-agent-project="path"
+              class="relative"
+              :class="{
+                'opacity-50': draggingProject === path,
+                'before:pointer-events-none before:absolute before:inset-x-0 before:z-10 before:h-0.5 before:rounded-full before:bg-primary': projectDrop?.path === path,
+                'before:top-0': projectDrop?.path === path && !projectDrop.after,
+                'before:bottom-0': projectDrop?.path === path && projectDrop.after,
+              }"
+              @update:open="toggle('p:' + path)"
+            >
+              <ContextActions :items="() => projectMenu(path)">
+                <div class="flex min-w-0 items-center gap-0.5">
+                  <CollapsibleTrigger as-child>
+                    <Button
                       variant="ghost"
-                      size="icon-xs"
-                      class="shrink-0 cursor-grab touch-none select-none text-muted-foreground active:cursor-grabbing"
-                      :aria-label="t(`Atur urutan ${projectName(path)}`, `Reorder ${projectName(path)}`)"
-                      :title="t('Seret atau klik untuk mengatur urutan', 'Drag or click to reorder')"
-                      @pointerdown="startProjectDrag($event, path)"
-                      @pointermove="trackProjectDrag"
-                      @pointerup="finishProjectDrag($event, true)"
-                      @pointercancel="finishProjectDrag"
-                      @lostpointercapture="finishProjectDrag"
-                      @click.capture="preventClickAfterDrag"
-                    ><GripVertical class="size-3.5" /></Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem :disabled="index === 0" @select="moveProjectBy(path, -1)"><ArrowUp />{{ t("Pindah ke atas", "Move up") }}</DropdownMenuItem>
-                    <DropdownMenuItem :disabled="index === projects.size - 1" @select="moveProjectBy(path, 1)"><ArrowDown />{{ t("Pindah ke bawah", "Move down") }}</DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-            </ContextActions>
-            <CollapsibleContent class="space-y-px">
-              <ThreadButton v-for="{ root, children } in families" :key="root.id" :thread="root" :delegation-count="children.length" />
-            </CollapsibleContent>
-          </Collapsible>
-        </div>
-      </section>
-      <!-- Compact thread list untuk sidebar mini -->
-      <section v-else-if="sidebarMini" aria-label="Active threads" class="flex min-h-0 flex-1 flex-col overflow-hidden gap-1 px-1 py-1">
-        <div v-if="!activeThreads.length" class="flex items-center justify-center py-4 text-muted-foreground text-xs">
-          {{ t("Belum ada", "No threads") }}
-        </div>
-        <ul v-else class="flex flex-col min-h-0 flex-1 gap-1 overflow-y-auto [scrollbar-width:thin] [scrollbar-color:transparent_transparent] hover:[scrollbar-color:var(--border)_transparent]">
-          <li v-for="thread in activeThreads" :key="thread.id" class="flex">
-            <ThreadButton :thread="thread" compact :delegation-count="0" />
-          </li>
-        </ul>
-      </section>
+                      size="sm"
+                      class="min-h-8 min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left text-xs font-semibold text-foreground/90 hover:bg-accent/50 has-[>svg]:px-2"
+                      :title="path || '~'"
+                    >
+                      <component
+                        :is="isOpen('p:' + path) ? FolderOpen : Folder"
+                        class="size-4 shrink-0 text-accent-foreground"
+                      />
+                      <span class="min-w-0 flex-1 truncate text-[13px]">{{ projectName(path) }}</span>
+                      <span class="ml-auto shrink-0 rounded bg-secondary/80 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+                        {{ projectCount(families) }}
+                      </span>
+                      <ChevronRight
+                        class="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150"
+                        aria-hidden="true"
+                        :class="isOpen('p:' + path) && 'rotate-90'"
+                      />
+                    </Button>
+                  </CollapsibleTrigger>
+                  <DropdownMenu v-if="projects.size > 1">
+                    <DropdownMenuTrigger as-child>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        class="shrink-0 cursor-grab touch-none select-none text-muted-foreground active:cursor-grabbing"
+                        :aria-label="t(`Atur urutan ${projectName(path)}`, `Reorder ${projectName(path)}`)"
+                        :title="t('Seret atau klik untuk mengatur urutan', 'Drag or click to reorder')"
+                        @pointerdown="startProjectDrag($event, path)"
+                        @pointermove="trackProjectDrag"
+                        @pointerup="finishProjectDrag($event, true)"
+                        @pointercancel="finishProjectDrag"
+                        @lostpointercapture="finishProjectDrag"
+                        @click.capture="preventClickAfterDrag"
+                      ><GripVertical class="size-3.5" /></Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem :disabled="index === 0" @select="moveProjectBy(path, -1)"><ArrowUp />{{ t("Pindah ke atas", "Move up") }}</DropdownMenuItem>
+                      <DropdownMenuItem :disabled="index === projects.size - 1" @select="moveProjectBy(path, 1)"><ArrowDown />{{ t("Pindah ke bawah", "Move down") }}</DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+              </ContextActions>
+              <CollapsibleContent class="space-y-px">
+                <ThreadButton v-for="{ root, children } in families" :key="root.id" :thread="root" :delegation-count="children.length" />
+              </CollapsibleContent>
+            </Collapsible>
+          </div>
+        </section>
+      </div>
     </Teleport>
     <section
       v-if="historyParent"
@@ -1635,31 +1675,5 @@ function stateDot(id: string) {
         </form>
       </DialogContent>
     </Dialog>
-    <!-- Second sidebar untuk thread detail saat sidebar mini dan ada yang di-hover -->
-    <Teleport defer to="#app-thread-detail-sidebar">
-      <section v-if="hoveredThreadId && sidebarMini && threadById.get(hoveredThreadId)" class="flex flex-col min-h-0 w-48 border-l bg-background overflow-hidden">
-        <header class="flex shrink-0 items-start justify-between gap-2 border-b px-3 py-2">
-          <div class="min-w-0">
-            <h2 class="text-xs font-semibold truncate">{{ threadById.get(hoveredThreadId)?.title }}</h2>
-            <p class="text-[11px] text-muted-foreground">{{ agentLabel(threadById.get(hoveredThreadId)!) }}</p>
-          </div>
-        </header>
-        <div class="min-h-0 flex-1 overflow-auto">
-          <!-- Thread info dan related list -->
-          <div class="p-3 space-y-3">
-            <div class="text-xs space-y-1">
-              <div>
-                <span class="text-muted-foreground">{{ t("Status", "Status") }}:</span>
-                <span class="ml-2">{{ stateText(hoveredThreadId) }}</span>
-              </div>
-              <div>
-                <span class="text-muted-foreground">{{ t("Profil", "Profile") }}:</span>
-                <span class="ml-2">{{ threadById.get(hoveredThreadId)?.profile.name }}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-    </Teleport>
   </div>
 </template>

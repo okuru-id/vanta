@@ -1235,16 +1235,18 @@ async function installUpdate() {
     @input="onPetInput"
     @keydown.capture="onPetKeydown"
     class="grid h-screen grid-rows-[minmax(0,1fr)_auto] overflow-hidden bg-sidebar"
-    :class="resizingSidebar ? 'cursor-col-resize select-none' : 'motion-safe:transition-[grid-template-columns] duration-200'"
+    :class="resizingSidebar ? 'cursor-col-resize select-none' : !sidebarMini && 'motion-safe:transition-[grid-template-columns] duration-200'"
     :style="{ gridTemplateColumns: `${sidebarMini ? 68 : sidebarWidth}px minmax(0,1fr)` }"
   >
     <aside
       id="vanta-sidebar"
       :data-sidebar-mode="sidebarMini ? 'mini' : 'full'"
       :aria-label="t('Ruang kerja Vanta', 'Vanta workspace')"
-      class="my-2 ml-2 flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--window-radius)] bg-sidebar"
+      class="my-2 ml-2 flex min-h-0 min-w-0 flex-col rounded-[var(--window-radius)] bg-sidebar"
+      :class="sidebarMini ? 'relative' : 'overflow-hidden'"
+      :style="sidebarMini ? { '--thread-panel-width': `${sidebarWidth}px` } : undefined"
     >
-      <div class="flex h-11 shrink-0 items-stretch" :class="isMac && !sidebarMini ? 'gap-1 px-1' : ''">
+      <div class="flex h-11 shrink-0 items-stretch" :class="sidebarMini ? 'w-[60px]' : isMac && 'gap-1 px-1'">
         <WindowControls v-if="isMac && !sidebarMini" mac class="[&_button]:size-[28px]" />
         <div
           data-tauri-drag-region
@@ -1257,7 +1259,7 @@ async function installUpdate() {
         </div>
       </div>
 
-      <div class="flex flex-col pb-1.5" :class="sidebarMini ? 'min-h-0 flex-1' : 'shrink-0 px-2'">
+      <div class="flex flex-col pb-1.5" :class="sidebarMini ? 'w-[60px] min-h-0 flex-1' : 'shrink-0 px-2'">
         <Button
           variant="secondary"
           class="shrink-0 text-[13px]"
@@ -1309,9 +1311,11 @@ async function installUpdate() {
             </h2>
             <CollapsibleContent :class="sidebarMini && 'min-h-0 flex-1'">
               <ul
-                class="grid list-none overflow-y-auto overscroll-contain py-1 [scrollbar-width:thin] [scrollbar-color:transparent_transparent] hover:[scrollbar-color:var(--border)_transparent] focus-within:[scrollbar-color:var(--border)_transparent]"
+                class="grid list-none overflow-y-auto overscroll-contain py-1"
                 :class="[
-                  sidebarMini ? 'max-h-full gap-1 [scrollbar-width:none]' : 'gap-0.5 px-1',
+                  sidebarMini
+                    ? 'max-h-full gap-1 [scrollbar-width:none]'
+                    : 'gap-0.5 px-1 [scrollbar-width:thin] [scrollbar-color:transparent_transparent] hover:[scrollbar-color:var(--border)_transparent] focus-within:[scrollbar-color:var(--border)_transparent]',
                   !sidebarMini && (view === 'agent' ? 'max-h-[clamp(8rem,calc(100dvh_-_21rem),27rem)]' : 'max-h-[clamp(8rem,calc(100dvh_-_23.5rem),27rem)]')
                 ]"
               >
@@ -1345,16 +1349,11 @@ async function installUpdate() {
       </div>
 
       <!-- AgentWorkspace owns the list and its state, including when a tool is open. -->
-      <!-- Thread sidebar dengan detail panel (hanya row saat mini) -->
-      <div class="flex min-h-0 flex-1 overflow-hidden" :class="!sidebarMini && 'flex-col'">
-        <div id="app-thread-sidebar" class="flex min-h-0 flex-1 flex-col overflow-hidden" />
-        <!-- Second sidebar untuk thread detail saat sidebar mini -->
-        <div id="app-thread-detail-sidebar" class="flex" />
-      </div>
+      <div id="app-thread-sidebar" class="flex min-h-0 flex-1 flex-col" :class="!sidebarMini && 'overflow-hidden'" />
 
       <div
         class="flex shrink-0 items-center gap-1.5 border-t px-2 py-1 text-[11px] text-muted-foreground"
-        :class="sidebarMini && 'flex-col py-2'"
+        :class="sidebarMini && 'w-[60px] flex-col py-2'"
         :title="sidebarMini ? (connectedCount ? t(`${connectedCount} VPN aktif`, `${connectedCount} VPN active`) : t('Tidak ada VPN aktif', 'No active VPN')) : undefined"
       >
         <component
