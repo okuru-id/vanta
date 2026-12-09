@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { dbGet, dbSet, useDb } from "@/lib/db";
+import { useWorkspaceSidebarWidth } from "@/lib/workspaceSidebarWidth";
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { getVersion } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
@@ -1121,6 +1122,10 @@ function withKey(label: string, key: string) {
 
 // Satu sidebar untuk navigasi aplikasi dan riwayat Agent; pilihan tetap diingat.
 const sidebarMini = ref(dbGet("vanta-workspace-sidebar-hidden") === "hidden");
+const {
+  minWidth: minSidebarWidth, maxWidth: maxSidebarWidth, width: sidebarWidth, dragging: resizingSidebar,
+  start: startSidebarResize, move: moveSidebarResize, finish: finishSidebarResize, keydown: keySidebarResize,
+} = useWorkspaceSidebarWidth();
 const workspaceToolsOpen = useDb("vanta-workspace-tools-open", true);
 const collapsedToolLabel = computed(() => !sidebarMini.value && !workspaceToolsOpen.value && menu.value !== "agent"
   && workspaceTools.some(item => item.view === menu.value) ? title(menu.value) : "");
@@ -1227,8 +1232,9 @@ async function installUpdate() {
     @pointerdown.capture="resetPetStandby"
     @input="onPetInput"
     @keydown.capture="onPetKeydown"
-    class="grid h-screen grid-rows-[minmax(0,1fr)_auto] overflow-hidden bg-sidebar transition-[grid-template-columns] duration-200"
-    :class="sidebarMini ? 'grid-cols-[68px_minmax(0,1fr)]' : 'grid-cols-[clamp(206px,22vw,228px)_minmax(0,1fr)]'"
+    class="grid h-screen grid-rows-[minmax(0,1fr)_auto] overflow-hidden bg-sidebar"
+    :class="resizingSidebar ? 'cursor-col-resize select-none' : 'motion-safe:transition-[grid-template-columns] duration-200'"
+    :style="{ gridTemplateColumns: `${sidebarMini ? 68 : sidebarWidth}px minmax(0,1fr)` }"
   >
     <aside
       id="vanta-sidebar"
@@ -1373,10 +1379,30 @@ async function installUpdate() {
       </div>
     </aside>
 
+    <div
+      v-if="!sidebarMini"
+      role="separator"
+      tabindex="0"
+      aria-orientation="vertical"
+      aria-controls="vanta-sidebar"
+      :aria-label="t('Ubah lebar sidebar', 'Resize sidebar')"
+      :aria-valuemin="minSidebarWidth"
+      :aria-valuemax="maxSidebarWidth"
+      :aria-valuenow="sidebarWidth"
+      class="relative z-10 col-start-2 row-start-1 my-2 w-2 cursor-col-resize touch-none self-stretch justify-self-start before:pointer-events-none before:absolute before:top-1/2 before:left-1/2 before:h-6 before:w-0.5 before:-translate-1/2 before:rounded-full before:bg-border after:pointer-events-none after:absolute after:inset-y-1 after:left-1/2 after:w-0.5 after:-translate-x-1/2 after:rounded-full hover:after:bg-primary/60 focus-visible:after:bg-primary focus-visible:outline-none"
+      :class="resizingSidebar && 'after:bg-primary'"
+      @pointerdown="startSidebarResize"
+      @pointermove="moveSidebarResize"
+      @pointerup="finishSidebarResize"
+      @pointercancel="finishSidebarResize"
+      @lostpointercapture="finishSidebarResize"
+      @keydown="keySidebarResize"
+    />
+
     <!-- Shared inset surface: contextual toolbar and page content stay in one panel. -->
     <main
       id="vanta-workspace-inset"
-      class="col-start-2 m-2 flex min-h-0 min-w-0 flex-col overflow-clip rounded-xl border bg-background shadow-sm"
+      class="col-start-2 row-start-1 m-2 flex min-h-0 min-w-0 flex-col overflow-clip rounded-xl border bg-background shadow-sm"
     >
       <!-- Jendela tanpa frame bawaan: header ini jadi area geser + tombol jendela. -->
       <header
