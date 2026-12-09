@@ -176,6 +176,14 @@ onMounted(() => window.addEventListener("beforeunload", warnUnsavedFiles));
 onUnmounted(() => window.removeEventListener("beforeunload", warnUnsavedFiles));
 
 const filesShown = computed(() => props.active && filesOpen.value && !!current.value);
+/** Cukup lebar untuk menaruh chat dan panel Thread files berdampingan (bukan bertumpuk). */
+const wideQuery = window.matchMedia("(min-width: 768px)");
+const wideLayout = ref(wideQuery.matches);
+const onWideLayout = (e: MediaQueryListEvent) => (wideLayout.value = e.matches);
+wideQuery.addEventListener("change", onWideLayout);
+onUnmounted(() => wideQuery.removeEventListener("change", onWideLayout));
+/** Chat pindah ke panel kanan selama panel Thread files terbuka. */
+const chatDocked = computed(() => filesShown.value && wideLayout.value);
 const browserShown = computed(() => browserOpen.value && !filesShown.value);
 const filePanelButton = ref<InstanceType<typeof Button> | null>(null);
 const fileWorkspace = computed(() => {
@@ -389,6 +397,33 @@ function onBrowserSeparatorKey(e: KeyboardEvent) {
   if (e.key === "ArrowLeft") browserWidth.value = clampBrowserWidth(clampedBrowserWidth.value + 16);
   else if (e.key === "ArrowRight") browserWidth.value = clampBrowserWidth(clampedBrowserWidth.value - 16);
   else if (e.key === "Enter" || e.key === " ") browserWidth.value = 520;
+  else return;
+  e.preventDefault();
+}
+
+/** Lebar chat saat didok di kanan panel Thread files (px). */
+const chatDockWidth = useDb("vanta-agent-chat-dock-width", 440);
+const draggingChatDock = ref(false);
+function clampChatDockWidth(width: number) {
+  return Math.round(Math.max(320, Math.min(Math.min(panelRoom(), 760), width)));
+}
+const clampedChatDockWidth = computed(() => clampChatDockWidth(Number(chatDockWidth.value) || 440));
+let chatDockStartX = 0;
+let chatDockStartWidth = 440;
+function grabChatDock(e: PointerEvent) {
+  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  chatDockStartX = e.clientX;
+  chatDockStartWidth = clampedChatDockWidth.value;
+  draggingChatDock.value = true;
+}
+function dragChatDock(e: PointerEvent) {
+  if (!draggingChatDock.value || !(e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) return;
+  chatDockWidth.value = clampChatDockWidth(chatDockStartWidth - (e.clientX - chatDockStartX));
+}
+function onChatDockSeparatorKey(e: KeyboardEvent) {
+  if (e.key === "ArrowLeft") chatDockWidth.value = clampChatDockWidth(clampedChatDockWidth.value + 16);
+  else if (e.key === "ArrowRight") chatDockWidth.value = clampChatDockWidth(clampedChatDockWidth.value - 16);
+  else if (e.key === "Enter" || e.key === " ") chatDockWidth.value = 440;
   else return;
   e.preventDefault();
 }
@@ -1162,7 +1197,7 @@ function stateDot(id: string) {
 </script>
 
 <template>
-  <div class="mx-2 mb-2 flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-card">
+  <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
     <DefineThreadButton v-slot="{ thread, label, compact, delegationCount }">
       <div :class="compact ? 'flex items-center justify-center' : 'flex min-w-0 flex-1 items-center gap-0.5'">
       <ContextActions :items="() => threadMenu(thread)">
@@ -1460,7 +1495,8 @@ function stateDot(id: string) {
         </div>
       </div>
     </section>
-    <div v-show="!historyParent" ref="workspace" class="relative flex min-h-0 min-w-0 flex-1 flex-col md:flex-row md:overflow-hidden">
+    <div v-show="!historyParent" ref="workspace" class="relative flex min-h-0 min-w-0 flex-1 flex-col md:flex-row md:overflow-hidden"
+      :style="{ '--agent-chat-dock-w': `${clampedChatDockWidth}px` }">
       <Button
         v-if="fullBrowser && chatHidden"
         variant="outline"
@@ -1479,9 +1515,9 @@ function stateDot(id: string) {
         {{ chatStatus === "ask" ? t("Butuh izin", "Needs approval") : chatStatus === "work" ? t("Bekerja…", "Working…") : "Chat" }}
       </Button>
       <section
-        v-show="!filesShown && !(fullBrowser && chatHidden)"
+        v-show="!(fullBrowser && chatHidden) && (!filesShown || chatDocked)"
         class="flex min-h-0 min-w-0 flex-col"
-        :class="fullBrowser ? 'absolute z-20 overflow-hidden rounded-xl border bg-card shadow-2xl' : 'flex-1'"
+        :class="fullBrowser ? 'absolute z-20 overflow-hidden rounded-xl border bg-card shadow-2xl' : filesShown ? 'flex-1 md:order-3 md:w-[var(--agent-chat-dock-w)] md:flex-none md:shrink-0 md:border-l' : 'flex-1'"
         :style="fullBrowser ? { left: `${floatRect.x}px`, top: `${floatRect.y}px`, width: `${floatRect.w}px`, height: `${floatRect.h}px` } : undefined"
       >
         <div
@@ -1518,7 +1554,7 @@ function stateDot(id: string) {
         />
         <AgentChat v-for="item in mountedThreads" v-show="selected === item.id" :key="item.id"
           :ref="el => { if (el) chats.set(item.id, el as InstanceType<typeof AgentChat>); else chats.delete(item.id); }"
-          :thread="item" :profiles="profiles" :visible="selected === item.id && !filesShown && !historyParent" :compact="fullBrowser" :tasks-open="tasksOpen"
+          :thread="item" :profiles="profiles" :visible="selected === item.id && !historyParent && (!filesShown || chatDocked)" :compact="fullBrowser" :tasks-open="tasksOpen"
           :workers="teamWorkers(item.orchestrator)" :delegating="batches.has(item.id)" :workflow-worker="flowStates.has(item.id) && inActiveBatch(item.id)" :waiting-for-prerequisites="flowStates.get(item.id) === 'waiting'"
           @start-session="startThread(item)" @title="item.title = $event" @state="states[item.id] = $event" @failure="emit('failure')"
           @delegate="(tasks, cwd) => delegate(item, tasks, cwd)">
@@ -1577,6 +1613,24 @@ function stateDot(id: string) {
         </div>
       </section>
       <div
+        v-if="chatDocked && !fullBrowser"
+        role="separator"
+        aria-orientation="vertical"
+        tabindex="0"
+        :aria-label="t('Ubah lebar chat', 'Resize chat')"
+        :aria-valuenow="clampedChatDockWidth"
+        :title="t('Geser untuk ubah lebar · Klik 2x untuk reset', 'Drag to resize · Double-click to reset')"
+        class="relative z-10 -mx-1 hidden w-2 shrink-0 cursor-col-resize touch-none select-none outline-none before:absolute before:inset-y-0 before:left-1/2 before:w-px before:-translate-x-1/2 before:transition-colors focus-visible:before:w-0.5 focus-visible:before:bg-ring md:order-2 md:block"
+        :class="draggingChatDock ? 'before:w-0.5 before:bg-primary' : 'before:bg-border hover:before:w-0.5 hover:before:bg-primary/70'"
+        @mousedown.prevent
+        @pointerdown="grabChatDock"
+        @pointermove="dragChatDock"
+        @pointerup="draggingChatDock = false"
+        @pointercancel="draggingChatDock = false"
+        @dblclick="chatDockWidth = 440"
+        @keydown="onChatDockSeparatorKey"
+      />
+      <div
         v-if="browserShown && !fullBrowser"
         role="separator"
         aria-orientation="vertical"
@@ -1620,6 +1674,7 @@ function stateDot(id: string) {
       <AgentThreadFiles
         v-if="filesShown && current"
         :key="current.id"
+        class="md:order-1"
         :cwd="fileWorkspace"
         :workspace="editorTabs(current.id)"
         v-model:side="filesSide"
