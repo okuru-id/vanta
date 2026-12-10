@@ -147,6 +147,7 @@ Lalu dari root proyek (`package.json` di sana hanya berisi script, jadi tidak pe
 
 ```bash
 npm run dev                        # aplikasinya; menjalankan Vite dev server otomatis
+npm run dev:light                  # uji aplikasi native dengan hasil build UI
 npm run dev:ui                     # hanya UI, di browser: http://localhost:1420
 npm run build:ui                   # cek tipe + build UI ke ui/dist
 npm run build:linux                # paket .deb (sama dengan `npm run build`)
@@ -157,6 +158,8 @@ cd src-tauri && cargo test
 ```
 
 `dev:ui` mengganti backend Tauri dengan data contoh (`ui/src/preview-mock.js`): tidak ada yang benar-benar tersambung atau disimpan, dan terminal (SSH maupun lokal) memakai shell tiruan. Simulasi ini tidak aktif di dalam aplikasi dan tidak ikut di build.
+
+Saat mengembangkan Vanta dari Vanta yang sudah terpasang, gunakan `dev:light` untuk menguji aplikasi native dengan beban server UI yang lebih rendah. Mode ini membangun UI saat mulai, membatasi Cargo ke dua job, dan memakai profil data dev yang sama dengan `dev`. Jalankan kembali perintah untuk memuat perubahan. Kedua mode memakai port 1420, jadi jalankan satu per satu.
 
 GitHub Actions (`.github/workflows/build.yml`) menjalankan test lalu membuat `.deb`, `.dmg`, dan installer Windows setiap ada push ke `main`, pull request, atau dijalankan manual dari tab Actions. Unduh paketnya di bagian **Artifacts** pada run tersebut (perlu login GitHub, dan ada masa berlakunya). Bila build satu OS gagal, build OS lain tetap berjalan.
 

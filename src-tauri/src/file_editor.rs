@@ -1,8 +1,10 @@
+use calamine::{Data, DataType, Reader, SheetType, SheetVisible, Xls, XlsError, XlsOptions, Xlsx};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::{self, File, Metadata, OpenOptions},
-    io::{Read, Write},
+    io::{Cursor, Read, Write},
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -141,6 +143,224 @@ pub fn read_local_text(path: String) -> Result<LocalText, String> {
     let path = regular_path(Path::new(&path))?;
     let (text, meta) = read_file(&path)?;
     Ok(LocalText { revision: revision(&text), text, read_only: protected_file(&meta) || !writable(&path) })
+}
+
+fn read_preview_bytes(root: &str, path: &str) -> Result<Vec<u8>, String> {
+    const LIMIT: u64 = 20 * 1024 * 1024;
+    let root = if root.is_empty() || root == "~" {
+        dirs::home_dir().ok_or("invalid_path")?
+    } else if let Some(relative) = root.strip_prefix("~/") {
+        dirs::home_dir().ok_or("invalid_path")?.join(relative)
+    } else {
+        PathBuf::from(root)
+    }
+    .canonicalize()
+    .map_err(io_error)?;
+    let path = regular_path(Path::new(path))?;
+    if !path.starts_with(root) {
+        return Err("outside_workspace".into());
+    }
+    let file = regular_options().read(true).open(path).map_err(io_error)?;
+    let meta = file.metadata().map_err(io_error)?;
+    if !meta.is_file() {
+        return Err("not_regular".into());
+    }
+    if meta.len() > LIMIT {
+        return Err("too_large".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_error)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("too_large".into());
+    }
+    Ok(bytes)
+}
+
+#[tauri::command(async)]
+pub fn read_thread_preview(root: String, path: String) -> Result<tauri::ipc::Response, String> {
+    read_preview_bytes(&root, &path).map(tauri::ipc::Response::new)
+}
+
+const PREVIEW_ROWS: usize = 150;
+const PREVIEW_COLUMNS: usize = 32;
+const INVALID_WORKBOOK: &str = "invalid_workbook";
+const WORKBOOK_TOO_LARGE: &str = "workbook_too_large";
+type WorkbookBytes = Cursor<Vec<u8>>;
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbookPreview {
+    sheets: Vec<String>,
+    sheet: String,
+    first_row: u32,
+    first_column: u32,
+    rows: Vec<Vec<String>>,
+    truncated: bool,
+}
+
+impl WorkbookPreview {
+    fn new(workbook: &impl Reader<WorkbookBytes>, sheet: Option<String>) -> Result<Self, String> {
+        let sheets: Vec<_> = workbook
+            .sheets_metadata()
+            .iter()
+            .filter(|sheet| {
+                sheet.typ == SheetType::WorkSheet && sheet.visible == SheetVisible::Visible
+            })
+            .map(|sheet| sheet.name.clone())
+            .collect();
+        let sheet = match sheet {
+            Some(sheet) if sheets.contains(&sheet) => sheet,
+            Some(_) => return Err(INVALID_WORKBOOK.into()),
+            None => sheets.first().cloned().ok_or(INVALID_WORKBOOK)?,
+        };
+        Ok(Self {
+            sheets,
+            sheet,
+            ..Self::default()
+        })
+    }
+
+    fn cell_text(&mut self, value: &Data) -> String {
+        let text = match value {
+            Data::Bool(value) => if *value { "TRUE" } else { "FALSE" }.into(),
+            Data::DateTime(date) if date.is_datetime() => {
+                let (year, month, day, hour, minute, second, millis) = date.to_ymd_hms_milli();
+                if (hour, minute, second, millis) == (0, 0, 0, 0) {
+                    format!("{year:04}-{month:02}-{day:02}")
+                } else {
+                    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}")
+                }
+            }
+            value => value.to_string(),
+        };
+        if let Some((end, _)) = text.char_indices().nth(512) {
+            self.truncated = true;
+            return format!("{}…", &text[..end]);
+        }
+        text
+    }
+}
+
+fn read_xlsx_preview(
+    bytes: WorkbookBytes,
+    sheet: Option<String>,
+) -> Result<WorkbookPreview, String> {
+    // Limit the inflated archive, including shared strings loaded on open.
+    let mut archive = zip::ZipArchive::new(bytes).map_err(|_| INVALID_WORKBOOK)?;
+    let mut expanded_bytes = 0u64;
+    for index in 0..archive.len() {
+        let entry = archive.by_index_raw(index).map_err(|_| INVALID_WORKBOOK)?;
+        expanded_bytes = expanded_bytes.saturating_add(entry.size());
+        if expanded_bytes > 64 * 1024 * 1024 {
+            return Err(WORKBOOK_TOO_LARGE.into());
+        }
+    }
+    let mut workbook = Xlsx::new(archive.into_inner()).map_err(|_| INVALID_WORKBOOK)?;
+    let mut preview = WorkbookPreview::new(&workbook, sheet)?;
+    let mut cells = workbook
+        .worksheet_cells_reader(&preview.sheet)
+        .map_err(|_| INVALID_WORKBOOK)?;
+    // Keep a bounded window even when a sheet has cells far apart.
+    let mut values = BTreeMap::new();
+    let mut first_row = None;
+    while let Some(cell) = cells.next_cell().map_err(|_| INVALID_WORKBOOK)? {
+        if cell.get_value().is_empty() {
+            continue;
+        }
+        let (row, column) = cell.get_position();
+        if first_row.is_none() {
+            preview.first_column = column;
+        }
+        if row.saturating_sub(*first_row.get_or_insert(row)) as usize >= PREVIEW_ROWS {
+            preview.truncated = true;
+            break;
+        }
+        if column < preview.first_column {
+            preview.first_column = column;
+            let end = column.saturating_add(PREVIEW_COLUMNS as u32);
+            preview.truncated |= !values.split_off(&(end, 0)).is_empty();
+        }
+        if (column - preview.first_column) as usize >= PREVIEW_COLUMNS {
+            preview.truncated = true;
+            continue;
+        }
+        values.insert(
+            (column, row),
+            preview.cell_text(&Data::from(cell.get_value().clone())),
+        );
+    }
+    if let (Some(first_row), Some(&(last_column, _))) = (first_row, values.keys().next_back()) {
+        preview.first_row = first_row;
+        let rows = values
+            .keys()
+            .map(|&(_, row)| row.saturating_sub(first_row) as usize)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let columns = (last_column - preview.first_column) as usize + 1;
+        preview.rows = vec![vec![String::new(); columns]; rows];
+        for ((column, row), text) in values {
+            preview.rows[row.saturating_sub(first_row) as usize]
+                [(column - preview.first_column) as usize] = text;
+        }
+    }
+    Ok(preview)
+}
+
+fn read_xls_preview(
+    bytes: WorkbookBytes,
+    sheet: Option<String>,
+) -> Result<WorkbookPreview, String> {
+    let mut options = XlsOptions::default();
+    options.max_cells = 500_000;
+    let mut workbook = Xls::new_with_options(bytes, options).map_err(|error| match error {
+        XlsError::CellLimitExceeded { .. } => WORKBOOK_TOO_LARGE,
+        _ => INVALID_WORKBOOK,
+    })?;
+    let mut preview = WorkbookPreview::new(&workbook, sheet)?;
+    let range = workbook
+        .worksheet_range(&preview.sheet)
+        .map_err(|_| INVALID_WORKBOOK)?;
+    if let Some((row, column)) = range.start() {
+        (preview.first_row, preview.first_column) = (row, column);
+    }
+    let (rows, columns) = range.get_size();
+    preview.truncated = rows > PREVIEW_ROWS || columns > PREVIEW_COLUMNS;
+    preview.rows = range
+        .rows()
+        .take(PREVIEW_ROWS)
+        .map(|row| {
+            row.iter()
+                .take(PREVIEW_COLUMNS)
+                .map(|cell| preview.cell_text(cell))
+                .collect()
+        })
+        .collect();
+    Ok(preview)
+}
+
+#[tauri::command]
+pub async fn read_thread_workbook(
+    root: String,
+    path: String,
+    sheet: Option<String>,
+) -> Result<WorkbookPreview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let extension = Path::new(&path)
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default();
+        let read = match extension.to_ascii_lowercase().as_str() {
+            "xls" => read_xls_preview,
+            "xlsx" => read_xlsx_preview,
+            _ => return Err(INVALID_WORKBOOK.into()),
+        };
+        read(Cursor::new(read_preview_bytes(&root, &path)?), sheet)
+    })
+    .await
+    .map_err(|_| INVALID_WORKBOOK.to_owned())?
 }
 
 fn open_temp(path: &Path) -> Result<File, String> {

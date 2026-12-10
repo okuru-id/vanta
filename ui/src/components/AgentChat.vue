@@ -14,7 +14,7 @@ import { ArrowDown, ArrowRight, ArrowUp, Brain, Check, ChevronRight, Circle, Cir
 import AgentOption from "@/components/AgentOption.vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import type { BrowserPick } from "@/components/AgentBrowser.vue";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import AgentWorking from "@/components/AgentWorking.vue";
 import AgentMarkdown from "@/components/AgentMarkdown.vue";
@@ -1568,25 +1568,24 @@ onUnmounted(() => {
         :aria-label="t('Navigasi pesan', 'Message navigation')"
         class="absolute top-1/2 right-2 z-10 flex max-h-[60%] -translate-y-1/2 flex-col items-end gap-[5px] overflow-y-auto py-1 [scrollbar-width:none]"
       >
-        <Tooltip v-for="m in marks" :key="m.i">
-          <TooltipTrigger as-child>
-            <button
-              type="button"
-              class="group/mark flex h-2 w-6 shrink-0 items-center justify-end"
-              :aria-label="(m.user ? t('Pesan Anda: ', 'Your message: ') : t('Balasan agent: ', 'Agent reply: ')) + m.text.slice(0, 60)"
-              @click="jumpTo(m.i)"
-            >
-              <span
-                class="h-0.5 rounded-full transition-all group-hover/mark:w-5 group-hover/mark:bg-primary"
-                :class="[m.user ? 'w-4' : 'w-2.5', activeMark === m.i ? 'w-5 bg-primary' : m.user ? 'bg-foreground/45' : 'bg-foreground/20']"
-              />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="left" class="max-w-72 rounded-lg border bg-popover px-3 py-2 text-popover-foreground shadow-md [&>svg]:hidden">
+        <AppTooltip v-for="m in marks" :key="m.i" :text="m.text" side="left"
+          content-class="max-w-72 rounded-lg border bg-popover px-3 py-2 text-popover-foreground whitespace-normal shadow-md [&>svg]:hidden">
+          <button
+            type="button"
+            class="group/mark flex h-2 w-6 shrink-0 items-center justify-end"
+            :aria-label="(m.user ? t('Pesan Anda: ', 'Your message: ') : t('Balasan agent: ', 'Agent reply: ')) + m.text.slice(0, 60)"
+            @click="jumpTo(m.i)"
+          >
+            <span
+              class="h-0.5 rounded-full transition-all group-hover/mark:w-5 group-hover/mark:bg-primary"
+              :class="[m.user ? 'w-4' : 'w-2.5', activeMark === m.i ? 'w-5 bg-primary' : m.user ? 'bg-foreground/45' : 'bg-foreground/20']"
+            />
+          </button>
+          <template #content>
             <p class="font-semibold">{{ m.user ? t("Anda", "You") : agentName }}</p>
             <p class="mt-0.5 line-clamp-3 text-muted-foreground">{{ m.text }}</p>
-          </TooltipContent>
-        </Tooltip>
+          </template>
+        </AppTooltip>
       </nav>
     </TooltipProvider>
 

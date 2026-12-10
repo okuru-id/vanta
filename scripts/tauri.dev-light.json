@@ -1,0 +1,9 @@
+{
+  "build": {
+    "beforeDevCommand": {
+      "script": "npm exec -- vite preview --port 1420 --strictPort",
+      "cwd": "../ui",
+      "wait": false
+    }
+  }
+}

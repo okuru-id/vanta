@@ -147,6 +147,7 @@ Then from the project root (its `package.json` only holds scripts, so it needs n
 
 ```bash
 npm run dev                        # the app; starts the Vite dev server automatically
+npm run dev:light                  # test the native app using built UI assets
 npm run dev:ui                     # UI only, in a browser: http://localhost:1420
 npm run build:ui                   # type check + UI build into ui/dist
 npm run build:linux                # .deb package (same as `npm run build`)
@@ -157,6 +158,8 @@ cd src-tauri && cargo test
 ```
 
 `dev:ui` replaces the Tauri backend with sample data (`ui/src/preview-mock.js`): nothing is really connected or saved, and the terminals (SSH and local) use a fake shell. The mock is inactive inside the app and left out of builds.
+
+When developing Vanta from the installed app, use `dev:light` for native testing with a lower-overhead UI server. It builds the UI at startup, limits Cargo to two jobs, and uses the same development data profile as `dev`. Restart the command to load changes. Both modes use port 1420, so run them one at a time.
 
 GitHub Actions (`.github/workflows/build.yml`) runs the tests, then builds the `.deb`, the `.dmg` and the Windows installer on every push to `main`, on pull requests, and manually from the Actions tab. Download the packages from the run's **Artifacts** (this needs a GitHub login, and they expire). If the build for one OS fails, the others keep going.
 

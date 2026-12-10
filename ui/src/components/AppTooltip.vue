@@ -1,10 +1,50 @@
 <script setup lang="ts">
 import { Slot } from "reka-ui";
-import { h, mergeProps, type FunctionalComponent } from "vue";
+import { h, mergeProps, onDeactivated, onUnmounted, ref, watch, type FunctionalComponent, type HTMLAttributes } from "vue";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 defineOptions({ inheritAttrs: false });
-defineProps<{ text?: string | null; side?: "top" | "right" | "bottom" | "left" }>();
+const props = defineProps<{
+  text?: string | null;
+  side?: "top" | "right" | "bottom" | "left";
+  contentClass?: HTMLAttributes["class"];
+}>();
+const open = ref(false);
+let trigger: HTMLElement | null = null;
+let contentHovered = false;
+let closeTimer: ReturnType<typeof setTimeout> | undefined;
+function close() {
+  clearTimeout(closeTimer);
+  open.value = false;
+}
+function checkAfterLeave(event: PointerEvent) {
+  if (event.currentTarget instanceof HTMLElement && event.currentTarget.hasAttribute("data-app-tooltip")) trigger = event.currentTarget;
+  clearTimeout(closeTimer);
+  closeTimer = setTimeout(() => {
+    const keyboardFocused = trigger === document.activeElement && trigger?.matches(":focus-visible");
+    if (!trigger?.matches(":hover") && !contentHovered && !keyboardFocused) close();
+  }, 400);
+}
+function documentExit(event: PointerEvent) {
+  if (!event.relatedTarget) close();
+}
+watch(open, (value) => {
+  if (value) {
+    window.addEventListener("blur", close);
+    document.addEventListener("pointerout", documentExit);
+  } else {
+    contentHovered = false;
+    window.removeEventListener("blur", close);
+    document.removeEventListener("pointerout", documentExit);
+  }
+});
+watch(() => props.text, (text) => { if (!text) close(); });
+onDeactivated(close);
+onUnmounted(() => {
+  close();
+  window.removeEventListener("blur", close);
+  document.removeEventListener("pointerout", documentExit);
+});
 
 const TooltipTarget: FunctionalComponent<{ active: boolean; triggerAttrs: Record<string, unknown> }> = (
   { active, triggerAttrs }, { attrs, slots },
@@ -20,6 +60,7 @@ const TooltipTarget: FunctionalComponent<{ active: boolean; triggerAttrs: Record
         pointerMove(event);
       }
     }),
+    onPointerleave: checkAfterLeave,
   }), slots);
 };
 TooltipTarget.props = ["active", "triggerAttrs"];
@@ -27,10 +68,13 @@ TooltipTarget.inheritAttrs = false;
 </script>
 
 <template>
-  <Tooltip :disabled="!text" ignore-non-keyboard-focus>
+  <Tooltip v-model:open="open" :disabled="!text" ignore-non-keyboard-focus>
     <TooltipTrigger as-child>
       <TooltipTarget :active="!!text" :trigger-attrs="$attrs"><slot /></TooltipTarget>
     </TooltipTrigger>
-    <TooltipContent v-if="text" :side="side ?? 'top'" class="max-w-xs wrap-anywhere whitespace-pre-line">{{ text }}</TooltipContent>
+    <TooltipContent v-if="text" :side="side ?? 'top'" :class="['max-w-xs wrap-anywhere whitespace-pre-line', contentClass]"
+      @pointerenter="contentHovered = true" @pointerleave="contentHovered = false; checkAfterLeave($event)">
+      <slot name="content">{{ text }}</slot>
+    </TooltipContent>
   </Tooltip>
 </template>

@@ -5,7 +5,7 @@ import { isDark } from "@/lib/theme";
 
 const props = defineProps<{ name: string; directory?: boolean }>();
 
-// Official Material Icon Theme 5.41.0 SVGs, kept local and requested only when rendered.
+// Material Icon Theme 5.41.0 SVGs and local overrides, requested only when rendered.
 const urls = import.meta.glob<string>("../assets/material-file-icons/*.svg", {
   eager: true,
   import: "default",

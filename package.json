@@ -3,6 +3,7 @@
   "private": true,
   "scripts": {
     "dev": "cargo tauri dev --config src-tauri/tauri.dev.json",
+    "dev:light": "npm run build:ui && npm run dev -- --config scripts/tauri.dev-light.json --no-watch -- --jobs 2",
     "dev:ui": "cd ui && npm run dev",
     "build": "npm run build:linux",
     "build:ui": "cd ui && npm run build",

@@ -130,7 +130,7 @@
     "opus": "audio",
     "pdf": "pdf",
     "pem": "key",
-    "php": "php",
+    "php": "php-file",
     "png": "image",
     "pptx": "powerpoint",
     "ps1": "powershell",

@@ -1,6 +1,6 @@
 [package]
 name = "vanta"
-version = "0.1.35"
+version = "0.1.36"
 description = "GUI client for FortiGate SSL VPN (openfortivpn)"
 edition = "2021"
 
@@ -28,6 +28,7 @@ zeroize = "1"
 getrandom = "0.2"
 # Impor pet Codex dari zip (codex-pets.net).
 zip = { version = "9", default-features = false, features = ["deflate"] }
+calamine = "0.40"
 # Unduh pet dari codex-pets.net (versi yang sama dengan milik updater).
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "system-proxy"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
