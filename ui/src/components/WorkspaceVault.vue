@@ -147,7 +147,7 @@ async function action(mode: "write" | "read" | "delete", row?: RecordInfo) {
               <Badge variant="outline">{{ row.kind }}</Badge>
             </span>
             <small class="text-xs text-muted-foreground">{{ t("Diperbarui", "Updated") }} {{ new Date(row.updated).toLocaleDateString() }}</small>
-            <code v-if="shown === row.id" class="mt-1 rounded-md bg-muted px-2 py-1 text-xs break-all select-all">{{ revealed }}</code>
+            <code v-if="shown === row.id" class="mt-1 rounded-md bg-muted px-2 py-1 text-xs break-all">{{ revealed }}</code>
           </div>
           <div class="flex items-center gap-1.5">
             <Button variant="outline" size="sm" :disabled="busy" @click="shown === row.id ? (shown = revealed = '') : action('read', row)">

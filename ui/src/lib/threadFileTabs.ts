@@ -20,13 +20,22 @@ export interface ThreadFileTab {
   mixed: boolean;
 }
 
+export interface ThreadFileOpenRequest {
+  path: string;
+  line?: number;
+  endLine?: number;
+  isDir?: boolean;
+  seq: number;
+}
+
 export interface ThreadFileTabs {
   tabs: ThreadFileTab[];
   active: string;
+  pendingOpen: ThreadFileOpenRequest | null;
 }
 
 export function newThreadFileTabs(): ThreadFileTabs {
-  return reactive({ tabs: [], active: "" });
+  return reactive({ tabs: [], active: "", pendingOpen: null });
 }
 
 export function newThreadFileTab(path: string, name: string): ThreadFileTab {

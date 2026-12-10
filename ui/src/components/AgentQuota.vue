@@ -46,7 +46,7 @@ function requestQuota(profile: AgentProfile, key: string, force = false): Promis
 <script setup lang="ts">
 import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, onUnmounted, ref, watch } from "vue";
-import { LoaderCircle, RefreshCw, ShieldAlert } from "@lucide/vue";
+import { Boxes, LoaderCircle, RefreshCw, ShieldAlert } from "@lucide/vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import { toast } from "vue-sonner";
 import { Badge } from "@/components/ui/badge";
@@ -131,22 +131,83 @@ function until(q: AgentQuota) {
   return t(`reset dalam ${short(q)} (${when})`, `resets in ${short(q)} (${when})`);
 }
 const tone = (v: number) => (v < 0.15 ? "bg-destructive" : v < 0.4 ? "bg-amber-500" : "bg-success");
+
+interface QuotaGroup {
+  name: string;
+  partner: boolean;
+  logos: string[];
+  items: { quota: AgentQuota; window: string }[];
+}
+
+// Grup kuota di luar model bawaan (mis. "Claude and GPT models" di Antigravity) diberi ikon penyedia.
+const PARTNER_BRANDS: [RegExp, string][] = [
+  [/claude|anthropic/i, "claude"],
+  [/openai|\bgpt\b/i, "openai"],
+  [/deepseek/i, "deepseek"],
+  [/qwen/i, "qwen"],
+  [/mistral/i, "mistral"],
+];
+const isNativeGroup = (name: string) => !name || /gemini|antigravity/i.test(name);
+function partnerLogos(name: string): string[] {
+  const matches = PARTNER_BRANDS.filter(([re]) => re.test(name)).map(([, brand]) => brand);
+  return [...new Set(matches)];
+}
+
+const groups = computed<QuotaGroup[]>(() => {
+  const map = new Map<string, QuotaGroup>();
+  for (const quota of list.value) {
+    const parts = quota.label.split(" · ");
+    const name = parts.length > 1 ? parts.slice(0, -1).join(" · ") : "";
+    const window = parts[parts.length - 1];
+    let group = map.get(name);
+    if (!group) {
+      const partner = !isNativeGroup(name);
+      group = { name, partner, logos: partner ? partnerLogos(name) : [], items: [] };
+      map.set(name, group);
+    }
+    group.items.push({ quota, window });
+  }
+  return [...map.values()];
+});
 </script>
 
 <template>
   <AppTooltip v-if="list.length" :text="[profile.name, ...list.map((q) => `${q.label}: ${Math.round(left(q) * 100)}% ${t('tersisa', 'left')}, ${until(q)}`), ...(failed ? [t('Pembaruan kuota terakhir gagal.', 'The last quota refresh failed.')] : [])].join('\n')">
     <span
-      class="inline-flex shrink-0 items-center gap-2.5 text-xs text-secondary-foreground"
-      :class="embedded ? 'px-1.5' : 'rounded-md bg-secondary px-2 py-0.5'"
+      class="inline-flex shrink-0 items-center text-xs text-secondary-foreground"
+      :class="embedded ? (list.length > 2 ? 'gap-1.5 px-1.5 xl:gap-2.5' : 'gap-2.5 px-1.5') : 'gap-2.5 rounded-md bg-secondary px-2 py-0.5'"
     >
       <AgentLogo :name="profile.name" :command="profile.command" class="size-3.5 shrink-0" />
-      <span v-for="q in list" :key="q.label" class="flex items-center gap-1.5">
-        <span class="text-muted-foreground">{{ q.label.split(" · ").pop() }}</span>
-        <span class="h-1.5 w-10 overflow-hidden rounded-full bg-background/70">
-          <span class="block h-full rounded-full" :class="tone(left(q))" :style="{ width: `${left(q) * 100}%` }" />
+      <span
+        v-for="(group, gi) in groups"
+        :key="group.name || gi"
+        class="inline-flex items-center"
+        :class="[
+          embedded && list.length > 2 ? 'gap-1.5 xl:gap-2.5' : 'gap-2.5',
+          gi > 0 && (embedded && list.length > 2 ? 'border-l border-border/70 pl-1.5 xl:pl-2.5' : 'border-l border-border/70 pl-2.5'),
+        ]"
+      >
+        <span v-if="group.partner" class="inline-flex shrink-0 items-center gap-1" aria-hidden="true">
+          <template v-if="group.logos.length">
+            <AgentLogo v-for="logo in group.logos" :key="logo" :name="logo" command="" class="size-3.5 shrink-0" />
+          </template>
+          <Boxes v-else class="size-3.5 shrink-0 text-muted-foreground" />
         </span>
-        <span class="font-medium tabular-nums">{{ Math.round(left(q) * 100) }}%</span>
-        <span v-if="short(q)" class="text-muted-foreground tabular-nums">↻ {{ short(q) }}</span>
+        <span v-for="{ quota: q, window } in group.items" :key="q.label" class="flex items-center gap-1.5">
+          <span class="text-muted-foreground">{{ window }}</span>
+          <span
+            class="h-1.5 overflow-hidden rounded-full bg-background/70"
+            :class="embedded && list.length > 2 ? 'w-7 xl:w-10' : 'w-10'"
+          >
+            <span class="block h-full rounded-full" :class="tone(left(q))" :style="{ width: `${left(q) * 100}%` }" />
+          </span>
+          <span class="font-medium tabular-nums">{{ Math.round(left(q) * 100) }}%</span>
+          <span
+            v-if="short(q)"
+            class="text-muted-foreground tabular-nums"
+            :class="embedded && list.length > 2 && 'hidden xl:inline'"
+          >↻ {{ short(q) }}</span>
+        </span>
       </span>
       <AppTooltip v-if="key" :text="t('Muat ulang kuota', 'Reload quota')">
         <Button

@@ -72,8 +72,24 @@ export interface AgentThread {
   agents?: string[];
 }
 
+export interface AgentQuoteImage {
+  name: string;
+  path: string;
+  /** Data URL opsional untuk gambar tanpa path lokal (mis. hasil tool base64). */
+  url?: string;
+}
+
+export interface AgentQuote {
+  /** Indeks entri respons AI asal pada thread (untuk lompat balik saat diklik). */
+  entryIndex?: number;
+  /** Teks respons AI (atau cuplikan yang diseleksi user) yang di-mention. */
+  text: string;
+  /** Gambar yang di-mention oleh user (opsional). */
+  image?: AgentQuoteImage;
+}
+
 export type AgentEntry =
-  | { role: "user" | "agent" | "thought" | "system" | "report"; text: string; id?: string; /** Path lampiran pesan user. */ files?: string[]; /** Pratinjau elemen browser per chip pesan user ("" = tanpa gambar). */ picks?: string[]; /** Id profil asal dan tujuan saat ganti agent. */ switch?: [string, string]; /** Jumlah kemunculan note sistem sama yang digabung. */ repeat?: number }
+  | { role: "user" | "agent" | "thought" | "system" | "report"; text: string; id?: string; /** Path lampiran pesan user. */ files?: string[]; /** Pratinjau elemen browser per chip pesan user ("" = tanpa gambar). */ picks?: string[]; /** Respons AI yang di-mention oleh user pada pesan ini. */ quotes?: AgentQuote[]; /** Id profil asal dan tujuan saat ganti agent. */ switch?: [string, string]; /** Jumlah kemunculan note sistem sama yang digabung. */ repeat?: number }
   | { role: "tool"; tool: AcpToolCall }
   | { role: "plan"; plan: AcpPlanEntry[] };
 

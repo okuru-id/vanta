@@ -4,7 +4,7 @@ import { matchesShortcut, shortcutLabel } from "@/lib/shortcuts";
 import { computed, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowUp, Circle, CircleCheck, CirclePlay, CircleSlash, CircleX, Folder, History, ListChecks, Pencil, Square, X } from "@lucide/vue";
+import { ArrowUp, Circle, CircleCheck, CirclePlay, CircleSlash, CircleX, Folder, History, ListChecks, LoaderCircle, Pencil, Square, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
@@ -15,7 +15,7 @@ import { locked } from "@/lib/master";
 import type { AgentScopeTasks, AgentTask, AgentTaskStatus } from "@/types";
 
 /** Task manager semua project (tabel `tasks`, juga diakses agent lewat MCP `vanta-tasks`). */
-const props = defineProps<{ scope: string; /** Antrean chat ini: id task → teks pesan. */ queued?: Record<number, string>; /** Task giliran yang berjalan di chat ini. */ running?: number; canSend?: boolean }>();
+const props = defineProps<{ scope: string; /** Antrean chat ini: id task → teks pesan. */ queued?: Record<number, string>; /** Task giliran yang berjalan di chat ini. */ running?: number; busy?: boolean; canSend?: boolean; sending?: number }>();
 const open = defineModel<boolean>("open", { required: true });
 const emit = defineEmits<{ loaded: [tasks: AgentTask[], queuedAtLoad: Record<number, string>]; send: [id: number]; rename: [id: number, text: string]; remove: [id: number]; stop: [] }>();
 const isQueued = (id: number) => !!props.queued && id in props.queued;
@@ -144,7 +144,12 @@ function clearFinished() {
         </span>
         <AppTooltip v-if="x.id === running && x.status === 'running'" :text="t('Hentikan task ini', 'Stop this task')"><Button size="icon-xs" variant="ghost" class="text-destructive hover:text-destructive" :aria-label="t('Hentikan', 'Stop')" @click="emit('stop')"><Square class="fill-current" /></Button></AppTooltip>
         <template v-if="isQueued(x.id) && editing !== x.id">
-          <AppTooltip v-if="canSend" :text="t('Kirim sekarang', 'Send now')"><Button size="icon-xs" variant="ghost" :aria-label="t('Kirim sekarang', 'Send now')" @click="emit('send', x.id)"><ArrowUp /></Button></AppTooltip>
+          <AppTooltip v-if="canSend" :text="busy ? t('Hentikan giliran saat ini dan kirim langsung', 'Stop the current turn and send now') : t('Kirim sekarang', 'Send now')">
+            <Button size="icon-xs" variant="ghost" :disabled="sending === x.id" :aria-label="busy ? t('Kirim langsung', 'Send now') : t('Kirim sekarang', 'Send now')" @click="emit('send', x.id)">
+              <LoaderCircle v-if="sending === x.id" class="animate-spin" />
+              <ArrowUp v-else />
+            </Button>
+          </AppTooltip>
           <AppTooltip :text="t('Edit pesan', 'Edit message')"><Button size="icon-xs" variant="ghost" :aria-label="t('Edit', 'Edit')" @click="startEdit(x.id)"><Pencil /></Button></AppTooltip>
         </template>
         <Button v-if="editing !== x.id" size="icon-xs" variant="ghost" class="opacity-0 group-hover/t:opacity-100 focus-visible:opacity-100" :aria-label="hasChildren ? t('Hapus task dan subtugas', 'Delete task and subtasks') : t('Hapus task', 'Delete task')" @click="isQueued(x.id) ? emit('remove', x.id) : remove(scope, x.id)"><X /></Button>

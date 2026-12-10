@@ -11,6 +11,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
 import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Ellipsis, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, Globe, GripHorizontal, GripVertical, History, Layers3, Minus, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
 import AgentChat from "./AgentChat.vue";
+import type { LocalFileLink } from "./AgentMarkdown.vue";
 import ContextActions from "./ContextActions.vue";
 import AgentLogo from "./AgentLogo.vue";
 import AgentBrowser, { type BrowserTabs } from "./AgentBrowser.vue";
@@ -223,6 +224,14 @@ function toggleBrowser() {
   const visible = !fromHistory && browserShown.value;
   filesOpen.value = false;
   browserOpen.value = !visible;
+}
+let fileOpenSeq = 0;
+function openChatFile(thread: AgentThread, target: LocalFileLink) {
+  dismissHistory();
+  if (selected.value !== thread.id) selected.value = thread.id;
+  filesSide.value = "files";
+  filesOpen.value = true;
+  editorTabs(thread.id).pendingOpen = { ...target, seq: ++fileOpenSeq };
 }
 function toggleFiles() {
   const fromHistory = dismissHistory();
@@ -1576,6 +1585,7 @@ function stateDot(id: string) {
           :workers="teamWorkers(item.orchestrator)" :teams="teamChoices" :delegating="batches.has(item.id)" :workflow-worker="flowStates.has(item.id) && inActiveBatch(item.id)" :waiting-for-prerequisites="flowStates.get(item.id) === 'waiting'"
           @start-session="startThread(item)" @title="item.title = $event" @state="states[item.id] = $event" @failure="emit('failure')"
           @delegate="(tasks, cwd) => delegate(item, tasks, cwd)"
+          @open-file="(target) => openChatFile(item, target)"
           @switch-mode="async (id) => { if (await switchMode(item, id)) startThread(item); }">
           <template #title>
             <AppTooltip v-if="item.parentId" :text="t('Ke thread induk', 'Go to parent thread')"><Button size="icon-xs" variant="ghost" :aria-label="t('Ke thread induk', 'Go to parent thread')" @click="selectThreadById(item.parentId)"><CornerDownRight /></Button></AppTooltip>

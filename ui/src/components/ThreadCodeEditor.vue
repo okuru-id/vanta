@@ -71,7 +71,20 @@ function handleSave() {
   return true;
 }
 function focus() { view?.focus(); }
-defineExpose({ focus });
+function revealLine(line: number, endLine?: number) {
+  if (!view || !Number.isFinite(line) || line < 1) return;
+  const doc = view.state.doc;
+  const start = doc.line(Math.min(Math.max(1, Math.floor(line)), doc.lines));
+  const end = endLine && Number.isFinite(endLine) && endLine >= line
+    ? doc.line(Math.min(Math.floor(endLine), doc.lines))
+    : null;
+  view.dispatch({
+    selection: end ? { anchor: start.from, head: end.to } : { anchor: start.from },
+    effects: EditorView.scrollIntoView(start.from, { y: "center" }),
+  });
+  view.focus();
+}
+defineExpose({ focus, revealLine });
 
 onMounted(async () => {
   if (!mount.value) return;

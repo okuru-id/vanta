@@ -134,10 +134,10 @@ function onKey(event: KeyboardEvent) {
             <p v-if="!visible.length" class="p-2 text-muted-foreground">{{ t("Tidak ditemukan.", "No results.") }}</p>
           </div>
         </div>
-        <div v-if="panelCount" class="picker-scroll shrink-0 overflow-y-auto overscroll-contain rounded-md bg-muted/60 px-0.5 pb-2" :class="rows.length ? 'w-max max-w-[50%]' : 'min-w-0 flex-1'">
-          <section v-for="(panel, pi) in panels" :key="panel.option.id" :class="pi ? 'mt-2 pt-2' : ''">
+        <div v-if="panelCount" class="picker-scroll shrink-0 overflow-y-auto overscroll-contain rounded-md bg-muted/60 px-0.5 pb-2" :class="rows.length ? 'w-max max-w-[40%]' : 'min-w-0 flex-1'">
+          <section v-for="(panel, pi) in panels" :key="panel.option.id" class="flex flex-col" :class="pi ? 'mt-2 pt-2' : ''">
             <div class="mb-1 flex h-9 items-center px-1.5 text-muted-foreground"><span class="truncate">{{ panel.option.name }}</span></div>
-            <Button v-for="item in panel.items" :key="item.value" variant="ghost" :disabled="disabled" :aria-pressed="item.value === panel.option.currentValue" class="h-8 w-full justify-between gap-2 !px-1.5 text-xs" @click="item.value !== panel.option.currentValue && emit('changeSibling', panel.option, item.value)">
+            <Button v-for="item in panel.items" :key="item.value" variant="ghost" :disabled="disabled" :aria-pressed="item.value === panel.option.currentValue" class="flex h-8 w-full justify-between gap-2 !px-1.5 text-xs" @click="item.value !== panel.option.currentValue && emit('changeSibling', panel.option, item.value)">
               <span class="min-w-0 truncate">{{ item.name }}</span><span class="grid size-3 shrink-0 place-items-center"><Check v-if="item.value === panel.option.currentValue" class="size-3" /></span>
             </Button>
           </section>

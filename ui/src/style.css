@@ -139,7 +139,8 @@
 @layer base {
   * { @apply border-border outline-ring/50; }
   /* Grayscale antialiasing: tanpa ini teks gelap di latar terang tampak lebih tebal di aplikasi desktop (WebKit). */
-  body { @apply font-sans text-foreground antialiased; }
+  body { @apply font-sans text-foreground antialiased select-none; }
+  :where(input, textarea, [contenteditable]:not([contenteditable="false"])) { @apply select-text; }
   h1, h2, h3 { @apply font-display; }
 }
 

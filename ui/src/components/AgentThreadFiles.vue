@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import AppTooltip from "@/components/AppTooltip.vue";
 import { matchesShortcut, shortcutLabel, withShortcut } from "@/lib/shortcuts";
-import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef } from "vue";
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, ChevronDown, ChevronRight, CircleAlert, Eye, EyeOff, FileCode, FolderOpen, GitCompareArrows, LoaderCircle, MessageSquare, RefreshCw, Save, Search, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -106,7 +106,7 @@ function closeNext() {
 }
 const cursor = ref({ line: 1, column: 1 });
 const language = ref("");
-const codeEditor = ref<{ focus: () => void } | null>(null);
+const codeEditor = ref<{ focus: () => void; revealLine: (line: number, endLine?: number) => void } | null>(null);
 const maxBytes = 1024 * 1024;
 const shortcut = computed(() => shortcutLabel("fileSave"));
 const query = ref("");
@@ -135,6 +135,7 @@ const error = ref("");
 const resultButton = new Map<string, HTMLElement>();
 let requestId = 0;
 let focusFromExplorer = "";
+let pendingReveal: { path: string; line: number; endLine?: number } | null = null;
 
 const filtered = computed(() => {
   const term = query.value.trim().toLowerCase();
@@ -330,13 +331,19 @@ function openChanged(rel: string) {
   diffVisible.value = true;
   void loadDiff(file);
 }
-function openFile(path: string, name: string) {
+function openFile(path: string, name: string, line?: number, endLine?: number) {
   const existing = tabs.value.find(file => file.path === path);
   const file = existing ?? newThreadFileTab(path, name);
   if (!existing) tabs.value.push(file);
   selectTab(file);
+  closeDiff();
+  pendingReveal = line ? { path: file.path, line, endLine } : null;
   focusFromExplorer = file.path;
   void nextTick(() => {
+    if (pendingReveal?.path === file.path && codeEditor.value && file.loaded) {
+      applyPendingReveal();
+      return;
+    }
     if (focusFromExplorer !== file.path) return;
     if (codeEditor.value && file.loaded) focusCodeEditor();
     else tabButton(file.path)?.focus();
@@ -344,15 +351,60 @@ function openFile(path: string, name: string) {
   if (!existing && !previewKind(file.name)) void loadFile(file);
   return file;
 }
+function applyPendingReveal() {
+  const target = pendingReveal;
+  if (!target || editing.value?.path !== target.path || !codeEditor.value) return false;
+  pendingReveal = null;
+  focusFromExplorer = "";
+  codeEditor.value.revealLine(target.line, target.endLine);
+  return true;
+}
 function focusCodeEditor() {
+  if (applyPendingReveal()) return;
   const path = focusFromExplorer;
   if (!path || editing.value?.path !== path) return;
   void nextTick(() => {
+    if (applyPendingReveal()) return;
     if (focusFromExplorer !== path) return;
     focusFromExplorer = "";
     if ([tabButton(path), resultButton.get(path)].includes(document.activeElement as HTMLElement)) codeEditor.value?.focus();
   });
 }
+function revealFolder(targetPath: string) {
+  side.value = "files";
+  const base = folderKey(listing.value?.path || root);
+  const clean = folderKey(targetPath);
+  if (!base || !clean) return;
+  const sep = base.includes("\\") ? "\\" : "/";
+  const normBase = base.replace(/\\/g, "/");
+  const normClean = clean.replace(/\\/g, "/");
+  const same = windowsPaths ? normClean.toLowerCase() === normBase.toLowerCase() : normClean === normBase;
+  if (same) return;
+  const prefix = `${normBase}/`;
+  const inside = windowsPaths ? normClean.toLowerCase().startsWith(prefix.toLowerCase()) : normClean.startsWith(prefix);
+  if (!inside) return;
+  const segments = normClean.slice(prefix.length).split("/").filter(Boolean);
+  let cur = base;
+  for (const seg of segments) {
+    cur = `${cur}${sep}${seg}`;
+    expanded.value.add(cur);
+    if (!children.value[cur] || folderErrors.value[cur]) void loadFolder(cur);
+  }
+}
+watch(
+  () => props.workspace.pendingOpen,
+  (req) => {
+    if (!req) return;
+    props.workspace.pendingOpen = null;
+    if (req.isDir) {
+      revealFolder(req.path);
+      return;
+    }
+    const name = req.path.split(/[\\/]/).filter(Boolean).pop() || req.path;
+    openFile(req.path, name, req.line, req.endLine);
+  },
+  { immediate: true },
+);
 
 async function loadFile(file: ThreadFileTab) {
   file.loading = true;

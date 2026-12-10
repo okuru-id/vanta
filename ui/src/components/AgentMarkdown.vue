@@ -1,74 +1,393 @@
 <script lang="ts">
 import MarkdownIt from "markdown-it";
+import AgentCodeBlock from "@/components/AgentCodeBlock.vue";
+import AgentLocalImage, { joinLocalPath, resolveLocalImagePath } from "@/components/AgentLocalImage.vue";
 
-// Teks agent tidak tepercaya: HTML tidak dirender dan gambar (bisa membocorkan data lewat URL-nya) dimatikan.
-const md = new MarkdownIt({ html: false, linkify: true, breaks: true }).disable("image");
+export interface LocalFileLink {
+  path: string;
+  line?: number;
+  endLine?: number;
+  isDir?: boolean;
+}
+
+const LOCAL_FILE_URL_RE = /^file:\/\/(?:localhost)?(?:\/|[A-Za-z]:[\\/])/i;
+const WINDOWS_ABS_RE = /^[A-Za-z]:[\\/]/;
+const SCHEME_RE = /^[a-zA-Z][a-zA-Z\d+\-.]*:/;
+
+/** Hanya menerima URL `file:///` atau `file://localhost/...` lokal, bukan host jaringan atau protokol berbahaya. */
+export function isLocalFileUrl(raw: string): boolean {
+  return LOCAL_FILE_URL_RE.test(raw.trim());
+}
+
+/** Mengurai tautan file lokal (`file:///...`, path absolut, atau relatif terhadap `baseDir`) beserta nomor baris opsional (`#L10-L20` / `:10`). */
+export function resolveLocalFileTarget(raw: string, baseDir?: string): LocalFileLink | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("//")) return null;
+
+  let body = "";
+  let isRelative = false;
+  if (isLocalFileUrl(trimmed)) {
+    body = trimmed.replace(/^file:\/\/(?:localhost)?/i, "");
+  } else if (trimmed.startsWith("/")) {
+    body = trimmed;
+  } else if (WINDOWS_ABS_RE.test(trimmed)) {
+    body = trimmed;
+  } else if (baseDir && !SCHEME_RE.test(trimmed)) {
+    body = trimmed;
+    isRelative = true;
+  } else {
+    return null;
+  }
+
+  let line: number | undefined;
+  let endLine: number | undefined;
+  const hashIdx = body.indexOf("#");
+  if (hashIdx >= 0) {
+    const hash = body.slice(hashIdx + 1);
+    body = body.slice(0, hashIdx);
+    const match = /^L?(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?$/i.exec(hash);
+    if (match) {
+      const start = Number(match[1]);
+      if (Number.isFinite(start) && start > 0) {
+        line = start;
+        if (match[2]) {
+          const end = Number(match[2]);
+          if (Number.isFinite(end) && end >= start) endLine = end;
+        }
+      }
+    }
+  }
+
+  const queryIdx = body.indexOf("?");
+  if (queryIdx >= 0) body = body.slice(0, queryIdx);
+
+  try {
+    body = decodeURIComponent(body);
+  } catch {
+    return null;
+  }
+  if (/^\/[A-Za-z]:\//.test(body)) body = body.slice(1);
+
+  if (line === undefined) {
+    const colonMatch = /^(.*[^\\/]):(\d+)(?::\d+)?$/.exec(body);
+    if (colonMatch && colonMatch[1] && !/^[A-Za-z]$/.test(colonMatch[1])) {
+      const parsed = Number(colonMatch[2]);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        body = colonMatch[1];
+        line = parsed;
+      }
+    }
+  }
+
+  if (!body) return null;
+  const isDir = body.endsWith("/") || body.endsWith("\\");
+  if (isRelative) {
+    if (!baseDir) return null;
+    body = joinLocalPath(baseDir, body);
+  }
+  if (!body) return null;
+  return { path: body, line, endLine, isDir };
+}
+
+function formatFileTooltip(target: LocalFileLink): string {
+  if (!target.line) return target.path;
+  if (target.endLine && target.endLine > target.line) return `${target.path}#L${target.line}-L${target.endLine}`;
+  return `${target.path}#L${target.line}`;
+}
+
+interface CodeBlockEntry {
+  code: string;
+  lang: string;
+}
+
+interface MarkdownRenderEnv {
+  [key: PropertyKey]: unknown;
+  cwd?: string;
+  codeBlocks?: CodeBlockEntry[];
+}
+
+type AlertKind = "note" | "tip" | "important" | "warning" | "caution";
+
+const ALERT_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$/i;
+const TASK_RE = /^\[([ xX])\](?:\s+|$)/;
+const SAFE_BR_RE = /^<br\s*\/?>/i;
+const SAFE_PAIR_RE = /^<(kbd|sub|sup|mark)>([^<>\n]{1,120})<\/\1>/i;
+
+// Teks agent tidak tepercaya: HTML arbitrer tetap dimatikan, hanya tag inline aman tertentu dan gambar lokal/base64 yang dirender.
+const md = new MarkdownIt({ html: false, linkify: true, breaks: true });
+const defaultValidateLink = md.validateLink.bind(md);
+md.validateLink = (url) => defaultValidateLink(url) || resolveLocalImagePath(url) !== null || isLocalFileUrl(url);
 // Tanpa ini nama file seperti main.rs dan README.md ikut jadi tautan.
 md.linkify.set({ fuzzyLink: false, fuzzyEmail: false });
+
+// Tag inline aman (<br> di dalam tabel, <kbd>, <sub>, <sup>, <mark>) tanpa mengaktifkan HTML mentah.
+md.inline.ruler.before("emphasis", "safe_inline_tags", (state, silent) => {
+  const slice = state.src.slice(state.pos);
+  if (slice.charCodeAt(0) !== 0x3c /* < */) return false;
+
+  const br = SAFE_BR_RE.exec(slice);
+  if (br) {
+    if (!silent) state.push("hardbreak", "br", 0);
+    state.pos += br[0].length;
+    return true;
+  }
+
+  const pair = SAFE_PAIR_RE.exec(slice);
+  if (pair) {
+    const tag = pair[1].toLowerCase();
+    if (!silent) {
+      state.push(`safe_${tag}_open`, tag, 1);
+      const text = state.push("text", "", 0);
+      text.content = pair[2];
+      state.push(`safe_${tag}_close`, tag, -1);
+    }
+    state.pos += pair[0].length;
+    return true;
+  }
+  return false;
+});
+
+// GFM task list: `- [ ] ...` dan `- [x] ...`.
+md.core.ruler.after("inline", "task_lists", (state) => {
+  const tokens = state.tokens;
+  for (let i = 0; i < tokens.length - 2; i++) {
+    if (tokens[i].type !== "list_item_open") continue;
+    if (tokens[i + 1].type !== "paragraph_open") continue;
+    const inline = tokens[i + 2];
+    if (inline.type !== "inline" || !inline.children?.length) continue;
+    const first = inline.children[0];
+    if (first.type !== "text") continue;
+    const match = TASK_RE.exec(first.content);
+    if (!match) continue;
+    const checked = match[1].toLowerCase() === "x";
+    first.content = first.content.slice(match[0].length);
+    tokens[i].attrJoin("class", "task-list-item");
+    const box = new state.Token("task_checkbox", "", 0);
+    box.meta = { checked };
+    inline.children.unshift(box);
+  }
+});
+
+// GitHub alerts: `> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`.
+md.core.ruler.after("task_lists", "github_alerts", (state) => {
+  const tokens = state.tokens;
+  for (let i = 0; i < tokens.length - 2; i++) {
+    if (tokens[i].type !== "blockquote_open") continue;
+    if (tokens[i + 1].type !== "paragraph_open") continue;
+    const inline = tokens[i + 2];
+    if (inline.type !== "inline" || !inline.children?.length) continue;
+    const first = inline.children[0];
+    if (first.type !== "text") continue;
+    const match = ALERT_RE.exec(first.content.trim());
+    if (!match) continue;
+    const second = inline.children[1];
+    const hasOnlyMarker = inline.children.length === 1;
+    const hasBreakAfter = second && (second.type === "softbreak" || second.type === "hardbreak");
+    if (!hasOnlyMarker && !hasBreakAfter) continue;
+
+    const kind = match[1].toLowerCase() as AlertKind;
+    tokens[i].attrSet("data-alert", kind);
+    if (hasOnlyMarker && tokens[i + 3]?.type === "paragraph_close") {
+      tokens.splice(i + 1, 3);
+    } else {
+      inline.children.splice(0, 2);
+    }
+  }
+});
+
+md.renderer.rules.task_checkbox = (tokens, i) => {
+  const checked = Boolean(tokens[i].meta?.checked);
+  return `<span data-task-check="${checked ? "true" : "false"}"></span>`;
+};
+
 // Tanpa href, supaya klik apa pun (termasuk klik tengah dan menu klik kanan) tidak memindahkan halaman aplikasi.
 md.renderer.rules.link_open = (tokens, i) => {
   const url = md.utils.escapeHtml(String(tokens[i].attrGet("href") ?? ""));
   return `<a role="link" tabindex="0" data-url="${url}">`;
 };
-// Sisakan tempat untuk tombol Vue di setiap blok kode.
+
+md.renderer.rules.image = (tokens, i, options, env, self) => {
+  const src = String(tokens[i].attrGet("src") ?? "");
+  const alt = self.renderInlineAsText(tokens[i].children ?? [], options, env);
+  const cwd = typeof env?.cwd === "string" ? env.cwd : undefined;
+  const localPath = resolveLocalImagePath(src, cwd);
+  if (localPath) {
+    return `<span data-local-image="${md.utils.escapeHtml(localPath)}" data-alt="${md.utils.escapeHtml(alt)}"></span>`;
+  }
+  if (/^https?:\/\//i.test(src.trim())) {
+    return `<span data-external-image="${md.utils.escapeHtml(src.trim())}" data-alt="${md.utils.escapeHtml(alt)}"></span>`;
+  }
+  return md.utils.escapeHtml(alt ? `![${alt}](${src})` : src);
+};
+
+// Simpan blok kode apa adanya agar dirender oleh AgentCodeBlock dengan syntax highlighting.
 for (const rule of ["fence", "code_block"] as const) {
-  const render = md.renderer.rules[rule]!;
-  md.renderer.rules[rule] = (...args) => `<div class="code-block">${render(...args)}<button data-copy></button></div>`;
+  md.renderer.rules[rule] = (tokens, i, _options, env) => {
+    const token = tokens[i];
+    const renderEnv = env as MarkdownRenderEnv | undefined;
+    const list = renderEnv ? (renderEnv.codeBlocks ??= []) : [];
+    const index = list.length;
+    list.push({ code: token.content, lang: token.info ?? "" });
+    return `<div data-code-index="${index}"></div>`;
+  };
 }
 </script>
 
 <script setup lang="ts">
-import { computed, h, type VNodeChild } from "vue";
+import { computed, h, type Component, type VNodeChild } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { Check, Copy } from "@lucide/vue";
+import { Check, CircleAlert, Image as ImageIcon, Info, Lightbulb, OctagonAlert, TriangleAlert } from "@lucide/vue";
 import AppTooltip from "@/components/AppTooltip.vue";
-import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 
-const props = defineProps<{ text: string }>();
+const props = defineProps<{ text: string; cwd?: string; mentionable?: boolean }>();
+const emit = defineEmits<{
+  preview: [image: { name: string; path: string; url: string }];
+  mentionImage: [image: { name: string; path: string; url: string }];
+  openFile: [target: LocalFileLink];
+}>();
+
+const ALERT_META: Record<AlertKind, { icon: Component; label: () => string }> = {
+  note: { icon: Info, label: () => t("Catatan", "Note") },
+  tip: { icon: Lightbulb, label: () => t("Tips", "Tip") },
+  important: { icon: CircleAlert, label: () => t("Penting", "Important") },
+  warning: { icon: TriangleAlert, label: () => t("Peringatan", "Warning") },
+  caution: { icon: OctagonAlert, label: () => t("Perhatian", "Caution") },
+};
+
 const nodes = computed(() => {
+  const env: MarkdownRenderEnv = { cwd: props.cwd, codeBlocks: [] };
   const template = document.createElement("template");
-  template.innerHTML = md.render(props.text);
+  template.innerHTML = md.render(props.text, env);
+  const codeBlocks = env.codeBlocks ?? [];
+  let imageIndex = 0;
+
+  const renderNode = (node: Node): VNodeChild => {
+    if (node instanceof Text) return node.data;
+    if (!(node instanceof HTMLElement)) return null;
+
+    const codeIdx = node.dataset.codeIndex;
+    if (codeIdx !== undefined) {
+      const entry = codeBlocks[Number(codeIdx)];
+      if (!entry) return null;
+      return h(AgentCodeBlock, {
+        key: `code#${codeIdx}`,
+        code: entry.code,
+        lang: entry.lang,
+      });
+    }
+
+    const localImage = node.dataset.localImage;
+    if (localImage !== undefined) {
+      return h(AgentLocalImage, {
+        key: `${localImage}#${imageIndex++}`,
+        path: localImage,
+        alt: node.dataset.alt ?? "",
+        mentionable: props.mentionable,
+        onPreview: (image: { name: string; path: string; url: string }) => emit("preview", image),
+        onMention: (image: { name: string; path: string; url: string }) => emit("mentionImage", image),
+      });
+    }
+
+    const externalImage = node.dataset.externalImage;
+    if (externalImage !== undefined) {
+      const label = node.dataset.alt?.trim() || externalImage;
+      return h(AppTooltip, { text: externalImage }, () => h(
+        "a",
+        {
+          role: "link",
+          tabindex: 0,
+          "data-url": externalImage,
+          class: "inline-flex max-w-full items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 align-middle text-xs no-underline",
+        },
+        [h(ImageIcon, { class: "size-3.5 shrink-0", "aria-hidden": "true" }), h("span", { class: "truncate" }, label)],
+      ));
+    }
+
+    const taskCheck = node.dataset.taskCheck;
+    if (taskCheck !== undefined) {
+      const checked = taskCheck === "true";
+      return h(
+        "span",
+        {
+          role: "checkbox",
+          "aria-checked": checked ? "true" : "false",
+          class: [
+            "mr-1.5 inline-flex size-3.5 shrink-0 translate-y-[2px] items-center justify-center rounded-[3px] border align-baseline",
+            checked
+              ? "border-primary bg-primary text-primary-foreground"
+              : "border-input bg-background/70",
+          ],
+        },
+        checked ? [h(Check, { class: "size-2.5 stroke-[3]", "aria-hidden": "true" })] : [],
+      );
+    }
+
+    const children = Array.from(node.childNodes, renderNode);
+
+    const alertKind = node.dataset.alert as AlertKind | undefined;
+    if (node.localName === "blockquote" && alertKind && alertKind in ALERT_META) {
+      const meta = ALERT_META[alertKind];
+      return h(
+        "div",
+        { class: `md-alert md-alert-${alertKind}`, role: "note" },
+        [
+          h("div", { class: "md-alert-title" }, [
+            h(meta.icon, { class: "size-3.5 shrink-0", "aria-hidden": "true" }),
+            h("span", meta.label()),
+          ]),
+          h("div", { class: "md-alert-body" }, children),
+        ],
+      );
+    }
+
+    const url = node.dataset.url;
+    if (node.localName === "a" && url !== undefined) {
+      if (/^(?:https?|mailto):/i.test(url)) {
+        return h(AppTooltip, { text: url }, () => h("a", { role: "link", tabindex: 0, "data-url": url }, children));
+      }
+      const fileTarget = resolveLocalFileTarget(url, props.cwd);
+      if (fileTarget) {
+        return h(AppTooltip, { text: formatFileTooltip(fileTarget) }, () => h(
+          "a",
+          {
+            role: "link",
+            tabindex: 0,
+            "data-file-path": fileTarget.path,
+            ...(fileTarget.line ? { "data-file-line": String(fileTarget.line) } : {}),
+            ...(fileTarget.endLine ? { "data-file-end-line": String(fileTarget.endLine) } : {}),
+            ...(fileTarget.isDir ? { "data-file-dir": "true" } : {}),
+          },
+          children,
+        ));
+      }
+      return h(AppTooltip, { text: url }, () => h("span", { class: "font-mono text-xs text-muted-foreground" }, children));
+    }
+
+    const attrs: Record<string, string> = {};
+    for (const name of ["class", "start", "style"]) {
+      const value = node.getAttribute(name);
+      if (value !== null) attrs[name] = value;
+    }
+    return h(node.localName, attrs, children);
+  };
   return Array.from(template.content.childNodes, renderNode);
 });
 const MarkdownContent = () => nodes.value;
 
-function renderNode(node: Node): VNodeChild {
-  if (node instanceof Text) return node.data;
-  if (!(node instanceof HTMLElement)) return null;
-
-  if (node.hasAttribute("data-copy")) {
-    const label = t("Salin", "Copy");
-    return h(AppTooltip, { text: label }, () => h(Button, {
-      type: "button", variant: "ghost", size: "icon-xs", "aria-label": label, "data-copy": "",
-    }, () => [h(Copy), h(Check)]));
-  }
-
-  const children = Array.from(node.childNodes, renderNode);
-  const url = node.dataset.url;
-  if (node.localName === "a" && url !== undefined) {
-    return h(AppTooltip, { text: url }, () => h("a", { role: "link", tabindex: 0, "data-url": url }, children));
-  }
-
-  const attrs: Record<string, string> = {};
-  for (const name of ["class", "start", "style"]) {
-    const value = node.getAttribute(name);
-    if (value !== null) attrs[name] = value;
-  }
-  return h(node.localName, attrs, children);
-}
-
-async function copyCode(button: HTMLElement) {
-  const code = button.parentElement?.querySelector("pre")?.textContent ?? "";
-  await navigator.clipboard.writeText(code.replace(/\n$/, "")).catch(() => {});
-  button.dataset.copied = "";
-  setTimeout(() => delete button.dataset.copied, 1500);
-}
-
 function openLink(event: Event) {
   const target = event.target as HTMLElement;
-  const copy = target.closest<HTMLElement>("[data-copy]");
-  if (copy) return copyCode(copy);
+  const fileLink = target.closest<HTMLElement>("a[data-file-path]");
+  if (fileLink) {
+    const path = fileLink.dataset.filePath;
+    if (path) {
+      const line = fileLink.dataset.fileLine ? Number(fileLink.dataset.fileLine) : undefined;
+      const endLine = fileLink.dataset.fileEndLine ? Number(fileLink.dataset.fileEndLine) : undefined;
+      const isDir = fileLink.dataset.fileDir === "true";
+      emit("openFile", { path, line, endLine, isDir });
+    }
+    return;
+  }
   const link = target.closest<HTMLElement>("a[data-url]");
   if (link) {
     const url = link.dataset.url;
@@ -85,26 +404,44 @@ function openLink(event: Event) {
 
 <style scoped>
 .markdown :deep(> * + *) { margin-top: 0.75rem; }
-.markdown :deep(:is(h1, h2, h3, h4)) { font-weight: 700; line-height: 1.35; }
+.markdown :deep(:is(h1, h2, h3, h4, h5, h6)) { font-weight: 700; line-height: 1.35; }
 .markdown :deep(h1) { font-size: 1.2rem; }
 .markdown :deep(h2) { font-size: 1.1rem; }
 .markdown :deep(h3) { font-size: 1rem; }
+.markdown :deep(h4) { font-size: 0.92rem; }
+.markdown :deep(h5) { font-size: 0.85rem; }
+.markdown :deep(h6) { font-size: 0.8rem; color: var(--muted-foreground); }
+.markdown :deep(hr) { margin: 0.9rem 0; border: 0; border-top: 1px solid var(--border); }
+.markdown :deep(:is(s, del)) { color: var(--muted-foreground); text-decoration: line-through; }
+.markdown :deep(kbd) { padding: 0.08rem 0.35rem; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; background: var(--secondary); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.8em; }
+.markdown :deep(mark) { padding: 0.05rem 0.25rem; border-radius: 4px; background: color-mix(in oklab, var(--warning) 28%, transparent); color: inherit; }
+.markdown :deep(:is(sub, sup)) { font-size: 0.75em; line-height: 0; position: relative; vertical-align: baseline; }
+.markdown :deep(sup) { top: -0.45em; }
+.markdown :deep(sub) { bottom: -0.25em; }
 .markdown :deep(:is(ul, ol)) { padding-left: 1.35rem; }
 .markdown :deep(ul) { list-style: disc; }
 .markdown :deep(ol) { list-style: decimal; }
+.markdown :deep(li.task-list-item) { list-style: none; margin-left: -1.1rem; }
 .markdown :deep(li + li), .markdown :deep(li > :is(ul, ol)) { margin-top: 0.25rem; }
 .markdown :deep(li::marker) { color: var(--label); }
 .markdown :deep(a) { color: var(--success); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; pointer-events: auto; }
-.markdown :deep(code) { padding: 0.1rem 0.35rem; border-radius: 5px; background: var(--secondary); font-size: 0.85em; }
-.markdown :deep(pre) { overflow-x: auto; padding: 0.75rem 0.9rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--muted); font-size: 0.8rem; line-height: 1.55; }
-.markdown :deep(.code-block) { position: relative; }
-.markdown :deep(.code-block > button) { position: absolute; top: 0.4rem; right: 0.4rem; color: var(--muted-foreground); background: var(--muted); opacity: 0; }
-.markdown :deep(.code-block:hover > button), .markdown :deep(.code-block > button:focus-visible) { opacity: 1; }
-.markdown :deep(.code-block > button > svg:last-child), .markdown :deep(.code-block > button[data-copied] > svg:first-child) { display: none; }
-.markdown :deep(.code-block > button[data-copied] > svg:last-child) { display: block; color: var(--success); }
-.markdown :deep(pre code) { padding: 0; background: none; font-size: inherit; }
+.markdown :deep(:not(pre) > code) { padding: 0.1rem 0.35rem; border-radius: 5px; background: var(--secondary); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.85em; }
 .markdown :deep(blockquote) { padding-left: 0.9rem; border-left: 3px solid var(--border); color: var(--muted-foreground); }
-.markdown :deep(table) { display: block; overflow-x: auto; border-collapse: collapse; }
+.markdown :deep(blockquote > * + *) { margin-top: 0.45rem; }
+.markdown :deep(.md-alert) { padding: 0.65rem 0.85rem; border: 1px solid var(--border); border-left-width: 3px; border-radius: var(--radius); background: color-mix(in oklab, var(--muted) 45%, transparent); }
+.markdown :deep(.md-alert-title) { display: flex; align-items: center; gap: 0.4rem; font-size: 0.78rem; font-weight: 700; margin-bottom: 0.35rem; }
+.markdown :deep(.md-alert-body > * + *) { margin-top: 0.4rem; }
+.markdown :deep(.md-alert-note) { border-left-color: var(--primary); }
+.markdown :deep(.md-alert-note .md-alert-title) { color: var(--primary); }
+.markdown :deep(.md-alert-tip) { border-left-color: var(--success); }
+.markdown :deep(.md-alert-tip .md-alert-title) { color: var(--success); }
+.markdown :deep(.md-alert-important) { border-left-color: #8b5cf6; }
+.markdown :deep(.md-alert-important .md-alert-title) { color: #8b5cf6; }
+.markdown :deep(.md-alert-warning) { border-left-color: var(--warning); }
+.markdown :deep(.md-alert-warning .md-alert-title) { color: var(--warning); }
+.markdown :deep(.md-alert-caution) { border-left-color: var(--destructive); }
+.markdown :deep(.md-alert-caution .md-alert-title) { color: var(--destructive); }
+.markdown :deep(table) { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-size: 0.85em; }
 .markdown :deep(:is(th, td)) { padding: 0.35rem 0.7rem; border: 1px solid var(--border); text-align: left; }
 .markdown :deep(th) { background: var(--muted); font-weight: 600; }
 </style>

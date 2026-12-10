@@ -67,18 +67,29 @@ onUnmounted(() => {
   document.removeEventListener("visibilitychange", onVisibilityChange);
   window.clearTimeout(timer);
 });
+
+function onQuotaWheel(event: WheelEvent) {
+  const el = event.currentTarget as HTMLElement | null;
+  if (!el || el.scrollWidth <= el.clientWidth) return;
+  if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+    el.scrollLeft += event.deltaY;
+    event.preventDefault();
+  }
+}
 </script>
 
 <template>
-  <footer class="grid min-h-6 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 border-t bg-background px-3 text-xs leading-none sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+  <footer class="grid min-h-6 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-t bg-background px-3 py-0.5 text-xs leading-none md:grid-cols-[auto_minmax(0,1fr)_auto] md:py-0">
     <div class="col-start-1 row-start-1 flex min-w-0 items-center gap-1 justify-self-start">
-      <div class="flex items-center gap-1 empty:hidden"><slot name="left" /></div>
+      <div class="flex shrink-0 items-center gap-1 empty:hidden"><slot name="left" /></div>
       <AgentTasks
         v-model:open="tasksOpen"
         :scope="agent?.scope ?? ''"
         :queued="agent?.queued"
         :running="agent?.running"
+        :busy="agent?.busy"
         :can-send="agent?.canSend"
+        :sending="agent?.sendingQueued"
         @loaded="(tasks, queued) => agent?.syncQueue(tasks, queued)"
         @send="id => agent?.send(id)"
         @rename="(id, text) => agent?.rename(id, text)"
@@ -89,7 +100,7 @@ onUnmounted(() => {
         <Button
           variant="ghost"
           size="xs"
-          class="h-5 min-w-0 max-w-40 gap-1 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground"
+          class="h-5 min-w-0 max-w-28 gap-1 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground lg:max-w-40"
           :aria-label="t(`Perubahan git (${branch})`, `Git changes (${branch})`)"
           @click="emit('git')"
         >
@@ -98,28 +109,31 @@ onUnmounted(() => {
         </Button>
       </AppTooltip>
     </div>
-    <div class="col-span-2 row-start-2 flex max-w-full justify-self-center overflow-x-auto sm:col-span-1 sm:col-start-2 sm:row-start-1">
+    <div
+      class="col-span-2 row-start-2 flex w-full min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:col-span-1 md:col-start-2 md:row-start-1"
+      @wheel="onQuotaWheel"
+    >
       <div
         role="group"
         :aria-label="t('Kuota dan pemakaian token agent', 'Agent quota and token usage')"
-        class="flex shrink-0 items-center gap-1 rounded-md bg-secondary px-0.5 py-0.5 whitespace-nowrap"
+        class="mx-auto flex shrink-0 items-center gap-1 rounded-md bg-secondary px-0.5 py-0.5 whitespace-nowrap"
       >
         <AgentQuota v-if="agent" :profile="agent.profile" :busy="agent.busy" embedded />
         <AgentTokenUsage />
       </div>
     </div>
-    <div class="col-start-2 row-start-1 flex min-w-0 items-center justify-end gap-x-2 justify-self-end sm:col-start-3">
+    <div class="col-start-2 row-start-1 flex shrink-0 items-center justify-end gap-x-2 justify-self-end md:col-start-3">
     <dl
       :aria-label="t('Pemakaian CPU dan RAM Vanta', 'Vanta CPU and RAM usage')"
-      class="flex min-w-0 items-center justify-end gap-x-2.5 whitespace-nowrap tabular-nums"
+      class="flex shrink-0 items-center justify-end gap-x-2 whitespace-nowrap tabular-nums xl:gap-x-2.5"
     >
       <AppTooltip :text="t('Penggunaan CPU Vanta dan WebView dalam satuan core logis.', 'Vanta and WebView CPU usage in logical cores.')">
         <div
           class="flex items-center gap-0.5"
         >
           <dt class="flex items-center gap-0.5 text-muted-foreground">
-            <Cpu aria-hidden="true" class="size-3" />
-            CPU
+            <Cpu aria-hidden="true" class="size-3 shrink-0" />
+            <span class="sr-only xl:not-sr-only">CPU</span>
           </dt>
           <dd class="font-medium">{{ cpu }}</dd>
         </div>
@@ -129,14 +143,14 @@ onUnmounted(() => {
           class="flex items-center gap-0.5"
         >
           <dt class="flex items-center gap-0.5 text-muted-foreground">
-            <MemoryStick aria-hidden="true" class="size-3" />
-            RAM
+            <MemoryStick aria-hidden="true" class="size-3 shrink-0" />
+            <span class="sr-only xl:not-sr-only">RAM</span>
           </dt>
           <dd class="font-medium">{{ memory }}</dd>
         </div>
       </AppTooltip>
     </dl>
-    <div class="flex items-center gap-1 border-l pl-2 empty:hidden"><slot /></div>
+    <div class="flex shrink-0 items-center gap-1 border-l pl-2 empty:hidden"><slot /></div>
     </div>
   </footer>
 </template>

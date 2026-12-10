@@ -6,18 +6,19 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Textarea } from "@/components/ui/textarea";
-import { agentProfiles, launchCommand, nextRun, readAgentEnv, readDelegation, delegationInstructions, rememberAgentModels, selectableProfiles, updateClaudeQuota, validateDelegation, workflowNode, workflowTaskError, type AgentThread, type AgentEntry, type AgentProfile, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
+import { agentProfiles, launchCommand, nextRun, readAgentEnv, readDelegation, delegationInstructions, rememberAgentModels, selectableProfiles, updateClaudeQuota, validateDelegation, workflowNode, workflowTaskError, type AgentThread, type AgentEntry, type AgentProfile, type AgentQuote, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
 import { flushTokenUsage, readPromptUsage, readUsage, trackTokenSession, type RecordTurnUsage } from "@/lib/tokenUsage";
 import { useDebouncedRefHistory, useResizeObserver, useSpeechRecognition } from "@vueuse/core";
 import { useDb } from "@/lib/db";
-import { ArrowDown, ArrowRight, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, GitBranch, Mic, ImageIcon, Paperclip, Hourglass, ListTodo, OctagonX, Pencil, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Trash2, Workflow, Wrench, X } from "@lucide/vue";
+import { ArrowDown, ArrowRight, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, GitBranch, LoaderCircle, MessageSquareQuote, Mic, ImageIcon, Paperclip, Hourglass, ListTodo, OctagonX, Pencil, Reply, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Trash2, Workflow, Wrench, X } from "@lucide/vue";
 import AgentOption from "@/components/AgentOption.vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import type { BrowserPick } from "@/components/AgentBrowser.vue";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import AgentWorking from "@/components/AgentWorking.vue";
-import AgentMarkdown from "@/components/AgentMarkdown.vue";
+import AgentMarkdown, { type LocalFileLink } from "@/components/AgentMarkdown.vue";
+import AgentLocalImage, { localImageMime } from "@/components/AgentLocalImage.vue";
 import AgentToolDetail from "@/components/AgentToolDetail.vue";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -33,6 +34,7 @@ const emit = defineEmits<{
   delegate: [tasks: DelegatedTask[], cwd: string];
   startSession: [];
   switchMode: [value: string];
+  openFile: [target: LocalFileLink];
 }>();
 
 /** Agent atau orkestrator yang menjalankan thread ini; agent yang belum login tidak ditawarkan,
@@ -189,20 +191,107 @@ function findMention(prefix: "@" | "$") {
 }
 const mention = computed(() => findMention("@"));
 const skillMention = computed(() => findMention("$"));
-const fileMatches = computed(() => {
-  if (!running.value || !mention.value || !files.value || draft.value === fileDismissed.value) return [];
-  const q = mention.value.query;
-  const rank = (f: string) => {
-    const name = f.slice(f.lastIndexOf("/") + 1).toLowerCase();
-    const path = f.toLowerCase();
-    return name.startsWith(q) ? 0 : name.includes(q) ? 1 : path.includes(q) ? 2 : 3;
-  };
-  const out: [number, string][] = [];
-  for (const f of files.value) {
-    const r = rank(f);
-    if (r < 3) out.push([r, f]);
+/** Respons AI yang di-mention user untuk dikirim ulang bersama pesan berikutnya. */
+const quotes = ref<AgentQuote[]>([]);
+function quotePreview(text: string, max = 140) {
+  const clean = text
+    .replace(/```[\s\S]*?```/g, " [code] ")
+    .replace(/!?\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/^[#>*\-\s]+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+function addQuote(quote: AgentQuote) {
+  const text = quote.text.trim();
+  if (!text) return;
+  if (!quotes.value.some((q) => q.entryIndex === quote.entryIndex && q.text === text)) {
+    quotes.value.push({ entryIndex: quote.entryIndex, text });
   }
-  return out.sort((a, b) => a[0] - b[0] || a[1].length - b[1].length).slice(0, 30).map(([, f]) => f);
+  nextTick(() => composer.value?.$el?.focus?.());
+}
+function mentionResponse(i: number, text: string) {
+  let body = text.trim();
+  const sel = window.getSelection();
+  const container = entryEl(i);
+  if (sel && !sel.isCollapsed && container && sel.anchorNode && sel.focusNode && container.contains(sel.anchorNode) && container.contains(sel.focusNode)) {
+    const selected = sel.toString().trim();
+    if (selected) body = selected;
+  }
+  addQuote({ entryIndex: i, text: body });
+}
+function mentionImage(image: { name: string; path: string; url: string }, entryIndex?: number) {
+  const path = image.path.trim();
+  const name = image.name.trim() || (path ? baseName(path) : t("Gambar", "Image"));
+  const storedUrl = !path && image.url.startsWith("data:image/") && image.url.length <= PICK_IMAGE_MAX ? image.url : undefined;
+  const text = path ? `${name} (${path})` : name;
+  if (quotes.value.some((q) => q.image && ((path && q.image.path === path) || (!path && q.image.url && q.image.url === storedUrl)))) {
+    nextTick(() => composer.value?.$el?.focus?.());
+    return;
+  }
+  quotes.value.push({
+    entryIndex,
+    text,
+    image: { name, path, ...(storedUrl ? { url: storedUrl } : {}) },
+  });
+  nextTick(() => composer.value?.$el?.focus?.());
+}
+function removeQuote(index: number) {
+  quotes.value.splice(index, 1);
+}
+function canJumpToQuote(quote: AgentQuote) {
+  if (quote.entryIndex == null) return false;
+  const role = entries.value[quote.entryIndex]?.role;
+  return role === "agent" || role === "tool" || role === "user";
+}
+function jumpToQuote(quote: AgentQuote) {
+  if (canJumpToQuote(quote) && quote.entryIndex != null) {
+    void jumpTo(quote.entryIndex);
+  }
+}
+
+type MentionItem =
+  | { kind: "file"; key: string; path: string }
+  | { kind: "response"; key: string; entryIndex: number; text: string; preview: string };
+
+const agentResponses = computed(() => {
+  const out: { entryIndex: number; text: string; preview: string }[] = [];
+  for (let i = entries.value.length - 1; i >= 0; i--) {
+    const e = entries.value[i];
+    if (e.role === "agent" && e.text.trim()) {
+      out.push({ entryIndex: i, text: e.text.trim(), preview: quotePreview(e.text) });
+    }
+  }
+  return out;
+});
+
+const mentionItems = computed<MentionItem[]>(() => {
+  if (!mention.value || draft.value === fileDismissed.value) return [];
+  const q = mention.value.query;
+  const responseKeyword = /^(?:ai|resp|reply|kutip|mention)/i.test(q);
+  const responseMatches: MentionItem[] = (
+    !q || responseKeyword
+      ? agentResponses.value.slice(0, responseKeyword ? 6 : 3)
+      : agentResponses.value.filter((r) => r.text.toLowerCase().includes(q)).slice(0, 5)
+  ).map((r) => ({ kind: "response", key: `resp:${r.entryIndex}`, ...r }));
+
+  const fileItems: MentionItem[] = [];
+  if (running.value && files.value) {
+    const rank = (f: string) => {
+      const name = f.slice(f.lastIndexOf("/") + 1).toLowerCase();
+      const path = f.toLowerCase();
+      return name.startsWith(q) ? 0 : name.includes(q) ? 1 : path.includes(q) ? 2 : 3;
+    };
+    const ranked: [number, string][] = [];
+    for (const f of files.value) {
+      const r = rank(f);
+      if (r < 3) ranked.push([r, f]);
+    }
+    for (const [, path] of ranked.sort((a, b) => a[0] - b[0] || a[1].length - b[1].length).slice(0, 30)) {
+      fileItems.push({ kind: "file", key: `file:${path}`, path });
+    }
+  }
+  return !q || responseKeyword ? [...responseMatches, ...fileItems] : [...fileItems, ...responseMatches];
 });
 const skillMatches = computed(() => {
   if (!running.value || !skillMention.value || !skills.value.length || draft.value === skillDismissed.value) return [];
@@ -213,7 +302,7 @@ const skillMatches = computed(() => {
   };
   return skills.value.filter((s) => rank(s) < 2).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)).slice(0, 30);
 });
-const fileIndex = computed(() => Math.min(fileActive.value, fileMatches.value.length - 1));
+const fileIndex = computed(() => Math.min(fileActive.value, mentionItems.value.length - 1));
 const skillIndex = computed(() => Math.min(skillActive.value, skillMatches.value.length - 1));
 watch(mention, async (m) => {
   fileActive.value = 0;
@@ -246,8 +335,14 @@ function insertToken(start: number, token: string) {
     caret.value = before.length;
   });
 }
-function pickFile(path: string) {
-  if (mention.value) insertToken(mention.value.start, `@${path} `);
+function pickMention(item: MentionItem) {
+  if (!mention.value) return;
+  if (item.kind === "file") {
+    insertToken(mention.value.start, `@${item.path} `);
+    return;
+  }
+  insertToken(mention.value.start, "");
+  addQuote({ entryIndex: item.entryIndex, text: item.text });
 }
 function pickSkill(skill: AgentSkill) {
   if (skillMention.value) insertToken(skillMention.value.start, `$${skill.name} `);
@@ -275,10 +370,10 @@ function handleListKey(
 function onFileKey(event: KeyboardEvent) {
   return handleListKey(
     event,
-    fileMatches.value.length,
+    mentionItems.value.length,
     fileIndex.value,
     (i) => (fileActive.value = i),
-    () => pickFile(fileMatches.value[fileIndex.value]),
+    () => pickMention(mentionItems.value[fileIndex.value]),
     () => (fileDismissed.value = draft.value),
   );
 }
@@ -777,7 +872,10 @@ function compactHistory(budget = 12000) {
   let used = 0;
   for (let i = list.length - 1; i >= 0; i--) {
     const e = list[i];
-    const line = e.role + ": " + clip(e.text, list.length - i <= 4 ? 2500 : 500);
+    const refNote = e.role === "user" && e.quotes?.length
+      ? `[mention: ${e.quotes.map((q) => quotePreview(q.text, 160)).join(" | ")}] `
+      : "";
+    const line = e.role + ": " + refNote + clip(e.text, list.length - i <= 4 ? 2500 : 500);
     if (used + line.length > budget) {
       lines.unshift(`(${i + 1} pesan lebih lama dihilangkan)`);
       break;
@@ -870,6 +968,7 @@ async function start(approved?: ApprovedWorkerProfile) {
 
 /** Hentikan agent, juga selagi masih menyambung. */
 async function stop() {
+  sendNext.value = undefined;
   for (const q of queue.value.splice(0)) finishTask(q.task, "cancelled");
   const previous = run;
   run = 0;
@@ -905,7 +1004,7 @@ type WorkerOutcome = { status: "succeeded" | "failed" | "cancelled"; text: strin
 type PrerequisiteOutput = { worker: string; output: string };
 type WorkerInput = { prerequisites: PrerequisiteOutput[]; finish: (outcome: WorkerOutcome) => void };
 
-async function send(text = draft.value.trim(), report = false, files: Attachment[] = [], task?: TaskRef, worker?: WorkerInput): Promise<string> {
+async function send(text = draft.value.trim(), report = false, files: Attachment[] = [], task?: TaskRef, worker?: WorkerInput, referenced: AgentQuote[] = []): Promise<string> {
   if (!text || busy.value || !running.value || !sessionUsage) return "";
   // Sesi thread lama masih kosong (riwayat ikut pesan pertama dalam bentuk ringkas), jadi /compact agent pasti gagal.
   if (!report && restoredContext && /^\/compact\b/.test(text)) {
@@ -928,7 +1027,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
   if (!report) {
     if (!entries.value.some(e => e.role === "user")) emit("title", text.split("\n")[0].slice(0, 72));
     const shots = splitPicks(text).chips.map((c) => c.image ?? "");
-    entries.value.push({ role: "user", text, ...(files.length && { files: files.map(f => f.path) }), ...(shots.some(Boolean) && { picks: shots }) });
+    entries.value.push({ role: "user", text, ...(files.length && { files: files.map(f => f.path) }), ...(shots.some(Boolean) && { picks: shots }), ...(referenced.length && { quotes: referenced }) });
     setDraft("");
   }
   turnStart = entries.value.length;
@@ -950,6 +1049,11 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
       + JSON.stringify(worker.prerequisites) + "\n\n";
   }
   const history = restoredContext && !slashCommand ? "Earlier conversation (local transcript):\n" + restoredContext + "\n\n" : "";
+  const referencedBlock = referenced.length && !slashCommand && !report
+    ? `Referenced previous AI response(s) mentioned by the user:\n${referenced.map((q, idx) => q.image
+      ? `<referenced-image index="${idx + 1}" name="${q.image.name.replace(/"/g, "&quot;")}"${q.image.path ? ` path="${q.image.path.replace(/"/g, "&quot;")}"` : ""} />`
+      : `<referenced-response index="${idx + 1}">\n${q.text}\n</referenced-response>`).join("\n\n")}\n\n`
+    : "";
   error.value = "";
   busy.value = true;
   toBottom();
@@ -965,8 +1069,40 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
       ? `Vanta task manager: parent task ID ${parent.id} for this request. For work with several meaningful steps, create and maintain a plan as the work changes. Vanta mirrors ACP plan updates as subtasks. If you use the vanta-tasks tools instead, pass parentId ${parent.id} to task_add and keep each subtask's status up to date. Use one method for the same steps. Answer simple requests directly.\n\n`
       : "";
     turn.submitted = true;
-    const linkedFiles = report ? [] : [...new Set([...mentioned(text), ...resolved.skillFiles, ...files.filter(f => !inline(f)).map(f => f.path)])];
-    const result = await invoke<AcpPromptResult | null>("acp_prompt", { run: mine, text: prefix + steps + history + resolved.promptText, files: linkedFiles, images: files.filter(inline).map(f => ({ mimeType: f.mime, data: f.data })) });
+    const quoteLinkedFiles: string[] = [];
+    const quoteInlineImages: { mimeType: string; data: string }[] = [];
+    if (!report && !slashCommand && referenced.length) {
+      for (const q of referenced) {
+        const img = q.image;
+        if (!img) continue;
+        if (img.url?.startsWith("data:image/")) {
+          const comma = img.url.indexOf(",");
+          const mimeMatch = /^data:(image\/[^;]+);base64$/i.exec(img.url.slice(0, comma));
+          if (mimeMatch && info.value?.image && TOOL_IMAGE_TYPES.has(mimeMatch[1].toLowerCase())) {
+            quoteInlineImages.push({ mimeType: mimeMatch[1].toLowerCase(), data: img.url.slice(comma + 1) });
+          }
+          continue;
+        }
+        if (!img.path) continue;
+        const mime = localImageMime(img.path);
+        if (info.value?.image && mime && mime !== "image/svg+xml") {
+          try {
+            const bytes = await invoke<ArrayBuffer>("agent_read_file", { path: img.path });
+            if (bytes.byteLength <= (10 << 20)) {
+              const encoded = await dataUrl(new Blob([bytes], { type: mime }));
+              quoteInlineImages.push({ mimeType: mime, data: encoded.slice(encoded.indexOf(",") + 1) });
+              continue;
+            }
+          } catch {
+            // Jatuh ke tautan file bila gagal membaca byte gambar.
+          }
+        }
+        quoteLinkedFiles.push(img.path);
+      }
+    }
+    const linkedFiles = report ? [] : [...new Set([...mentioned(text), ...resolved.skillFiles, ...files.filter(f => !inline(f)).map(f => f.path), ...quoteLinkedFiles])];
+    const promptImages = [...files.filter(inline).map(f => ({ mimeType: f.mime, data: f.data })), ...quoteInlineImages];
+    const result = await invoke<AcpPromptResult | null>("acp_prompt", { run: mine, text: prefix + steps + history + referencedBlock + resolved.promptText, files: linkedFiles, images: promptImages });
     const promptUsage = readPromptUsage(result);
     if (promptUsage) turn.recordUsage(promptUsage, true);
     if (mine !== run || (worker && turn.cancelled)) {
@@ -1057,9 +1193,21 @@ function flushReports() {
     const text = reports.splice(0).join("\n\n");
     void send("Delegated task result. Use this result to answer the original request.\n" + text, true);
   }
+  if (!running.value || queueing.value) return;
+  if (sendNext.value) {
+    const target = sendNext.value;
+    sendNext.value = undefined;
+    const i = queue.value.indexOf(target);
+    if (i >= 0) {
+      paused = false;
+      const [next] = queue.value.splice(i, 1);
+      void send(next.text, false, next.files, next.task, undefined, next.quotes);
+      return;
+    }
+  }
   // Antrean pesan jalan setelah laporan delegasi; berhenti bila giliran tadi dibatalkan.
-  const next = queue.value.length && running.value && !queueing.value && !paused && queue.value.shift();
-  if (next) void send(next.text, false, next.files, next.task);
+  const next = queue.value.length && !paused && queue.value.shift();
+  if (next) void send(next.text, false, next.files, next.task, undefined, next.quotes);
 }
 
 /** Task di task manager (lihat AgentTasks.vue); scope = folder kerja sesi. */
@@ -1090,7 +1238,10 @@ async function finishTask(task: TaskRef | undefined, status: AgentTaskStatus | n
 
 
 /** Pesan yang ditulis selagi agent bekerja; dikirim satu per satu setelah giliran selesai. */
-const queue = ref<{ text: string; files: Attachment[]; task?: TaskRef; id?: number }[]>([]);
+type QueuedItem = { text: string; files: Attachment[]; quotes?: AgentQuote[]; task?: TaskRef; id?: number };
+const queue = ref<QueuedItem[]>([]);
+/** Pesan antrean yang dipilih untuk dikirim langsung setelah giliran saat ini dibatalkan. */
+const sendNext = ref<QueuedItem>();
 /** id task antrean → teks pesan (tanpa blok elemen terpilih), untuk diedit di panel task. */
 const queueTexts = computed(() => Object.fromEntries(queue.value.flatMap((q) => (q.id ? [[q.id, splitPicks(q.text).text.trim()]] : []))));
 function renameQueued(id: number, body: string) {
@@ -1116,19 +1267,32 @@ function syncQueue(tasks: AgentTask[], queuedAtLoad: Record<number, string>) {
   // Hanya periksa pesan yang sudah memiliki ID ketika permintaan daftar dimulai.
   const queued = new Set(tasks.filter((x) => x.status === "queued").map((x) => x.id));
   queue.value = queue.value.filter((q) => q.id == null || !(q.id in queuedAtLoad) || queued.has(q.id));
+  if (sendNext.value && !queue.value.includes(sendNext.value)) sendNext.value = undefined;
 }
 function removeQueued(id: number) {
   const i = queueIndex(id);
-  if (i >= 0) void finishTask(queue.value.splice(i, 1)[0].task, null);
+  if (i < 0) return;
+  const [removed] = queue.value.splice(i, 1);
+  if (removed === sendNext.value) sendNext.value = undefined;
+  void finishTask(removed.task, null);
 }
 const queueIndex = (id: number) => queue.value.findIndex((q) => q.id === id);
 let paused = false;
 async function submit() {
   if (props.workflowWorker) return;
-  if (!draft.value.trim() && !picks.value.length && !attachments.value.length) return;
+  if (!draft.value.trim() && !picks.value.length && !attachments.value.length && !quotes.value.length) return;
   if (!running.value && !(await start())) return;
-  const item = { text: withPicks(draft.value.trim()) || t("Lihat lampiran.", "See the attachments."), files: attachments.value.splice(0) };
-  if (!queueing.value) return void send(item.text, false, item.files);
+  const itemQuotes = quotes.value.splice(0);
+  const item = {
+    text: withPicks(draft.value.trim()) || (itemQuotes.length
+      ? (itemQuotes.every((q) => !!q.image)
+        ? t("Lihat gambar yang di-mention.", "See the referenced image.")
+        : t("Tindak lanjuti respons yang di-mention.", "Follow up on the referenced response."))
+      : t("Lihat lampiran.", "See the attachments.")),
+    files: attachments.value.splice(0),
+    quotes: itemQuotes,
+  };
+  if (!queueing.value) return void send(item.text, false, item.files, undefined, undefined, item.quotes);
   const task = addTask(item.text, "queued");
   queue.value.push({ ...item, task });
   const pushed = queue.value.at(-1)!;
@@ -1138,17 +1302,65 @@ async function submit() {
 }
 function sendQueued(i: number) {
   if (i < 0 || waitingForWorkers.value) return;
-  const [item] = queue.value.splice(i, 1);
-  if (item && !busy.value) {
+  const item = queue.value[i];
+  if (!item) return;
+  if (!busy.value) {
+    queue.value.splice(i, 1);
     paused = false;
-    void send(item.text, false, item.files, item.task);
-  } else if (item) queue.value.unshift(item);
+    sendNext.value = undefined;
+    void send(item.text, false, item.files, item.task, undefined, item.quotes);
+    return;
+  }
+  if (sendNext.value === item) return;
+  queue.value.splice(i, 1);
+  queue.value.unshift(item);
+  const alreadyCancelling = !!activeTurn?.cancelled;
+  sendNext.value = item;
+  if (!alreadyCancelling) void cancelTurn();
 }
 
 /** Lampiran: gambar/file yang ditempel (disimpan ke folder sementara) atau dipilih lewat dialog. */
 interface Attachment { name: string; path: string; mime?: string; data?: string; url?: string }
+interface PreviewImageItem extends Attachment {
+  entryIndex?: number;
+  canMention?: boolean;
+}
 const attachments = ref<Attachment[]>([]);
-const previewImage = ref<Attachment | null>(null);
+const previewImage = ref<PreviewImageItem | null>(null);
+let ownedPreviewUrl = "";
+function setPreviewImage(image: PreviewImageItem | null, owned = false) {
+  if (ownedPreviewUrl && ownedPreviewUrl !== image?.url) {
+    URL.revokeObjectURL(ownedPreviewUrl);
+    ownedPreviewUrl = "";
+  }
+  if (owned && image?.url) ownedPreviewUrl = image.url;
+  previewImage.value = image;
+}
+function openImagePreview(image: { name: string; path: string; url: string }, entryIndex?: number) {
+  setPreviewImage({ ...image, entryIndex, canMention: true });
+}
+async function openMarkdownFile(target: LocalFileLink, entryIndex?: number) {
+  if (!target.isDir) {
+    const mime = localImageMime(target.path);
+    if (mime && mime !== "image/svg+xml") {
+      try {
+        const bytes = await invoke<ArrayBuffer>("agent_read_file", { path: target.path });
+        const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
+        setPreviewImage({ name: target.path.split(/[\\/]/).pop() || target.path, path: target.path, url, entryIndex, canMention: true }, true);
+        return;
+      } catch {
+        // Jatuh ke panel file thread agar pesan error tampil jelas.
+      }
+    }
+  }
+  emit("openFile", target);
+}
+onUnmounted(() => {
+  if (ownedPreviewUrl) {
+    URL.revokeObjectURL(ownedPreviewUrl);
+    ownedPreviewUrl = "";
+  }
+});
 const MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", svg: "image/svg+xml" };
 const TOOL_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp", "image/avif"]);
 
@@ -1337,7 +1549,8 @@ const footer = computed(() => ({
   scope: taskScope.value,
   queued: queueTexts.value,
   running: runningTask.value,
-  canSend: !queueing.value,
+  canSend: !waitingForWorkers.value,
+  sendingQueued: sendNext.value?.id,
   syncQueue,
   send: (id: number) => sendQueued(queueIndex(id)),
   rename: renameQueued,
@@ -1345,12 +1558,16 @@ const footer = computed(() => ({
   stop: cancel,
 }));
 defineExpose({ start, stop, send, sendWorker, deliver, note, getStartupQuota: () => startupQuota, getError: () => error.value, getWorkspaceDir: () => info.value?.cwd || props.thread.cwd, attach, footer });
-async function cancel() {
+async function cancelTurn() {
   reports.length = 0;
   interrupt();
   if (activeTurn) activeTurn.cancelled = true;
   if (activeTurn && !activeTurn.submitted) return;
   await invoke("acp_cancel", { run }).catch((e) => (error.value = String(e)));
+}
+async function cancel() {
+  sendNext.value = undefined;
+  await cancelTurn();
 }
 
 async function answer(optionId: string | null) {
@@ -1526,7 +1743,7 @@ onUnmounted(() => {
 
 <template>
   <div
-    class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-t-xl"
+    class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-t-xl select-text"
     :class="compact ? 'bg-card' : 'bg-[color-mix(in_oklab,var(--card),var(--background)_30%)]'"
   >
   <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -1616,6 +1833,27 @@ onUnmounted(() => {
           <template v-for="(entry, i) in entries" :key="i">
             <template v-if="i >= firstShown && !systemRepeatOf.hidden.has(i)">
             <div v-if="entry.role === 'user'" :data-entry="i" class="max-w-[85%] scroll-mt-4 self-end rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-sm break-words text-accent-foreground">
+              <div v-if="entry.quotes?.length" class="mb-2 flex flex-col gap-1">
+                <AppTooltip v-for="(q, qi) in entry.quotes" :key="qi" :text="q.image?.path || q.text">
+                  <button
+                    type="button"
+                    class="flex w-full items-center gap-2 rounded-md border-l-2 border-primary/70 bg-background/60 px-2 py-1 text-left text-xs text-muted-foreground transition-colors hover:bg-background/85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    :class="canJumpToQuote(q) ? 'cursor-pointer' : 'cursor-default'"
+                    @click="jumpToQuote(q)"
+                  >
+                    <AgentLocalImage v-if="q.image && (q.image.path || q.image.url)" :path="q.image.path || q.image.url || ''" :alt="q.image.name" compact />
+                    <Reply v-else class="mt-0.5 size-3 shrink-0 self-start text-primary" aria-hidden="true" />
+                    <span v-if="q.image" class="min-w-0 flex-1">
+                      <span class="flex items-center gap-1 font-medium text-foreground/90">
+                        <Reply class="size-3 shrink-0 text-primary" aria-hidden="true" />
+                        <span class="truncate">{{ q.image.name }}</span>
+                      </span>
+                      <span v-if="q.image.path" class="block truncate font-mono text-[10px] text-muted-foreground">{{ q.image.path }}</span>
+                    </span>
+                    <span v-else class="line-clamp-2 min-w-0 flex-1">{{ quotePreview(q.text, 220) }}</span>
+                  </button>
+                </AppTooltip>
+              </div>
               <div v-if="splitPicks(entry.text).chips.length || entry.files?.some(Boolean)" class="mb-1.5 flex flex-wrap gap-1">
                 <AppTooltip v-for="f in entry.files?.filter(Boolean)" :key="f" :text="f"><span class="inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 text-[11px]"><component :is="isImage(f) ? ImageIcon : FileText" class="size-3 shrink-0 text-muted-foreground" /><span class="truncate">{{ baseName(f) }}</span></span></AppTooltip>
                 <template v-for="(c, j) in splitPicks(entry.text).chips.map((c) => ({ ...c, image: c.image || c.indexes.map((idx) => entry.picks?.[idx]).find(Boolean) }))" :key="j">
@@ -1634,18 +1872,35 @@ onUnmounted(() => {
                   </span>
                   <span v-else class="relative inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 font-mono text-[11px]"><Crosshair class="size-3 shrink-0 text-primary" /><span class="truncate">{{ c.label }}</span><Badge v-if="c.count > 1" class="ml-1 size-4 rounded-full px-0 text-[10px]" :aria-label="t(`${c.count} pointing sama`, `${c.count} identical pointings`)">{{ c.count }}</Badge></span>
                 </template>
-              </div><AgentMarkdown :text="splitPicks(entry.text).text" /></div>
+              </div><AgentMarkdown :text="splitPicks(entry.text).text" :cwd="info?.cwd || thread.cwd" :mentionable="!workflowWorker" @preview="openImagePreview($event, i)" @mention-image="mentionImage($event, i)" @open-file="openMarkdownFile($event, i)" /></div>
 
             <div v-else-if="entry.role === 'agent'" v-show="entry.text" :data-entry="i" class="group scroll-mt-4">
-              <AgentMarkdown :text="entry.text" />
-              <Button variant="ghost" size="xs"
-                type="button"
-                class="mt-1.5 flex items-center gap-1.5 rounded-md text-xs text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100"
-                @click="copyText(entry.text, i)"
-              >
-                <component :is="copied === i ? Check : Copy" class="size-3.5" />
-                {{ copied === i ? t("Tersalin", "Copied") : t("Salin", "Copy") }}
-              </Button>
+              <AgentMarkdown :text="entry.text" :cwd="info?.cwd || thread.cwd" :mentionable="!workflowWorker" @preview="openImagePreview($event, i)" @mention-image="mentionImage($event, i)" @open-file="openMarkdownFile($event, i)" />
+              <div class="mt-1.5 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  type="button"
+                  class="flex items-center gap-1.5 rounded-md text-xs text-muted-foreground hover:text-foreground"
+                  @click="copyText(entry.text, i)"
+                >
+                  <component :is="copied === i ? Check : Copy" class="size-3.5" />
+                  {{ copied === i ? t("Tersalin", "Copied") : t("Salin", "Copy") }}
+                </Button>
+                <AppTooltip v-if="!workflowWorker" :text="t('Mention respons ini (atau teks yang diseleksi) untuk dikirim ulang', 'Mention this response (or selected text) to resend')">
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    type="button"
+                    class="flex items-center gap-1.5 rounded-md text-xs text-muted-foreground hover:text-foreground"
+                    @mousedown.prevent
+                    @click="mentionResponse(i, entry.text)"
+                  >
+                    <Reply class="size-3.5" />
+                    {{ t("Mention", "Mention") }}
+                  </Button>
+                </AppTooltip>
+              </div>
             </div>
 
             <details v-else-if="entry.role === 'thought'" class="group text-sm text-muted-foreground" @toggle="toggleEntry(i, $event)">
@@ -1655,11 +1910,11 @@ onUnmounted(() => {
                 <template v-else>{{ t("Pikiran agent", "Agent's thoughts") }}</template>
                 <ChevronRight class="size-3.5 transition-transform group-open:rotate-90" />
               </summary>
-              <AgentMarkdown v-if="expandedEntries.has(i)" :text="entry.text" class="mt-2 ml-2 border-l-2 pl-4" />
+              <AgentMarkdown v-if="expandedEntries.has(i)" :text="entry.text" :cwd="info?.cwd || thread.cwd" :mentionable="!workflowWorker" class="mt-2 ml-2 border-l-2 pl-4" @preview="openImagePreview($event, i)" @mention-image="mentionImage($event, i)" @open-file="openMarkdownFile($event, i)" />
             </details>
 
             <template v-else-if="entry.role === 'tool'">
-              <details class="group rounded-lg border bg-card" @toggle="toggleEntry(i, $event)">
+              <details :data-entry="i" class="group scroll-mt-4 rounded-lg border bg-card" @toggle="toggleEntry(i, $event)">
                 <summary class="flex cursor-pointer list-none items-center gap-2.5 px-3 py-2 [&::-webkit-details-marker]:hidden">
                   <component :is="TOOL_ICONS[entry.tool.kind ?? ''] ?? Wrench" class="size-4 shrink-0 text-muted-foreground" />
                   <span class="min-w-0 flex-1 truncate font-mono text-xs">{{ entry.tool.title || entry.tool.name || t("Alat", "Tool") }}</span>
@@ -1674,17 +1929,35 @@ onUnmounted(() => {
                 </summary>
                 <AgentToolDetail v-if="expandedEntries.has(i)" :tool="entry.tool" class="border-t p-3" />
               </details>
-              <Button
+              <div
                 v-for="(image, j) in toolImages(entry.tool)"
                 :key="j"
-                type="button"
-                variant="outline"
-                class="h-auto w-fit max-w-full overflow-hidden bg-muted/40 p-0"
-                :aria-label="t('Perbesar hasil gambar', 'Enlarge image result')"
-                @click="previewImage = image"
+                class="group/img relative w-fit max-w-full"
               >
-                <img :src="image.url" :alt="image.name" class="block h-auto max-h-[28rem] w-auto max-w-full object-contain" decoding="async" loading="lazy" />
-              </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  class="h-auto w-fit max-w-full overflow-hidden bg-muted/40 p-0"
+                  :aria-label="t('Perbesar hasil gambar', 'Enlarge image result')"
+                  @click="openImagePreview(image, i)"
+                >
+                  <img :src="image.url" :alt="image.name" class="block h-auto max-h-[28rem] w-auto max-w-full object-contain" decoding="async" loading="lazy" />
+                </Button>
+                <AppTooltip v-if="!workflowWorker" :text="t('Mention gambar ini untuk dikirim ulang', 'Mention this image to resend')">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    class="absolute top-2 right-2 z-10 h-6 gap-1 rounded-md border border-border/80 bg-card/90 px-2 text-xs text-foreground opacity-0 shadow-sm backdrop-blur-xs transition-opacity group-hover/img:opacity-100 focus-visible:opacity-100 hover:bg-accent"
+                    :aria-label="t('Mention gambar', 'Mention image') + ': ' + image.name"
+                    @mousedown.prevent
+                    @click.stop="mentionImage(image, i)"
+                  >
+                    <Reply class="size-3" />
+                    {{ t("Mention", "Mention") }}
+                  </Button>
+                </AppTooltip>
+              </div>
             </template>
 
             <div v-else-if="entry.role === 'plan'" v-show="entry.plan.length" class="rounded-lg border bg-card p-3.5">
@@ -1761,7 +2034,21 @@ onUnmounted(() => {
 
         <p v-if="error" role="alert" class="rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-sm break-words whitespace-pre-wrap text-destructive">{{ error }}</p>
         <div v-if="showLogs && logs.length" class="grid gap-1.5 text-xs text-muted-foreground">
-          <span class="font-semibold">{{ t("Log agent", "Agent log") }}</span>
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold">{{ t("Log agent", "Agent log") }}</span>
+            <AppTooltip :text="t('Tutup log agent', 'Close agent log')">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                class="size-5 text-muted-foreground hover:text-foreground"
+                :aria-label="t('Tutup log agent', 'Close agent log')"
+                @click="showLogs = false"
+              >
+                <X />
+              </Button>
+            </AppTooltip>
+          </div>
           <pre class="max-h-48 overflow-auto rounded-lg border bg-muted p-3 font-mono break-words whitespace-pre-wrap">{{ logs.join("\n") }}</pre>
         </div>
       </div>
@@ -1820,7 +2107,12 @@ onUnmounted(() => {
             <Circle class="size-3.5 shrink-0 text-muted-foreground" />
             <span class="min-w-0 flex-1 truncate">{{ x.title }}</span>
             <template v-if="x.id in queueTexts">
-              <AppTooltip v-if="!queueing" :text="t('Kirim sekarang', 'Send now')"><Button size="icon-xs" variant="ghost" :aria-label="t('Kirim sekarang', 'Send now')" @click="sendQueued(queueIndex(x.id))"><ArrowUp /></Button></AppTooltip>
+              <AppTooltip v-if="!waitingForWorkers" :text="busy ? t('Hentikan giliran saat ini dan kirim langsung', 'Stop the current turn and send now') : t('Kirim sekarang', 'Send now')">
+                <Button size="icon-xs" variant="ghost" :disabled="sendNext?.id === x.id" :aria-label="busy ? t('Kirim langsung', 'Send now') : t('Kirim sekarang', 'Send now')" @click="sendQueued(queueIndex(x.id))">
+                  <LoaderCircle v-if="sendNext?.id === x.id" class="animate-spin" />
+                  <ArrowUp v-else />
+                </Button>
+              </AppTooltip>
               <Button size="icon-xs" variant="ghost" class="opacity-0 group-hover/t:opacity-100 focus-visible:opacity-100" :aria-label="t('Hapus task', 'Delete task')" @click="removeQueued(x.id)"><X /></Button>
             </template>
           </li>
@@ -1836,28 +2128,35 @@ onUnmounted(() => {
         class="relative border border-border bg-muted/55 shadow-xs transition-[border-color,box-shadow] focus-within:border-ring focus-within:shadow-sm dark:bg-secondary/55"
         :class="[compact ? 'rounded-xl px-2 py-1.5' : 'rounded-2xl px-3 pt-3 pb-2', connecting && 'opacity-60']"
       >
-        <!-- Menu file `@`. -->
+        <!-- Menu mention `@` (respons AI & file di folder kerja). -->
         <ul
-          v-if="fileMatches.length"
+          v-if="mentionItems.length"
           role="listbox"
-          :aria-label="t('File di folder kerja', 'Files in the working folder')"
+          :aria-label="t('Mention respons AI atau file', 'Mention AI responses or files')"
           class="absolute inset-x-0 bottom-full z-10 mb-2 max-h-72 overflow-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-md [scrollbar-width:thin]"
           @mousedown.prevent
         >
           <li
-            v-for="(f, i) in fileMatches"
+            v-for="(item, i) in mentionItems"
             :id="`agent-file-${thread.id}-${i}`"
-            :key="f"
+            :key="item.key"
             role="option"
             :aria-selected="i === fileIndex"
             class="flex cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-sm"
             :class="i === fileIndex && 'bg-accent text-accent-foreground'"
             @mousemove="fileActive = i"
-            @click="pickFile(f)"
+            @click="pickMention(item)"
           >
-            <FileText class="size-3.5 shrink-0 text-muted-foreground" />
-            <span class="shrink-0 font-medium">{{ f.slice(f.lastIndexOf("/") + 1) }}</span>
-            <span class="min-w-0 flex-1 truncate text-xs text-muted-foreground" dir="rtl">{{ f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : "" }}</span>
+            <template v-if="item.kind === 'response'">
+              <MessageSquareQuote class="size-3.5 shrink-0 text-primary" />
+              <span class="min-w-0 flex-1 truncate text-xs">{{ item.preview }}</span>
+              <span class="shrink-0 rounded bg-secondary px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground">{{ t("Respons AI", "AI reply") }}</span>
+            </template>
+            <template v-else>
+              <FileText class="size-3.5 shrink-0 text-muted-foreground" />
+              <span class="shrink-0 font-medium">{{ item.path.slice(item.path.lastIndexOf("/") + 1) }}</span>
+              <span class="min-w-0 flex-1 truncate text-xs text-muted-foreground" dir="rtl">{{ item.path.includes("/") ? item.path.slice(0, item.path.lastIndexOf("/")) : "" }}</span>
+            </template>
           </li>
         </ul>
         <!-- Menu skill global `$`. -->
@@ -1910,6 +2209,39 @@ onUnmounted(() => {
             </li>
           </AppTooltip>
         </ul>
+        <div v-if="quotes.length" class="flex flex-col gap-1.5 px-0.5 pt-1 pb-2">
+          <AppTooltip v-for="(q, qi) in quotes" :key="`${q.entryIndex ?? 'q'}-${qi}`" :text="q.image?.path || q.text">
+            <div class="flex items-center gap-2 rounded-lg border border-border/80 border-l-2 border-l-primary bg-secondary/50 px-2.5 py-1.5 text-xs">
+              <AgentLocalImage v-if="q.image && (q.image.path || q.image.url)" :path="q.image.path || q.image.url || ''" :alt="q.image.name" compact />
+              <Reply v-else class="mt-0.5 size-3.5 shrink-0 self-start text-primary" aria-hidden="true" />
+              <button
+                type="button"
+                class="min-w-0 flex-1 text-left focus-visible:outline-none"
+                :class="canJumpToQuote(q) ? 'cursor-pointer' : 'cursor-default'"
+                @click="jumpToQuote(q)"
+              >
+                <span class="block text-[10px] font-medium text-muted-foreground">
+                  {{ q.image ? t("Mention gambar", "Mentioned image") : t("Mention respons AI", "Mentioned AI response") }}
+                </span>
+                <template v-if="q.image">
+                  <span class="block truncate font-medium text-foreground/90">{{ q.image.name }}</span>
+                  <span v-if="q.image.path" class="block truncate font-mono text-[10px] text-muted-foreground">{{ q.image.path }}</span>
+                </template>
+                <span v-else class="line-clamp-2 text-foreground/90">{{ quotePreview(q.text, 220) }}</span>
+              </button>
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                class="-mr-1 size-5 shrink-0 self-start text-muted-foreground hover:text-foreground"
+                :aria-label="t('Hapus mention respons', 'Remove response mention')"
+                @click="removeQuote(qi)"
+              >
+                <X class="size-3" />
+              </Button>
+            </div>
+          </AppTooltip>
+        </div>
         <div v-if="attachments.length" class="flex flex-wrap gap-2 px-0.5 pt-1 pb-2">
           <AppTooltip v-for="(a, i) in attachments" :key="a.path" :text="a.path">
             <div class="group/a relative">
@@ -1995,11 +2327,11 @@ onUnmounted(() => {
               <Square class="size-3 fill-current" />
             </Button>
           </AppTooltip>
-          <AppTooltip v-if="!busy || draft.trim() || attachments.length" :text="withShortcut(queueing ? t('Masukkan ke antrean', 'Add to queue') : t('Kirim', 'Send'), 'chatSend')">
+          <AppTooltip v-if="!busy || draft.trim() || attachments.length || picks.length || quotes.length" :text="withShortcut(queueing ? t('Masukkan ke antrean', 'Add to queue') : t('Kirim', 'Send'), 'chatSend')">
             <Button
               size="icon-sm"
               class="size-7 rounded-full"
-              :disabled="connecting || workflowWorker || (!draft.trim() && !picks.length && !attachments.length)"
+              :disabled="connecting || workflowWorker || (!draft.trim() && !picks.length && !attachments.length && !quotes.length)"
               :aria-label="queueing ? t('Masukkan ke antrean', 'Add to queue') : t('Kirim', 'Send')"
               @click="submit"
             >
@@ -2013,18 +2345,33 @@ onUnmounted(() => {
         <span v-if="branch" class="flex min-w-0 items-center gap-1"><GitBranch class="size-3 shrink-0" /><span class="truncate">{{ branch }}</span></span>
         <span v-if="accessLabel" class="flex min-w-0 items-center gap-1"><ShieldAlert class="size-3 shrink-0" /><span class="truncate">{{ accessLabel }}</span></span>
       </div>
-      <p v-if="!compact && (matches.length || fileMatches.length || skillMatches.length || awaiting)" class="-mt-1 truncate text-center text-[11px] text-label">
-        {{ awaiting && !matches.length && !fileMatches.length && !skillMatches.length ? `/${awaiting.name} ${awaiting.input?.hint}` : t("↑↓ pilih · Enter atau Tab isi · Esc tutup", "↑↓ to select · Enter or Tab to fill in · Esc to close") }}
+      <p v-if="!compact && (matches.length || mentionItems.length || skillMatches.length || awaiting)" class="-mt-1 truncate text-center text-[11px] text-label">
+        {{ awaiting && !matches.length && !mentionItems.length && !skillMatches.length ? `/${awaiting.name} ${awaiting.input?.hint}` : t("↑↓ pilih · Enter atau Tab isi · Esc tutup", "↑↓ to select · Enter or Tab to fill in · Esc to close") }}
       </p>
     </div>
 
-    <Dialog :open="!!previewImage" @update:open="(open) => { if (!open) previewImage = null; }">
+    <Dialog :open="!!previewImage" @update:open="(open) => { if (!open) setPreviewImage(null); }">
       <DialogContent class="grid-cols-[minmax(0,1fr)] gap-3 p-4 sm:max-w-3xl">
         <DialogHeader>
-          <DialogTitle class="truncate pr-6 text-sm">{{ previewImage?.name }}</DialogTitle>
-          <DialogDescription :class="previewImage?.path ? 'truncate font-mono text-xs' : 'sr-only'">
-            {{ previewImage?.path || t("Pratinjau gambar", "Image preview") }}
-          </DialogDescription>
+          <div class="flex items-start justify-between gap-2 pr-7">
+            <div class="min-w-0 flex-1">
+              <DialogTitle class="truncate text-sm">{{ previewImage?.name }}</DialogTitle>
+              <DialogDescription :class="previewImage?.path ? 'truncate font-mono text-xs' : 'sr-only'">
+                {{ previewImage?.path || t("Pratinjau gambar", "Image preview") }}
+              </DialogDescription>
+            </div>
+            <Button
+              v-if="!workflowWorker && previewImage?.canMention && previewImage?.url"
+              type="button"
+              variant="outline"
+              size="xs"
+              class="shrink-0 gap-1.5"
+              @click="mentionImage({ name: previewImage.name, path: previewImage.path, url: previewImage.url }, previewImage.entryIndex); setPreviewImage(null)"
+            >
+              <Reply class="size-3.5" />
+              {{ t("Mention", "Mention") }}
+            </Button>
+          </div>
         </DialogHeader>
         <div class="flex max-h-[75vh] items-center justify-center overflow-hidden rounded-lg border border-border/70 bg-muted/30 p-2">
           <img v-if="previewImage?.url" :src="previewImage.url" :alt="previewImage.name" class="max-h-[70vh] w-auto max-w-full rounded object-contain" />
