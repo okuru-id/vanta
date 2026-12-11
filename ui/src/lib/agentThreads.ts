@@ -393,31 +393,42 @@ export interface AgentAuthStatus {
 
 /** Status login Claude per profil; `supported: false` = CLI tidak bisa memberitahu. */
 const claudeAuth = ref<Record<string, AgentAuthStatus>>({});
-/** Ketersediaan executable per profil; absen = belum diperiksa/tidak diketahui (tetap ditawarkan). */
-const commandAvailability = ref<Record<string, boolean>>({});
-const availabilityCheckedAt = new Map<string, number>();
-const availabilityChecks = new Map<string, Promise<void>>();
+/** Ketersediaan hanya berlaku untuk perintah profil yang diperiksa. Null berarti tidak diketahui. */
+const commandAvailability = ref<Record<string, { command: string; available: boolean | null; checkedAt: number }>>({});
+const availabilityChecks = new Map<string, { command: string; promise: Promise<void> }>();
 const AVAILABILITY_INTERVAL = 30_000;
-export const commandAvailable = (profileId: string) => commandAvailability.value[profileId];
-/** Periksa apakah executable dari perintah profil terpasang (backend: None = tidak diketahui). */
+export function commandAvailable(p: AgentProfile): boolean | null {
+  const current = commandAvailability.value[p.id];
+  return current?.command === p.command ? current.available : null;
+}
 export function checkCommandAvailable(p: AgentProfile, force = false): Promise<void> {
-  if (!force && Date.now() - (availabilityCheckedAt.get(p.id) ?? 0) < AVAILABILITY_INTERVAL) return Promise.resolve();
-  const running = availabilityChecks.get(p.id);
-  if (running && !force) return running;
-  const request = (async () => {
-    try {
-      const available = await invoke<boolean | null>("command_available", { command: p.command });
-      if (available === null) return;
-      commandAvailability.value = { ...commandAvailability.value, [p.id]: available };
-    } catch {
-      // Status terakhir tetap dipakai; pengecekan berikutnya mencoba lagi.
-    } finally {
-      availabilityCheckedAt.set(p.id, Date.now());
-      availabilityChecks.delete(p.id);
-    }
-  })();
-  availabilityChecks.set(p.id, request);
-  return request;
+  const { id, command } = p;
+  const cached = commandAvailability.value[id];
+  const running = availabilityChecks.get(id);
+  if (!force && running?.command === command) return running.promise;
+  if (!force && !running && cached?.command === command && Date.now() - cached.checkedAt < AVAILABILITY_INTERVAL) {
+    return Promise.resolve();
+  }
+  const request = {
+    command,
+    promise: Promise.resolve().then(async () => {
+      let available: boolean | null = null;
+      try {
+        const result = await invoke<boolean | null>("command_available", { command });
+        if (typeof result === "boolean") available = result;
+      } catch {
+        // A failed probe cannot confirm that the CLI is missing.
+      }
+      if (availabilityChecks.get(id) !== request) return;
+      commandAvailability.value = {
+        ...commandAvailability.value,
+        [id]: { command, available, checkedAt: Date.now() },
+      };
+      availabilityChecks.delete(id);
+    }),
+  };
+  availabilityChecks.set(id, request);
+  return request.promise;
 }
 const authCheckedAt = new Map<string, number>();
 const authChecks = new Map<string, Promise<void>>();
@@ -427,7 +438,8 @@ export const claudeAuthStatus = (profileId: string) => claudeAuth.value[profileI
 /** Agent yang diketahui belum login atau CLI-nya tidak terpasang tidak bisa dipakai untuk
  *  thread baru atau pergantian agent. `keep` (profil thread aktif) tetap ditampilkan. */
 export const isSignedOut = (p: AgentProfile) => {
-  if (commandAvailable(p.id) === false) return true;
+  if (commandAvailable(p) === false) return true;
+  if (!isClaude(p.command)) return false;
   const auth = claudeAuthStatus(p.id);
   return !!auth?.supported && !auth.loggedIn;
 };

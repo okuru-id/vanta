@@ -33,7 +33,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { agentProfiles as profiles, agyLoginCommand, agyNamedAccountMessage, agyNamedAccountsSupported, catalog, checkClaudeAuth, claudeAuthStatus, claudeLoginCommand, codexLoginCommand, isAgy, isClaude, isCodex, isVibe, readAgentEnv, vibeLoginCommand, verifyAgyAccount, writeAgentEnv, type AgentProfile } from "@/lib/agentThreads";
+import { agentProfiles as profiles, agyLoginCommand, agyNamedAccountMessage, agyNamedAccountsSupported, catalog, checkClaudeAuth, checkCommandAvailable, claudeAuthStatus, claudeLoginCommand, codexLoginCommand, isAgy, isClaude, isCodex, isVibe, readAgentEnv, vibeLoginCommand, verifyAgyAccount, writeAgentEnv, type AgentProfile } from "@/lib/agentThreads";
 import { confirm } from "@/lib/confirm";
 import { t } from "@/lib/i18n";
 
@@ -84,7 +84,10 @@ watch(commands, (current) => {
 
 function refreshVersions() {
   for (const command of commands.value) void checkVersion(command);
-  for (const p of profiles.value) void checkClaudeAuth(p, true);
+  for (const p of profiles.value) {
+    void checkClaudeAuth(p, true);
+    void checkCommandAvailable(p, true);
+  }
 }
 
 // Status login hanya diketahui untuk agent yang menyediakannya (Claude).
@@ -105,6 +108,9 @@ async function updateAgent(profile: AgentProfile, command: string) {
   try {
     const result = await invoke<VersionInfo>("agent_install_update", { command });
     versions.set(command, result);
+    for (const p of profiles.value) {
+      if (versionKey(p.command) === command) void checkCommandAvailable(p, true);
+    }
     toast.success(t(`${profile.name} sekarang di versi ${result.installed}`, `${profile.name} is now at version ${result.installed}`));
   } catch (error) {
     failed = true;

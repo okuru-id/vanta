@@ -4,6 +4,14 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.1.41] - 2026-12-11
+
+### Diperbaiki
+
+- Pemilih agent memeriksa CLI tanpa menjalankannya. Agent yang belum bisa dipastikan tetap tersedia, dan perubahan perintah profil atau pemasangan diperiksa ulang tanpa perlu membuka ulang aplikasi.
+- Pemilih kosong menautkan ke Preferensi → Agent untuk mengelola pemasangan dan login.
+- Build Windows mengekstrak Tauri CLI melalui PowerShell agar tidak bergantung pada `unzip` dari Git Bash.
+
 ## [0.1.40] - 2026-12-11
 
 ### Diperbaiki

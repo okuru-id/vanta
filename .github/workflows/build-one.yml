@@ -57,6 +57,7 @@ jobs:
           workspaces: src-tauri
 
       - name: Pasang tauri-cli
+        if: runner.os != 'Windows'
         env:
           FILE: cargo-tauri-${{ inputs.cli }}
         run: |
@@ -67,6 +68,18 @@ jobs:
             *.zip) unzip -o "$FILE" -d ~/.cargo/bin ;;
             *) tar xzf "$FILE" -C ~/.cargo/bin ;;
           esac
+
+      - name: Pasang tauri-cli (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          FILE: cargo-tauri-${{ inputs.cli }}
+        run: |
+          $cargoBin = Join-Path $HOME '.cargo/bin'
+          $archive = Join-Path $env:RUNNER_TEMP $env:FILE
+          New-Item -ItemType Directory -Force $cargoBin | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.12.3/$($env:FILE)" -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath $cargoBin -Force
 
       - run: npm ci
         working-directory: ui

@@ -1654,6 +1654,7 @@ async function installUpdate() {
         @state="(running, busy, count, waiting) => Object.assign(agent, { running, busy, count, waiting })"
         @failure="reactToPetFailure"
         @activate="openMenu('agent')"
+        @manage-agents="preferenceTab = 'agent'; openMenu('preferences')"
       />
 
       <!-- Hanya isi halaman yang di-scroll; header tetap di luar. -->

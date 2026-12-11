@@ -26,7 +26,7 @@ import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { agentOrchestrators, agentProfiles, checkClaudeAuth, checkCommandAvailable, isSignedOut, orchestratorWorkers, selectableProfiles, validateDelegation, workflowNode, workflowTaskError, type AgentOrchestrator, type AgentProfile, type AgentThread, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
+import { agentOrchestrators, agentProfiles, checkClaudeAuth, checkCommandAvailable, commandAvailable, isSignedOut, orchestratorWorkers, selectableProfiles, validateDelegation, workflowNode, workflowTaskError, type AgentOrchestrator, type AgentProfile, type AgentThread, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
 import type { MenuEntry } from "@/lib/context-menu";
 import { gitBranchName } from "@/lib/git";
 import { t } from "@/lib/i18n";
@@ -39,6 +39,7 @@ const emit = defineEmits<{
   state: [running: boolean, busy: boolean, count: number, waiting: boolean];
   failure: [];
   activate: [];
+  manageAgents: [];
 }>();
 const storageError = ref(false);
 const storageOptions = { onError: () => { storageError.value = true; } };
@@ -96,7 +97,7 @@ const newThreadTeams = computed(() => teamOptions.value.filter((option) => !isSi
 const newThreadProfiles = computed(() => selectableProfiles(profiles.value));
 // Pemilih agent ada di chatbox (lihat AgentChat); tim yang koordinatornya belum login tidak ditawarkan.
 const teamChoices = computed(() => teamOptions.value.map((option) => ({ value: option.value, name: option.orchestrator.name, signedOut: isSignedOut(option.coordinator) })));
-watch(() => profiles.value.map((p) => p.id), () => {
+watch(() => profiles.value.map(({ id, command }) => [id, command]), () => {
   for (const p of profiles.value) { void checkClaudeAuth(p); void checkCommandAvailable(p); }
 }, { immediate: true });
 // Login dilakukan di terminal, jadi statusnya diperiksa ulang saat pengguna kembali ke Vanta.
@@ -1756,9 +1757,16 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
                 </SelectGroup>
               </SelectContent>
             </Select>
-            <FieldDescription v-if="!newThreadTeams.length && !newThreadProfiles.length" class="text-xs">
-              {{ t("Belum ada agent yang bisa dipakai. Login dulu di Preferensi → Agent.", "No usable agent yet. Sign in first in Preferences → Agent.") }}
-            </FieldDescription>
+            <div v-if="!newThreadTeams.length && !newThreadProfiles.length" class="flex flex-wrap items-center gap-x-2">
+              <FieldDescription class="text-xs">
+                {{ profiles.some(p => commandAvailable(p) === false)
+                  ? t("Sebagian agent perlu dipasang atau masuk kembali.", "Some agents need to be installed or signed in again.")
+                  : t("Belum ada agent yang siap dipakai.", "No agents are ready to use.") }}
+              </FieldDescription>
+              <Button type="button" variant="link" size="xs" class="px-0" @click="dialog = false; emit('manageAgents')">
+                {{ t("Kelola agent", "Manage agents") }}
+              </Button>
+            </div>
           </Field>
           <Field class="gap-1.5"><FieldLabel for="thread-folder">{{ t("Folder kerja", "Working folder") }}</FieldLabel>
             <div class="flex gap-2">

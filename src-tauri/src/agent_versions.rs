@@ -300,7 +300,9 @@ fn profile_executable(command: &str) -> Option<String> {
         if quote == b'"' || quote == b'\'' {
             let body = &s[1..];
             let end = body.find(first)?;
-            Some((&body[..end], body[end + 1..].trim_start()))
+            let rest = &body[end + 1..];
+            if !rest.is_empty() && !rest.starts_with(char::is_whitespace) { return None; }
+            Some((&body[..end], rest.trim_start()))
         } else {
             match s.find(char::is_whitespace) {
                 Some(i) => Some((&s[..i], s[i..].trim_start())),
@@ -318,10 +320,14 @@ fn profile_executable(command: &str) -> Option<String> {
     if unsafe_token(token) {
         return None;
     }
+    fn path_assignment(token: &str) -> bool {
+        token.split_once('=').is_some_and(|(key, _)| key.eq_ignore_ascii_case("PATH") || key.eq_ignore_ascii_case("PATHEXT"))
+    }
     if token == "env" {
         loop {
             let (next, after) = next_token(rest)?;
-            if next.contains('=') && !next.starts_with('/') && !next.starts_with('.') || next.starts_with('-') {
+            if path_assignment(next) || next.starts_with('-') { return None; }
+            if next.contains('=') && !next.starts_with('/') && !next.starts_with('.') {
                 rest = after;
                 continue;
             }
@@ -330,6 +336,7 @@ fn profile_executable(command: &str) -> Option<String> {
         }
     }
     while token.contains('=') && !token.starts_with('/') && !token.starts_with('.') {
+        if path_assignment(token) { return None; }
         let (next, after) = next_token(rest)?;
         token = next;
         rest = after;
@@ -340,38 +347,104 @@ fn profile_executable(command: &str) -> Option<String> {
     Some(token.to_string())
 }
 
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
+#[cfg(any(windows, test))]
+fn windows_candidates(exe: &str, extensions: &str) -> Vec<PathBuf> {
+    if Path::new(exe).extension().is_some() {
+        return vec![PathBuf::from(exe)];
+    }
+    extensions.split(';').filter_map(|extension| {
+        let extension = extension.trim().strip_prefix('.')?;
+        (!extension.is_empty() && extension.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .then(|| PathBuf::from(format!("{exe}.{extension}")))
+    }).collect()
 }
 
-fn parse_availability(stdout: &str) -> Option<bool> {
-    stdout.lines().map(str::trim).rev().find_map(|line| match line {
-        "ok" => Some(true),
-        "missing" => Some(false),
-        _ => None,
-    })
+fn executable_file(path: &Path) -> Option<bool> {
+    match std::fs::metadata(path) {
+        Ok(metadata) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                Some(metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(not(unix))]
+            Some(metadata.is_file())
+        }
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => Some(false),
+        Err(_) => None,
+    }
 }
 
-/// Ketersediaan executable milik suatu perintah profil, lewat shell login yang sama
-/// dengan peluncuran ACP sehingga PATH dari konfigurasi shell pengguna ikut terbaca.
-/// `shell()` memakai `exec env`, jadi probe ditulis sebagai perintah yang bisa
-/// menggantikan shell: `command -v` mencetak path saat ada dan gagal diam saat tidak ada.
-/// `Some(true)`/`Some(false)` = terpasang/tidak; `None` = tidak diketahui (UI menampilkan).
+fn search_executable(exe: &Path, candidates: &[PathBuf], path: Option<&std::ffi::OsStr>) -> Option<bool> {
+    if candidates.is_empty() { return None; }
+    let mut unknown = false;
+    let mut found = |candidate: &Path| match executable_file(candidate) {
+        Some(true) => true,
+        Some(false) => false,
+        None => { unknown = true; false }
+    };
+    if exe.is_absolute() {
+        if candidates.iter().any(|candidate| found(candidate)) { return Some(true); }
+    } else {
+        // The ACP working directory is not known to this probe. Do not hide a relative launch command.
+        if exe.components().count() != 1 || exe.file_name() != Some(exe.as_os_str()) { return None; }
+        for dir in std::env::split_paths(path?) {
+            if !dir.is_absolute() { continue; }
+            if candidates.iter().any(|candidate| found(&dir.join(candidate))) { return Some(true); }
+        }
+        unknown |= std::env::split_paths(path?).any(|dir| !dir.is_absolute());
+    }
+    (!unknown).then_some(false)
+}
+
+#[cfg(unix)]
+const LOGIN_PATH_MARKER: &[u8] = b"VANTA_AGENT_LOGIN_PATH:";
+#[cfg(unix)]
+const LOGIN_PATH_SCRIPT: &str = "printf '\\000VANTA_AGENT_LOGIN_PATH:%s\\000' \"$PATH\"";
+
+#[cfg(unix)]
+fn parse_login_path(stdout: &[u8]) -> Option<&std::ffi::OsStr> {
+    use std::os::unix::ffi::OsStrExt;
+    stdout.split(|&byte| byte == 0)
+        .filter_map(|part| part.strip_prefix(LOGIN_PATH_MARKER))
+        .last().map(std::ffi::OsStr::from_bytes)
+}
+
+#[cfg(unix)]
+async fn login_path() -> Option<std::ffi::OsString> {
+    use std::os::unix::process::CommandExt;
+    let shell = std::env::var_os("SHELL").filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
+    let mut process = crate::platform::command(&shell.to_string_lossy());
+    // Use the same interactive login startup as ACP, but sample PATH with a fixed
+    // script. Profile text never becomes shell syntax or a command to execute.
+    process.args(["-ilc", LOGIN_PATH_SCRIPT]);
+    unsafe { process.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) }); }
+    let output = probe_output(process, HashMap::new()).await?;
+    if !output.status.success() { return None; }
+    parse_login_path(&output.stdout).map(std::ffi::OsStr::to_os_string)
+}
+
+/// Check PATH without starting the provider. `None` leaves unverifiable profiles visible.
 #[tauri::command]
 pub async fn command_available(command: String) -> Option<bool> {
     let exe = profile_executable(&command)?;
-    let quoted = shell_quote(&exe);
-    let probe_command = if cfg!(windows) {
-        format!("where {quoted} >nul 2>&1 && echo ok || echo missing")
-    } else {
-        format!("command -v {quoted}")
-    };
-    let out = probe(&probe_command, HashMap::new()).await?;
-    if cfg!(windows) {
-        parse_availability(&out)
-    } else {
-        Some(out.lines().any(|line| !line.trim().is_empty()))
+    let path = Path::new(&exe);
+    #[cfg(unix)]
+    {
+        let env_path = if path.is_absolute() { None } else { login_path().await };
+        search_executable(path, &[path.to_path_buf()], env_path.as_deref())
     }
+    #[cfg(windows)]
+    {
+        // The command builder refreshes PATH for npm/user wrappers without launching cmd.exe.
+        let launcher = shell("");
+        let env_path = launcher.get_envs().find_map(|(key, value)| (key == "PATH").then_some(value).flatten())
+            .map(std::ffi::OsStr::to_os_string).or_else(|| std::env::var_os("PATH"));
+        let extensions = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+        search_executable(path, &windows_candidates(&exe, &extensions), env_path.as_deref())
+    }
+    #[cfg(not(any(unix, windows)))]
+    None
 }
 
 fn parse_auth_status(stdout: &str) -> AuthStatus {
@@ -395,7 +468,11 @@ fn parse_auth_status(stdout: &str) -> AuthStatus {
 
 /// stdout perintah singkat, apa pun kode keluarnya; `None` bila gagal atau melewati batas waktu.
 async fn probe(command: &str, env: HashMap<String, String>) -> Option<String> {
-    let mut process = shell(command);
+    let output = probe_output(shell(command), env).await?;
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+async fn probe_output(mut process: std::process::Command, env: HashMap<String, String>) -> Option<std::process::Output> {
     if let Some(home) = dirs::home_dir() {
         process.current_dir(home);
     }
@@ -411,7 +488,7 @@ async fn probe(command: &str, env: HashMap<String, String>) -> Option<String> {
     #[cfg(unix)]
     let pid = child.id();
     match timeout(AUTH_TIMEOUT, child.wait_with_output()).await {
-        Ok(Ok(out)) => Some(String::from_utf8_lossy(&out.stdout).into_owned()),
+        Ok(Ok(out)) => Some(out),
         Ok(Err(_)) => None,
         Err(_) => {
             #[cfg(unix)]
@@ -741,14 +818,51 @@ mod tests {
         assert_eq!(profile_executable("").as_deref(), None);
         assert_eq!(profile_executable("copilot --acp; echo hi").as_deref(), Some("copilot"));
         assert_eq!(profile_executable("$(evil) acp").as_deref(), None);
+        assert_eq!(profile_executable("PATH=/opt/tools provider acp"), None);
+        assert_eq!(profile_executable("env -i provider acp"), None);
+        assert_eq!(profile_executable("'prefix'provider acp"), None);
     }
 
     #[test]
-    fn reads_availability_markers() {
-        assert_eq!(parse_availability("ok\n"), Some(true));
-        assert_eq!(parse_availability("missing\n"), Some(false));
-        assert_eq!(parse_availability("noise\nmissing\n"), Some(false));
-        assert_eq!(parse_availability(""), None);
+    fn matches_windows_npm_cmd_candidates() {
+        assert_eq!(windows_candidates("agent tool", ".EXE;.CMD"), [PathBuf::from("agent tool.EXE"), PathBuf::from("agent tool.CMD")]);
+        assert_eq!(windows_candidates("entry.cmd", ".EXE;.CMD"), [PathBuf::from("entry.cmd")]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn finds_windows_cmd_in_path_with_spaces_without_running_it() {
+        let dir = std::env::temp_dir().join(format!("vanta probe {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("agent tool.cmd"), "@exit /b 99\r\n").unwrap();
+        let search_path = std::env::join_paths([&dir]).unwrap();
+        let name = "agent tool";
+        assert_eq!(search_executable(Path::new(name), &windows_candidates(name, ".EXE;.CMD"), Some(&search_path)), Some(true));
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(search_executable(Path::new(name), &windows_candidates(name, ".EXE;.CMD"), Some(&search_path)), Some(false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn detects_executable_without_running_it_and_ignores_startup_noise() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("vanta probe {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let executable = dir.join("test tool");
+        std::fs::write(&executable, "#!/bin/sh\nexit 99\n").unwrap();
+        let bytes = format!("startup noise\0VANTA_AGENT_LOGIN_PATH:{}\0trailing noise", dir.display());
+        let env_path = parse_login_path(bytes.as_bytes());
+        let name = PathBuf::from("test tool");
+        assert_eq!(search_executable(&name, std::slice::from_ref(&name), env_path), Some(false));
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(search_executable(&name, std::slice::from_ref(&name), env_path), Some(true));
+        assert_eq!(parse_login_path(b"login banner only"), None);
+        assert_eq!(search_executable(Path::new("./test tool"), &[PathBuf::from("./test tool")], env_path), None);
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let output = std::process::Command::new("/bin/sh").args(["-ilc", LOGIN_PATH_SCRIPT]).output().unwrap();
+        assert!(output.status.success());
+        assert!(parse_login_path(&output.stdout).is_some_and(|path| !path.is_empty()));
     }
 
     #[test]
