@@ -4,6 +4,14 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.1.40] - 2026-12-11
+
+### Diperbaiki
+
+- Mengurangi jeda animasi dan input saat agent bekerja dengan menyimpan hanya entri riwayat chat yang berubah. Riwayat yang sudah ada tetap bisa dibuka.
+- Mengurangi penggunaan memori saat menampilkan riwayat chat dengan menyederhanakan render blok kode.
+- Memberi ruang khusus untuk scrollbar di pemilih model agar pintasan dan tanda centang tetap terlihat saat daftar digulir.
+
 ## [0.1.39] - 2026-12-11
 
 ### Ditambahkan
@@ -95,6 +103,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.1.40]: https://github.com/okuru-id/vanta/compare/v0.1.39...v0.1.40
 [0.1.39]: https://github.com/okuru-id/vanta/compare/v0.1.38...v0.1.39
 [0.1.38]: https://github.com/okuru-id/vanta/compare/v0.1.37...v0.1.38
 [0.1.37]: https://github.com/okuru-id/vanta/compare/v0.1.36...v0.1.37

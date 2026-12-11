@@ -834,7 +834,7 @@ const note = (text: string, change?: [string, string]) => {
   const last = entries.value.at(-1);
   if (last?.role === "system" && last.text === text && JSON.stringify(last.switch ?? null) === JSON.stringify(change ?? null)) {
     last.repeat = (last.repeat ?? 1) + 1;
-    historyChanged();
+    historyChanged(entries.value.length - 1);
     return;
   }
   appendEntries(change ? { role: "system", text, switch: change } : { role: "system", text });
@@ -846,14 +846,14 @@ function chunk(role: "agent" | "thought", text: string, id?: string) {
   const last = entries.value[entries.value.length - 1];
   if (entries.value.length > turnStart && last?.role === role && last.id === id) {
     last.text += text;
-    historyChanged();
+    historyChanged(entries.value.length - 1);
   } else appendEntries({ role, text, id });
 }
 
 /** Perbarui tool call, atau tambahkan bila belum ada. Field kosong berarti tidak berubah. */
 function updateTool(change: AcpToolCall) {
-  const tool = upsertTool(entries.value, turnStart, change);
-  historyChanged();
+  const { index, tool } = upsertTool(entries.value, turnStart, change);
+  historyChanged(index);
   return tool;
 }
 
@@ -871,7 +871,7 @@ function updatePlan(plan: AcpPlanEntry[]) {
     const entry = entries.value[i];
     if (entry.role === "plan") {
       entry.plan = plan;
-      historyChanged();
+      historyChanged(i);
       return;
     }
   }
@@ -883,14 +883,12 @@ const unfinished = (status?: string | null) => status !== "completed" && status 
 /** Giliran terhenti sebelum selesai: tidak ada lagi yang menunggu izin atau berjalan. */
 function interrupt() {
   requests.value = [];
-  let changed = false;
-  for (const entry of entries.value) {
+  for (const [index, entry] of entries.value.entries()) {
     if (entry.role === "tool" && unfinished(entry.tool.status)) {
       entry.tool.status = "cancelled";
-      changed = true;
+      historyChanged(index);
     }
   }
-  if (changed) historyChanged();
 }
 
 const earlyEvents: AcpEvent[] = [];
@@ -1391,13 +1389,14 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
     if (reason) [status, taskNote] = [result?.stopReason === "cancelled" ? "cancelled" : "failed", reason];
     if (result?.stopReason === "cancelled") interrupt();
     paused = result?.stopReason === "cancelled";
-    const replies = entries.value.slice(firstReply).filter(e => e.role === "agent");
+    const newEntries = entries.value.slice(firstReply);
     // Sesi baru dari thread lama masih pendek, jadi /compact agent ditolak; ganti dengan penjelasan.
-    for (const e of replies) {
+    for (const [offset, e] of newEntries.entries()) {
       if (e.role !== "agent" || !/Not enough messages to compact/i.test(e.text)) continue;
       e.text = t("Sesi agent ini masih pendek, jadi belum ada yang perlu diringkas. Riwayat thread lama sudah dikirim ke agent dalam bentuk ringkas.", "This agent session is still short, so there's nothing to compact yet. The old thread history was already sent to the agent in compacted form.");
-      historyChanged();
+      historyChanged(firstReply + offset);
     }
+    const replies = newEntries.filter(e => e.role === "agent");
     const answer = replies.flatMap(e => e.role === "agent" ? [e.text] : []).join("\n");
     if (worker && limitStop(result?.stopReason)) {
       workerOutcome = {
@@ -1419,7 +1418,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
       if (parsed) {
         proposal.value = parsed.tasks;
         last.text = parsed.message;
-        historyChanged();
+        historyChanged(firstReply + newEntries.lastIndexOf(last));
       }
     }
     return reason || answer || t("Giliran selesai tanpa pesan teks.", "Turn completed without a text reply.");

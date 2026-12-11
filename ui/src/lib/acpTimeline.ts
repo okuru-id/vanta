@@ -65,11 +65,13 @@ export function upsertTool(entries: AgentEntry[], from: number, change: AcpToolC
   const fields = Object.fromEntries(Object.entries(change).filter(([k, v]) => v != null && k !== "sessionUpdate"));
   for (let i = entries.length - 1; i >= from; i--) {
     const e = entries[i];
-    if (e.role === "tool" && e.tool.toolCallId === change.toolCallId) return Object.assign(e.tool, fields);
+    if (e.role === "tool" && e.tool.toolCallId === change.toolCallId) {
+      return { index: i, tool: Object.assign(e.tool, fields) };
+    }
   }
   const tool = { ...fields, toolCallId: change.toolCallId };
   entries.push({ role: "tool", tool });
-  return tool;
+  return { index: entries.length - 1, tool };
 }
 
 export const finished = (status?: string | null) => status === "completed" || status === "failed" || status === "cancelled";

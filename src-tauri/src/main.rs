@@ -162,6 +162,8 @@ fn main() {
             resource_usage::resource_usage,
             db::kv_load_settings,
             db::kv_get,
+            db::chat_history_load,
+            db::chat_history_save,
             pets::pets_list,
             pets::pet_sheet,
             pets::pet_import,

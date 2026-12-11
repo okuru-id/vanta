@@ -423,6 +423,14 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       .filter((k) => k.startsWith("mockdb:vanta-") && !/^mockdb:vanta-agent-(history|proposal)-/.test(k))
       .map((k) => [k.slice(7), localStorage.getItem(k)])),
     kv_get: async ({ key }) => localStorage.getItem("mockdb:" + key),
+    chat_history_load: async ({ thread }) => new TextEncoder()
+      .encode(localStorage.getItem("mockdb:vanta-agent-history-" + thread) ?? "[]").buffer,
+    chat_history_save: async ({ thread, updates }) => {
+      const key = "mockdb:vanta-agent-history-" + thread;
+      const history = JSON.parse(localStorage.getItem(key) ?? "[]");
+      for (const [index, value] of updates) history[index] = JSON.parse(value);
+      localStorage.setItem(key, JSON.stringify(history));
+    },
     kv_set: async ({ key, value }) => {
       if (value != null) return localStorage.setItem("mockdb:" + key, value);
       localStorage.removeItem("mockdb:" + key);

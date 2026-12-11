@@ -137,16 +137,49 @@ export function useThreadChat<Entry, Proposal>(id: string, onSaveError: (e: unkn
   const scope = effectScope(true);
   let closed = false;
   let loading: Promise<boolean> | undefined;
-  const scheduleHistorySave = scheduleDbSave(historyKey, entries, onSaveError, true);
+  const dirtyEntries = new Set<number>();
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
 
-  // A text chunk or tool update only changes one entry. A deep watcher would walk the entire log.
-  function historyChanged() {
-    if (loaded.value && !closed) scheduleHistorySave();
+  async function saveHistory(): Promise<void> {
+    clearTimeout(saveTimer);
+    const previous = writing.get(historyKey);
+    if (previous) {
+      await previous.catch(() => {});
+      await (pending.get(historyKey)?.() ?? writing.get(historyKey));
+      return;
+    }
+
+    const indexes = [...dirtyEntries];
+    if (!indexes.length) return;
+    const history = toRaw(entries.value);
+    const updates = indexes.map(index => [index, JSON.stringify(toRaw(history[index]))]);
+    dirtyEntries.clear();
+    pending.delete(historyKey);
+    const write = invoke<void>("chat_history_save", { thread: id, updates })
+      .catch(e => {
+        for (const index of indexes) dirtyEntries.add(index);
+        pending.set(historyKey, saveHistory);
+        onSaveError(e);
+        throw e;
+      })
+      .finally(() => writing.delete(historyKey));
+    writing.set(historyKey, write);
+    await write;
+  }
+
+  // Keep the original dirty indexes on retry and serialize their latest versions.
+  function historyChanged(start: number, count = 1) {
+    if (!loaded.value || closed || !count) return;
+    for (let i = start; i < start + count; i++) dirtyEntries.add(i);
+    clearTimeout(saveTimer);
+    pending.set(historyKey, saveHistory);
+    saveTimer = setTimeout(() => void saveHistory().catch(() => {}), 300);
   }
 
   function appendEntries(...items: Entry[]) {
+    const start = entries.value.length;
     entries.value.push(...items);
-    historyChanged();
+    historyChanged(start, items.length);
   }
 
   async function read() {
@@ -154,9 +187,12 @@ export function useThreadChat<Entry, Proposal>(id: string, onSaveError: (e: unkn
     await nextTick();
     await Promise.all(keys.map(flushDb));
     if (closed) return false;
-    const [history, proposed] = await Promise.all(keys.map(key => invoke<string | null>("kv_get", { key })));
+    const [history, proposed] = await Promise.all([
+      invoke<ArrayBuffer>("chat_history_load", { thread: id }),
+      invoke<string | null>("kv_get", { key: proposalKey }),
+    ]);
     if (closed) return false;
-    const parsed = history == null ? [] : JSON.parse(history);
+    const parsed = JSON.parse(new TextDecoder().decode(history));
     if (!Array.isArray(parsed)) throw new Error("Invalid thread history");
     const parsedProposal = proposed == null ? null : JSON.parse(proposed);
     entries.value = parsed;

@@ -9,6 +9,7 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -412,7 +413,64 @@ pub fn kv_load_settings() -> Result<HashMap<String, String>, String> {
 
 #[tauri::command(async)]
 pub fn kv_get(key: String) -> Result<Option<String>, String> {
-    kv_read(&db()?.lock().unwrap(), &key)
+    let c = db()?.lock().unwrap();
+    let base = kv_read(&c, &key)?;
+    let Some(thread) = key.strip_prefix("vanta-agent-history-") else { return Ok(base) };
+    read_chat_history(&c, thread, base)
+}
+
+#[tauri::command(async)]
+pub fn chat_history_load(thread: String) -> Result<tauri::ipc::Response, String> {
+    let history = kv_get(format!("vanta-agent-history-{thread}"))?.unwrap_or_else(|| "[]".into());
+    // Avoid wrapping a potentially large JSON array in an escaped IPC JSON string.
+    Ok(tauri::ipc::Response::new(history.into_bytes()))
+}
+
+fn chat_history_range(thread: &str) -> (String, String) {
+    // '/' and '0' are adjacent in SQLite's binary collation.
+    (format!("agent-history/{thread}/"), format!("agent-history/{thread}0"))
+}
+
+fn read_chat_history(c: &Connection, thread: &str, base: Option<String>) -> Result<Option<String>, String> {
+    let (start, end) = chat_history_range(thread);
+    let mut st = c.prepare("SELECT key, value FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key")
+        .map_err(|e| e.to_string())?;
+    let rows = st.query_map(params![start, end], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        .map_err(|e| e.to_string())?;
+    let mut changes = Vec::new();
+    for row in rows {
+        let (key, value) = row.map_err(|e| e.to_string())?;
+        let index: usize = key[start.len()..].parse().map_err(|_| "Invalid chat history index")?;
+        changes.push((index, open("kv", &key, value)?));
+    }
+    if changes.is_empty() {
+        return Ok(base);
+    }
+
+    // Legacy history stays in its original row. Borrow the JSON entries rather than parsing
+    // nested tool output just to combine the original entries and subsequent edits.
+    let mut entries: Vec<&RawValue> = serde_json::from_str(base.as_deref().unwrap_or("[]"))
+        .map_err(|e| e.to_string())?;
+    for (index, value) in &changes {
+        let entry = serde_json::from_str(value).map_err(|e| e.to_string())?;
+        if *index == entries.len() {
+            entries.push(entry);
+        } else {
+            *entries.get_mut(*index).ok_or("Missing chat history entry")? = entry;
+        }
+    }
+    serde_json::to_string(&entries).map(Some).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+pub fn chat_history_save(thread: String, updates: Vec<(usize, String)>) -> Result<(), String> {
+    let (prefix, _) = chat_history_range(&thread);
+    let mut c = db()?.lock().unwrap();
+    let tx = c.transaction().map_err(|e| e.to_string())?;
+    for (index, value) in updates {
+        kv_write(&tx, &format!("{prefix}{index:020}"), Some(&value))?;
+    }
+    tx.commit().map_err(|e| e.to_string())
 }
 
 /// Seperti `is_locked`, untuk dipanggil saat koneksi sudah dipegang.
@@ -424,11 +482,16 @@ fn is_locked_inner() -> bool {
 #[tauri::command]
 pub fn kv_set(key: String, value: Option<String>) -> Result<(), String> {
     let c = db()?.lock().unwrap();
-    if let (None, Some(thread)) = (&value, key.strip_prefix("vanta-agent-history-")) {
+    if let Some(thread) = key.strip_prefix("vanta-agent-history-") {
         let tx = c.unchecked_transaction().map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM kv WHERE instr(key, ?1) = 1", [format!("acp-events/{thread}/")])
+        let (start, end) = chat_history_range(thread);
+        tx.execute("DELETE FROM kv WHERE key >= ?1 AND key < ?2", params![start, end])
             .map_err(|e| e.to_string())?;
-        kv_write(&tx, &key, None)?;
+        if value.is_none() {
+            tx.execute("DELETE FROM kv WHERE instr(key, ?1) = 1", [format!("acp-events/{thread}/")])
+                .map_err(|e| e.to_string())?;
+        }
+        kv_write(&tx, &key, value.as_deref())?;
         return tx.commit().map_err(|e| e.to_string());
     }
     kv_write(&c, &key, value.as_deref())
@@ -561,6 +624,32 @@ mod tests {
         for (key, _) in rows {
             kv_set(key.into(), None).unwrap();
         }
+    }
+
+    #[test]
+    fn chat_history_merges_and_retries_individual_entries() {
+        let _serial = TEST_DB_SERIAL.lock().unwrap_or_else(|guard| guard.into_inner());
+        let key = "vanta-agent-history-patches";
+        let base = r#"[{"role":"user","text":"original"},{"role":"agent","text":"draft"}]"#;
+        let edited = r#"{"role":"agent","text":"final"}"#;
+        let tool = r#"{"role":"tool","tool":{"rawOutput":{"lines":[1,2]}}}"#;
+        kv_set(key.into(), Some(base.into())).unwrap();
+
+        let updates = vec![(2, tool.to_owned()), (1, edited.to_owned())];
+        chat_history_save("patches".into(), updates.clone()).unwrap();
+        chat_history_save("patches".into(), updates).unwrap();
+        assert_eq!(
+            kv_get(key.into()).unwrap().unwrap(),
+            format!(r#"[{{"role":"user","text":"original"}},{edited},{tool}]"#)
+        );
+        assert_eq!(kv_read(&db().unwrap().lock().unwrap(), key).unwrap().as_deref(), Some(base));
+        assert!(!kv_load_settings().unwrap().keys().any(|key| key.starts_with("agent-history/")));
+
+        kv_set(key.into(), None).unwrap();
+        assert_eq!(kv_get(key.into()).unwrap(), None);
+        chat_history_save("patches".into(), vec![(0, edited.into())]).unwrap();
+        assert_eq!(kv_get(key.into()).unwrap().as_deref(), Some(format!("[{edited}]").as_str()));
+        kv_set(key.into(), None).unwrap();
     }
 
     #[test]

@@ -168,16 +168,16 @@ const segments = computed<HighlightSegment[] | null>(() => {
   return null;
 });
 
-function SearchCode() {
+function RenderedCode() {
   const search = props.search;
   let offset = props.searchOffset ?? 0;
-  if (!search) return cleanedCode.value;
-  if (!segments.value) return renderSearchText(cleanedCode.value, offset, search);
-  return segments.value.map(segment => {
-    const text = renderSearchText(segment.text, offset, search);
+  const rendered = segments.value?.flatMap<string | ReturnType<typeof h>>(segment => {
+    const text = search ? renderSearchText(segment.text, offset, search) : segment.text;
     offset += segment.text.length;
-    return h("span", { class: segment.cls }, text);
+    if (segment.cls) return [h("span", { class: segment.cls }, text)];
+    return typeof text === "string" ? [text] : text;
   });
+  return h("code", rendered ?? (search ? renderSearchText(cleanedCode.value, offset, search) : cleanedCode.value));
 }
 
 async function copy() {
@@ -225,7 +225,7 @@ async function copy() {
         <Copy v-else />
       </Button>
     </AppTooltip>
-    <pre class="md-code-pre m-0 overflow-x-auto px-3.5 py-2.5 text-[0.8rem] leading-[1.55]"><code><SearchCode v-if="search" /><template v-else-if="segments"><span v-for="(seg, idx) in segments" :key="idx" :class="seg.cls">{{ seg.text }}</span></template><template v-else>{{ cleanedCode }}</template></code></pre>
+    <pre class="md-code-pre m-0 overflow-x-auto px-3.5 py-2.5 text-[0.8rem] leading-[1.55]"><RenderedCode /></pre>
   </div>
 </template>
 
