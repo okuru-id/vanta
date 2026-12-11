@@ -1,16 +1,14 @@
 <script setup lang="ts">
 import AppTooltip from "@/components/AppTooltip.vue";
 import { invoke } from "@tauri-apps/api/core";
-import { Cpu, GitBranch, MemoryStick } from "@lucide/vue";
-import { Button } from "@/components/ui/button";
+import { Cpu, MemoryStick } from "@lucide/vue";
 import { computed, onMounted, onUnmounted, shallowRef } from "vue";
 import { lang, t } from "@/lib/i18n";
 import type AgentChat from "./AgentChat.vue";
 import AgentQuota from "./AgentQuota.vue";
 import AgentTokenUsage from "./AgentTokenUsage.vue";
 
-defineProps<{ agent?: InstanceType<typeof AgentChat>["footer"]; branch?: string }>();
-const emit = defineEmits<{ git: [] }>();
+defineProps<{ agent?: InstanceType<typeof AgentChat>["footer"] }>();
 
 interface ResourceUsage {
   cpuPercent: number | null;
@@ -77,21 +75,9 @@ function onQuotaWheel(event: WheelEvent) {
 </script>
 
 <template>
-  <footer class="grid min-h-6 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-t bg-background px-3 py-0.5 text-xs leading-none md:grid-cols-[auto_minmax(0,1fr)_auto] md:py-0">
-    <div class="col-start-1 row-start-1 flex min-w-0 items-center gap-1 justify-self-start">
-      <div class="flex shrink-0 items-center gap-1 empty:hidden"><slot name="left" /></div>
-      <AppTooltip v-if="branch" :text="t(`Branch ${branch} — buka perubahan git`, `Branch ${branch} — open Git changes`)">
-        <Button
-          variant="ghost"
-          size="xs"
-          class="h-5 min-w-0 max-w-28 gap-1 px-1.5 text-xs font-normal text-muted-foreground hover:text-foreground lg:max-w-40"
-          :aria-label="t(`Perubahan git (${branch})`, `Git changes (${branch})`)"
-          @click="emit('git')"
-        >
-          <GitBranch aria-hidden="true" class="size-3 shrink-0" />
-          <span class="truncate">{{ branch }}</span>
-        </Button>
-      </AppTooltip>
+  <footer class="grid min-h-6 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-t bg-background px-3 py-0.5 text-xs leading-none md:grid-cols-[minmax(14rem,1fr)_minmax(0,max-content)_minmax(14rem,1fr)] md:py-0">
+    <div class="col-start-1 row-start-1 flex min-w-0 items-center gap-1 justify-self-start empty:hidden">
+      <slot name="left" />
     </div>
     <div
       class="col-span-2 row-start-2 flex w-full min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:col-span-1 md:col-start-2 md:row-start-1"

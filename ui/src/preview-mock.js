@@ -419,7 +419,10 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       acp[id] = value;
       return acpOptions(acp);
     },
-    kv_load: async ({ prefix }) => Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith("mockdb:" + prefix)).map((k) => [k.slice(7), localStorage.getItem(k)])),
+    kv_load_settings: async () => Object.fromEntries(Object.keys(localStorage)
+      .filter((k) => k.startsWith("mockdb:vanta-") && !/^mockdb:vanta-agent-(history|proposal)-/.test(k))
+      .map((k) => [k.slice(7), localStorage.getItem(k)])),
+    kv_get: async ({ key }) => localStorage.getItem("mockdb:" + key),
     kv_set: async ({ key, value }) => {
       if (value != null) return localStorage.setItem("mockdb:" + key, value);
       localStorage.removeItem("mockdb:" + key);

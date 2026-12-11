@@ -384,23 +384,35 @@ pub fn master_reset(app: tauri::AppHandle) -> Result<(), String> {
 
 // ---------------------------------------------------------------- kv
 
-/// Semua isi yang key-nya diawali `prefix`. Saat terkunci hanya nilai yang dapat dibaca.
-#[tauri::command]
-pub fn kv_load(prefix: String) -> Result<HashMap<String, String>, String> {
+/// Data yang dibutuhkan untuk startup. Riwayat dan proposal dibaca per thread.
+#[tauri::command(async)]
+pub fn kv_load_settings() -> Result<HashMap<String, String>, String> {
     let c = db()?.lock().unwrap();
     let locked = is_locked_inner();
     let mut st = c
-        .prepare("SELECT key, value FROM kv WHERE substr(key, 1, length(?1)) = ?1")
+        .prepare(
+            "SELECT key, value FROM kv WHERE key GLOB 'vanta-*'
+             AND key NOT GLOB 'vanta-agent-history-*'
+             AND key NOT GLOB 'vanta-agent-proposal-*'",
+        )
         .map_err(|e| e.to_string())?;
-    let rows: Vec<(String, String)> = st
-        .query_map([&prefix], |r| Ok((r.get(0)?, r.get(1)?)))
-        .map_err(|e| e.to_string())?
-        .collect::<Result<_, _>>()
+    let rows = st
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
         .map_err(|e| e.to_string())?;
-    rows.into_iter()
-        .filter(|(k, v)| !locked || !v.starts_with(ENC) || plain_kv("kv", k))
-        .map(|(k, v)| Ok((k.clone(), open("kv", &k, v)?)))
-        .collect()
+    let mut settings = HashMap::new();
+    for row in rows {
+        let (key, value) = row.map_err(|e| e.to_string())?;
+        if !locked || !value.starts_with(ENC) || plain_kv("kv", &key) {
+            let value = open("kv", &key, value)?;
+            settings.insert(key, value);
+        }
+    }
+    Ok(settings)
+}
+
+#[tauri::command(async)]
+pub fn kv_get(key: String) -> Result<Option<String>, String> {
+    kv_read(&db()?.lock().unwrap(), &key)
 }
 
 /// Seperti `is_locked`, untuk dipanggil saat koneksi sudah dipegang.
@@ -521,11 +533,34 @@ mod tests {
         let _s = TEST_DB_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         kv_set("vanta-agent-x".into(), Some("[1]".into())).unwrap();
         kv_set("lain".into(), Some("2".into())).unwrap();
-        let m = kv_load("vanta-agent-".into()).unwrap();
-        assert_eq!(m.len(), 1);
+        let m = kv_load_settings().unwrap();
+        assert!(!m.contains_key("lain"));
         assert_eq!(m["vanta-agent-x"], "[1]");
         kv_set("vanta-agent-x".into(), None).unwrap();
-        assert!(kv_load("vanta-agent-".into()).unwrap().is_empty());
+        assert_eq!(kv_get("vanta-agent-x".into()).unwrap(), None);
+        kv_set("lain".into(), None).unwrap();
+    }
+
+    #[test]
+    fn startup_omits_chat_data_and_reads_existing_keys_on_demand() {
+        let _s = TEST_DB_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let rows = [
+            ("vanta-agent-history-deferred", r#"[{"role":"agent","text":"older reply"}]"#),
+            ("vanta-agent-history-deferred-other", "[]"),
+            ("vanta-agent-proposal-deferred", r#"{"profileId":"worker","task":"Review"}"#),
+            ("acp-events/deferred/1", "[]"),
+        ];
+        for (key, value) in rows {
+            kv_set(key.into(), Some(value.into())).unwrap();
+        }
+        let settings = kv_load_settings().unwrap();
+        for (key, value) in rows {
+            assert!(!settings.contains_key(key));
+            assert_eq!(kv_get(key.into()).unwrap().as_deref(), Some(value));
+        }
+        for (key, _) in rows {
+            kv_set(key.into(), None).unwrap();
+        }
     }
 
     #[test]
@@ -537,8 +572,8 @@ mod tests {
             kv_set(key.into(), Some("[]".into())).unwrap();
         }
         kv_set("vanta-agent-history-thread".into(), None).unwrap();
-        assert!(kv_load(first.into()).unwrap().is_empty());
-        assert_eq!(kv_load(second.into()).unwrap()[second], "[]");
+        assert_eq!(kv_get(first.into()).unwrap(), None);
+        assert_eq!(kv_get(second.into()).unwrap().as_deref(), Some("[]"));
         kv_set(second.into(), None).unwrap();
     }
 
@@ -583,15 +618,12 @@ mod tests {
         // Terkunci: rahasia tidak terbaca, tabel profil tidak boleh tertimpa.
         lock_db();
         assert!(is_locked());
-        {
-            let c = db().unwrap().lock().unwrap();
-            assert!(kv_read(&c, "vanta-m-snippets").is_err());
-        }
+        assert!(kv_get("vanta-m-snippets".into()).is_err());
         assert_eq!(secret_get("m1"), None);
         assert!(profiles_load().is_err());
         assert!(profiles_store(&[]).is_err());
         assert!(secret_set("m2", "x").is_err());
-        let kv = kv_load("vanta-".into()).unwrap();
+        let kv = kv_load_settings().unwrap();
         assert!(kv.contains_key("vanta-theme") && !kv.contains_key("vanta-m-snippets"));
         assert_eq!(kv[TASK_NOTIFICATIONS_KEY], "false");
         assert_eq!(kv[TASK_NOTIFICATION_SOUND_KEY], "false");
@@ -625,7 +657,7 @@ mod tests {
         lock_db();
         reset_db().unwrap();
         assert_eq!(secret_get("m1"), None);
-        assert_eq!(kv_load("vanta-theme".into()).unwrap()["vanta-theme"], "dark");
+        assert_eq!(kv_load_settings().unwrap()["vanta-theme"], "dark");
         assert!(!is_locked());
         secret_set("m1", "baru").unwrap();
         assert_eq!(raw("secrets", "id", "value", "m1"), "baru");

@@ -6,6 +6,7 @@ import { Collapsible, CollapsibleTrigger, CollapsibleContent } from "@/component
 import { t } from "@/lib/i18n";
 import { validationResults, type TurnActivity } from "@/lib/acpTimeline";
 import { changedFiles, previewDiff } from "@/lib/acpDiff";
+import AgentDiffPreview from "./AgentDiffPreview.vue";
 import AgentToolDetail from "./AgentToolDetail.vue";
 
 /** End-of-turn result: files the provider reported as changed and validation commands it ran.
@@ -47,7 +48,7 @@ const visible = computed(() => changesByPath.value.size > 0 || checks.value.leng
           </CollapsibleTrigger>
           <CollapsibleContent class="grid gap-1 py-1">
             <p v-if="!f.known">{{ t("Pratinjau diff tidak tersedia untuk seluruh perubahan.", "A full diff preview is unavailable.") }}</p>
-            <template v-for="(p, j) in f.previews" :key="j"><pre v-if="p" class="max-h-64 overflow-auto rounded-md bg-muted/40 p-2 font-mono text-[11px]">{{ p.text }}</pre></template>
+            <template v-for="(p, j) in f.previews" :key="j"><AgentDiffPreview v-if="p" :text="p.text" /></template>
           </CollapsibleContent>
         </Collapsible>
       </CollapsibleContent>

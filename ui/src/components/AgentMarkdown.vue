@@ -2,6 +2,7 @@
 import MarkdownIt from "markdown-it";
 import AgentCodeBlock from "@/components/AgentCodeBlock.vue";
 import AgentLocalImage, { joinLocalPath, resolveLocalImagePath } from "@/components/AgentLocalImage.vue";
+import { displayedCode, firstIntersectingMatch, renderSearchText, type ResponseHighlights } from "@/lib/responseSearch";
 
 export interface LocalFileLink {
   path: string;
@@ -231,6 +232,57 @@ for (const rule of ["fence", "code_block"] as const) {
     return `<div data-code-index="${index}"></div>`;
   };
 }
+
+function prepareMarkdown(text: string, cwd?: string) {
+  const env: MarkdownRenderEnv = { cwd, codeBlocks: [] };
+  const template = document.createElement("template");
+  template.innerHTML = md.render(text, env);
+  return { content: template.content, codeBlocks: env.codeBlocks ?? [] };
+}
+
+const SEARCH_BLOCKS = new Set([
+  "p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "td", "th", "br", "hr",
+]);
+
+function searchableMarkdown({ content, codeBlocks }: ReturnType<typeof prepareMarkdown>, offsets?: Map<Node, number>) {
+  const parts: string[] = [];
+  let length = 0;
+  function append(text: string, node?: Node) {
+    if (node) offsets?.set(node, length);
+    parts.push(text);
+    length += text.length;
+  }
+  function boundary() {
+    if (length && !parts.at(-1)?.endsWith("\n")) append("\n");
+  }
+  function visit(node: Node) {
+    if (node instanceof Text) {
+      // markdown-it inserts whitespace between block tags for HTML formatting.
+      if (!/^\s*\n\s*$/.test(node.data)) append(node.data, node);
+      return;
+    }
+    if (!(node instanceof HTMLElement)) return;
+
+    const { codeIndex, externalImage, localImage } = node.dataset;
+    if (codeIndex !== undefined) {
+      boundary();
+      append(displayedCode(codeBlocks[Number(codeIndex)].code), node);
+      boundary();
+      return;
+    }
+    const block = SEARCH_BLOCKS.has(node.localName);
+    if (block || localImage !== undefined) boundary();
+    if (externalImage !== undefined) append(node.dataset.alt?.trim() || externalImage, node);
+    else node.childNodes.forEach(visit);
+    if (block) boundary();
+  }
+  content.childNodes.forEach(visit);
+  return parts.join("");
+}
+
+export function responseSearchText(text: string, cwd?: string) {
+  return searchableMarkdown(prepareMarkdown(text, cwd));
+}
 </script>
 
 <script setup lang="ts">
@@ -241,7 +293,7 @@ import { Check, CircleAlert, Image as ImageIcon, Info, Lightbulb, OctagonAlert, 
 import AppTooltip from "@/components/AppTooltip.vue";
 import { t } from "@/lib/i18n";
 
-const props = defineProps<{ text: string; streaming?: boolean; cwd?: string; mentionable?: boolean }>();
+const props = defineProps<{ text: string; streaming?: boolean; cwd?: string; mentionable?: boolean; search?: ResponseHighlights }>();
 const emit = defineEmits<{
   preview: [image: { name: string; path: string; url: string }];
   mentionImage: [image: { name: string; path: string; url: string }];
@@ -257,25 +309,39 @@ const ALERT_META: Record<AlertKind, { icon: Component; label: () => string }> = 
 };
 
 const streamedText = refThrottled(toRef(props, "text"), 48);
+const prepared = computed(() => prepareMarkdown(props.streaming ? streamedText.value : props.text, props.cwd));
+const searchOffsets = computed(() => {
+  if (!props.search) return undefined;
+  const offsets = new Map<Node, number>();
+  searchableMarkdown(prepared.value, offsets);
+  return offsets;
+});
 const nodes = computed(() => {
-  const env: MarkdownRenderEnv = { cwd: props.cwd, codeBlocks: [] };
-  const template = document.createElement("template");
-  template.innerHTML = md.render(props.streaming ? streamedText.value : props.text, env);
-  const codeBlocks = env.codeBlocks ?? [];
+  const { content, codeBlocks } = prepared.value;
+  const offsets = searchOffsets.value;
+  const search = props.search;
   let imageIndex = 0;
 
   const renderNode = (node: Node): VNodeChild => {
-    if (node instanceof Text) return node.data;
+    const offset = offsets?.get(node);
+    if (node instanceof Text) {
+      return search && offset !== undefined ? renderSearchText(node.data, offset, search) : node.data;
+    }
     if (!(node instanceof HTMLElement)) return null;
 
     const codeIdx = node.dataset.codeIndex;
     if (codeIdx !== undefined) {
       const entry = codeBlocks[Number(codeIdx)];
       if (!entry) return null;
+      const match = search && offset !== undefined
+        ? search.matches[firstIntersectingMatch(search.matches, offset)]
+        : undefined;
       return h(AgentCodeBlock, {
         key: `code#${codeIdx}`,
         code: entry.code,
         lang: entry.lang,
+        search: match && offset !== undefined && match.start < offset + displayedCode(entry.code).length ? search : undefined,
+        searchOffset: offset,
       });
     }
 
@@ -302,7 +368,10 @@ const nodes = computed(() => {
           "data-url": externalImage,
           class: "inline-flex max-w-full items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-1.5 py-0.5 align-middle text-xs no-underline",
         },
-        [h(ImageIcon, { class: "size-3.5 shrink-0", "aria-hidden": "true" }), h("span", { class: "truncate" }, label)],
+        [
+          h(ImageIcon, { class: "size-3.5 shrink-0", "aria-hidden": "true" }),
+          h("span", { class: "truncate" }, search && offset !== undefined ? renderSearchText(label, offset, search) : label),
+        ],
       ));
     }
 
@@ -373,7 +442,7 @@ const nodes = computed(() => {
     }
     return h(node.localName, attrs, children);
   };
-  return Array.from(template.content.childNodes, renderNode);
+  return Array.from(content.childNodes, renderNode);
 });
 const MarkdownContent = () => nodes.value;
 
@@ -417,6 +486,8 @@ function openLink(event: Event) {
 .markdown :deep(:is(s, del)) { color: var(--muted-foreground); text-decoration: line-through; }
 .markdown :deep(kbd) { padding: 0.08rem 0.35rem; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; background: var(--secondary); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 0.8em; }
 .markdown :deep(mark) { padding: 0.05rem 0.25rem; border-radius: 4px; background: color-mix(in oklab, var(--warning) 28%, transparent); color: inherit; }
+.markdown :deep(.agent-search-match) { padding: 0; border-radius: 2px; background: color-mix(in oklab, var(--warning) 26%, var(--background)); color: var(--foreground); }
+.markdown :deep(.agent-search-match[data-active]) { background: var(--warning); color: light-dark(var(--foreground), var(--background)); }
 .markdown :deep(:is(sub, sup)) { font-size: 0.75em; line-height: 0; position: relative; vertical-align: baseline; }
 .markdown :deep(sup) { top: -0.45em; }
 .markdown :deep(sub) { bottom: -0.25em; }

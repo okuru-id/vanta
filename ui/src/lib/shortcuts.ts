@@ -25,6 +25,7 @@ const definitions = {
   sidebarMaximum: ["sidebar", "End"],
   renameConfirm: ["rename", "Enter"],
   renameCancel: ["rename", "Escape"],
+  chatFind: ["chat", ...(isMac ? ["Super+F", "Ctrl+F"] : ["Ctrl+F"])],
   chatSend: ["chat", "Enter"],
   chatStop: ["chat", "Escape"],
   chatNewline: ["chat", "Shift+Enter"],

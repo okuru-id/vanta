@@ -325,10 +325,11 @@ const agentWorkspace = ref<{
   footer: InstanceType<typeof AgentWorkspace>["footer"];
   compose: () => void;
   focusThreadSearch: () => void;
-  gitBranch: string;
-  toggleGit: () => void;
+  threadListOpen: boolean;
   toggleThreadList: () => void;
   hoverThreadList: () => void;
+  leaveThreadList: () => void;
+  dismissThreadList: (event: KeyboardEvent) => void;
   selectThreadById: (id: string, revealChat?: boolean) => void;
 } | null>(null);
 const tasksOpen = ref(false);
@@ -1362,6 +1363,7 @@ async function installUpdate() {
                 <li v-for="n in workspaceTools" :key="n.view" class="flex justify-center">
                   <AppTooltip :text="title(n.view)" side="right">
                     <Button
+                      :id="n.view === 'agent' && sidebarMini ? 'agent-thread-list-trigger' : undefined"
                       type="button"
                       variant="ghost"
                       size="sm"
@@ -1376,7 +1378,11 @@ async function installUpdate() {
                       ]"
                       :aria-label="n.view === 'agent' && sidebarMini ? t('Thread Agent', 'Agent threads') : title(n.view)"
                       :aria-current="menu === n.view ? 'page' : undefined"
+                      :aria-expanded="n.view === 'agent' && sidebarMini ? !!agentWorkspace?.threadListOpen : undefined"
+                      :aria-controls="n.view === 'agent' && sidebarMini && agentWorkspace?.threadListOpen ? 'agent-thread-list' : undefined"
                       @mouseenter="n.view === 'agent' && sidebarMini && agentWorkspace?.hoverThreadList()"
+                      @mouseleave="n.view === 'agent' && sidebarMini && agentWorkspace?.leaveThreadList()"
+                      @keydown="n.view === 'agent' && sidebarMini && agentWorkspace?.dismissThreadList($event)"
                       @click="n.view === 'agent' && sidebarMini ? agentWorkspace?.toggleThreadList() : openMenu(n.view)"
                     >
                       <component :is="n.icon" class="shrink-0" :class="sidebarMini ? 'size-[18px]' : 'size-4'" aria-hidden="true" />
@@ -2177,8 +2183,6 @@ async function installUpdate() {
     </main>
     <ResourceFooter
       :agent="agentWorkspace?.footer"
-      :branch="view === 'agent' ? agentWorkspace?.gitBranch : ''"
-      @git="agentWorkspace?.toggleGit()"
       class="col-span-full row-start-2"
     >
       <template #left>

@@ -1,9 +1,10 @@
-// Semua pengaturan dan data UI disimpan di SQLite lewat Rust, bukan localStorage.
-// Semua isi dimuat sekali sebelum app di-mount, jadi pembacaan tetap sinkron seperti useStorage.
+// Pengaturan UI dimuat dari SQLite sebelum app di-mount. Riwayat dibaca saat thread dibuka.
 import { invoke } from "@tauri-apps/api/core";
-import { effectScope, ref, watch, type EffectScope, type Ref } from "vue";
+import { effectScope, nextTick, ref, toRaw, watch, type EffectScope, type Ref } from "vue";
 
 const PREFIX = "vanta-";
+const HISTORY_PREFIX = "vanta-agent-history-";
+const PROPOSAL_PREFIX = "vanta-agent-proposal-";
 const cache = new Map<string, string>();
 const pending = new Map<string, () => Promise<void>>();
 const writing = new Map<string, Promise<void>>();
@@ -12,15 +13,20 @@ const refs = new Map<string, Ref<any>>();
 const scopes = new Map<string, EffectScope>();
 
 export async function initDb() {
-  const rows = (await invoke<Record<string, string> | null>("kv_load", { prefix: PREFIX }).catch(() => null)) ?? {};
+  const rows = (await invoke<Record<string, string> | null>("kv_load_settings").catch(() => null)) ?? {};
   for (const [k, v] of Object.entries(rows)) cache.set(k, v);
   // Pindahkan data lama dari localStorage sekali.
   for (const k of Object.keys(localStorage)) {
     if (!k.startsWith(PREFIX)) continue;
     const v = localStorage.getItem(k);
     if (v != null && !cache.has(k)) {
-      try { await invoke("kv_set", { key: k, value: v }); } catch { continue; }
-      cache.set(k, v);
+      const threadData = k.startsWith(HISTORY_PREFIX) || k.startsWith(PROPOSAL_PREFIX);
+      try {
+        if (!threadData || await invoke<string | null>("kv_get", { key: k }) == null) {
+          await invoke("kv_set", { key: k, value: v });
+        }
+      } catch { continue; }
+      if (!threadData) cache.set(k, v);
     }
     localStorage.removeItem(k);
   }
@@ -28,7 +34,7 @@ export async function initDb() {
 
 /** Pengganti localStorage.getItem / setItem. */
 export function dbGet(key: string) {
-  pending.get(key)?.();
+  void pending.get(key)?.().catch(() => {});
   return cache.get(key) ?? null;
 }
 export function dbSet(key: string, value: string | null) {
@@ -36,21 +42,23 @@ export function dbSet(key: string, value: string | null) {
   invoke("kv_set", { key, value }).catch(() => {});
 }
 
-addEventListener("beforeunload", () => pending.forEach((f) => f()));
+addEventListener("beforeunload", () => [...pending.values()].forEach((flush) => void flush().catch(() => {})));
 
 /** Hapus key dari database dan dari memori (ref, watcher, cache), contoh riwayat thread yang dihapus. */
 export async function dbDelete(key: string) {
-  if (key.startsWith("vanta-agent-history-")) {
-    const prefix = "acp-events/" + key.slice("vanta-agent-history-".length) + "/";
+  if (key.startsWith(HISTORY_PREFIX)) {
+    const prefix = "acp-events/" + key.slice(HISTORY_PREFIX.length) + "/";
     const batches = [...new Set([...pending.keys(), ...writing.keys()])].filter(k => k.startsWith(prefix));
     await Promise.all(batches.map(flushDb));
     for (const batch of batches) pending.delete(batch);
   }
-  await flushDb(key);
+  await flushDb(key).catch(() => {});
+  pending.delete(key);
   scopes.get(key)?.stop();
   scopes.delete(key);
   refs.delete(key);
-  dbSet(key, null);
+  cache.delete(key);
+  await invoke("kv_set", { key, value: null });
 }
 
 /** Simpan perubahan untuk satu key, atau tunggu seluruh penulisan sebelum aplikasi dikunci. */
@@ -59,8 +67,8 @@ export async function flushDb(key?: string) {
     await (pending.get(key)?.() ?? writing.get(key));
     return;
   }
-  for (const flush of [...pending.values()]) flush();
-  await Promise.allSettled(writing.values());
+  const writes = [...pending.values()].map(flush => flush());
+  await Promise.allSettled([...writes, ...writing.values()]);
 }
 
 export function useDb<T>(key: string, initial: T, onError?: (e: unknown) => void): Ref<T> {
@@ -74,30 +82,104 @@ export function useDb<T>(key: string, initial: T, onError?: (e: unknown) => void
     if (typeof initial === "string" && typeof value !== "string") value = raw as T;
   }
   const state = ref(value) as Ref<T>;
+  // Scope terpisah: tetap menyimpan walau komponen pertama yang memakainya sudah dilepas.
+  const scope = effectScope(true);
+  scope.run(() => watchDb(key, state, onError));
+  scopes.set(key, scope);
+  refs.set(key, state);
+  return state;
+}
+
+function watchDb<T>(key: string, state: Ref<T>, onError?: (e: unknown) => void, threadData = false) {
+  watch(state, scheduleDbSave(key, state, onError, threadData), { deep: true });
+}
+
+function scheduleDbSave<T>(key: string, state: Ref<T>, onError?: (e: unknown) => void, threadData = false) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const flush = () => {
     clearTimeout(timer);
     pending.delete(key);
-    const v = state.value == null ? null : JSON.stringify(state.value);
-    if (v == null) cache.delete(key); else cache.set(key, v);
+    const v = state.value == null ? null : JSON.stringify(threadData ? toRaw(state.value) : state.value);
+    if (!threadData) {
+      if (v == null) cache.delete(key); else cache.set(key, v);
+    }
     const previous = writing.get(key);
     const persist = () => invoke<void>("kv_set", { key, value: v });
-    const write = (previous ? previous.then(persist) : persist())
-      .catch((e) => onError?.(e))
+    const write = (previous ? previous.catch(() => {}).then(persist) : persist())
+      .catch((e) => {
+        onError?.(e);
+        if (threadData) {
+          // Pertahankan perubahan yang belum tersimpan sampai percobaan berikutnya.
+          if (!pending.has(key) && writing.get(key) === write) pending.set(key, flush);
+          throw e;
+        }
+      })
       .finally(() => { if (writing.get(key) === write) writing.delete(key); });
     writing.set(key, write);
     return write;
   };
-  // Scope terpisah: tetap menyimpan walau komponen pertama yang memakainya sudah dilepas.
-  const scope = effectScope(true);
-  scope.run(() => watch(state, () => {
+  return () => {
     clearTimeout(timer);
     pending.set(key, flush);
-    timer = setTimeout(flush, 300);
-  }, { deep: true }));
-  scopes.set(key, scope);
-  refs.set(key, state);
-  return state;
+    timer = setTimeout(() => void flush().catch(() => {}), 300);
+  };
+}
+
+/** Chat memiliki riwayatnya selama masih terpasang. Hanya penulisan yang tertunda
+ *  boleh menahan referensi setelah chat dilepas. */
+export function useThreadChat<Entry, Proposal>(id: string, onSaveError: (e: unknown) => void) {
+  const historyKey = HISTORY_PREFIX + id;
+  const proposalKey = PROPOSAL_PREFIX + id;
+  const keys = [historyKey, proposalKey];
+  const entries = ref<Entry[]>([]) as Ref<Entry[]>;
+  const proposal = ref<Proposal | null>(null) as Ref<Proposal | null>;
+  const loaded = ref(false);
+  const scope = effectScope(true);
+  let closed = false;
+  let loading: Promise<boolean> | undefined;
+  const scheduleHistorySave = scheduleDbSave(historyKey, entries, onSaveError, true);
+
+  // A text chunk or tool update only changes one entry. A deep watcher would walk the entire log.
+  function historyChanged() {
+    if (loaded.value && !closed) scheduleHistorySave();
+  }
+
+  function appendEntries(...items: Entry[]) {
+    entries.value.push(...items);
+    historyChanged();
+  }
+
+  async function read() {
+    // Tunggu watcher proposal komponen lama sebelum membaca ulang.
+    await nextTick();
+    await Promise.all(keys.map(flushDb));
+    if (closed) return false;
+    const [history, proposed] = await Promise.all(keys.map(key => invoke<string | null>("kv_get", { key })));
+    if (closed) return false;
+    const parsed = history == null ? [] : JSON.parse(history);
+    if (!Array.isArray(parsed)) throw new Error("Invalid thread history");
+    const parsedProposal = proposed == null ? null : JSON.parse(proposed);
+    entries.value = parsed;
+    proposal.value = parsedProposal;
+    scope.run(() => watchDb(proposalKey, proposal, onSaveError, true));
+    loaded.value = true;
+    return true;
+  }
+
+  function load() {
+    if (closed) return Promise.resolve(false);
+    if (loaded.value) return Promise.resolve(true);
+    return loading ??= read().finally(() => { loading = undefined; });
+  }
+
+  async function release() {
+    closed = true;
+    await nextTick();
+    scope.stop();
+    await Promise.allSettled(keys.map(flushDb));
+  }
+
+  return { entries, appendEntries, historyChanged, proposal, loaded, load, release };
 }
 
 /** Store immutable batches outside the startup prefix so opening the app doesn't load

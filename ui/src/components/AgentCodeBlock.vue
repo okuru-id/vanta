@@ -129,20 +129,21 @@ function highlightShell(code: string): HighlightSegment[] {
 </script>
 
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from "vue";
+import { computed, h, ref, shallowRef, watch } from "vue";
 import { Check, Copy } from "@lucide/vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
+import { displayedCode, renderSearchText, type ResponseHighlights } from "@/lib/responseSearch";
 
-const props = defineProps<{ code: string; lang?: string }>();
+const props = defineProps<{ code: string; lang?: string; search?: ResponseHighlights; searchOffset?: number }>();
 
 const copied = ref(false);
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
 const rawLabel = computed(() => props.lang?.trim().split(/[\s{:,]/)[0] ?? "");
 const normalized = computed(() => normalizeLang(props.lang ?? ""));
-const cleanedCode = computed(() => props.code.replace(/\n$/, ""));
+const cleanedCode = computed(() => displayedCode(props.code));
 const support = shallowRef<LanguageSupport | null>(null);
 
 let loadSeq = 0;
@@ -166,6 +167,18 @@ const segments = computed<HighlightSegment[] | null>(() => {
   if (support.value) return highlightWithLezer(code, support.value);
   return null;
 });
+
+function SearchCode() {
+  const search = props.search;
+  let offset = props.searchOffset ?? 0;
+  if (!search) return cleanedCode.value;
+  if (!segments.value) return renderSearchText(cleanedCode.value, offset, search);
+  return segments.value.map(segment => {
+    const text = renderSearchText(segment.text, offset, search);
+    offset += segment.text.length;
+    return h("span", { class: segment.cls }, text);
+  });
+}
 
 async function copy() {
   await navigator.clipboard.writeText(cleanedCode.value).catch(() => {});
@@ -212,7 +225,7 @@ async function copy() {
         <Copy v-else />
       </Button>
     </AppTooltip>
-    <pre class="md-code-pre m-0 overflow-x-auto px-3.5 py-2.5 text-[0.8rem] leading-[1.55]"><code><template v-if="segments"><span v-for="(seg, idx) in segments" :key="idx" :class="seg.cls">{{ seg.text }}</span></template><template v-else>{{ cleanedCode }}</template></code></pre>
+    <pre class="md-code-pre m-0 overflow-x-auto px-3.5 py-2.5 text-[0.8rem] leading-[1.55]"><code><SearchCode v-if="search" /><template v-else-if="segments"><span v-for="(seg, idx) in segments" :key="idx" :class="seg.cls">{{ seg.text }}</span></template><template v-else>{{ cleanedCode }}</template></code></pre>
   </div>
 </template>
 

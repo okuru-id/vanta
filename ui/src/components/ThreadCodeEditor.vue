@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
-import { bracketMatching, defaultHighlightStyle, indentOnInput, syntaxHighlighting, HighlightStyle } from "@codemirror/language";
+import { bracketMatching, defaultHighlightStyle, indentOnInput, syntaxHighlighting, HighlightStyle, StreamLanguage } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 import { EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, type Command } from "@codemirror/view";
 import * as commands from "@codemirror/commands";
 import { t } from "@/lib/i18n";
 import ThreadLineBlame from "@/components/ThreadLineBlame.vue";
 import type { ThreadFileTab } from "@/lib/threadFileTabs";
+import { dartSource, dartProjectConfig } from "@/lib/dartFiles";
 import { matchesShortcut, type ShortcutAction } from "@/lib/shortcuts";
 
-const props = defineProps<{ file: ThreadFileTab }>();
+const props = defineProps<{ file: ThreadFileTab; hideBlame?: boolean; inputLimit?: number }>();
 const emit = defineEmits<{ save: []; ready: []; cursor: [line: number, column: number]; language: [name: string] }>();
 const mount = ref<HTMLElement>();
 const activeLine = ref(1);
@@ -37,14 +38,17 @@ const standardBindings = [...commands.defaultKeymap, ...commands.historyKeymap]
   .filter(binding => !binding.run || !remappable.has(binding.run));
 
 type Grammar = [string, () => Promise<Extension>];
+const yamlGrammar: Grammar = ["YAML", async () => (await import("@codemirror/lang-yaml")).yaml()];
 const definitions: [RegExp, Grammar][] = [
+  [dartSource, ["Dart", async () => StreamLanguage.define((await import("@codemirror/legacy-modes/mode/clike")).dart)]],
   [/\.vue$/i, ["Vue", async () => (await import("@codemirror/lang-vue")).vue()]],
   [/\.(?:tsx?|mts|cts)$/i, ["TypeScript", async () => (await import("@codemirror/lang-javascript")).javascript({ typescript: true, jsx: /\.tsx$/i.test(props.file.name) })]],
   [/\.(?:jsx?|mjs|cjs)$/i, ["JavaScript", async () => (await import("@codemirror/lang-javascript")).javascript({ jsx: /\.jsx$/i.test(props.file.name) })]],
   [/\.rs$/i, ["Rust", async () => (await import("@codemirror/lang-rust")).rust()]],
   [/\.pyi?$/i, ["Python", async () => (await import("@codemirror/lang-python")).python()]],
   [/\.json[c]?$/i, ["JSON", async () => (await import("@codemirror/lang-json")).json()]],
-  [/\.ya?ml$/i, ["YAML", async () => (await import("@codemirror/lang-yaml")).yaml()]],
+  [dartProjectConfig, yamlGrammar],
+  [/\.ya?ml$/i, yamlGrammar],
   [/\.html?$/i, ["HTML", async () => (await import("@codemirror/lang-html")).html()]],
   [/\.css$/i, ["CSS", async () => (await import("@codemirror/lang-css")).css()]],
   [/\.(md|markdown)$/i, ["Markdown", async () => (await import("@codemirror/lang-markdown")).markdown()]],
@@ -89,12 +93,16 @@ defineExpose({ focus, revealLine });
 onMounted(async () => {
   if (!mount.value) return;
   const file = props.file;
+  const inputLimit = props.inputLimit;
   const language = new Compartment();
   // Cache editor state, not DOM. Undo and selection survive tab switches.
   // Reconfigure instance-specific callbacks each time the editor is mounted.
   const callbacks = new Compartment();
   let state = file.editorState;
   const behavior = [
+    ...(inputLimit === undefined ? [] : [EditorState.changeFilter.of(({ newDoc, startState }) =>
+      !file.saving && (newDoc.length <= inputLimit || newDoc.length <= startState.doc.length),
+    )]),
     lineNumbers({
       domEventHandlers: {
         click(editor, block) {
@@ -188,7 +196,7 @@ const reconfigure = new WeakMap<ThreadFileTab, { callbacks: Compartment; languag
 <template>
   <div class="flex min-h-0 min-w-0 flex-1 flex-col">
     <div ref="mount" data-thread-code-editor class="thread-code min-h-0 min-w-0 flex-1" />
-    <ThreadLineBlame ref="blame" :path="file.path" :line="activeLine" :revision="file.revision" :dirty="file.dirty" />
+    <ThreadLineBlame v-if="!hideBlame" ref="blame" :path="file.path" :line="activeLine" :revision="file.revision" :dirty="file.dirty" />
   </div>
 </template>
 

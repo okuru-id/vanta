@@ -15,7 +15,7 @@ import {
 } from "@/components/ui/context-menu";
 import type { MenuEntry, MenuItem } from "@/lib/context-menu";
 
-const props = defineProps<{ items: () => MenuEntry[]; disabled?: boolean }>();
+const props = defineProps<{ items: () => MenuEntry[]; disabled?: boolean; contentClass?: string }>();
 
 const open = ref(false);
 const list = shallowRef<MenuEntry[]>([]);
@@ -48,7 +48,7 @@ function closed(e: Event) {
     <ContextMenuTrigger as-child :disabled="disabled">
       <slot />
     </ContextMenuTrigger>
-    <ContextMenuContent class="min-w-52" @close-auto-focus="closed">
+    <ContextMenuContent class="min-w-52" :class="contentClass" @close-auto-focus="closed">
       <template v-for="(x, i) in list" :key="i">
         <ContextMenuSeparator v-if="x === '-'" />
         <ContextMenuSub v-else-if="x.children">
@@ -56,7 +56,7 @@ function closed(e: Event) {
             <component :is="x.icon" v-if="x.icon" />
             {{ x.label }}
           </ContextMenuSubTrigger>
-          <ContextMenuSubContent class="max-h-80 max-w-72 overflow-y-auto">
+          <ContextMenuSubContent class="max-h-80 max-w-72 overflow-y-auto" :class="contentClass">
             <template v-for="(y, j) in x.children" :key="j">
               <ContextMenuSeparator v-if="y === '-'" />
               <AppTooltip v-else :text="y.shortcut" side="right">

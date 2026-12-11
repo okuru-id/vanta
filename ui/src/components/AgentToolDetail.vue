@@ -5,6 +5,7 @@ import { computed } from "vue";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import type { AcpToolCall } from "@/types";
+import AgentDiffPreview from "./AgentDiffPreview.vue";
 
 // Isi tool call: dipakai di percakapan dan di kartu izin, jadi yang disetujui selalu terlihat utuh.
 const props = defineProps<{ tool: AcpToolCall }>();
@@ -36,7 +37,7 @@ const box = "max-h-64 overflow-auto rounded-md bg-muted/50 p-2.5 font-mono text-
     <pre v-if="input" :class="box">{{ input }}</pre>
     <div v-for="(d, i) in diffs" :key="i" class="grid gap-1">
       <span class="font-mono text-[11px] break-all text-muted-foreground">{{ d.path }}</span>
-      <pre v-if="d.preview" :class="box">{{ d.preview.text }}</pre>
+      <AgentDiffPreview v-if="d.preview" :text="d.preview.text" wrap />
       <Collapsible v-else>
         <CollapsibleTrigger as-child><Button variant="ghost" size="xs">{{ t("Lihat isi sebelum dan sesudah", "Show before and after") }}</Button></CollapsibleTrigger>
         <CollapsibleContent>

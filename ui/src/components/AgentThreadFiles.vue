@@ -15,7 +15,7 @@ import { t } from "@/lib/i18n";
 import { fileEditorError } from "@/lib/fileEditorErrors";
 import { newThreadFileTab, type ThreadFileTab, type ThreadFileTabs } from "@/lib/threadFileTabs";
 
-const props = defineProps<{ cwd: string; workspace: ThreadFileTabs }>();
+const props = defineProps<{ cwd: string; workspace: ThreadFileTabs; focusOnMount?: boolean }>();
 // Keep one root for the lifetime of this panel, even if ACP reports a new cwd while editing.
 const root = props.cwd;
 const emit = defineEmits<{ close: []; saved: [] }>();
@@ -501,7 +501,11 @@ async function closeFile(file: ThreadFileTab) {
   if (editing.value) tabButton(editing.value.path)?.focus();
   else resultButton.get(file.path)?.focus();
 }
-onMounted(() => void browse());
+const closeButton = ref<InstanceType<typeof Button> | null>(null);
+onMounted(() => {
+  if (props.focusOnMount) void nextTick(() => (closeButton.value?.$el as HTMLButtonElement | undefined)?.focus());
+  void browse();
+});
 onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clear(); });
 </script>
 
@@ -530,6 +534,7 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
         </AppTooltip>
         <AppTooltip :text="t('Tutup panel file', 'Close files panel')">
           <Button
+            ref="closeButton"
             variant="ghost" size="icon-xs"
             :aria-label="t('Tutup panel file', 'Close files panel')"
             @click="emit('close')"

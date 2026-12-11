@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AppTooltip from "@/components/AppTooltip.vue";
-import { matchesShortcut } from "@/lib/shortcuts";
+import { isRecordingShortcut, matchesShortcut } from "@/lib/shortcuts";
 import { dbDelete, dbGet, flushDb, useDb } from "@/lib/db";
 import { confirm } from "@/lib/confirm";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, shallowReactive, watch } from "vue";
@@ -142,34 +142,58 @@ const browserOpen = computed({
 });
 const filesOpen = ref(false);
 const filesSide = ref<"files" | "git">("files");
-const threadListOpen = ref(false);
-const threadListPinned = ref(false);
-/** Tombol Agent di rail mini (App.vue) jadi pemicu hover panel thread; tanpa tombol chat terpisah. */
-const threadListButton = ref<HTMLElement | null>(null);
+const threadListMode = ref<"hover" | "pinned" | null>(null);
+const threadListOpen = computed(() => threadListMode.value !== null);
 const { start: scheduleThreadListClose, stop: cancelThreadListClose } = useTimeoutFn(() => {
-  if (!threadListPinned.value && !archiveOpen.value) closeThreadList();
+  if (threadListMode.value === "hover" && !archiveOpen.value) closeThreadList();
 }, 180, { immediate: false });
 
 function closeThreadList(restoreFocus = false) {
   cancelThreadListClose();
-  threadListOpen.value = false;
-  threadListPinned.value = false;
-  if (restoreFocus) threadListButton.value?.focus();
+  threadListMode.value = null;
+  if (restoreFocus) document.getElementById("agent-thread-list-trigger")?.focus();
 }
 
 function toggleThreadList() {
-  if (threadListPinned.value) {
+  if (threadListMode.value === "pinned") {
     closeThreadList();
     return;
   }
-  threadListPinned.value = true;
-  threadListOpen.value = true;
+  cancelThreadListClose();
+  threadListMode.value = "pinned";
 }
 
-/** Hover tombol Agent di rail mini: buka panel thread; kliknya men-pin panel. */
 function hoverThreadList() {
-  if (props.sidebarMini) threadListOpen.value = true;
+  cancelThreadListClose();
+  if (!threadListOpen.value) threadListMode.value = "hover";
 }
+
+function leaveThreadList() {
+  if (threadListMode.value === "hover") scheduleThreadListClose();
+}
+
+function dismissThreadList(event: KeyboardEvent) {
+  if (threadListOpen.value) dismissByKey(event, () => closeThreadList(true));
+}
+
+function dismissPinnedThreadList() {
+  if (threadListMode.value === "pinned" && !archiveOpen.value) closeThreadList();
+}
+
+useEventListener(window, "click", (event: MouseEvent) => {
+  if (threadListMode.value !== "pinned") return;
+  const inside = event.composedPath().some(node => node instanceof Element &&
+    node.matches("#agent-thread-list, #agent-thread-list-trigger, .agent-thread-list-menu"));
+  if (!inside) dismissPinnedThreadList();
+}, { capture: true });
+
+useEventListener(window, "blur", () => {
+  if (threadListMode.value !== "pinned") return;
+  // Klik di dalam iframe tidak mengirim event click ke jendela induk.
+  window.setTimeout(() => {
+    if (document.activeElement instanceof HTMLIFrameElement) dismissPinnedThreadList();
+  }, 0);
+});
 
 watch(() => props.sidebarMini, (mini) => {
   if (!mini) closeThreadList();
@@ -207,12 +231,11 @@ onUnmounted(() => wideQuery.removeEventListener("change", onWideLayout));
 /** Chat pindah ke panel kanan selama panel Thread files terbuka. */
 const chatDocked = computed(() => filesShown.value && wideLayout.value);
 const browserShown = computed(() => browserOpen.value && !filesShown.value);
-const filePanelButton = ref<InstanceType<typeof Button> | null>(null);
 const fileWorkspace = computed(() => {
   const thread = current.value;
   return thread ? chats.get(thread.id)?.getWorkspaceDir() || thread.cwd : "";
 });
-/** Footer branch: buka tab Git di Thread files, atau tutup bila sudah terbuka. */
+/** Buka tab Git lewat nama cabang di chatbox, atau tutup bila sudah terbuka. */
 function toggleGit() {
   const fromHistory = dismissHistory();
   if (!fromHistory && filesShown.value && filesSide.value === "git") return void closeFiles();
@@ -235,19 +258,17 @@ function openChatFile(thread: AgentThread, target: LocalFileLink) {
   editorTabs(thread.id).pendingOpen = { ...target, seq: ++fileOpenSeq };
 }
 function toggleFiles() {
-  const fromHistory = dismissHistory();
+  if (filesShown.value && filesSide.value === "files") return void closeFiles();
   filesSide.value = "files";
-  filesOpen.value = !props.active || fromHistory || !filesOpen.value;
-  if (!props.active) emit("activate");
+  filesOpen.value = true;
 }
 async function closeFiles() {
   filesOpen.value = false;
   await nextTick();
-  (filePanelButton.value?.$el as HTMLButtonElement | undefined)?.focus();
+  if (current.value) chats.get(current.value.id)?.focusFilePanelButton();
 }
 const gitBranches = reactive<Record<string, string>>({});
-const gitBranch = computed(() => (current.value ? gitBranches[current.value.cwd] ?? "" : ""));
-defineExpose({ footer, compose, focusThreadSearch, gitBranch, toggleGit, toggleThreadList, hoverThreadList, selectThreadById });
+defineExpose({ footer, compose, focusThreadSearch, threadListOpen, toggleThreadList, hoverThreadList, leaveThreadList, dismissThreadList, selectThreadById });
 const gitBranchSeqs = new Map<string, number>();
 let nextGitBranchSeq = 0;
 let gitBranchLoading = false;
@@ -865,7 +886,11 @@ async function deleteThread(thread: AgentThread, withWorktree = false) {
   await nextTick();
   for (const id of ids) {
     for (const key of [`vanta-agent-history-${id}`, `vanta-agent-proposal-${id}`]) {
-      await dbDelete(key);
+      try {
+        await dbDelete(key);
+      } catch (e) {
+        toast.error(t("Gagal menghapus data chat", "Could not delete chat data"), { description: String(e) });
+      }
     }
   }
 }
@@ -956,7 +981,7 @@ async function report(parentId: string, text: string) {
   const chat = chats.get(parentId);
   if (!chat) return;
   if (!states[parentId]?.running) await chat.start();
-  chat.deliver(text);
+  await chat.deliver(text);
 }
 
 const agentsOf = (thread: AgentThread) => thread.agents?.length ? thread.agents : [thread.profile.id];
@@ -972,6 +997,7 @@ async function switchAgent(thread: AgentThread, profileKey: string, modelId?: st
   const profile = profiles.value.find(p => p.id === profileKey);
   const chat = chats.get(thread.id);
   if (!profile || !chat || (profile.id === thread.profile.id && !thread.orchestrator)) return false;
+  if (!(await chat.loadHistory()) || chats.get(thread.id) !== chat) return false;
   if (modelId) profile.defaultModel = modelId;
   delete thread.orchestrator;
   await chat.stop();
@@ -991,6 +1017,7 @@ async function switchMode(thread: AgentThread, value: string, modelId?: string) 
   if (!team) return switchAgent(thread, value, modelId);
   const chat = chats.get(thread.id);
   if (!chat || value === threadMode(thread)) return false;
+  if (!(await chat.loadHistory()) || chats.get(thread.id) !== chat) return false;
   await chat.stop();
   await nextTick();
   const from = thread.profile.id;
@@ -1238,13 +1265,29 @@ function stateDot(id: string) {
   if (state?.running) return "bg-success";
   return "bg-muted-foreground/45";
 }
+const searchableThread = computed(() => (
+  props.active && !historyParent.value && (!filesShown.value || chatDocked.value) && !(fullBrowser.value && chatHidden.value)
+    ? current.value?.id
+    : undefined
+));
+
+useEventListener(window, "keydown", (event: KeyboardEvent) => {
+  const id = searchableThread.value;
+  if (!id || isRecordingShortcut(event) || !matchesShortcut("chatFind", event)) return;
+  if (document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [data-vanta-file-editor]')) return;
+  if (event.target instanceof Element && event.target.closest('#agent-thread-files, .xterm, [data-agent-browser], [role="menu"], [role="listbox"]')) return;
+  const chat = chats.get(id);
+  if (!chat) return;
+  event.preventDefault();
+  void chat.openSearch();
+});
 </script>
 
 <template>
   <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
     <DefineThreadButton v-slot="{ thread, label, compact, delegationCount }">
       <div :class="compact ? 'flex items-center justify-center' : 'flex min-w-0 flex-1 items-center gap-0.5'">
-      <ContextActions :items="() => threadMenu(thread)">
+      <ContextActions :items="() => threadMenu(thread)" :content-class="compact ? undefined : 'agent-thread-list-menu'">
         <AppTooltip :text="`${label || thread.title} · ${agentLabel(thread)} · ${stateText(thread.id)}`" side="right">
           <Button
             variant="ghost"
@@ -1290,7 +1333,7 @@ function stateDot(id: string) {
             ><Ellipsis /></Button>
           </AppTooltip>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" @close-auto-focus="event => focusHistoryAfterMenu(event, thread.id)">
+        <DropdownMenuContent align="end" :class="!compact && 'agent-thread-list-menu'" @close-auto-focus="event => focusHistoryAfterMenu(event, thread.id)">
           <DropdownMenuItem v-if="delegationCount" @select="openDelegationHistory(thread)">
             <History />{{ t("Riwayat delegasi", "Delegation history") }}
             <span class="ml-auto pl-2 text-xs tabular-nums text-muted-foreground">{{ delegationCount }}</span>
@@ -1301,17 +1344,6 @@ function stateDot(id: string) {
       </div>
     </DefineThreadButton>
     <Teleport defer to="#agent-toolbar-actions">
-      <AppTooltip v-if="current" :text="t('File thread — folder kerja', 'Thread files — working folder')">
-        <Button
-          ref="filePanelButton"
-          size="icon-sm" class="size-7"
-          :variant="filesShown && !historyParent ? 'secondary' : 'ghost'"
-          :aria-expanded="filesShown && !historyParent"
-          :aria-controls="filesShown && !historyParent ? 'agent-thread-files' : undefined"
-          :aria-label="t('File thread', 'Thread files')"
-          @click="toggleFiles"
-        ><FolderOpen /></Button>
-      </AppTooltip>
       <AppTooltip v-if="current" :text="t('Browser frontend: tunjuk elemen ke agent', 'Frontend browser: point the agent at elements')">
         <Button
           size="icon-sm" class="size-7"
@@ -1329,8 +1361,8 @@ function stateDot(id: string) {
       <div
         :class="sidebarMini ? 'flex shrink-0' : 'flex min-h-0 flex-1'"
         @mouseenter="cancelThreadListClose()"
-        @mouseleave="sidebarMini && threadListOpen && scheduleThreadListClose()"
-        @keydown="sidebarMini && threadListOpen && dismissByKey($event, () => closeThreadList(true))"
+        @mouseleave="leaveThreadList"
+        @keydown="dismissThreadList"
       >
         <section
           v-if="!sidebarMini || threadListOpen"
@@ -1410,7 +1442,7 @@ function stateDot(id: string) {
               class="h-full min-w-0 text-[13px] [&::-webkit-search-cancel-button]:appearance-none"
               :aria-label="t('Cari thread', 'Search threads')"
               :placeholder="t('Cari thread…', 'Search threads…')"
-              @keydown="dismissByKey($event, clearProjectSearch)"
+              @keydown="projectSearch && dismissByKey($event, clearProjectSearch)"
             />
             <InputGroupAddon v-if="projectSearch" align="inline-end" class="pr-2">
               <InputGroupButton size="icon-xs" :aria-label="t('Hapus pencarian thread', 'Clear thread search')" @click="clearProjectSearch"><X /></InputGroupButton>
@@ -1433,7 +1465,7 @@ function stateDot(id: string) {
               }"
               @update:open="toggle('p:' + path)"
             >
-              <ContextActions :items="() => projectMenu(path)">
+              <ContextActions :items="() => projectMenu(path)" content-class="agent-thread-list-menu">
                 <div class="flex min-w-0 items-center gap-0.5">
                   <CollapsibleTrigger as-child>
                     <AppTooltip :text="path || '~'">
@@ -1476,7 +1508,7 @@ function stateDot(id: string) {
                         ><GripVertical class="size-3.5" /></Button>
                       </AppTooltip>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
+                    <DropdownMenuContent align="end" class="agent-thread-list-menu">
                       <DropdownMenuItem :disabled="index === 0" @select="moveProjectBy(path, -1)"><ArrowUp />{{ t("Pindah ke atas", "Move up") }}</DropdownMenuItem>
                       <DropdownMenuItem :disabled="index === projects.size - 1" @select="moveProjectBy(path, 1)"><ArrowDown />{{ t("Pindah ke bawah", "Move down") }}</DropdownMenuItem>
                     </DropdownMenuContent>
@@ -1589,11 +1621,13 @@ function stateDot(id: string) {
         />
         <AgentChat v-for="item in mountedThreads" v-show="selected === item.id" :key="item.id"
           :ref="el => { if (el) chats.set(item.id, el as InstanceType<typeof AgentChat>); else chats.delete(item.id); }"
-          :thread="item" :profiles="profiles" :branch="gitBranches[item.cwd]" :visible="selected === item.id && !historyParent && (!filesShown || chatDocked)" :compact="fullBrowser" :tasks-open="tasksOpen"
+          :thread="item" :profiles="profiles" :branch="gitBranches[item.cwd]" :visible="active && selected === item.id && !historyParent && (!filesShown || chatDocked)" :can-find="searchableThread === item.id" :compact="fullBrowser" :tasks-open="tasksOpen"
+          :file-panel="filesShown && !historyParent ? filesSide : undefined"
           :workers="teamWorkers(item.orchestrator)" :teams="teamChoices" :delegating="batches.has(item.id)" :workflow-worker="flowStates.has(item.id) && inActiveBatch(item.id)" :waiting-for-prerequisites="flowStates.get(item.id) === 'waiting'"
           @start-session="startThread(item)" @title="item.title = $event" @state="states[item.id] = $event" @failure="emit('failure')"
           @delegate="(tasks, cwd) => delegate(item, tasks, cwd)"
           @open-file="(target) => openChatFile(item, target)"
+          @toggle-files="toggleFiles" @toggle-git="toggleGit"
           @switch-mode="async (id, modelId) => { if (await switchMode(item, id, modelId)) startThread(item); }">
           <template #title>
             <AppTooltip v-if="item.parentId" :text="t('Ke thread induk', 'Go to parent thread')"><Button size="icon-xs" variant="ghost" :aria-label="t('Ke thread induk', 'Go to parent thread')" @click="selectThreadById(item.parentId)"><CornerDownRight /></Button></AppTooltip>
@@ -1670,6 +1704,7 @@ function stateDot(id: string) {
         :aria-hidden="id !== selected || filesShown || undefined"
         :inert="id !== selected || filesShown || undefined"
         :full="browserFull"
+        data-agent-browser
         class="border-t md:border-t-0"
         :class="[
           (id !== selected || filesShown) && 'pointer-events-none invisible absolute right-0 top-0 w-full',
@@ -1689,6 +1724,7 @@ function stateDot(id: string) {
         class="md:order-1"
         :cwd="fileWorkspace"
         :workspace="editorTabs(current.id)"
+        :focus-on-mount="!chatDocked"
         v-model:side="filesSide"
         @close="closeFiles"
         @saved="refreshGitBranch()"

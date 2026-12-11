@@ -1,18 +1,25 @@
 <script setup lang="ts">
 import AppTooltip from "@/components/AppTooltip.vue";
 import { matchesShortcut, shortcutLabel, withShortcut } from "@/lib/shortcuts";
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, CircleAlert, LoaderCircle, Save, X } from "@lucide/vue";
 import WorkspaceFileIcon from "@/components/WorkspaceFileIcon.vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { fileEditorError as errorText } from "@/lib/fileEditorErrors";
+import { dartSource, dartProjectConfig } from "@/lib/dartFiles";
+import { newThreadFileTab } from "@/lib/threadFileTabs";
 import { t } from "@/lib/i18n";
 
 const props = defineProps<{ path: string; name: string }>();
 const emit = defineEmits<{ close: []; saved: [] }>();
 const MAX_BYTES = 1024 * 1024;
+const CodeEditor = defineAsyncComponent(() => import("@/components/ThreadCodeEditor.vue"));
+const codeFile = dartSource.test(props.name) || dartProjectConfig.test(props.name)
+  ? newThreadFileTab(props.path, props.name)
+  : null;
+const language = ref("");
 const text = ref("");
 let baseline = "";
 let revision = "";
@@ -28,6 +35,7 @@ const readonly = ref("");
 const mixedEndings = ref(false);
 const discard = ref(false);
 const dirty = ref(false);
+const hasChanges = computed(() => codeFile?.dirty ?? dirty.value);
 const keyboardSave = computed(() => shortcutLabel("fileSave"));
 
 
@@ -47,6 +55,10 @@ async function load() {
     }
     text.value = baseline = raw.replace(/\r\n?/g, "\n");
     revision = data.revision;
+    if (codeFile) {
+      codeFile.initial = baseline;
+      codeFile.readonly = readonly.value;
+    }
     loaded.value = true;
   } catch (e) {
     if (alive) error.value = errorText(e);
@@ -63,8 +75,9 @@ function onInput(event: Event) {
 }
 
 async function save() {
-  if (!dirty.value || readonly.value || loading.value || saving.value) return;
-  const content = text.value;
+  if (!hasChanges.value || readonly.value || loading.value || saving.value) return;
+  const doc = codeFile?.editorState?.doc;
+  const content = doc?.toString() ?? text.value;
   const output = (bom ? "\uFEFF" : "") + (crlf ? content.replace(/\n/g, "\r\n") : content);
   if (new TextEncoder().encode(output).byteLength > MAX_BYTES) {
     error.value = errorText("too_large");
@@ -73,23 +86,32 @@ async function save() {
   error.value = "";
   discard.value = false;
   saving.value = true;
+  if (codeFile) codeFile.saving = true;
   try {
     revision = await invoke<string>("write_local_text", { path: props.path, text: output, expectedRevision: revision });
     if (!alive) return;
     baseline = content;
-    dirty.value = text.value !== baseline;
-    notice.value = t("Tersimpan", "Saved");
+    if (codeFile && doc) {
+      codeFile.baseline = doc;
+      codeFile.dirty = !codeFile.editorState?.doc.eq(doc);
+    } else {
+      dirty.value = text.value !== baseline;
+    }
+    const saved = t("Tersimpan", "Saved");
+    if (codeFile) codeFile.notice = saved;
+    else notice.value = saved;
     emit("saved");
   } catch (e) {
     if (alive) error.value = errorText(e);
   } finally {
     if (alive) saving.value = false;
+    if (codeFile) codeFile.saving = false;
   }
 }
 
 function close() {
   if (saving.value) return;
-  if (dirty.value) discard.value = true;
+  if (hasChanges.value) discard.value = true;
   else emit("close");
 }
 
@@ -109,7 +131,7 @@ function escapeEditor(event: KeyboardEvent) {
 }
 
 function beforeUnload(event: BeforeUnloadEvent) {
-  if (!dirty.value) return;
+  if (!hasChanges.value) return;
   event.preventDefault();
   event.returnValue = "";
 }
@@ -141,14 +163,14 @@ onUnmounted(() => {
         <div class="min-w-0 flex-1">
           <DialogTitle class="truncate text-sm font-semibold">
             {{ name }}
-            <span v-if="dirty" class="ml-1 inline-block size-2 rounded-full bg-amber-500" :aria-label="t('Belum disimpan', 'Unsaved')" />
+            <span v-if="hasChanges" class="ml-1 inline-block size-2 rounded-full bg-amber-500" :aria-label="t('Belum disimpan', 'Unsaved')" />
           </DialogTitle>
           <AppTooltip :text="path"><DialogDescription class="truncate font-mono text-[11px] text-muted-foreground">{{ path }}</DialogDescription></AppTooltip>
         </div>
         <AppTooltip :text="withShortcut(t('Simpan', 'Save'), 'fileSave')">
           <Button
             size="sm"
-            :disabled="!loaded || !dirty || saving || !!readonly"
+            :disabled="!loaded || !hasChanges || saving || !!readonly"
             @click="save"
           >
             <LoaderCircle v-if="saving" class="animate-spin" /><Save v-else />{{ t("Simpan", "Save") }}
@@ -170,6 +192,12 @@ onUnmounted(() => {
       <div v-if="loading" class="grid flex-1 place-content-center gap-2 text-center text-sm text-muted-foreground" role="status">
         <LoaderCircle class="mx-auto size-5 animate-spin" />{{ t("Membuka file…", "Opening file…") }}
       </div>
+      <CodeEditor
+        v-else-if="loaded && codeFile"
+        :file="codeFile" :input-limit="MAX_BYTES" hide-blame
+        class="mx-4 overflow-hidden rounded-lg border bg-card"
+        @language="language = $event" @save="save"
+      />
       <textarea
         v-else-if="loaded"
         :value="text"
@@ -185,10 +213,10 @@ onUnmounted(() => {
       <div v-else class="min-h-0 flex-1" />
 
       <footer class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t bg-card px-4 py-2 font-mono text-[11px] text-muted-foreground">
-        <span>{{ t("File lokal", "Local file") }}<template v-if="loaded"> · UTF-8<template v-if="bom"> BOM</template> · {{ mixedEndings ? t("Campuran", "Mixed EOL") : crlf ? "CRLF" : "LF" }}</template></span>
+        <span>{{ t("File lokal", "Local file") }}<template v-if="language"> · {{ language }}</template><template v-if="loaded"> · UTF-8<template v-if="bom"> BOM</template> · {{ mixedEndings ? t("Campuran", "Mixed EOL") : crlf ? "CRLF" : "LF" }}</template></span>
         <span class="flex items-center gap-1.5" role="status">
-          <Check v-if="notice" class="size-3.5 text-emerald-500" />
-          {{ notice || (dirty ? t("Belum disimpan", "Unsaved changes") : readonly ? t("Baca saja", "Read-only") : keyboardSave) }}
+          <Check v-if="codeFile?.notice ?? notice" class="size-3.5 text-emerald-500" />
+          {{ (codeFile?.notice ?? notice) || (hasChanges ? t("Belum disimpan", "Unsaved changes") : readonly ? t("Baca saja", "Read-only") : keyboardSave) }}
         </span>
       </footer>
     </DialogContent>

@@ -4,6 +4,25 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.1.39] - 2026-12-11
+
+### Ditambahkan
+
+- Cari teks di seluruh respons agent pada thread aktif dengan `Ctrl+F`, termasuk respons lama yang belum tampil di panel chat.
+- Editor file dan blok kode chat mendukung sorotan sintaks Dart. Editor juga mengenali konfigurasi proyek Dart dan Flutter.
+
+### Diubah
+
+- Riwayat chat dibaca dari SQLite saat thread dibuka dan dilepas dari memori saat thread latar ditutup otomatis setelah penyimpanan berhasil.
+- Kartu aktivitas menampilkan progres di bawah respons yang sedang ditulis dan memberi warna berbeda pada baris yang ditambah atau dihapus dalam pratinjau diff.
+- Pemilih agent menyediakan menu dropdown untuk berpindah akun dalam satu penyedia.
+- Nama folder dan cabang Git di bawah chatbox membuka panel Files dan Git. Kuota dipusatkan di footer dan info cabang dipindahkan dari footer.
+- Daftar thread di sidebar mini menutup otomatis setelah kursor keluar saat dibuka lewat hover. Daftar yang dibuka lewat klik dapat ditutup dengan mengeklik di luar panel.
+
+### Diperbaiki
+
+- Mengetik lebih responsif saat agent bekerja. Pembaruan streaming menandai riwayat yang perlu disimpan tanpa memindai semua entri, dan timeline thread tersembunyi berhenti dirender.
+
 ## [0.1.38] - 2026-12-11
 
 ### Ditambahkan
@@ -76,6 +95,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.1.39]: https://github.com/okuru-id/vanta/compare/v0.1.38...v0.1.39
 [0.1.38]: https://github.com/okuru-id/vanta/compare/v0.1.37...v0.1.38
 [0.1.37]: https://github.com/okuru-id/vanta/compare/v0.1.36...v0.1.37
 [0.1.36]: https://github.com/okuru-id/vanta/compare/v0.1.35...v0.1.36

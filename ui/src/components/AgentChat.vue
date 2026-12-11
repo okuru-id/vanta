@@ -1,16 +1,16 @@
 <script setup lang="ts">
 import AppTooltip from "@/components/AppTooltip.vue";
-import { matchesShortcut, withShortcut } from "@/lib/shortcuts";
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { matchesShortcut, shortcutAria, withShortcut } from "@/lib/shortcuts";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, toRaw, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { agentProfiles, knownAgentModels, launchCommand, nextRun, readAgentEnv, readDelegation, delegationInstructions, rememberAgentModels, selectableProfiles, updateClaudeQuota, validateDelegation, workflowNode, workflowTaskError, type AgentThread, type AgentEntry, type AgentProfile, type AgentQuote, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
 import { flushTokenUsage, readPromptUsage, readUsage, trackTokenSession, type RecordTurnUsage } from "@/lib/tokenUsage";
-import { useDebouncedRefHistory, useIntersectionObserver, useResizeObserver, useSpeechRecognition } from "@vueuse/core";
-import { useDb, eventJournal } from "@/lib/db";
-import { ArrowDown, ArrowRight, ArrowUp, Check, ChevronRight, Circle, CircleCheck, Copy, FileText, Crosshair, FolderOpen, GitBranch, LoaderCircle, MessageSquareQuote, Mic, Paperclip, ListTodo, OctagonX, Reply, ShieldAlert, Square, Workflow, X } from "@lucide/vue";
+import { createReusableTemplate, useDebouncedRefHistory, useIntersectionObserver, useResizeObserver, useSpeechRecognition } from "@vueuse/core";
+import { eventJournal, useThreadChat } from "@/lib/db";
+import { ArrowDown, ArrowRight, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Circle, CircleCheck, Copy, FileText, Crosshair, FolderOpen, GitBranch, LoaderCircle, MessageSquareQuote, Mic, Plus, ListTodo, OctagonX, Reply, Search, ShieldAlert, Square, Workflow, X } from "@lucide/vue";
 import AgentOption from "@/components/AgentOption.vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import type { BrowserPick } from "@/components/AgentBrowser.vue";
@@ -19,16 +19,18 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import AgentTurnActivity from "./AgentTurnActivity.vue";
 import AgentExecutionSummary from "./AgentExecutionSummary.vue";
 import { conversationRows, countVisibleRows, historyWindowStart, normalizeResponse, turnMarks, turnSegments, turnStartFor, upsertTool } from "@/lib/acpTimeline";
-import AgentMarkdown, { type LocalFileLink } from "@/components/AgentMarkdown.vue";
+import AgentMarkdown, { responseSearchText, type LocalFileLink } from "@/components/AgentMarkdown.vue";
 import AgentLocalImage, { localImageMime } from "@/components/AgentLocalImage.vue";
 import AgentToolDetail from "@/components/AgentToolDetail.vue";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { t } from "@/lib/i18n";
+import { lang, t } from "@/lib/i18n";
+import { literalSearch, textMatches, type ResponseHighlights, type TextMatch } from "@/lib/responseSearch";
 import type { AcpCommand, AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, AcpPlanEntry, AcpPromptResult, AcpToolCall, AgentSkill, AgentTask, AgentTaskStatus } from "@/types";
 
 /** `compact`: tampilan rapat untuk chat yang melayang di atas browser. */
-const props = defineProps<{ thread: AgentThread; profiles: AgentProfile[]; workers?: AgentProfile[]; teams?: { value: string; name: string; signedOut?: boolean }[]; delegating?: boolean; workflowWorker?: boolean; waitingForPrerequisites?: boolean; visible: boolean; compact?: boolean; branch?: string; tasksOpen?: boolean }>();
+const props = defineProps<{ thread: AgentThread; profiles: AgentProfile[]; workers?: AgentProfile[]; teams?: { value: string; name: string; signedOut?: boolean }[]; delegating?: boolean; workflowWorker?: boolean; waitingForPrerequisites?: boolean; visible: boolean; canFind?: boolean; compact?: boolean; branch?: string; filePanel?: "files" | "git"; tasksOpen?: boolean }>();
 const emit = defineEmits<{
   state: [state: ThreadState];
   failure: [];
@@ -37,6 +39,8 @@ const emit = defineEmits<{
   startSession: [];
   switchMode: [value: string, modelId?: string];
   openFile: [target: LocalFileLink];
+  toggleFiles: [];
+  toggleGit: [];
 }>();
 
 /** Agent atau orkestrator yang menjalankan thread ini; agent yang belum login tidak ditawarkan,
@@ -82,6 +86,10 @@ const accessLabel = computed(() => {
     ? t("Izinkan otomatis", "Auto-approve requests") : t("Tanya sebelum mengizinkan", "Ask for approval")));
 });
 const directory = computed(() => info.value?.cwd || props.thread.cwd);
+const filePanelButton = ref<InstanceType<typeof Button> | null>(null);
+function focusFilePanelButton() {
+  (filePanelButton.value?.$el as HTMLButtonElement | undefined)?.focus();
+}
 /** Pengaturan sedang diganti. */
 const changing = ref(false);
 const error = ref("");
@@ -103,10 +111,21 @@ watch(speech.error, issue => {
 // Undo/redo sendiri: isi kotak tulis sering diganti kode (riwayat, @file, /perintah), dan undo
 // bawaan WebKit tidak mengikutinya.
 const draftHistory = useDebouncedRefHistory(draft, { debounce: 400, capacity: 200 });
-const entries = useDb<AgentEntry[]>(`vanta-agent-history-${props.thread.id}`, [], () => {
-  error.value = t("Riwayat gagal disimpan di perangkat ini.", "Could not save history on this device.");
-});
-const proposal = useDb<DelegatedTask | DelegatedTask[] | null>(`vanta-agent-proposal-${props.thread.id}`, null);
+const { entries, appendEntries, historyChanged, proposal, loaded: historyLoaded, load, release } =
+  useThreadChat<AgentEntry, DelegatedTask | DelegatedTask[]>(props.thread.id, () => {
+    error.value = t("Riwayat gagal disimpan di perangkat ini.", "Could not save history on this device.");
+  });
+const historyFailed = ref(false);
+const historyError = () => t("Riwayat chat gagal dimuat.", "Could not load chat history.");
+async function loadHistory() {
+  historyFailed.value = false;
+  try {
+    return await load();
+  } catch {
+    historyFailed.value = true;
+    return false;
+  }
+}
 const proposedTasks = computed(() => proposal.value ? [proposal.value].flat() : []);
 const isOrchestrator = computed(() => !!props.thread.orchestrator);
 const managedPolicy = computed(() => {
@@ -255,26 +274,19 @@ type MentionItem =
   | { kind: "file"; key: string; path: string }
   | { kind: "response"; key: string; entryIndex: number; text: string; preview: string };
 
-const agentResponses = computed(() => {
-  const out: { entryIndex: number; text: string; preview: string }[] = [];
-  for (let i = entries.value.length - 1; i >= 0; i--) {
-    const e = entries.value[i];
-    if (e.role === "agent" && e.text.trim()) {
-      out.push({ entryIndex: i, text: e.text.trim(), preview: quotePreview(e.text) });
-    }
-  }
-  return out;
-});
-
 const mentionItems = computed<MentionItem[]>(() => {
   if (!mention.value || draft.value === fileDismissed.value) return [];
   const q = mention.value.query;
   const responseKeyword = /^(?:ai|resp|reply|kutip|mention)/i.test(q);
-  const responseMatches: MentionItem[] = (
-    !q || responseKeyword
-      ? agentResponses.value.slice(0, responseKeyword ? 6 : 3)
-      : agentResponses.value.filter((r) => r.text.toLowerCase().includes(q)).slice(0, 5)
-  ).map((r) => ({ kind: "response", key: `resp:${r.entryIndex}`, ...r }));
+  const responseLimit = responseKeyword ? 6 : !q ? 3 : 5;
+  const responseMatches: MentionItem[] = [];
+  for (let i = entries.value.length - 1; i >= 0 && responseMatches.length < responseLimit; i--) {
+    const entry = entries.value[i];
+    if (entry.role !== "agent") continue;
+    const text = entry.text.trim();
+    if (!text || (q && !responseKeyword && !text.toLowerCase().includes(q))) continue;
+    responseMatches.push({ kind: "response", key: `resp:${i}`, entryIndex: i, text, preview: quotePreview(text) });
+  }
 
   const fileItems: MentionItem[] = [];
   if (running.value && files.value) {
@@ -429,6 +441,8 @@ function resolveSkills(text: string) {
 /** Perintah berisian yang sudah dipilih, tetapi isiannya masih kosong. */
 const awaiting = computed(() => slashItems.value.find((c) => c.input?.hint && draft.value.trimEnd() === `/${c.name}`));
 
+// Keep draft changes in the composer render effect, apart from the message list.
+const [DefineComposer, RenderComposer] = createReusableTemplate();
 const composer = ref<InstanceType<typeof Textarea> | null>(null);
 const body = ref<HTMLElement | null>(null);
 const rail = ref<HTMLElement | null>(null);
@@ -456,7 +470,7 @@ const sessionProfile = ref<AgentProfile>();
 /** Profil terbaru dari Preferensi, dengan salinan milik thread sebagai cadangan. */
 const live = computed(() => sessionProfile.value ?? savedProfile.value ?? props.thread.profile);
 let restoredContext = "";
-let turnStart = entries.value.length;
+let turnStart = 0;
 let ready: Promise<void>;
 const reports: string[] = [];
 
@@ -491,7 +505,7 @@ function onScroll() {
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
     // Lepas dari bawah hanya bila user menggulir ke atas; isi yang bertambah cepat saat streaming
     // membuat event scroll dari toBottom() terlambat dan tampak "jauh dari bawah".
-    if (near) stick.value = true;
+    if (near && !searchOpen.value) stick.value = true;
     else if (el.scrollTop < lastTop - 1) stick.value = false;
     lastTop = el.scrollTop;
     if (!stick.value && !jumping && pageStart.value > 0 && el.scrollTop <= LAZY_LOAD_THRESHOLD) {
@@ -501,10 +515,16 @@ function onScroll() {
   queueMarkActive();
 }
 
-/** Turn ranges over the whole log; activity is aggregated per turn, never per consecutive run. */
-const segments = computed(() => turnSegments(entries.value, liveTurn.value));
+// Turn boundaries depend on appended entries, not mutations to their text or tool details.
+const segments = computed(() => {
+  if (!entries.value.length && liveTurn.value < 0) return [];
+  return turnSegments(toRaw(entries.value), liveTurn.value);
+});
 /** Rail kanan: satu garis per pesan user dan satu per giliran agent (jawaban terakhirnya). */
-const marks = computed(() => turnMarks(entries.value, segments.value));
+const marks = computed(() => turnMarks(toRaw(entries.value), segments.value, i => {
+  const entry = entries.value[i];
+  return entry.role === "user" || entry.role === "agent" ? entry.text : "";
+}));
 const activeMark = ref(-1);
 /** Hanya baris percakapan terakhir yang dibuat di DOM; riwayat lama dimuat otomatis saat menggulir ke atas. */
 const HISTORY_PAGE_ROWS = 24;
@@ -518,11 +538,126 @@ const historySentinel = ref<HTMLElement | null>(null);
 let loadFrame = 0;
 let jumping = false;
 let jumpTimer: ReturnType<typeof setTimeout> | undefined;
-watch(firstShown, start => {
-  if (stick.value || start < pageStart.value) pageStart.value = start;
+watch(() => props.visible ? firstShown.value : undefined, start => {
+  if (start !== undefined && (stick.value || start < pageStart.value)) pageStart.value = start;
 });
-watch(stick, follow => { if (follow) pageStart.value = firstShown.value; });
+watch(stick, follow => { if (follow && props.visible) pageStart.value = firstShown.value; });
 const rows = computed(() => conversationRows(entries.value, segments.value, { from: pageStart.value, scope: props.thread.id, liveStart: liveTurn.value }));
+
+interface ResponseMatch extends TextMatch { entry: number }
+interface SearchableResponse {
+  source: string;
+  cwd: string;
+  text: string;
+  term: string;
+  matches: TextMatch[];
+}
+const searchOpen = ref(false);
+const searchInput = ref<InstanceType<typeof Input> | null>(null);
+const searchTrigger = ref<InstanceType<typeof Button> | null>(null);
+const searchQuery = ref("");
+const searchTerm = computed(() => searchOpen.value ? searchQuery.value.trim() : "");
+const searchPosition = ref(-1);
+let focusBeforeSearch: HTMLElement | undefined;
+const searchableResponses = new WeakMap<AgentEntry, SearchableResponse>();
+const searchResults = computed(() => {
+  const term = searchTerm.value;
+  const byEntry = new Map<number, TextMatch[]>();
+  const all: ResponseMatch[] = [];
+  if (!term) return { byEntry, all };
+  const pattern = literalSearch(term);
+  const cwd = directory.value;
+  entries.value.forEach((entry, index) => {
+    if (entry.role !== "agent" || !entry.text) return;
+    let cached = searchableResponses.get(entry);
+    if (cached?.source !== entry.text || cached.cwd !== cwd) {
+      const text = responseSearchText(entry.text, cwd);
+      cached = { source: entry.text, cwd, text, term, matches: textMatches(text, pattern) };
+      searchableResponses.set(entry, cached);
+    } else if (cached.term !== term) {
+      cached.term = term;
+      cached.matches = textMatches(cached.text, pattern);
+    }
+    const { matches } = cached;
+    if (!matches.length) return;
+    byEntry.set(index, matches);
+    for (const match of matches) all.push({ entry: index, ...match });
+  });
+  return { byEntry, all };
+});
+const activeResponseMatch = computed(() => searchResults.value.all[searchPosition.value]);
+const responseHighlights = computed(() => {
+  const active = activeResponseMatch.value;
+  const byEntry = new Map<number, ResponseHighlights>();
+  for (const [entry, matches] of searchResults.value.byEntry) {
+    byEntry.set(entry, { matches, activeStart: active?.entry === entry ? active.start : undefined });
+  }
+  return byEntry;
+});
+const searchStatus = computed(() => {
+  if (!searchTerm.value) return "";
+  const total = searchResults.value.all.length;
+  return total ? t(`${searchPosition.value + 1} dari ${total}`, `${searchPosition.value + 1} of ${total}`)
+    : t("Tidak ditemukan", "No matches");
+});
+
+async function openSearch() {
+  if (!props.canFind) return;
+  if (!(await loadHistory()) || !props.canFind) return;
+  if (!searchOpen.value) {
+    focusBeforeSearch = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+    searchOpen.value = true;
+  }
+  await nextTick();
+  const input = searchInput.value?.$el as HTMLInputElement | undefined;
+  input?.focus();
+  input?.select();
+}
+
+function closeSearch(restoreFocus: boolean) {
+  if (!searchOpen.value) return;
+  searchOpen.value = false;
+  searchQuery.value = "";
+  if (restoreFocus) {
+    const target = focusBeforeSearch;
+    if (target?.getClientRects().length && target !== document.body) target.focus({ preventScroll: true });
+    else searchTrigger.value?.$el.focus();
+  }
+  focusBeforeSearch = undefined;
+}
+
+function stepSearch(direction: number) {
+  const count = searchResults.value.all.length;
+  if (!count) return;
+  searchPosition.value = (searchPosition.value + direction + count) % count;
+  const match = activeResponseMatch.value;
+  if (match) void jumpTo(match.entry, match);
+}
+
+function onSearchKey(event: KeyboardEvent) {
+  if (event.isComposing || event.defaultPrevented) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    closeSearch(true);
+  } else if (event.key === "Enter" && event.target === searchInput.value?.$el) {
+    event.preventDefault();
+    stepSearch(event.shiftKey ? -1 : 1);
+  }
+}
+
+watch(() => props.canFind, canFind => { if (!canFind) closeSearch(false); });
+watch([searchTerm, searchResults], ([term, results], [previousTerm, previous]) => {
+  const oldMatch = previous.all[searchPosition.value];
+  if (term !== previousTerm) {
+    searchPosition.value = results.all.length - 1;
+    const match = activeResponseMatch.value;
+    if (match) void jumpTo(match.entry, match);
+    return;
+  }
+  const position = oldMatch ? results.all.findIndex(match => match.entry === oldMatch.entry && match.start === oldMatch.start) : -1;
+  searchPosition.value = position === -1 ? results.all.length - 1 : position;
+});
 
 async function loadEarlier() {
   if (loadingEarlier.value || pageStart.value <= 0) return;
@@ -539,7 +674,7 @@ async function loadEarlier() {
     countVisibleRows(entries.value, segments.value, nextStart, entries.value.length, liveTurn.value),
   );
   await nextTick();
-  if (!unmounted && el?.clientHeight) {
+  if (!unmounted && !jumping && el?.clientHeight) {
     if (wasStuck) {
       toBottom();
     } else {
@@ -556,10 +691,10 @@ async function loadEarlier() {
     });
   });
   loadingEarlier.value = false;
-  if (!unmounted && props.visible && el?.clientHeight && pageStart.value > 0) {
+  if (!unmounted && !jumping && props.visible && el?.clientHeight && pageStart.value > 0) {
     if (el.scrollHeight <= el.clientHeight + LAZY_LOAD_THRESHOLD) {
       void loadEarlier();
-    } else if (!stick.value && !jumping && el.scrollTop <= LAZY_LOAD_THRESHOLD) {
+    } else if (!stick.value && el.scrollTop <= LAZY_LOAD_THRESHOLD) {
       void loadEarlier();
     }
   }
@@ -567,7 +702,7 @@ async function loadEarlier() {
 
 function ensureScrollable() {
   const el = body.value;
-  if (!props.visible || !el?.clientHeight || pageStart.value <= 0 || loadingEarlier.value) return;
+  if (!props.visible || !el?.clientHeight || pageStart.value <= 0 || loadingEarlier.value || jumping) return;
   if (el.scrollHeight <= el.clientHeight + LAZY_LOAD_THRESHOLD) void loadEarlier();
 }
 
@@ -583,18 +718,22 @@ useIntersectionObserver(historySentinel, ([entry]) => {
 const systemRepeatOf = computed(() => {
   const hidden = new Set<number>();
   const totals = new Map<number, number>();
-  entries.value.forEach((entry, i) => {
-    if (entry.role !== "system") return;
+  const history = entries.value;
+  const raw = toRaw(history);
+  for (let i = 0; i < history.length; i++) {
+    const note = raw[i];
+    if (note.role !== "system") continue;
+    const entry = reactive(note);
     const key = `${entry.text}\n${JSON.stringify(entry.switch ?? null)}`;
     let total = entry.repeat ?? 1;
-    for (let j = i + 1; j < entries.value.length; j++) {
-      const next = entries.value[j];
+    for (let j = i + 1; j < history.length; j++) {
+      const next = history[j];
       if (next.role !== "system" || next.text !== entry.text || JSON.stringify(next.switch ?? null) !== JSON.stringify(entry.switch ?? null)) break;
       hidden.add(j);
       total += next.repeat ?? 1;
     }
     if (total > 1) totals.set(i, total);
-  });
+  }
   return { hidden, totals };
 });
 const entryEl = (i: number) => body.value?.querySelector<HTMLElement>(`[data-entry="${i}"]`)
@@ -650,8 +789,8 @@ onUnmounted(() => {
   if (loadFrame) cancelAnimationFrame(loadFrame);
   clearTimeout(jumpTimer);
 });
-watch(() => [marks.value.length, props.visible], () => nextTick(markActive), { immediate: true });
-async function jumpTo(i: number) {
+watch(() => props.visible ? marks.value.length : -1, () => nextTick(markActive), { immediate: true });
+async function jumpTo(i: number, match?: ResponseMatch) {
   stick.value = false;
   jumping = true;
   clearTimeout(jumpTimer);
@@ -662,10 +801,18 @@ async function jumpTo(i: number) {
       visibleBudget.value,
       countVisibleRows(entries.value, segments.value, nextStart, entries.value.length, liveTurn.value),
     );
-    await nextTick();
   }
-  entryEl(i)?.scrollIntoView({ behavior: "smooth", block: "start" });
   jumpTimer = setTimeout(() => { jumping = false; }, 600);
+  await nextTick();
+  const entry = entryEl(i);
+  if (match) {
+    const active = activeResponseMatch.value;
+    if (!props.canFind || active?.entry !== i || active.start !== match.start) return;
+    const highlight = entry?.querySelector<HTMLElement>(`[data-chat-match="${match.start}"]`);
+    (highlight ?? entry)?.scrollIntoView({ block: "center", inline: "nearest" });
+  } else {
+    entry?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
 }
 useResizeObserver([body, content], () => {
   if (!props.visible) return;
@@ -687,22 +834,27 @@ const note = (text: string, change?: [string, string]) => {
   const last = entries.value.at(-1);
   if (last?.role === "system" && last.text === text && JSON.stringify(last.switch ?? null) === JSON.stringify(change ?? null)) {
     last.repeat = (last.repeat ?? 1) + 1;
+    historyChanged();
     return;
   }
-  entries.value.push(change ? { role: "system", text, switch: change } : { role: "system", text });
+  appendEntries(change ? { role: "system", text, switch: change } : { role: "system", text });
 };
 
 /** Sambung potongan teks agent yang datang berurutan, atau mulai bagian baru. */
 function chunk(role: "agent" | "thought", text: string, id?: string) {
   if (!text) return;
   const last = entries.value[entries.value.length - 1];
-  if (entries.value.length > turnStart && last?.role === role && last.id === id) last.text += text;
-  else entries.value.push({ role, text, id });
+  if (entries.value.length > turnStart && last?.role === role && last.id === id) {
+    last.text += text;
+    historyChanged();
+  } else appendEntries({ role, text, id });
 }
 
 /** Perbarui tool call, atau tambahkan bila belum ada. Field kosong berarti tidak berubah. */
 function updateTool(change: AcpToolCall) {
-  return upsertTool(entries.value, turnStart, change);
+  const tool = upsertTool(entries.value, turnStart, change);
+  historyChanged();
+  return tool;
 }
 
 /** Satu rencana per giliran; tiap pembaruan berisi daftar lengkapnya. */
@@ -717,9 +869,13 @@ function updatePlan(plan: AcpPlanEntry[]) {
   }
   for (let i = entries.value.length - 1; i >= turnStart; i--) {
     const entry = entries.value[i];
-    if (entry.role === "plan") return void (entry.plan = plan);
+    if (entry.role === "plan") {
+      entry.plan = plan;
+      historyChanged();
+      return;
+    }
   }
-  if (plan.length) entries.value.push({ role: "plan", plan });
+  if (plan.length) appendEntries({ role: "plan", plan });
 }
 
 const unfinished = (status?: string | null) => status !== "completed" && status !== "failed" && status !== "cancelled";
@@ -727,14 +883,19 @@ const unfinished = (status?: string | null) => status !== "completed" && status 
 /** Giliran terhenti sebelum selesai: tidak ada lagi yang menunggu izin atau berjalan. */
 function interrupt() {
   requests.value = [];
+  let changed = false;
   for (const entry of entries.value) {
-    if (entry.role === "tool" && unfinished(entry.tool.status)) entry.tool.status = "cancelled";
+    if (entry.role === "tool" && unfinished(entry.tool.status)) {
+      entry.tool.status = "cancelled";
+      changed = true;
+    }
   }
+  if (changed) historyChanged();
 }
 
 const earlyEvents: AcpEvent[] = [];
 function recordCompletion(status: "done" | "failed" | "cancelled") {
-  if (busy.value) entries.value.push({ role: "execution", start: turnStart, duration: Date.now() - startedAt.value, status });
+  if (busy.value) appendEntries({ role: "execution", start: turnStart, duration: Date.now() - startedAt.value, status });
 }
 function handle(e: AcpEvent) {
   if (e.run !== run || !run) return;
@@ -1006,6 +1167,11 @@ async function start(approved?: ApprovedWorkerProfile) {
   if (running.value || connecting.value) return false;
   const mine = run = nextRun();
   startupQuota = false;
+  connecting.value = true;
+  if (!(await loadHistory()) || mine !== run) {
+    if (mine === run) connecting.value = false;
+    return false;
+  }
   requiredWorkerModel = approved ? approved.modelId : props.thread.workerModelId;
   sessionProfile.value = approved?.profile;
   sessionUsage = trackTokenSession(props.thread.id, live.value.id);
@@ -1023,7 +1189,6 @@ async function start(approved?: ApprovedWorkerProfile) {
     if (mine === run) skills.value = list;
   }).catch(() => {});
   showLogs.value = changing.value = false;
-  connecting.value = true;
   try {
     await ready;
     if (mine !== run) return false;
@@ -1126,7 +1291,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
   if (!text || busy.value || !running.value || !sessionUsage) return "";
   // Sesi thread lama masih kosong (riwayat ikut pesan pertama dalam bentuk ringkas), jadi /compact agent pasti gagal.
   if (!report && restoredContext && /^\/compact\b/.test(text)) {
-    entries.value.push({ role: "user", text }, { role: "agent", text: t("Riwayat thread ini sudah diringkas otomatis dan dikirim bersama pesan berikutnya, jadi tidak perlu /compact.", "This thread's history is already compacted and sent with your next message, so /compact isn't needed.") });
+    appendEntries({ role: "user", text }, { role: "agent", text: t("Riwayat thread ini sudah diringkas otomatis dan dikirim bersama pesan berikutnya, jadi tidak perlu /compact.", "This thread's history is already compacted and sent with your next message, so /compact isn't needed.") });
     setDraft("");
     return "";
   }
@@ -1145,7 +1310,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
   if (!report) {
     if (!entries.value.some(e => e.role === "user")) emit("title", text.split("\n")[0].slice(0, 72));
     const shots = splitPicks(text).chips.map((c) => c.image ?? "");
-    entries.value.push({ role: "user", text, ...(files.length && { files: files.map(f => f.path) }), ...(shots.some(Boolean) && { picks: shots }), ...(referenced.length && { quotes: referenced }) });
+    appendEntries({ role: "user", text, ...(files.length && { files: files.map(f => f.path) }), ...(shots.some(Boolean) && { picks: shots }), ...(referenced.length && { quotes: referenced }) });
     setDraft("");
   }
   turnStart = entries.value.length;
@@ -1228,7 +1393,11 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
     paused = result?.stopReason === "cancelled";
     const replies = entries.value.slice(firstReply).filter(e => e.role === "agent");
     // Sesi baru dari thread lama masih pendek, jadi /compact agent ditolak; ganti dengan penjelasan.
-    for (const e of replies) if (e.role === "agent" && /Not enough messages to compact/i.test(e.text)) e.text = t("Sesi agent ini masih pendek, jadi belum ada yang perlu diringkas. Riwayat thread lama sudah dikirim ke agent dalam bentuk ringkas.", "This agent session is still short, so there's nothing to compact yet. The old thread history was already sent to the agent in compacted form.");
+    for (const e of replies) {
+      if (e.role !== "agent" || !/Not enough messages to compact/i.test(e.text)) continue;
+      e.text = t("Sesi agent ini masih pendek, jadi belum ada yang perlu diringkas. Riwayat thread lama sudah dikirim ke agent dalam bentuk ringkas.", "This agent session is still short, so there's nothing to compact yet. The old thread history was already sent to the agent in compacted form.");
+      historyChanged();
+    }
     const answer = replies.flatMap(e => e.role === "agent" ? [e.text] : []).join("\n");
     if (worker && limitStop(result?.stopReason)) {
       workerOutcome = {
@@ -1250,6 +1419,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
       if (parsed) {
         proposal.value = parsed.tasks;
         last.text = parsed.message;
+        historyChanged();
       }
     }
     return reason || answer || t("Giliran selesai tanpa pesan teks.", "Turn completed without a text reply.");
@@ -1292,8 +1462,9 @@ async function sendWorker(text: string, prerequisites: PrerequisiteOutput[]): Pr
   return outcome;
 }
 
-function deliver(report: string) {
-  entries.value.push({ role: "report", text: report });
+async function deliver(report: string) {
+  if (!(await loadHistory()) || unmounted) return;
+  appendEntries({ role: "report", text: report });
   if (running.value) {
     reports.push(report);
     flushReports();
@@ -1663,7 +1834,7 @@ const footer = computed(() => ({
   remove: removeQueued,
   stop: cancel,
 }));
-defineExpose({ start, stop, send, sendWorker, deliver, note, getStartupQuota: () => startupQuota, getError: () => error.value, getWorkspaceDir: () => info.value?.cwd || props.thread.cwd, attach, footer });
+defineExpose({ start, stop, send, sendWorker, deliver, note, loadHistory, getStartupQuota: () => startupQuota, getError: () => historyFailed.value ? historyError() : error.value, getWorkspaceDir: () => info.value?.cwd || props.thread.cwd, attach, footer, openSearch, focusFilePanelButton });
 async function cancelTurn() {
   reports.length = 0;
   interrupt();
@@ -1811,16 +1982,17 @@ function setDraft(text: string) {
 }
 
 /** Sesi agent dimulai otomatis saat thread dibuka; thread dengan tugas awal dimulai oleh workspace. */
-function autoStart() {
+async function activateChat() {
+  if (!props.visible || !(await loadHistory()) || unmounted) return;
   if (props.visible && !running.value && !connecting.value && !props.thread.parentId && !props.thread.pendingTask && !props.workflowWorker) emit("startSession");
 }
-watch(() => props.visible, () => nextTick(autoStart));
+watch(() => props.visible, () => nextTick(activateChat));
 
 onMounted(() => {
   void nextTick(() => {
     if (stick.value && props.visible) toBottom();
     ensureScrollable();
-    autoStart();
+    void activateChat();
   });
   void invoke<AgentSkill[]>("agent_skills").then((list) => {
     if (!skills.value.length) skills.value = list;
@@ -1835,6 +2007,7 @@ onUnmounted(() => {
   unmounted = true;
   unlisten?.();
   if (running.value || connecting.value) void stop();
+  void release();
 });
 </script>
 
@@ -1856,12 +2029,36 @@ onUnmounted(() => {
       </AppTooltip>
       <slot name="title"><strong class="truncate text-sm">{{ agentName }}</strong></slot>
       <div class="ml-auto flex shrink-0 items-center gap-1 empty:hidden">
+        <AppTooltip v-if="canFind" :text="withShortcut(t('Cari jawaban agent', 'Find agent responses'), 'chatFind')">
+          <Button ref="searchTrigger" type="button" variant="ghost" size="icon-sm" class="size-7"
+            :aria-label="t('Cari jawaban agent', 'Find agent responses')" :aria-keyshortcuts="shortcutAria('chatFind')"
+            :aria-expanded="searchOpen" :aria-controls="searchOpen ? 'agent-response-search' : undefined"
+            @click="openSearch">
+            <Search aria-hidden="true" />
+          </Button>
+        </AppTooltip>
         <slot name="actions" />
       </div>
     </div>
     </Teleport>
 
-    <div class="relative flex min-h-0 flex-1 flex-col">
+    <div v-if="searchOpen" id="agent-response-search" role="search" :aria-label="t('Cari jawaban agent', 'Find agent responses')"
+      class="shrink-0 border-b border-border bg-card px-3 py-1.5" @keydown="onSearchKey">
+      <div class="ml-auto flex w-full max-w-sm items-center gap-1">
+        <Input ref="searchInput" v-model="searchQuery" type="text" autocomplete="off" spellcheck="false"
+          :aria-label="t('Teks yang dicari', 'Text to find')" :placeholder="t('Cari jawaban agent…', 'Find agent responses…')"
+          class="h-7 flex-1 text-sm" />
+        <span class="min-w-0 max-w-[35%] truncate whitespace-nowrap px-1 text-xs tabular-nums text-muted-foreground" role="status">{{ searchStatus }}</span>
+        <Button type="button" variant="ghost" size="icon-xs" :disabled="!searchResults.all.length"
+          :aria-label="t('Hasil sebelumnya', 'Previous match')" @click="stepSearch(-1)"><ChevronUp aria-hidden="true" /></Button>
+        <Button type="button" variant="ghost" size="icon-xs" :disabled="!searchResults.all.length"
+          :aria-label="t('Hasil berikutnya', 'Next match')" @click="stepSearch(1)"><ChevronDown aria-hidden="true" /></Button>
+        <Button type="button" variant="ghost" size="icon-xs"
+          :aria-label="t('Tutup pencarian', 'Close search')" @click="closeSearch(true)"><X aria-hidden="true" /></Button>
+      </div>
+    </div>
+
+    <div v-if="visible" class="relative flex min-h-0 flex-1 flex-col">
     <TooltipProvider :delay-duration="100">
       <nav
         v-if="marks.length > 1"
@@ -1869,7 +2066,7 @@ onUnmounted(() => {
         :aria-label="t('Navigasi pesan', 'Message navigation')"
         class="absolute top-1/2 right-2 z-10 flex max-h-[60%] -translate-y-1/2 flex-col items-end gap-[5px] overflow-y-auto py-1 [scrollbar-width:none]"
       >
-        <AppTooltip v-for="m in marks" :key="m.i" :text="m.text" side="left"
+        <AppTooltip v-for="m in marks" :key="m.i" v-memo="[m.text, m.user, activeMark === m.i, agentName, lang]" :text="m.text" side="left"
           content-class="max-w-72 rounded-lg border bg-popover px-3 py-2 text-popover-foreground whitespace-normal shadow-md [&>svg]:hidden">
           <button
             type="button"
@@ -1893,9 +2090,16 @@ onUnmounted(() => {
     <!-- Ruang scrollbar di kedua sisi: percakapan tetap sejajar dengan kotak tulis. -->
     <div ref="body" class="min-h-0 flex-1 overflow-auto" :class="compact ? '[scrollbar-gutter:stable]' : '[scrollbar-gutter:stable_both-edges]'" @scroll.passive="onScroll">
       <div ref="content" class="mx-auto flex min-h-full w-full max-w-3xl flex-col" :class="compact ? 'gap-2.5 px-3 py-3 text-[13px]' : 'gap-4 px-3 py-6'">
+          <div v-if="!historyLoaded" class="my-auto text-center text-sm text-muted-foreground">
+            <p v-if="historyFailed" role="alert">{{ historyError() }}</p>
+            <p v-else role="status">{{ t("Memuat riwayat chat…", "Loading chat history…") }}</p>
+            <Button v-if="historyFailed" variant="outline" size="sm" class="mt-2" @click="activateChat">
+              {{ t("Coba lagi", "Try again") }}
+            </Button>
+          </div>
           <p v-if="thread.pendingTask && !running" class="rounded-lg bg-secondary/50 p-3 text-sm whitespace-pre-wrap">{{ thread.pendingTask }}</p>
           <p v-if="waitingForPrerequisites" role="status" class="rounded-lg bg-secondary/50 p-3 text-sm">{{ t("Menunggu hasil agent prasyarat dalam batch ini.", "Waiting for prerequisite workers in this batch.") }}</p>
-          <div v-else-if="!entries.length && !thread.pendingTask" class="my-auto text-center">
+          <div v-else-if="historyLoaded && !entries.length && !thread.pendingTask" class="my-auto text-center">
             <h2 class="font-bold" :class="compact ? 'text-base' : 'text-xl'">{{ connecting ? t("Menghubungkan agent…", "Connecting to agent…") : t("Apa yang mau dikerjakan?", "What would you like to do?") }}</h2>
             <div v-if="!compact" class="mt-4 flex flex-wrap justify-center gap-2">
               <Button
@@ -1987,7 +2191,7 @@ onUnmounted(() => {
               </div><AgentMarkdown :text="splitPicks(entry.text).text" :cwd="info?.cwd || thread.cwd" :mentionable="!workflowWorker" @preview="openImagePreview($event, i)" @mention-image="mentionImage($event, i)" @open-file="openMarkdownFile($event, i)" /></div>
 
             <div v-else-if="entry.role === 'agent'" v-show="entry.text" :data-entry="i" class="group scroll-mt-4">
-              <AgentMarkdown :streaming="busy && i === entries.length - 1" :text="entry.text" :cwd="info?.cwd || thread.cwd" :mentionable="!workflowWorker" @preview="openImagePreview($event, i)" @mention-image="mentionImage($event, i)" @open-file="openMarkdownFile($event, i)" />
+              <AgentMarkdown :streaming="busy && i === entries.length - 1 && !searchTerm" :text="entry.text" :cwd="directory" :search="responseHighlights.get(i)" :mentionable="!workflowWorker" @preview="openImagePreview($event, i)" @mention-image="mentionImage($event, i)" @open-file="openMarkdownFile($event, i)" />
               <div v-if="!busy || i !== entries.length - 1" class="mt-1.5 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                 <Button
                   variant="ghost"
@@ -2145,6 +2349,7 @@ onUnmounted(() => {
     </div>
 
     <!-- Izin dan kotak tulis: selalu terlihat, di mana pun posisi scroll. -->
+    <DefineComposer>
     <div class="relative mx-auto flex w-full max-w-3xl shrink-0 flex-col" :class="compact ? 'gap-2 px-2 pb-2' : 'gap-2 pl-3 pr-[max(0.75rem,var(--pet-corner-width,0rem))] pb-3'">
       <AppTooltip v-if="!stick" :text="t('Ke pesan terbaru', 'Jump to latest')">
         <Button
@@ -2214,8 +2419,8 @@ onUnmounted(() => {
       </ul>
 
       <div
-        class="relative border border-border bg-muted/55 shadow-xs transition-[border-color,box-shadow] focus-within:border-ring focus-within:shadow-sm dark:bg-secondary/55"
-        :class="[compact ? 'rounded-xl px-2 py-1.5' : 'rounded-2xl px-3 pt-3 pb-2', connecting && 'opacity-60']"
+        class="relative z-1 border border-border bg-card transition-colors focus-within:border-ring"
+        :class="compact ? 'rounded-xl px-2 py-1.5' : 'rounded-2xl px-3 pt-3 pb-2'"
       >
         <!-- Menu mention `@` (respons AI & file di folder kerja). -->
         <ul
@@ -2393,8 +2598,14 @@ onUnmounted(() => {
           class="block min-h-11 max-h-48 font-mono w-full resize-none rounded-none border-0 bg-transparent px-0.5 py-1 text-[13px] leading-relaxed shadow-none outline-none placeholder:text-muted-foreground focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent"
           @keydown="onKey"
         />
-        <div class="mt-1.5 flex items-center gap-1">
-          <AppTooltip :text="t('Lampirkan file atau gambar (atau tempel dengan Ctrl+V)', 'Attach files or images (or paste with Ctrl+V)')"><Button size="icon-sm" variant="ghost" class="-ml-1 size-7 rounded-full text-muted-foreground hover:text-foreground" :disabled="!running || workflowWorker" :aria-label="t('Lampirkan file atau gambar', 'Attach files or images')" @click="browse"><Paperclip /></Button></AppTooltip>
+        <div class="mt-1.5 flex min-w-0 items-center gap-1">
+          <AppTooltip :text="t('Lampirkan file atau gambar (atau tempel dengan Ctrl+V)', 'Attach files or images (or paste with Ctrl+V)')">
+            <Button size="icon-sm" variant="ghost" class="-ml-1 text-muted-foreground hover:text-foreground" :disabled="!running || workflowWorker" :aria-label="t('Lampirkan file atau gambar', 'Attach files or images')" @click="browse"><Plus class="size-4.5" /></Button>
+          </AppTooltip>
+          <AppTooltip v-if="canDictate" :text="isListening ? t('Hentikan dikte', 'Stop dictation') : t('Dikte pesan', 'Dictate message')">
+            <Button variant="ghost" size="icon-sm" :class="isListening ? 'bg-accent text-primary' : 'text-muted-foreground'"
+              :disabled="connecting || workflowWorker" :aria-label="t('Dikte pesan', 'Dictate message')" :aria-pressed="isListening" @click="speech.toggle()"><Mic /></Button>
+          </AppTooltip>
           <div class="ml-auto flex min-w-0 items-center justify-end gap-1">
             <AgentOption
               :option="pickerOption" :siblings="selects.filter(s => s.id !== pickerOption.id)"
@@ -2407,19 +2618,15 @@ onUnmounted(() => {
               @switch="(value: string, modelId?: string) => emit('switchMode', value, modelId)"
             />
           </div>
-          <AppTooltip v-if="canDictate" :text="isListening ? t('Hentikan dikte', 'Stop dictation') : t('Dikte pesan', 'Dictate message')">
-            <Button variant="ghost" size="icon-xs" class="size-7 shrink-0 rounded-full" :class="isListening ? 'bg-accent text-primary' : 'text-muted-foreground'"
-              :disabled="connecting || workflowWorker" :aria-label="t('Dikte pesan', 'Dictate message')" :aria-pressed="isListening" @click="speech.toggle()"><Mic /></Button>
-          </AppTooltip>
           <AppTooltip v-if="busy" :text="withShortcut(t('Batalkan giliran ini', 'Cancel this turn'), 'chatStop')">
-            <Button size="icon-sm" variant="secondary" class="size-7 rounded-full" :aria-label="t('Batalkan giliran ini', 'Cancel this turn')" @click="cancel">
+            <Button size="icon-sm" variant="secondary" class="rounded-full" :aria-label="t('Batalkan giliran ini', 'Cancel this turn')" @click="cancel">
               <Square class="size-3 fill-current" />
             </Button>
           </AppTooltip>
           <AppTooltip v-if="!busy || draft.trim() || attachments.length || picks.length || quotes.length" :text="withShortcut(queueing ? t('Masukkan ke antrean', 'Add to queue') : t('Kirim', 'Send'), 'chatSend')">
             <Button
               size="icon-sm"
-              class="size-7 rounded-full"
+              class="rounded-full disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
               :disabled="connecting || workflowWorker || (!draft.trim() && !picks.length && !attachments.length && !quotes.length)"
               :aria-label="queueing ? t('Masukkan ke antrean', 'Add to queue') : t('Kirim', 'Send')"
               @click="submit"
@@ -2429,15 +2636,48 @@ onUnmounted(() => {
           </AppTooltip>
         </div>
       </div>
-      <div v-if="directory || branch || accessLabel" class="flex min-w-0 items-center gap-3 px-2 font-mono text-[10px] text-muted-foreground">
-        <AppTooltip v-if="directory" :text="directory"><span class="mr-auto flex min-w-0 items-center gap-1.5"><FolderOpen class="size-3 shrink-0" /><span class="truncate">{{ directory.split(/[\\/]/).filter(Boolean).at(-1) || directory }}</span></span></AppTooltip>
-        <span v-if="branch" class="flex min-w-0 items-center gap-1"><GitBranch class="size-3 shrink-0" /><span class="truncate">{{ branch }}</span></span>
-        <span v-if="accessLabel" class="flex min-w-0 items-center gap-1"><ShieldAlert class="size-3 shrink-0" /><span class="truncate">{{ accessLabel }}</span></span>
+      <div
+        role="group"
+        :aria-label="t('Konteks thread', 'Thread context')"
+        class="@container mx-3 -mt-3 flex min-w-0 items-center gap-2 bg-background px-2 pt-1 text-xs text-muted-foreground"
+        :class="compact ? 'rounded-b-xl pb-0.5' : 'rounded-b-2xl pb-1'"
+      >
+        <div class="mr-auto flex min-w-0 items-center gap-1">
+          <AppTooltip :text="directory || t('File folder kerja', 'Working folder files')">
+            <Button
+              ref="filePanelButton"
+              variant="ghost" size="xs" class="min-w-0 shrink cursor-pointer justify-start gap-1.5 font-normal hover:bg-transparent dark:hover:bg-transparent"
+              :aria-label="directory ? t('File folder kerja: ', 'Working folder files: ') + directory : t('File folder kerja', 'Working folder files')"
+              :aria-expanded="filePanel === 'files'" :aria-controls="filePanel === 'files' ? 'agent-thread-files' : undefined"
+              @click="emit('toggleFiles')"
+            >
+              <FolderOpen class="size-3.5" /><span class="truncate">{{ directory.split(/[\\/]/).filter(Boolean).at(-1) || directory || '~' }}</span>
+            </Button>
+          </AppTooltip>
+          <AppTooltip v-if="branch" :text="branch">
+            <Button
+              variant="ghost" size="xs" class="min-w-0 max-w-1/2 shrink cursor-pointer justify-start gap-1.5 font-normal hover:bg-transparent dark:hover:bg-transparent"
+              :aria-label="t('Cabang Git: ', 'Git branch: ') + branch"
+              :aria-expanded="filePanel === 'git'" :aria-controls="filePanel === 'git' ? 'agent-thread-files' : undefined"
+              @click="emit('toggleGit')"
+            >
+              <GitBranch class="size-3.5" /><span class="truncate">{{ branch }}</span>
+            </Button>
+          </AppTooltip>
+        </div>
+        <AppTooltip v-if="accessLabel" :text="accessLabel">
+          <span class="flex min-w-0 max-w-1/2 items-center gap-1.5 pr-1">
+            <ShieldAlert class="size-3.5 shrink-0" /><span class="truncate @max-xs:sr-only">{{ accessLabel }}</span>
+          </span>
+        </AppTooltip>
       </div>
       <p v-if="!compact && (matches.length || mentionItems.length || skillMatches.length || awaiting)" class="-mt-1 truncate text-center text-[11px] text-label">
         {{ awaiting && !matches.length && !mentionItems.length && !skillMatches.length ? `/${awaiting.name} ${awaiting.input?.hint}` : t("↑↓ pilih · Enter atau Tab isi · Esc tutup", "↑↓ to select · Enter or Tab to fill in · Esc to close") }}
       </p>
     </div>
+
+    </DefineComposer>
+    <RenderComposer />
 
     <Dialog :open="!!previewImage" @update:open="(open) => { if (!open) setPreviewImage(null); }">
       <DialogContent class="grid-cols-[minmax(0,1fr)] gap-3 p-4 sm:max-w-3xl">

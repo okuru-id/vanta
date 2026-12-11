@@ -160,7 +160,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             i18n::set_locale,
             resource_usage::resource_usage,
-            db::kv_load,
+            db::kv_load_settings,
+            db::kv_get,
             pets::pets_list,
             pets::pet_sheet,
             pets::pet_import,
