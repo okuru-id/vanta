@@ -26,7 +26,7 @@ import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { agentOrchestrators, agentProfiles, checkClaudeAuth, isSignedOut, orchestratorWorkers, selectableProfiles, validateDelegation, workflowNode, workflowTaskError, type AgentOrchestrator, type AgentProfile, type AgentThread, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
+import { agentOrchestrators, agentProfiles, checkClaudeAuth, checkCommandAvailable, isSignedOut, orchestratorWorkers, selectableProfiles, validateDelegation, workflowNode, workflowTaskError, type AgentOrchestrator, type AgentProfile, type AgentThread, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
 import type { MenuEntry } from "@/lib/context-menu";
 import { gitBranchName } from "@/lib/git";
 import { t } from "@/lib/i18n";
@@ -97,11 +97,11 @@ const newThreadProfiles = computed(() => selectableProfiles(profiles.value));
 // Pemilih agent ada di chatbox (lihat AgentChat); tim yang koordinatornya belum login tidak ditawarkan.
 const teamChoices = computed(() => teamOptions.value.map((option) => ({ value: option.value, name: option.orchestrator.name, signedOut: isSignedOut(option.coordinator) })));
 watch(() => profiles.value.map((p) => p.id), () => {
-  for (const p of profiles.value) void checkClaudeAuth(p);
+  for (const p of profiles.value) { void checkClaudeAuth(p); void checkCommandAvailable(p); }
 }, { immediate: true });
 // Login dilakukan di terminal, jadi statusnya diperiksa ulang saat pengguna kembali ke Vanta.
 useEventListener(window, "focus", () => {
-  for (const p of profiles.value) void checkClaudeAuth(p, true);
+  for (const p of profiles.value) { void checkClaudeAuth(p, true); void checkCommandAvailable(p, true); }
 });
 
 const dialog = ref(false);

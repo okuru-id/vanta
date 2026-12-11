@@ -296,6 +296,10 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       const loggedIn = localStorage.getItem("mock-claude-logged-in") !== "0";
       return { supported: true, loggedIn, authMethod: loggedIn ? "oauth" : "none", expiresAt: null };
     },
+    command_available: async ({ command }) => {
+      await sleep(50);
+      return !String(command ?? "").includes("definitely-missing-binary");
+    },
     agent_version: async ({ command }) => {
       await sleep(200);
       return agentVersion(command);

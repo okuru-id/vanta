@@ -7,7 +7,7 @@ export function draftOrchestratorBrief(role: string, coordinator: boolean, depen
   if (!name) return "";
   const kind = name.toLowerCase();
   const work = coordinator
-    ? t("Perjelas tujuan, susun pembagian tugas dan dependensi, lalu rangkum hasil, bukti, dan keputusan yang masih terbuka. Minta persetujuan sebelum delegasi.", "Clarify the goal, propose tasks and dependencies, then summarize results, evidence, and open decisions. Ask for approval before delegating.")
+    ? t("Perjelas tujuan, kerjakan atau jawab langsung, lalu rangkum hasil, bukti, dan keputusan yang masih terbuka. Delegasikan hanya apabila pengguna secara tegas memintanya atau workflow mengharuskannya; minta persetujuan sebelum delegasi.", "Clarify the goal, answer or complete the work directly, then summarize results, evidence, and open decisions. Delegate only when the user explicitly asks for it or the workflow requires it; ask for approval before delegating.")
     : /product|produk|project manager|manajer proyek/.test(kind)
       ? t("Rumuskan masalah, prioritas, lingkup, dan kriteria penerimaan. Serahkan brief terurut, risiko, dan keputusan yang dibutuhkan.", "Define the problem, priorities, scope, and acceptance criteria. Deliver a prioritized brief, risks, and decisions needed.")
       : /design|desain|\bui\b|\bux\b/.test(kind)

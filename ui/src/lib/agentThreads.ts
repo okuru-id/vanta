@@ -254,10 +254,10 @@ export function delegationInstructions(profiles: AgentProfile[], parallel = fals
       ...(node?.dependsOn?.length ? { dependsOn: node.dependsOn } : {}) };
   });
   return [
-    "You are the coordinator of a local Vanta project. Answer the user's request directly unless delegating useful work.",
+    "You are the coordinator of a local Vanta project. Answer or complete the user's request directly. Do not assume delegation is wanted: only delegate when the user explicitly asks you to delegate, assign, or hand work to another agent, or when this orchestrator's workflow clearly requires it.",
     parallel
-      ? "To delegate, end your response with a fenced vanta-delegate block containing a JSON array of objects with profileId and task strings. Assign at most one task to each worker per batch."
-      : "To delegate, end your response with a fenced vanta-delegate block containing one JSON object with profileId and task strings.",
+      ? "When delegation is explicitly requested, end your response with a fenced vanta-delegate block containing a JSON array of objects with profileId and task strings. Assign at most one task to each worker per batch. Otherwise, do not emit a vanta-delegate block."
+      : "When delegation is explicitly requested, end your response with a fenced vanta-delegate block containing one JSON object with profileId and task strings. Otherwise, do not emit a vanta-delegate block.",
     parallel
       ? "Vanta shows the proposed tasks to the user, then runs only approved tasks in the same project folder. Independent tasks can run in parallel. Include a task for every prerequisite (dependsOn, including transitive prerequisites) in the same proposal as its dependent. A dependent starts only after those workers finish successfully; it receives their results as data. Give each worker a self-contained brief and assign disjoint files for concurrent edits. Summarize the results and failures for the user."
       : "Vanta will show the proposal to the user, run the approved agent in this working folder, and return its result to you.",
@@ -393,13 +393,41 @@ export interface AgentAuthStatus {
 
 /** Status login Claude per profil; `supported: false` = CLI tidak bisa memberitahu. */
 const claudeAuth = ref<Record<string, AgentAuthStatus>>({});
+/** Ketersediaan executable per profil; absen = belum diperiksa/tidak diketahui (tetap ditawarkan). */
+const commandAvailability = ref<Record<string, boolean>>({});
+const availabilityCheckedAt = new Map<string, number>();
+const availabilityChecks = new Map<string, Promise<void>>();
+const AVAILABILITY_INTERVAL = 30_000;
+export const commandAvailable = (profileId: string) => commandAvailability.value[profileId];
+/** Periksa apakah executable dari perintah profil terpasang (backend: None = tidak diketahui). */
+export function checkCommandAvailable(p: AgentProfile, force = false): Promise<void> {
+  if (!force && Date.now() - (availabilityCheckedAt.get(p.id) ?? 0) < AVAILABILITY_INTERVAL) return Promise.resolve();
+  const running = availabilityChecks.get(p.id);
+  if (running && !force) return running;
+  const request = (async () => {
+    try {
+      const available = await invoke<boolean | null>("command_available", { command: p.command });
+      if (available === null) return;
+      commandAvailability.value = { ...commandAvailability.value, [p.id]: available };
+    } catch {
+      // Status terakhir tetap dipakai; pengecekan berikutnya mencoba lagi.
+    } finally {
+      availabilityCheckedAt.set(p.id, Date.now());
+      availabilityChecks.delete(p.id);
+    }
+  })();
+  availabilityChecks.set(p.id, request);
+  return request;
+}
 const authCheckedAt = new Map<string, number>();
 const authChecks = new Map<string, Promise<void>>();
 const AUTH_INTERVAL = 30_000;
 
 export const claudeAuthStatus = (profileId: string) => claudeAuth.value[profileId];
-/** Agent yang diketahui belum login tidak bisa dipakai untuk thread baru atau pergantian agent. */
+/** Agent yang diketahui belum login atau CLI-nya tidak terpasang tidak bisa dipakai untuk
+ *  thread baru atau pergantian agent. `keep` (profil thread aktif) tetap ditampilkan. */
 export const isSignedOut = (p: AgentProfile) => {
+  if (commandAvailable(p.id) === false) return true;
   const auth = claudeAuthStatus(p.id);
   return !!auth?.supported && !auth.loggedIn;
 };

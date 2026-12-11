@@ -286,6 +286,94 @@ pub async fn agent_auth_status(bin: String, env: Option<HashMap<String, String>>
         .unwrap_or_default()
 }
 
+/// Token pertama perintah profil: executable yang harus ada agar profil bisa dipilih.
+/// Diawali tugas env (`FOO=bar agent …` atau `env FOO=bar agent …`) dilewati.
+/// `None` bila tidak dapat ditentukan dengan aman (perintah kosong atau berisi
+/// operator shell), yang oleh UI diperlakukan sebagai "tidak diketahui" → tetap ditampilkan.
+fn profile_executable(command: &str) -> Option<String> {
+    fn next_token<'a>(s: &'a str) -> Option<(&'a str, &'a str)> {
+        let s = s.trim_start();
+        if s.is_empty() {
+            return None;
+        }
+        let (quote, first) = (s.as_bytes()[0], s.chars().next().unwrap());
+        if quote == b'"' || quote == b'\'' {
+            let body = &s[1..];
+            let end = body.find(first)?;
+            Some((&body[..end], body[end + 1..].trim_start()))
+        } else {
+            match s.find(char::is_whitespace) {
+                Some(i) => Some((&s[..i], s[i..].trim_start())),
+                None => Some((s, "")),
+            }
+        }
+    }
+    fn unsafe_token(token: &str) -> bool {
+        token.is_empty()
+            || token
+                .chars()
+                .any(|c| matches!(c, ';' | '&' | '|' | '<' | '>' | '$' | '`' | '(' | ')' | '\n' | '\r'))
+    }
+    let (mut token, mut rest) = next_token(command.trim())?;
+    if unsafe_token(token) {
+        return None;
+    }
+    if token == "env" {
+        loop {
+            let (next, after) = next_token(rest)?;
+            if next.contains('=') && !next.starts_with('/') && !next.starts_with('.') || next.starts_with('-') {
+                rest = after;
+                continue;
+            }
+            token = next;
+            break;
+        }
+    }
+    while token.contains('=') && !token.starts_with('/') && !token.starts_with('.') {
+        let (next, after) = next_token(rest)?;
+        token = next;
+        rest = after;
+    }
+    if unsafe_token(token) {
+        return None;
+    }
+    Some(token.to_string())
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn parse_availability(stdout: &str) -> Option<bool> {
+    stdout.lines().map(str::trim).rev().find_map(|line| match line {
+        "ok" => Some(true),
+        "missing" => Some(false),
+        _ => None,
+    })
+}
+
+/// Ketersediaan executable milik suatu perintah profil, lewat shell login yang sama
+/// dengan peluncuran ACP sehingga PATH dari konfigurasi shell pengguna ikut terbaca.
+/// `shell()` memakai `exec env`, jadi probe ditulis sebagai perintah yang bisa
+/// menggantikan shell: `command -v` mencetak path saat ada dan gagal diam saat tidak ada.
+/// `Some(true)`/`Some(false)` = terpasang/tidak; `None` = tidak diketahui (UI menampilkan).
+#[tauri::command]
+pub async fn command_available(command: String) -> Option<bool> {
+    let exe = profile_executable(&command)?;
+    let quoted = shell_quote(&exe);
+    let probe_command = if cfg!(windows) {
+        format!("where {quoted} >nul 2>&1 && echo ok || echo missing")
+    } else {
+        format!("command -v {quoted}")
+    };
+    let out = probe(&probe_command, HashMap::new()).await?;
+    if cfg!(windows) {
+        parse_availability(&out)
+    } else {
+        Some(out.lines().any(|line| !line.trim().is_empty()))
+    }
+}
+
 fn parse_auth_status(stdout: &str) -> AuthStatus {
     // Shell login bisa mencetak teks lain sebelum JSON; ambil objek JSON terluar.
     let (Some(start), Some(end)) = (stdout.find('{'), stdout.rfind('}')) else {
@@ -641,6 +729,26 @@ mod tests {
             qoder_update_version("Update available: 1.1.95 -> 1.1.106"),
             read_version("1.1.106")
         );
+    }
+
+    #[test]
+    fn resolves_profile_executable() {
+        assert_eq!(profile_executable("agy acp").as_deref(), Some("agy"));
+        assert_eq!(profile_executable("npx -y pi-acp").as_deref(), Some("npx"));
+        assert_eq!(profile_executable("FOO=bar gemini --acp").as_deref(), Some("gemini"));
+        assert_eq!(profile_executable("env FOO=bar opencode acp").as_deref(), Some("opencode"));
+        assert_eq!(profile_executable("'/opt/a b/tool' acp").as_deref(), Some("/opt/a b/tool"));
+        assert_eq!(profile_executable("").as_deref(), None);
+        assert_eq!(profile_executable("copilot --acp; echo hi").as_deref(), Some("copilot"));
+        assert_eq!(profile_executable("$(evil) acp").as_deref(), None);
+    }
+
+    #[test]
+    fn reads_availability_markers() {
+        assert_eq!(parse_availability("ok\n"), Some(true));
+        assert_eq!(parse_availability("missing\n"), Some(false));
+        assert_eq!(parse_availability("noise\nmissing\n"), Some(false));
+        assert_eq!(parse_availability(""), None);
     }
 
     #[test]
