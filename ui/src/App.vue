@@ -184,6 +184,7 @@ const workspaceTools = [
   ...NAV.slice(0, 4), { view: "proxy", icon: Route }, quickNav[1], ...NAV.slice(4),
   { view: "vault", icon: LockKeyhole }, { view: "keys", icon: KeyRound },
 ] as const;
+const RemoteAccessSettings = defineAsyncComponent(() => import("@/components/RemoteAccessSettings.vue"));
 const WorkspaceProxy = defineAsyncComponent(() => import("@/components/WorkspaceProxy.vue"));
 const preferenceTab = ref("general");
 /** Data terenkripsi dihapus dari layar kunci: muat ulang supaya daftar di memori ikut kosong. */
@@ -193,7 +194,7 @@ const vpnReconnect = useDb("vanta-vpn-default-reconnect", true);
 const vaultTimeout = useDb("vanta-vault-hide-seconds", 30);
 const preferencePages = computed(() => ({
   general:t("Umum","General"), terminal:"Terminal", vpn:"VPN", agent:"Agent", notifications:t("Notifikasi","Notifications"), appearance:t("Tampilan","Appearance"),
-  security:t("Keamanan","Security"), shortcuts:t("Pintasan","Shortcuts"), about:t("Tentang","About")
+  remote:t("Akses HP","Phone access"), security:t("Keamanan","Security"), shortcuts:t("Pintasan","Shortcuts"), about:t("Tentang","About")
 }));
 const defaultKey = useDb("vanta-default-key", "");
 const taskNotifications = useDb("vanta-task-notifications", true);
@@ -1886,6 +1887,7 @@ async function installUpdate() {
             </div>
             <ShortcutSettings v-else-if="preferenceTab === 'shortcuts'" key="shortcuts" />
             <AgentSettings v-else-if="preferenceTab === 'agent'" key="agent" @open="openMenu('agent')" @run="(command) => runSnippet(0, command)" />
+            <RemoteAccessSettings v-else-if="preferenceTab === 'remote'" key="remote" />
             <div v-else :key="preferenceTab" class="rounded-[15px] border bg-card p-6">
             <FieldGroup class="gap-6">
               <template v-if="preferenceTab === 'general'">

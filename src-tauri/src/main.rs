@@ -33,6 +33,8 @@ mod platform;
 #[cfg_attr(not(target_os = "linux"), path = "pty_portable.rs")]
 mod pty;
 mod resource_usage;
+mod remote_access;
+mod remote_http;
 mod session;
 mod sftp;
 mod task;
@@ -112,9 +114,11 @@ fn main() {
         .manage(acp::Acp::default())
         .manage(resource_usage::ResourceMonitor::default())
         .manage(proxy_exit::ProxyExit::default())
+        .manage(remote_access::RemoteAccess::default())
         // Halaman dimuat ulang = tab terminalnya hilang, jadi sesinya ikut ditutup.
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
+                remote_access::disable(&webview.state::<remote_access::RemoteAccess>());
                 webview.state::<os_password::ActivePrompt>().cancel(None);
                 webview.state::<ssh::Terminals>().close_all();
                 acp::stop_all(webview.app_handle());
@@ -164,11 +168,14 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            remote_access::remote_start, remote_access::remote_stop, remote_access::remote_status,
+            remote_access::remote_pairing, remote_access::remote_claim, remote_access::remote_complete,
             i18n::set_locale,
             resource_usage::resource_usage,
             db::kv_load_settings,
             db::kv_get,
             db::chat_history_load,
+            db::remote_chat_tail,
             db::chat_history_save,
             pets::pets_list,
             pets::pet_sheet,
@@ -266,6 +273,7 @@ fn main() {
         .expect("gagal menjalankan aplikasi")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                remote_access::disable(&app.state::<remote_access::RemoteAccess>());
                 app.state::<os_password::ActivePrompt>().cancel(None);
                 acp::stop_all(app);
             }

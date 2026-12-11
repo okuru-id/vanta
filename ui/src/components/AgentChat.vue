@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { remoteTranscript, remoteWrites } from "@/lib/remoteAccess";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { matchesShortcut, shortcutAria, withShortcut } from "@/lib/shortcuts";
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, toRaw, watch } from "vue";
@@ -1285,7 +1286,7 @@ type WorkerOutcome = { status: "succeeded" | "failed" | "cancelled"; text: strin
 type PrerequisiteOutput = { worker: string; output: string };
 type WorkerInput = { prerequisites: PrerequisiteOutput[]; finish: (outcome: WorkerOutcome) => void };
 
-async function send(text = draft.value.trim(), report = false, files: Attachment[] = [], task?: TaskRef, worker?: WorkerInput, referenced: AgentQuote[] = []): Promise<string> {
+async function send(text = draft.value.trim(), report = false, files: Attachment[] = [], task?: TaskRef, worker?: WorkerInput, referenced: AgentQuote[] = [], remote = false): Promise<string> {
   if (!text || busy.value || !running.value || !sessionUsage) return "";
   // Sesi thread lama masih kosong (riwayat ikut pesan pertama dalam bentuk ringkas), jadi /compact agent pasti gagal.
   if (!report && restoredContext && /^\/compact\b/.test(text)) {
@@ -1295,7 +1296,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
   }
   const mine = run;
   const queued = task;
-  const resolved = report || worker ? { slashCommand: false, promptText: text, skillFiles: [] as string[] } : resolveSkills(text);
+  const resolved = report || worker || remote ? { slashCommand: false, promptText: text, skillFiles: [] as string[] } : resolveSkills(text);
   const slashCommand = resolved.slashCommand;
   // Setiap permintaan user jadi task; perintah `/` dan laporan delegasi tidak.
   if (!report && !slashCommand) task ??= addTask(text, "running");
@@ -1307,9 +1308,9 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
   let workerOutcome: WorkerOutcome | undefined;
   if (!report) {
     if (!entries.value.some(e => e.role === "user")) emit("title", text.split("\n")[0].slice(0, 72));
-    const shots = splitPicks(text).chips.map((c) => c.image ?? "");
+    const shots = (remote ? [] : splitPicks(text).chips).map((c) => c.image ?? "");
     appendEntries({ role: "user", text, ...(files.length && { files: files.map(f => f.path) }), ...(shots.some(Boolean) && { picks: shots }), ...(referenced.length && { quotes: referenced }) });
-    setDraft("");
+    if (!remote) setDraft("");
   }
   turnStart = entries.value.length;
   const firstReply = turnStart;
@@ -1370,7 +1371,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
     const attachmentsSuffix = attachedPaths.length
       ? `\n\nAttached file(s):\n${attachedPaths.map((p) => `- ${p}`).join("\n")}`
       : "";
-    const linkedFiles = report ? [] : [...new Set([...mentioned(text), ...resolved.skillFiles, ...files.filter((f) => !isImage(f.path)).map((f) => f.path)])];
+    const linkedFiles = report || remote ? [] : [...new Set([...mentioned(text), ...resolved.skillFiles, ...files.filter((f) => !isImage(f.path)).map((f) => f.path)])];
     const result = await invoke<AcpPromptResult | null>("acp_prompt", {
       run: mine,
       text: prefix + steps + history + referencedBlock + resolved.promptText + attachmentsSuffix,
@@ -1819,6 +1820,69 @@ function dismissProposal() {
   flushReports();
 }
 
+// Phone actions use the current desktop session and never grant ACP tool permissions.
+const remoteCanReply = computed(() => !!sessionUsage && historyLoaded.value && running.value &&
+  !connecting.value && !queueing.value && !request.value && !live.value.bypass &&
+  !teamBypassFlag.test(live.value.command) &&
+  !options.value.some(o => FULL_ACCESS.includes(o.currentValue) || unsafeTeamOption(o.currentValue)));
+const remoteProposalKey = computed(() => {
+  if (!remoteWrites.value || !props.thread.orchestrator || !approvedTasks.value?.length || proposalError.value || request.value ||
+      !running.value || busy.value || props.delegating) return "";
+  const team = props.thread.orchestrator;
+  const workers = delegationProfiles.value;
+  // Snapshot the full desktop configuration for comparison only; never send it to the phone.
+  return JSON.stringify([run, approvedTasks.value, team, workers, approvedTasks.value.map(({ profileId }) => fallbackOf(profileId)), info.value?.cwd || props.thread.cwd]);
+});
+let remoteKey = "";
+let remoteId = "";
+function remoteProposal() {
+  const key = remoteProposalKey.value;
+  if (!key) { remoteKey = ""; remoteId = ""; return null; }
+  const tasks = approvedTasks.value!.map(({ profileId, task }) => ({
+    worker: delegationProfiles.value.find(p => p.id === profileId)?.name || profileId, task,
+  }));
+  // If we can't display the entire proposal, require approval on desktop instead.
+  if (tasks.length > 16 || tasks.some(item => item.task.length > 2500 || item.worker.length > 200)) return null;
+  if (remoteKey !== key) { remoteKey = key; remoteId = crypto.randomUUID(); }
+  return { id: remoteId, tasks };
+}
+watch(remoteProposalKey, () => { remoteKey = ""; remoteId = ""; }, { flush: "sync" });
+let remoteTurn: typeof activeTurn;
+let remoteTurnId: string | null = null;
+watch(busy, value => { if (!value) { remoteTurn = undefined; remoteTurnId = null; } }, { flush: "sync" });
+function remoteCancelId() {
+  if (!busy.value || !activeTurn) return null;
+  if (remoteTurn !== activeTurn) {
+    remoteTurn = activeTurn;
+    remoteTurnId = crypto.randomUUID();
+  }
+  return remoteTurnId;
+}
+function remoteSnapshot() {
+  return {
+    loaded: historyLoaded.value,
+    messages: remoteTranscript(entries.value),
+    canReply: remoteCanReply.value,
+    proposal: remoteProposal(),
+    cancelId: remoteCancelId(),
+  };
+}
+function remoteReply(text: string) {
+  if (!remoteCanReply.value) return false;
+  void send(text, false, [], undefined, undefined, [], true).catch(() => {});
+  return true;
+}
+function remoteDecide(id: string, accept: boolean) {
+  if (remoteProposal()?.id !== id) return false;
+  if (accept) acceptProposal(); else dismissProposal();
+  return true;
+}
+function remoteCancel(id: string) {
+  if (remoteCancelId() !== id) return false;
+  void cancel().catch(() => {});
+  return true;
+}
+
 const footer = computed(() => ({
   profile: live.value,
   busy: busy.value,
@@ -1833,7 +1897,7 @@ const footer = computed(() => ({
   remove: removeQueued,
   stop: cancel,
 }));
-defineExpose({ start, stop, send, sendWorker, deliver, note, loadHistory, getStartupQuota: () => startupQuota, getError: () => historyFailed.value ? historyError() : error.value, getWorkspaceDir: () => info.value?.cwd || props.thread.cwd, attach, footer, openSearch, focusFilePanelButton });
+defineExpose({ remoteSnapshot, remoteReply, remoteDecide, remoteCancel, start, stop, send, sendWorker, deliver, note, loadHistory, getStartupQuota: () => startupQuota, getError: () => historyFailed.value ? historyError() : error.value, getWorkspaceDir: () => info.value?.cwd || props.thread.cwd, attach, footer, openSearch, focusFilePanelButton });
 async function cancelTurn() {
   reports.length = 0;
   interrupt();

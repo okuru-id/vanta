@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { remoteSharedIds, remoteWrites, type RemoteAction } from "@/lib/remoteAccess";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { isRecordingShortcut, matchesShortcut } from "@/lib/shortcuts";
 import { dbDelete, dbGet, flushDb, useDb } from "@/lib/db";
@@ -1228,6 +1229,63 @@ function stopWorkers(thread: AgentThread) {
     }
   } else for (const id of ids) void chats.get(id)?.stop();
 }
+
+// A remote ticket is explicitly claimed once; no generic invoke forwarding.
+watch([archivedIds, threadById], () => {
+  const valid = remoteSharedIds.value.filter(id => !archivedIds.value.has(id) && threadById.value.has(id));
+  if (valid.length !== remoteSharedIds.value.length) remoteSharedIds.value = valid;
+});
+const remoteEnabled = (id: string) => remoteSharedIds.value.includes(id) &&
+  !archivedIds.value.has(id) && !threadById.value.get(id)?.parentId && threadById.value.has(id);
+const remoteBatchIds = new WeakMap<string[], string>();
+function remoteBatchId(id: string) {
+  const batch = batches.get(id);
+  if (!batch) return null;
+  let key = remoteBatchIds.get(batch);
+  if (!key) { key = crypto.randomUUID(); remoteBatchIds.set(batch, key); }
+  return key;
+}
+type RemoteTicket = { id: string; request: RemoteAction };
+async function remoteAction(req: RemoteAction) {
+  if (req.action === "list") return { threads: activeThreads.value.filter(({ id }) => remoteEnabled(id)).slice(0, 30)
+    .map(({ id, title }) => ({ id, title: title.slice(0, 160), status: stateText(id) })) };
+  if (!remoteEnabled(req.thread)) return { error: "Thread tidak dibagikan atau sudah diarsipkan." };
+  const chat = chats.get(req.thread);
+  if (req.action === "read") {
+    const detail = chat?.remoteSnapshot();
+    let messages = detail?.messages;
+    if (!detail || !detail.loaded) {
+      messages = await invoke<{ role: string; text: string }[]>("remote_chat_tail", { thread: req.thread });
+      if (!remoteEnabled(req.thread)) return { error: "Thread tidak lagi dibagikan." };
+    }
+    const parent = threadById.value.get(req.thread);
+    if (!parent) return { error: "Thread tidak tersedia." };
+    return { title: parent.title.slice(0, 160), status: stateText(req.thread), messages,
+      canReply: remoteWrites.value && !!detail?.canReply,
+      proposal: remoteWrites.value ? detail?.proposal : null,
+      cancelId: remoteWrites.value ? remoteBatchId(req.thread) ?? detail?.cancelId : null,
+      workers: (batches.get(req.thread) ?? []).slice(0, 16).map(id => ({
+        name: threadById.value.get(id)?.profile.name.slice(0, 120) || "Worker", status: stateText(id),
+      })) };
+  }
+  if (!remoteWrites.value) return { error: "Aksi dari HP dinonaktifkan di Vanta." };
+  if (req.action === "reply") return chat?.remoteReply(req.text.trim()) ? { ok: true } :
+    { error: "Agent belum siap. Mulai thread di desktop dan pastikan tidak ada tugas atau izin tertunda." };
+  if (req.action === "approve" || req.action === "reject") return chat?.remoteDecide(req.proposal, req.action === "approve") ?
+    { ok: true } : { error: "Usulan sudah berubah. Tinjau ulang sebelum mengambil keputusan." };
+  if (req.action === "cancel") {
+    const thread = threadById.value.get(req.thread);
+    if (thread && remoteBatchId(thread.id) === req.operation) { stopWorkers(thread); return { ok: true }; }
+    if (!batches.has(req.thread) && chat?.remoteCancel(req.operation)) return { ok: true };
+  }
+  return { error: "Tidak ada tugas aktif." };
+}
+const unlistenRemote = listen<RemoteTicket>("remote-access-request", async ({ payload: { id, request } }) => {
+  if (!await invoke<boolean>("remote_claim", { id }).catch(() => false)) return;
+  const result = await remoteAction(request).catch(() => ({ error: "Data thread tidak dapat dimuat." }));
+  await invoke("remote_complete", { id, result }).catch(() => {});
+});
+onUnmounted(() => void unlistenRemote.then(unlisten => unlisten()).catch(() => {}));
 
 /** Agent yang sedang bekerja: koordinator, atau worker selama batch delegasi berjalan. */
 function workingAgents(thread: AgentThread) {

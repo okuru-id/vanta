@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111415">
+  <title>Vanta · Akses HP</title>
+  <link rel="stylesheet" href="/remote.css">
+  <script src="/remote.js" defer></script>
+</head>
+<body>
+  <header><div class="brand"><strong>VANTA</strong><span>Akses HP</span></div><button id="logout" class="quiet" hidden>Putuskan</button></header>
+  <main>
+    <p id="notice" role="status"></p>
+    <section id="list" aria-labelledby="list-title" hidden>
+      <div class="heading"><h1 id="list-title">Thread agent</h1><button id="refresh" class="quiet">Segarkan</button></div>
+      <p class="hint">Hanya thread yang dibagikan dari desktop.</p>
+      <ul id="threads"></ul>
+    </section>
+    <section id="detail" aria-labelledby="thread-title" hidden>
+      <button id="back" class="quiet">← Semua thread</button>
+      <h1 id="thread-title"></h1><p id="thread-status" class="hint"></p>
+      <ul id="workers"></ul>
+      <section id="proposal" class="panel" aria-labelledby="proposal-title" hidden>
+        <h2 id="proposal-title">Tinjau delegasi</h2>
+        <p class="hint">Setujui hanya jika pekerjaan di bawah sesuai dengan permintaanmu.</p>
+        <ol id="tasks"></ol>
+        <div class="actions"><button id="approve" class="accent">Setujui delegasi</button><button id="reject" class="quiet">Tolak</button></div>
+      </section>
+      <ol id="messages" aria-label="Percakapan"></ol>
+      <button id="cancel" class="danger" hidden>Hentikan tugas</button>
+      <form id="composer" hidden>
+        <label for="message">Balas ke agent</label>
+        <textarea id="message" rows="3" maxlength="2000" placeholder="Tulis pesan…" required></textarea>
+        <button class="accent" type="submit">Kirim</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>
