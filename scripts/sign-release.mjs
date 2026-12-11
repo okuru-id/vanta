@@ -4,6 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { extractChangelog } from "./extract-changelog.mjs";
 
 const { version, plugins } = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
 const dir = process.argv[2];
@@ -36,5 +37,8 @@ const url = (name) => `https://github.com/okuru-id/vanta/releases/download/v${ve
 const platforms = Object.fromEntries(
   present.map(([target, name]) => [target, { signature: signatures[name], url: url(name) }]),
 );
-writeFileSync(join(dir, "latest.json"), JSON.stringify({ version, platforms }, null, 2) + "\n");
+const changelogPath = new URL("../CHANGELOG.md", import.meta.url);
+const notes = existsSync(changelogPath) ? extractChangelog(readFileSync(changelogPath, "utf8"), version)?.trim() : null;
+const manifest = { version, ...(notes ? { notes } : {}), platforms };
+writeFileSync(join(dir, "latest.json"), JSON.stringify(manifest, null, 2) + "\n");
 console.log(`latest.json untuk ${version}: ${Object.keys(platforms).join(", ")}`);

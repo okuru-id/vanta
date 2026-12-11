@@ -1,0 +1,83 @@
+# Changelog
+
+Semua perubahan penting pada Vanta dicatat di file ini.
+
+Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
+
+## [0.1.38] - 2026-12-11
+
+### Ditambahkan
+- **Ringkasan aktivitas giliran agent (ACP)**: menggabungkan pemanggilan tool dan *thoughts* per giliran ke kartu aktivitas lipat lengkap dengan timeline dan pratinjau diff.
+- **Lazy load riwayat chat**: memuat giliran pesan lebih lama secara otomatis saat menggulir ke atas dengan posisi scroll tetap terjaga.
+- **Dialog password native OS**: menampilkan dialog password sistem otomatis saat prompt password terminal muncul ketika jendela Vanta tidak fokus atau diminimalkan.
+- **Preview lampiran gambar di bubble pengguna**: menampilkan pratinjau gambar langsung pada pesan pengguna sambil hanya mengirim lokasi file ke agent.
+
+### Diubah
+- **Pengelompokan penyedia di rail kiri**: satu penyedia satu ikon di rail kiri dengan tampilan *All providers* dan daftar akun di kolom tengah untuk penyedia multi-akun.
+- **Indikator kerja 3×3 bergelombang**: mengembalikan animasi kotak 3×3 bergelombang pada status `Working` di aktivitas giliran.
+- **Tombol Terminal di footer**: memindahkan ikon Terminal dari header ke pojok kanan footer.
+- **Panel chat & ikon aplikasi**: menghapus sudut membulat (`rounded-t-xl`) di atas panel chat dan memperbarui ikon aplikasi serta tray.
+
+### Diperbaiki
+- **Klik notifikasi OS untuk thread**: klik notifikasi pekerjaan thread kini memunculkan jendela Vanta dan langsung membuka thread tujuannya.
+- **Tooltip macet saat blur**: memperbaiki bug tooltip menumpuk/macet ketika jendela tidak fokus (`html.idle`).
+- **Perataan sisi kanan daftar pesan**: menyelaraskan padding kanan daftar pesan dengan chatbox.
+
+## [0.1.37] - 2026-12-10
+
+### Ditambahkan
+- **Markdown GFM penuh & blok kode**: dukungan tabel, task list, alert bergaya GitHub, serta blok kode dengan syntax highlighting.
+- **Preview gambar lokal & tautan file interaktif**: menampilkan gambar lokal secara inline di respons chat dan membuka tautan file lokal langsung di editor tab thread dengan lompat ke baris serta sorotan.
+- **Mention / kutip respons AI dan gambar**: mendukung kutipan respons AI maupun gambar (dari Markdown inline, output tool, dan dialog pratinjau) untuk dikirim ulang dengan konteks terstruktur.
+- **Interupsi giliran untuk tugas antrean**: memungkinkan memotong giliran aktif agent agar tugas dalam antrean langsung dikirim.
+
+### Diubah
+- **Footer & indikator kuota responsif**: mencegah tumpang tindih pada lebar jendela sempit, menambah gulir horizontal kuota dengan *scroll wheel*, dan mengelompokkan kuota berdasarkan penyedia/grup model dengan ikon penyedia partner.
+- **Option picker & seleksi teks bawaan**: merapikan lebar panel option picker dan menerapkan `select-none` default untuk UI aplikasi (dengan `select-text` pada input/editor).
+
+## [0.1.36] - 2026-12-10
+
+### Ditambahkan
+- **Preview Excel, PDF, dan gambar di editor file**: menampilkan sheet Excel sebagai tabel baca-saja, merender PDF per halaman, dan menampilkan pratinjau gambar langsung di tab file.
+- **Pohon file & manajemen tab**: pohon file yang dapat diperluas, pengurutan ulang tab, menu konteks tab, serta ikon file PHP tersendiri.
+- **Mode dev ringan**: menambahkan perintah `npm run dev:light` untuk pengembangan Tauri yang lebih ringan.
+
+### Diperbaiki
+- Menutup tooltip yang tersisa (*stale tooltips*) secara otomatis.
+
+## [0.1.35] - 2026-12-10
+
+### Ditambahkan
+- **Identitas build dev terpisah**: `npm run dev` berjalan terpisah dari aplikasi terpasang (direktori konfigurasi, soket daemon, keyring, judul jendela tersendiri, dan updater nonaktif).
+- **Perluasan browser pointing**: menambahkan mode *region*, *draw*, dan *erase* pada toolbar melayang dengan pengelompokan chip identik dan lencana jumlah.
+- **Default opsi sesi per profil & pintasan Escape**: opsi model/mode/reasoning yang dipilih diingat sebagai default sesi baru per profil, dan `Escape` menghentikan giliran agent aktif.
+
+### Diubah
+- **Pemilih penyedia/agent/model terpadu**: menggabungkan penyedia, agent, model, dan opsi sesi ke satu chip pemilih dengan ikon penyedia di rail kiri, serta memindahkan pemilih agent dari header thread ke kotak chat.
+- **Status login Claude**: menampilkan status autentikasi Claude di *Preferences > Agent* beserta tombol login terminal.
+
+### Diperbaiki
+- Merapikan scrollbar pemilih, menggabungkan pil sistem berulang, dan mencegah tooltip terbuka saat klik atau fokus terprogram.
+
+## [0.1.34] - 2026-12-09
+
+### Ditambahkan
+- **Pelacakan pemakaian token gabungan & tombol muat ulang kuota** di footer.
+- **Panel thread pada sidebar mini**: menampilkan daftar thread dan tombol *New thread* saat sidebar diperkecil.
+- **Tata letak chat samping**: menambatkan chat ke panel kanan saat tab file thread dibuka.
+
+### Diubah
+- Merapikan tata letak sidebar workspace, header, padding daftar pesan/chat input, warna kartu mode gelap, dan memindahkan tombol pengaturan ke sisi kiri footer.
+
+### Diperbaiki
+- Memperbaiki tautan agar responsif dan dapat diklik di konten Markdown serta merapikan panel thread saat sidebar tertutup.
+
+---
+
+> Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
+
+[0.1.38]: https://github.com/okuru-id/vanta/compare/v0.1.37...v0.1.38
+[0.1.37]: https://github.com/okuru-id/vanta/compare/v0.1.36...v0.1.37
+[0.1.36]: https://github.com/okuru-id/vanta/compare/v0.1.35...v0.1.36
+[0.1.35]: https://github.com/okuru-id/vanta/compare/v0.1.34...v0.1.35
+[0.1.34]: https://github.com/okuru-id/vanta/compare/v0.1.33...v0.1.34

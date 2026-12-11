@@ -55,9 +55,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
-            gh release create "$GITHUB_REF_NAME" --verify-tag --title "Vanta $GITHUB_REF_NAME" --generate-notes ||
-            gh release view "$GITHUB_REF_NAME" >/dev/null # dibuat oleh OS lain pada saat yang sama
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            if node scripts/extract-changelog.mjs "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"; then
+              gh release create "$GITHUB_REF_NAME" --verify-tag --title "Vanta $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" ||
+                gh release view "$GITHUB_REF_NAME" >/dev/null # dibuat oleh OS lain pada saat yang sama
+            else
+              gh release create "$GITHUB_REF_NAME" --verify-tag --title "Vanta $GITHUB_REF_NAME" --generate-notes ||
+                gh release view "$GITHUB_REF_NAME" >/dev/null # dibuat oleh OS lain pada saat yang sama
+            fi
+          fi
           gh release upload "$GITHUB_REF_NAME" paket/* --clobber
 
       # Dua OS bisa selesai bersamaan dan saling menimpa latest.json, jadi hasilnya dicek dan diulang.
