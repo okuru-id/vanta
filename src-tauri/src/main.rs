@@ -20,6 +20,7 @@ mod install;
 mod netbird;
 mod openvpn;
 mod orchestrator;
+mod os_password;
 
 mod profile;
 mod pets;
@@ -102,17 +103,20 @@ fn main() {
         ))
         .manage(session::Sessions::default())
         .manage(ssh::Terminals::default())
+        .manage(os_password::ActivePrompt::default())
         .manage(acp::Acp::default())
         .manage(resource_usage::ResourceMonitor::default())
         // Halaman dimuat ulang = tab terminalnya hilang, jadi sesinya ikut ditutup.
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
+                webview.state::<os_password::ActivePrompt>().cancel(None);
                 webview.state::<ssh::Terminals>().close_all();
                 acp::stop_all(webview.app_handle());
             }
         })
         .setup(|app| {
             browser::start_mcp(app.handle().clone());
+            task::init_notifications(app.handle());
             // Pinch touchpad men-zoom halaman WebKitGTK dan tidak bisa dicegah dari halaman, jadi
             // event-nya dibuang sebelum sampai ke GTK. Windows dan macOS sudah mematikannya.
             #[cfg(target_os = "linux")]
@@ -188,6 +192,10 @@ fn main() {
             ssh::scp_run,
             ssh::ssh_read,
             ssh::ssh_write,
+            ssh::terminal_prompt_attention,
+            ssh::terminal_prompt_os_password,
+            ssh::terminal_cancel_os_password,
+            ssh::terminal_write_password,
             ssh::ssh_sudo_password,
             ssh::ssh_has_password,
             ssh::ssh_resize,
@@ -242,6 +250,7 @@ fn main() {
         .expect("gagal menjalankan aplikasi")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                app.state::<os_password::ActivePrompt>().cancel(None);
                 acp::stop_all(app);
             }
         });

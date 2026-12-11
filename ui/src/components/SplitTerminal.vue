@@ -9,7 +9,7 @@ const props = defineProps<{
   /** Tab ini sedang tampil. */
   active: boolean;
 }>();
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{ close: []; activate: [] }>();
 
 const el = ref<HTMLElement | null>(null);
 const layout = computed(() => place(props.tab.root));
@@ -85,6 +85,8 @@ function drag(e: PointerEvent, { split, box }: Bar) {
     >
       <SshTerminal
         :id="tab.id"
+        :terminal-name="multi ? tab.name + ' · #' + key : tab.name"
+        @activate="tab.pane = key; emit('activate')"
         :pane="key"
         :snippet="tab.snippet?.pane === key ? tab.snippet : undefined"
         @consumed="delete tab.snippet"

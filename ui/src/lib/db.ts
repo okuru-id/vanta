@@ -40,6 +40,12 @@ addEventListener("beforeunload", () => pending.forEach((f) => f()));
 
 /** Hapus key dari database dan dari memori (ref, watcher, cache), contoh riwayat thread yang dihapus. */
 export async function dbDelete(key: string) {
+  if (key.startsWith("vanta-agent-history-")) {
+    const prefix = "acp-events/" + key.slice("vanta-agent-history-".length) + "/";
+    const batches = [...new Set([...pending.keys(), ...writing.keys()])].filter(k => k.startsWith(prefix));
+    await Promise.all(batches.map(flushDb));
+    for (const batch of batches) pending.delete(batch);
+  }
   await flushDb(key);
   scopes.get(key)?.stop();
   scopes.delete(key);
@@ -92,4 +98,37 @@ export function useDb<T>(key: string, initial: T, onError?: (e: unknown) => void
   scopes.set(key, scope);
   refs.set(key, state);
   return state;
+}
+
+/** Store immutable batches outside the startup prefix so opening the app doesn't load
+ * every raw stream. Register writes with flushDb for window lock and thread deletion. */
+export function eventJournal(thread: string, onError: (e: unknown) => void) {
+  const prefix = `acp-events/${thread}/${Date.now()}-${crypto.randomUUID()}/`;
+  let sequence = 0;
+  let batch: { events: unknown[]; flush: () => Promise<void> } | undefined;
+  function startBatch() {
+    const key = prefix + String(sequence++).padStart(10, "0");
+    const events: unknown[] = [];
+    const timer = setTimeout(() => void flush(), 250);
+    async function flush() {
+      clearTimeout(timer);
+      if (batch?.events === events) batch = undefined;
+      pending.delete(key);
+      const write = invoke<void>("kv_set", { key, value: JSON.stringify(events) })
+        .catch(e => {
+          pending.set(key, flush);
+          onError(e);
+        })
+        .finally(() => writing.delete(key));
+      writing.set(key, write);
+      await write;
+    }
+    pending.set(key, flush);
+    return { events, flush };
+  }
+  return (event: unknown) => {
+    batch ??= startBatch();
+    batch.events.push(event);
+    if (batch.events.length >= 128) void batch.flush();
+  };
 }

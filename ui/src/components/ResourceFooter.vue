@@ -7,12 +7,10 @@ import { computed, onMounted, onUnmounted, shallowRef } from "vue";
 import { lang, t } from "@/lib/i18n";
 import type AgentChat from "./AgentChat.vue";
 import AgentQuota from "./AgentQuota.vue";
-import AgentTasks from "./AgentTasks.vue";
 import AgentTokenUsage from "./AgentTokenUsage.vue";
 
 defineProps<{ agent?: InstanceType<typeof AgentChat>["footer"]; branch?: string }>();
 const emit = defineEmits<{ git: [] }>();
-const tasksOpen = defineModel<boolean>("tasksOpen", { required: true });
 
 interface ResourceUsage {
   cpuPercent: number | null;
@@ -82,20 +80,6 @@ function onQuotaWheel(event: WheelEvent) {
   <footer class="grid min-h-6 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-t bg-background px-3 py-0.5 text-xs leading-none md:grid-cols-[auto_minmax(0,1fr)_auto] md:py-0">
     <div class="col-start-1 row-start-1 flex min-w-0 items-center gap-1 justify-self-start">
       <div class="flex shrink-0 items-center gap-1 empty:hidden"><slot name="left" /></div>
-      <AgentTasks
-        v-model:open="tasksOpen"
-        :scope="agent?.scope ?? ''"
-        :queued="agent?.queued"
-        :running="agent?.running"
-        :busy="agent?.busy"
-        :can-send="agent?.canSend"
-        :sending="agent?.sendingQueued"
-        @loaded="(tasks, queued) => agent?.syncQueue(tasks, queued)"
-        @send="id => agent?.send(id)"
-        @rename="(id, text) => agent?.rename(id, text)"
-        @remove="id => agent?.remove(id)"
-        @stop="agent?.stop()"
-      />
       <AppTooltip v-if="branch" :text="t(`Branch ${branch} — buka perubahan git`, `Branch ${branch} — open Git changes`)">
         <Button
           variant="ghost"

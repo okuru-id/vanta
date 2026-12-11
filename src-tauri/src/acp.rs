@@ -647,6 +647,8 @@ fn handshake(agent: &Agent, dir: &str, scope: &str, thread: Option<&str>) -> Res
     *agent.shared.session.lock().unwrap() = Some(id.to_string());
     Ok(json!({
         "agent": init["agentInfo"],
+        "protocolVersion": init["protocolVersion"],
+        "sessionId": id,
         "cwd": dir,
         "taskScope": scope,
         "configOptions": session["configOptions"],

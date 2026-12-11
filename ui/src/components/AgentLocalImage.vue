@@ -127,12 +127,12 @@ function releaseImage(path: string) {
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
-import { ImageOff, Reply } from "@lucide/vue";
+import { ImageIcon, ImageOff, Reply } from "@lucide/vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 
-const props = defineProps<{ path: string; alt?: string; mentionable?: boolean; compact?: boolean }>();
+const props = defineProps<{ path: string; alt?: string; mentionable?: boolean; compact?: boolean; attachment?: boolean }>();
 const emit = defineEmits<{
   preview: [image: { name: string; path: string; url: string }];
   mention: [image: { name: string; path: string; url: string }];
@@ -209,6 +209,36 @@ onUnmounted(() => {
       class="grid size-10 shrink-0 place-items-center rounded border border-border/70 bg-muted/40 text-muted-foreground"
     >
       <ImageOff class="size-3.5" aria-hidden="true" />
+    </span>
+  </template>
+  <template v-else-if="attachment">
+    <Button
+      v-if="url && !failed"
+      type="button"
+      variant="ghost"
+      class="h-auto max-w-full flex-col items-start gap-1 rounded-md bg-background/60 p-1 hover:bg-background"
+      :aria-label="t('Pratinjau gambar: ', 'Preview image: ') + name"
+      @click.stop="emit('preview', { name, path: isSafeDataImageUrl(path) ? '' : path, url })"
+    >
+      <img
+        :src="url"
+        :alt="name"
+        class="block max-h-32 max-w-full rounded-sm bg-background object-contain"
+        decoding="async"
+        loading="lazy"
+        @error="failed = true"
+      />
+      <span class="inline-flex max-w-full items-center gap-1 px-0.5 text-[11px] font-normal text-accent-foreground">
+        <ImageIcon class="size-3 shrink-0 text-muted-foreground" />
+        <span class="truncate">{{ name }}</span>
+      </span>
+    </Button>
+    <span
+      v-else
+      class="inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 text-[11px]"
+    >
+      <component :is="failed ? ImageOff : ImageIcon" class="size-3 shrink-0 text-muted-foreground" />
+      <span class="truncate">{{ name }}</span>
     </span>
   </template>
   <span v-else-if="url && !failed" class="group/img relative my-1.5 inline-flex max-w-full align-top">

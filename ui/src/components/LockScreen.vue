@@ -62,7 +62,7 @@ onMounted(focus);
     <div class="flex flex-1 items-center justify-center p-6">
       <form v-if="!forgot" class="grid w-full max-w-sm gap-6" @submit.prevent="unlock">
         <div class="grid justify-items-center gap-3 text-center">
-          <AppLogo class="size-12 text-primary" />
+          <AppLogo class="size-12" />
           <h1 class="text-xl font-semibold">{{ t("Vanta terkunci", "Vanta is locked") }}</h1>
           <p class="text-sm text-muted-foreground">
             {{ t("Koneksi, rahasia, dan pengaturan dienkripsi. Masukkan master password untuk membukanya.", "Connections, secrets and settings are encrypted. Enter the master password to open them.") }}

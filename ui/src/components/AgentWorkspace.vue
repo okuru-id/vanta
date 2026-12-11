@@ -221,7 +221,8 @@ function toggleGit() {
 }
 function toggleBrowser() {
   const fromHistory = dismissHistory();
-  const visible = !fromHistory && browserShown.value;
+  const visible = props.active && !fromHistory && browserShown.value;
+  if (!props.active) emit("activate");
   filesOpen.value = false;
   browserOpen.value = !visible;
 }
@@ -236,7 +237,8 @@ function openChatFile(thread: AgentThread, target: LocalFileLink) {
 function toggleFiles() {
   const fromHistory = dismissHistory();
   filesSide.value = "files";
-  filesOpen.value = fromHistory || !filesOpen.value;
+  filesOpen.value = !props.active || fromHistory || !filesOpen.value;
+  if (!props.active) emit("activate");
 }
 async function closeFiles() {
   filesOpen.value = false;
@@ -245,7 +247,7 @@ async function closeFiles() {
 }
 const gitBranches = reactive<Record<string, string>>({});
 const gitBranch = computed(() => (current.value ? gitBranches[current.value.cwd] ?? "" : ""));
-defineExpose({ footer, compose, focusThreadSearch, gitBranch, toggleGit, toggleThreadList, hoverThreadList });
+defineExpose({ footer, compose, focusThreadSearch, gitBranch, toggleGit, toggleThreadList, hoverThreadList, selectThreadById });
 const gitBranchSeqs = new Map<string, number>();
 let nextGitBranchSeq = 0;
 let gitBranchLoading = false;
@@ -575,9 +577,14 @@ function selectThread(thread: AgentThread) {
   opened.add(thread.id);
   selected.value = thread.id;
 }
-function selectThreadById(id: string) {
+function selectThreadById(id: string, revealChat = false) {
   const thread = threads.value.find(item => item.id === id);
-  if (thread) selectThread(thread);
+  if (!thread) return;
+  selectThread(thread);
+  if (revealChat) {
+    chatHidden.value = false;
+    if (filesShown.value && !chatDocked.value) filesOpen.value = false;
+  }
 }
 if (current.value) selectThread(current.value);
 else if (selected.value) selectNextThread();
@@ -961,10 +968,11 @@ function stack(thread: AgentThread) {
 
 /** Ganti agent di thread yang sama. Riwayat percakapan ikut dikirim ke agent baru (lihat
  *  `restoredContext` di AgentChat), jadi semua agent berbagi satu sesi proyek. */
-async function switchAgent(thread: AgentThread, profileKey: string) {
+async function switchAgent(thread: AgentThread, profileKey: string, modelId?: string) {
   const profile = profiles.value.find(p => p.id === profileKey);
   const chat = chats.get(thread.id);
   if (!profile || !chat || (profile.id === thread.profile.id && !thread.orchestrator)) return false;
+  if (modelId) profile.defaultModel = modelId;
   delete thread.orchestrator;
   await chat.stop();
   await nextTick(); // status "running" di `states` diperbarui lewat event, tunggu dulu
@@ -978,9 +986,9 @@ async function switchAgent(thread: AgentThread, profileKey: string) {
 
 /** Pilihan di header thread: agent tunggal atau orkestrator (koordinatornya jadi agent thread). */
 const threadMode = (thread: AgentThread) => thread.orchestrator ? `orchestrator:${thread.orchestrator.id}` : thread.profile.id;
-async function switchMode(thread: AgentThread, value: string) {
+async function switchMode(thread: AgentThread, value: string, modelId?: string) {
   const team = teamOptions.value.find(option => option.value === value);
-  if (!team) return switchAgent(thread, value);
+  if (!team) return switchAgent(thread, value, modelId);
   const chat = chats.get(thread.id);
   if (!chat || value === threadMode(thread)) return false;
   await chat.stop();
@@ -1307,8 +1315,8 @@ function stateDot(id: string) {
       <AppTooltip v-if="current" :text="t('Browser frontend: tunjuk elemen ke agent', 'Frontend browser: point the agent at elements')">
         <Button
           size="icon-sm" class="size-7"
-          :variant="browserShown && !historyParent ? 'secondary' : 'ghost'"
-          :aria-pressed="browserShown && !historyParent"
+          :variant="active && browserShown && !historyParent ? 'secondary' : 'ghost'"
+          :aria-pressed="active && browserShown && !historyParent"
           :aria-label="t('Browser frontend', 'Frontend browser')"
           @click="toggleBrowser"
         >
@@ -1586,7 +1594,7 @@ function stateDot(id: string) {
           @start-session="startThread(item)" @title="item.title = $event" @state="states[item.id] = $event" @failure="emit('failure')"
           @delegate="(tasks, cwd) => delegate(item, tasks, cwd)"
           @open-file="(target) => openChatFile(item, target)"
-          @switch-mode="async (id) => { if (await switchMode(item, id)) startThread(item); }">
+          @switch-mode="async (id, modelId) => { if (await switchMode(item, id, modelId)) startThread(item); }">
           <template #title>
             <AppTooltip v-if="item.parentId" :text="t('Ke thread induk', 'Go to parent thread')"><Button size="icon-xs" variant="ghost" :aria-label="t('Ke thread induk', 'Go to parent thread')" @click="selectThreadById(item.parentId)"><CornerDownRight /></Button></AppTooltip>
             <AppTooltip :text="item.title"><strong class="min-w-0 truncate text-sm">{{ item.title }}</strong></AppTooltip>

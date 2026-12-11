@@ -103,6 +103,13 @@ impl Terminal {
         None
     }
 
+    #[cfg(unix)]
+    pub fn echoes_input(&self) -> std::io::Result<bool> {
+        let master = self.master.lock().unwrap();
+        let state = master.as_ref().and_then(|m| m.get_termios()).ok_or_else(|| Error::other("termios"))?;
+        Ok(state.local_flags.bits() & libc::ECHO != 0)
+    }
+
     pub fn reader(&self) -> Reader {
         Reader(self.output.clone())
     }

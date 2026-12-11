@@ -54,6 +54,14 @@ impl Terminal {
         Some(self.child.id())
     }
 
+    pub fn echoes_input(&self) -> std::io::Result<bool> {
+        let mut state = std::mem::MaybeUninit::<libc::termios>::uninit();
+        unsafe {
+            cvt(libc::tcgetattr(self.pty.as_raw_fd(), state.as_mut_ptr()))?;
+            Ok(state.assume_init().c_lflag & libc::ECHO != 0)
+        }
+    }
+
     pub fn reader(&self) -> Reader {
         Reader { pty: self.pty.clone(), exit: self.exit.clone() }
     }

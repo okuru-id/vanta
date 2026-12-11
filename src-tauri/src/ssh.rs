@@ -5,10 +5,12 @@
 //! (lihat `askpass_env`), karena hanya aplikasi yang memegang kunci master password.
 
 use crate::i18n::tr;
+use crate::os_password;
 use crate::platform;
 use crate::profile::{self, Config, Ssh, SshAuth};
 use crate::pty::{Reader, Terminal, Writer};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -265,6 +267,107 @@ pub async fn ssh_write(terminals: State<'_, Terminals>, session: u32, data: Stri
         .map_err(|e| e.to_string())
 }
 
+fn window_needs_os_prompt(window: &tauri::WebviewWindow) -> bool {
+    !window.is_visible().unwrap_or(false)
+        || window.is_minimized().unwrap_or(false)
+        || !window.is_focused().unwrap_or(false)
+}
+
+/// Bring the main window back only when a prompt would otherwise be hidden.
+#[tauri::command]
+pub fn terminal_prompt_attention(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window_needs_os_prompt(&window) {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum OsPasswordPromptResult {
+    UseApp,
+    Submitted,
+    Cancelled,
+    Unavailable,
+}
+
+fn password_writer(terminals: &Terminals, session: u32) -> Result<Writer, String> {
+    let sessions = terminals.0.lock().unwrap();
+    let terminal = sessions.get(&session).ok_or_else(|| tr("Sesi terminal berakhir.", "Terminal session ended."))?;
+    #[cfg(unix)]
+    if terminal.echoes_input().map_err(|e| e.to_string())? {
+        return Err(tr("Terminal sedang menampilkan input. Periksa prompt di terminal.", "Terminal input is visible. Check the prompt in the terminal.").into());
+    }
+    Ok(terminal.writer())
+}
+
+fn write_password(terminals: &Terminals, session: u32, mut password: String) -> Result<(), String> {
+    let res = (|| {
+        if password.chars().any(char::is_control) {
+            return Err(tr("Password mengandung karakter kontrol.", "The password contains a control character.").into());
+        }
+        let writer = password_writer(terminals, session)?;
+        password.push('\r');
+        writer.write(password.as_bytes()).map_err(|e| e.to_string())
+    })();
+    password.zeroize();
+    res
+}
+
+/// Saat jendela Vanta diminimalkan/di tray/tidak fokus, tampilkan dialog password native OS
+/// dan kirim jawabannya langsung ke PTY tanpa melewati WebView.
+#[tauri::command]
+pub async fn terminal_prompt_os_password(
+    window: tauri::WebviewWindow,
+    terminals: State<'_, Terminals>,
+    active_prompt: State<'_, os_password::ActivePrompt>,
+    session: u32,
+    terminal: String,
+    prompt: String,
+) -> Result<OsPasswordPromptResult, String> {
+    if !window_needs_os_prompt(&window) {
+        return Ok(OsPasswordPromptResult::UseApp);
+    }
+    let _ = password_writer(&terminals, session)?;
+
+    let request = os_password::PromptRequest {
+        title: format!("{} — {}", platform::app_name(), tr("Password terminal", "Terminal password")),
+        description: format!("{terminal}\n{prompt}"),
+        prompt: tr("Password:", "Password:").into(),
+        ok_label: tr("Kirim", "Send").into(),
+        cancel_label: tr("Batal", "Cancel").into(),
+    };
+    let active = active_prompt.inner().clone();
+    let outcome = spawn_blocking(move || os_password::prompt(&request, session, active))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    match outcome {
+        os_password::PromptOutcome::Submitted(mut password) => {
+            write_password(&terminals, session, std::mem::take(&mut *password))?;
+            Ok(OsPasswordPromptResult::Submitted)
+        }
+        os_password::PromptOutcome::Cancelled => Ok(OsPasswordPromptResult::Cancelled),
+        os_password::PromptOutcome::Unavailable => {
+            let _ = terminal_prompt_attention(window);
+            Ok(OsPasswordPromptResult::Unavailable)
+        }
+    }
+}
+
+#[tauri::command]
+pub fn terminal_cancel_os_password(active_prompt: State<'_, os_password::ActivePrompt>, session: Option<u32>) {
+    active_prompt.cancel(session);
+}
+
+#[tauri::command(async)]
+pub fn terminal_write_password(terminals: State<'_, Terminals>, session: u32, password: String) -> Result<(), String> {
+    write_password(&terminals, session, password)
+}
+
 /// Profil SSH ini memakai password yang tersimpan, jadi prompt sudo bisa diisi otomatis.
 #[tauri::command(async)]
 pub fn ssh_has_password(id: String) -> bool {
@@ -273,19 +376,15 @@ pub fn ssh_has_password(id: String) -> bool {
 
 /// Isi prompt sudo di sesi SSH dengan password profil, setelah master password dicek.
 /// Password tidak pernah dikirim ke UI.
-#[tauri::command]
-pub async fn ssh_sudo_password(terminals: State<'_, Terminals>, session: u32, id: String, master: String) -> Result<(), String> {
+#[tauri::command(async)]
+pub fn ssh_sudo_password(terminals: State<'_, Terminals>, session: u32, id: String, master: String) -> Result<(), String> {
     crate::db::master_verify(&master)?;
     let p = profile::find(&id)?;
     if ssh_config(&p.config)?.auth != SshAuth::Password {
         return Err(tr("Profil ini tidak memakai password", "This profile does not use a password").into());
     }
     let secret = profile::get_secret(&id).ok_or_else(|| tr("Password belum disimpan di profil ini", "No password is saved in this profile"))?;
-    let Some(writer) = terminals.writer(session) else { return Ok(()) };
-    spawn_blocking(move || writer.write(format!("{secret}\r").as_bytes()))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
+    write_password(&terminals, session, secret)
 }
 
 #[tauri::command]
@@ -295,7 +394,12 @@ pub fn ssh_resize(terminals: State<'_, Terminals>, session: u32, cols: u16, rows
 }
 
 #[tauri::command(async)]
-pub fn ssh_close(terminals: State<'_, Terminals>, session: u32) {
+pub fn ssh_close(
+    terminals: State<'_, Terminals>,
+    active_prompt: State<'_, os_password::ActivePrompt>,
+    session: u32,
+) {
+    active_prompt.cancel(Some(session));
     terminals.close(session);
 }
 
@@ -548,6 +652,22 @@ mod tests {
             }
             out.extend(data);
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn password_goes_only_to_the_requested_no_echo_pty() {
+        let sessions = Terminals::default();
+        let waiting = sh("stty -echo; printf 'Password: '; read -r answer; test \"$answer\" = fixture && printf ok", 80, 24);
+        assert_eq!(waiting.reader().read().unwrap(), b"Password: ");
+        let echoing = sh("read -r answer", 80, 24);
+        sessions.0.lock().unwrap().extend([(1, waiting), (2, echoing)]);
+        assert!(write_password(&sessions, 2, "fixture".into()).is_err());
+        assert!(write_password(&sessions, 1, "bad\ninput".into()).is_err());
+        write_password(&sessions, 1, "fixture".into()).unwrap();
+        let finished = sessions.0.lock().unwrap().remove(&1).unwrap();
+        assert_eq!(read_all(&finished), "ok");
+        assert!(write_password(&sessions, 1, "fixture".into()).is_err());
     }
 
     /// Terminal pengendali, ukuran, input, dan akhir sesi.

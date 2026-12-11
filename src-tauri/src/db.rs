@@ -412,6 +412,13 @@ fn is_locked_inner() -> bool {
 #[tauri::command]
 pub fn kv_set(key: String, value: Option<String>) -> Result<(), String> {
     let c = db()?.lock().unwrap();
+    if let (None, Some(thread)) = (&value, key.strip_prefix("vanta-agent-history-")) {
+        let tx = c.unchecked_transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM kv WHERE instr(key, ?1) = 1", [format!("acp-events/{thread}/")])
+            .map_err(|e| e.to_string())?;
+        kv_write(&tx, &key, None)?;
+        return tx.commit().map_err(|e| e.to_string());
+    }
     kv_write(&c, &key, value.as_deref())
 }
 
@@ -519,6 +526,20 @@ mod tests {
         assert_eq!(m["vanta-agent-x"], "[1]");
         kv_set("vanta-agent-x".into(), None).unwrap();
         assert!(kv_load("vanta-agent-".into()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn deleting_history_removes_only_its_event_batches() {
+        let _s = TEST_DB_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let first = "acp-events/thread/1";
+        let second = "acp-events/thread-2/1";
+        for key in [first, second] {
+            kv_set(key.into(), Some("[]".into())).unwrap();
+        }
+        kv_set("vanta-agent-history-thread".into(), None).unwrap();
+        assert!(kv_load(first.into()).unwrap().is_empty());
+        assert_eq!(kv_load(second.into()).unwrap()[second], "[]");
+        kv_set(second.into(), None).unwrap();
     }
 
     #[test]

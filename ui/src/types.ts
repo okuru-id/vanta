@@ -378,6 +378,7 @@ export interface AcpToolCall {
   content?: AcpToolContent[] | null;
   locations?: { path: string }[] | null;
   rawInput?: unknown;
+  rawOutput?: unknown;
 }
 
 export interface AcpPlanEntry {
@@ -480,14 +481,16 @@ export interface AcpPermissionOption {
 
 /** Isi event `acp-event` dari backend; `run` = nomor yang dikirim ke `acp_start`. */
 export type AcpEvent = { run: number } & (
-  | { kind: "update"; params: { update?: AcpUpdate } }
-  | { kind: "permission"; requestId: number | string; params: { toolCall: AcpToolCall; options?: AcpPermissionOption[] } }
+  | { kind: "update"; params: { sessionId?: string; update?: AcpUpdate } }
+  | { kind: "permission"; requestId: number | string; params: { sessionId?: string; toolCall: AcpToolCall; options?: AcpPermissionOption[] } }
   | { kind: "log"; line: string }
   | { kind: "exit" }
 );
 
 /** Hasil `acp_start`. */
 export interface AcpInfo {
+  protocolVersion?: number;
+  sessionId?: string;
   agent?: { name?: string; title?: string | null; version?: string } | null;
   cwd: string;
   /** Scope task manager thread ini (`cwd#threadId`). */

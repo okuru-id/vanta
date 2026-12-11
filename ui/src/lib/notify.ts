@@ -2,9 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { toast } from "vue-sonner";
 
 /** Notifikasi sistem bila jendela Vanta sedang tidak dilihat (di belakang, diminimalkan, atau di tray). */
-export function notify(title: string, body?: string) {
+export function notify(title: string, body?: string, threadId?: string) {
   if (document.hasFocus()) return;
-  invoke("notify", { title, body }).catch(() => {});
+  invoke("notify", { title, body, threadId }).catch(() => {});
 }
 
 // Setiap proses yang selesai atau gagal (toast sukses/gagal) ikut jadi notifikasi sistem.

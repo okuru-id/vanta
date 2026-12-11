@@ -10,7 +10,8 @@ import { Button } from "@/components/ui/button";
 import ContextActions from "@/components/ContextActions.vue";
 import type { MenuEntry } from "@/lib/context-menu";
 import VimHelp from "@/components/VimHelp.vue";
-import SudoPasswordDialog from "@/components/SudoPasswordDialog.vue";
+import { dismissPasswordRequest, passwordRequests, terminalPasswordPrompt, type TerminalPasswordRequest } from "@/lib/terminalPassword";
+import { locked } from "@/lib/master";
 import { atPrompt, startedApp } from "@/lib/app-name";
 import { t } from "@/lib/i18n";
 import { useDb } from "@/lib/db";
@@ -22,6 +23,7 @@ import type { Transfer } from "@/types";
 const props = defineProps<{
   /** ID profil SSH; kosong = shell lokal. */
   id: string;
+  terminalName: string;
   /** Tab ini sedang tampil. */
   active: boolean;
   /** Panel yang aktif di tab ini. */
@@ -32,7 +34,7 @@ const props = defineProps<{
   /** Nomor panel; shell lokal memakainya untuk mewarisi folder saat dibagi. */
   pane?: number;
 }>();
-const emit = defineEmits<{ close: []; split: [row: boolean]; next: []; app: [name: string]; consumed: [] }>();
+const emit = defineEmits<{ close: []; split: [row: boolean]; next: []; app: [name: string]; consumed: []; activate: [] }>();
 
 const el = ref<HTMLElement | null>(null);
 const ended = ref(false);
@@ -51,10 +53,14 @@ let disposed = false;
 let writes: Promise<unknown> = Promise.resolve();
 /** Profil SSH dengan password tersimpan: prompt sudo bisa diisi otomatis. */
 let hasPassword = false;
-/** Sesi yang prompt sudo-nya sedang ditanyakan; 0 = tidak ada. */
-const sudoSession = ref(0);
-/** Baris prompt sudo yang terakhir ditanyakan, supaya tidak ditanyakan berulang. */
-let sudoLine = -1;
+let pendingPassword: TerminalPasswordRequest | undefined;
+let lastPrompt = "";
+let lineFeeds = 0;
+
+function clearPassword() {
+  if (pendingPassword) dismissPasswordRequest(pendingPassword);
+  pendingPassword = undefined;
+}
 
 async function start() {
   ended.value = false;
@@ -71,7 +77,7 @@ async function start() {
       : await invoke<number>("shell_open", { ...size, cwd: props.pane ? paneDirs.get(props.pane) : undefined });
     if (disposed) return void invoke("ssh_close", { session: s });
     session = s;
-    sudoLine = -1;
+    lastPrompt = "";
     hasPassword = !!props.id && !props.transfer && (await invoke<boolean>("ssh_has_password", { id: props.id }).catch(() => false));
     if (props.pane) paneSessions.set(props.pane, s);
     resize(); // ukuran bisa berubah selama sesi dibuka
@@ -79,7 +85,7 @@ async function start() {
     for (;;) {
       const data = await invoke<ArrayBuffer>("ssh_read", { session: s });
       if (disposed) return;
-      if (!data.byteLength) break;
+      if (!data.byteLength) { clearPassword(); break; }
       await new Promise<void>((done) => term.write(new Uint8Array(data), done));
     }
     code = await invoke<number | null>("ssh_wait", { session: s });
@@ -88,6 +94,7 @@ async function start() {
     if (disposed) return;
     term.write(`\x1b[31m${String(err).replace(/\n/g, "\r\n")}\x1b[0m\r\n`);
   }
+  clearPassword();
   session = 0;
   app.value = "";
   if (props.transfer) {
@@ -110,6 +117,7 @@ function resize() {
 term.onResize(resize);
 term.onData((data) => {
   if (data.includes("\r")) entered = true;
+  if (data && pendingPassword) clearPassword();
   const s = session;
   if (s) writes = writes.then(() => invoke("ssh_write", { session: s, data })).catch(() => {});
 });
@@ -152,6 +160,7 @@ term.attachCustomKeyEventHandler((e) => {
 /** Enter baru ditekan, tetapi perintahnya belum tentu sudah tampil (lewat SSH bisa agak lama). */
 let entered = false;
 term.onLineFeed(() => {
+  lineFeeds++;
   if (!entered || props.transfer) return;
   entered = false;
   // Selama app berjalan, Enter adalah input untuk app itu.
@@ -191,20 +200,39 @@ watch(() => props.snippet, (request, _, cleanup) => {
   }, 5000);
   cleanup(() => clearTimeout(timer));
 }, {immediate:true, flush:"post"});
-/** Prompt sudo, mis. "[sudo] password for user:" atau "[sudo: authenticate] Password:" (sudo-rs). */
-function checkSudo() {
-  if (!hasPassword || !session || sudoSession.value) return;
-  const b = term.buffer.active;
-  const y = b.baseY + b.cursorY;
-  if (y === sudoLine) return;
-  const text = b.getLine(y)?.translateToString(true) ?? "";
-  if (!/^\[sudo[^\]]*\].*password.*:\s*$/i.test(text)) return;
-  sudoLine = y;
-  sudoSession.value = session;
+function checkPassword() {
+  const s = session;
+  if (!s || disposed) return;
+  const prompt = terminalPasswordPrompt(term.buffer.active);
+  const key = prompt ? lineFeeds + ":" + prompt : "";
+  if (key === lastPrompt) return;
+  lastPrompt = key;
+  clearPassword();
+  if (!prompt) return;
+  const request: TerminalPasswordRequest = {
+    session: s,
+    terminal: props.terminalName,
+    prompt,
+    saved: hasPassword && /^\[sudo\b/i.test(prompt),
+    focus: () => { emit("activate"); void nextTick(() => term.focus()); },
+    send: (value, useSaved) => {
+      const write = writes.then(() => {
+        if (disposed || locked.value || session !== s || !passwordRequests.includes(request) || pendingPassword !== request || terminalPasswordPrompt(term.buffer.active) !== prompt) {
+          throw new Error(t("Permintaan password sudah berakhir.", "This password request has ended."));
+        }
+        if (useSaved && request.saved) return invoke<void>("ssh_sudo_password", { session: s, id: props.id, master: value });
+        return invoke<void>("terminal_write_password", { session: s, password: value });
+      });
+      writes = write.catch(() => {});
+      return write;
+    },
+  };
+  pendingPassword = request;
+  passwordRequests.push(request);
 }
 term.onWriteParsed(() => {
   deliverSnippet();
-  checkSudo();
+  checkPassword();
   if (app.value && term.buffer.active.type === "normal" && atPrompt(term.buffer.active)) app.value = "";
   // Hanya di awal, supaya teks di dalam app lain tidak dikira Vim. Lewat SSH bisa agak lama.
   if (!vim.value && fullScreenAt && Date.now() - fullScreenAt < 3000) vim.value = showsVim(term.buffer.active, term.rows);
@@ -260,6 +288,7 @@ onMounted(async () => {
 });
 onUnmounted(() => {
   disposed = true;
+  clearPassword();
   if (props.pane) {
     paneSessions.delete(props.pane);
     paneDirs.delete(props.pane);
@@ -297,7 +326,6 @@ watch(
     <ContextActions :items="menu" :disabled="termConfig.rightClickPaste">
       <div ref="el" class="min-h-0 flex-1 overflow-hidden" @contextmenu="onContextMenu" />
     </ContextActions>
-    <SudoPasswordDialog v-model="sudoSession" :id="id" @done="term.focus()" />
     <VimHelp v-if="vim && !ended && termConfig.vimHelp" />
     <div v-if="ended" class="flex flex-wrap items-center gap-2 pt-3">
       <span class="mr-auto text-sm" :style="{ color: THEMES[termConfig.theme].colors.foreground }">{{

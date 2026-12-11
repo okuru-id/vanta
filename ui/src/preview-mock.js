@@ -400,7 +400,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       const sendCommands = (availableCommands) => acpEmit(acp, { kind: "update", params: { update: { sessionUpdate: "available_commands_update", availableCommands } } });
       sendCommands(commands.slice(0, -1));
       setTimeout(() => agents.get(run) === acp && sendCommands(commands), 300);
-      const info = { agent: { name: "simulasi", title: "Agent simulasi", version: "1.0" }, cwd: cwd || "/home/contoh", taskScope: `${cwd || "/home/contoh"}#${thread ?? "thread-1"}` };
+      const info = { protocolVersion: 1, sessionId: String(run), agent: { name: "simulasi", title: "Agent simulasi", version: "1.0" }, cwd: cwd || "/home/contoh", taskScope: `${cwd || "/home/contoh"}#${thread ?? "thread-1"}` };
       // Gemini CLI memakai cara lama; agent lain configOptions.
       if (command.startsWith("gemini")) {
         return { ...info, models: { currentModelId: "auto", availableModels: ["auto", "pro", "flash"].map((modelId) => ({ modelId, name: `Gemini ${modelId}` })) } };
@@ -420,7 +420,14 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       return acpOptions(acp);
     },
     kv_load: async ({ prefix }) => Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith("mockdb:" + prefix)).map((k) => [k.slice(7), localStorage.getItem(k)])),
-    kv_set: async ({ key, value }) => (value == null ? localStorage.removeItem("mockdb:" + key) : localStorage.setItem("mockdb:" + key, value)),
+    kv_set: async ({ key, value }) => {
+      if (value != null) return localStorage.setItem("mockdb:" + key, value);
+      localStorage.removeItem("mockdb:" + key);
+      if (key.startsWith("vanta-agent-history-")) {
+        const prefix = "mockdb:acp-events/" + key.slice("vanta-agent-history-".length) + "/";
+        for (const batch of Object.keys(localStorage)) if (batch.startsWith(prefix)) localStorage.removeItem(batch);
+      }
+    },
     orchestrator_list: readOrchestrators,
     orchestrator_save: ({ id, changes }) => {
       const items = readOrchestrators();

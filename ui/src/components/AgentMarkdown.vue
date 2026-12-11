@@ -234,13 +234,14 @@ for (const rule of ["fence", "code_block"] as const) {
 </script>
 
 <script setup lang="ts">
-import { computed, h, type Component, type VNodeChild } from "vue";
+import { refThrottled } from "@vueuse/core";
+import { computed, toRef, h, type Component, type VNodeChild } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, CircleAlert, Image as ImageIcon, Info, Lightbulb, OctagonAlert, TriangleAlert } from "@lucide/vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { t } from "@/lib/i18n";
 
-const props = defineProps<{ text: string; cwd?: string; mentionable?: boolean }>();
+const props = defineProps<{ text: string; streaming?: boolean; cwd?: string; mentionable?: boolean }>();
 const emit = defineEmits<{
   preview: [image: { name: string; path: string; url: string }];
   mentionImage: [image: { name: string; path: string; url: string }];
@@ -255,10 +256,11 @@ const ALERT_META: Record<AlertKind, { icon: Component; label: () => string }> = 
   caution: { icon: OctagonAlert, label: () => t("Perhatian", "Caution") },
 };
 
+const streamedText = refThrottled(toRef(props, "text"), 48);
 const nodes = computed(() => {
   const env: MarkdownRenderEnv = { cwd: props.cwd, codeBlocks: [] };
   const template = document.createElement("template");
-  template.innerHTML = md.render(props.text, env);
+  template.innerHTML = md.render(props.streaming ? streamedText.value : props.text, env);
   const codeBlocks = env.codeBlocks ?? [];
   let imageIndex = 0;
 

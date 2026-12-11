@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use tauri::{AppHandle, Emitter};
-use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_notification::{ActionPerformed, NotificationExt};
 
 pub const STATUSES: [&str; 5] = ["queued", "running", "done", "failed", "cancelled"];
 
@@ -312,21 +312,71 @@ fn finish(scope: &str, id: i64, status: &str, note: Option<&str>) -> Result<(boo
     Ok((changes > 0, completed))
 }
 
+const EXTRA_THREAD_ID: &str = "threadId";
+
+fn thread_id_from_scope(scope: &str) -> Option<&str> {
+    scope
+        .rsplit_once('#')
+        .map(|(_, id)| id.trim())
+        .filter(|id| !id.is_empty())
+}
+
+fn notification_thread_id(performed: &ActionPerformed) -> Option<String> {
+    if performed.action_id() == "dismiss" {
+        return None;
+    }
+    performed
+        .notification()
+        .and_then(|n| n.extra().get(EXTRA_THREAD_ID))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+/// Daftarkan listener klik notifikasi OS agar klik langsung memunculkan jendela
+/// dan membuka thread terkait bila notifikasi berasal dari pekerjaan thread.
+pub fn init_notifications(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.notification().on_action(move |performed| {
+        if performed.action_id() == "dismiss" {
+            return;
+        }
+        let thread_id = notification_thread_id(performed);
+        let app_for_main = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            crate::tray::show_window(&app_for_main);
+            if let Some(id) = thread_id {
+                let _ = app_for_main.emit("notification-open-thread", id);
+            }
+        });
+    });
+}
+
 fn changed(app: &AppHandle, scope: &str, completed: impl IntoIterator<Item = String>) {
     let _ = app.emit("tasks-changed", scope);
+    let thread_id = thread_id_from_scope(scope);
     for title in completed {
-        show_notice(app, &format!("{} · {title}", tr("Task selesai", "Task completed")), None);
+        show_notice(
+            app,
+            &format!("{} · {title}", tr("Task selesai", "Task completed")),
+            None,
+            thread_id,
+        );
     }
 }
 
 /// Notifikasi sistem untuk semua proses; mengikuti pengaturan notifikasi dan suara.
-fn show_notice(app: &AppHandle, title: &str, body: Option<&str>) {
+fn show_notice(app: &AppHandle, title: &str, body: Option<&str>, thread_id: Option<&str>) {
     let Ok((true, play_sound)) = notification_preferences() else {
         return;
     };
     let mut notice = app.notification().builder().title(title);
     if let Some(body) = body.filter(|b| !b.is_empty()) {
         notice = notice.body(body);
+    }
+    if let Some(thread_id) = thread_id.map(str::trim).filter(|id| !id.is_empty()) {
+        notice = notice.extra(EXTRA_THREAD_ID, thread_id);
     }
     if play_sound {
         notice = notice.sound(if cfg!(target_os = "macos") {
@@ -341,8 +391,8 @@ fn show_notice(app: &AppHandle, title: &str, body: Option<&str>) {
 }
 
 #[tauri::command]
-pub fn notify(app: AppHandle, title: String, body: Option<String>) {
-    show_notice(&app, &title, body.as_deref());
+pub fn notify(app: AppHandle, title: String, body: Option<String>, thread_id: Option<String>) {
+    show_notice(&app, &title, body.as_deref(), thread_id.as_deref());
 }
 
 fn notification_preferences() -> Result<(bool, bool), String> {
@@ -667,5 +717,45 @@ mod tests {
                 .collect::<Vec<_>>(),
             [independent]
         );
+    }
+
+    #[test]
+    fn extracts_thread_id_from_task_scope() {
+        assert_eq!(thread_id_from_scope("/home/user/repo#thread-123"), Some("thread-123"));
+        assert_eq!(thread_id_from_scope("/home/user/c#proj#thread-456"), Some("thread-456"));
+        assert_eq!(thread_id_from_scope("/home/user/repo"), None);
+        assert_eq!(thread_id_from_scope("/home/user/repo#"), None);
+        assert_eq!(thread_id_from_scope("/home/user/repo#   "), None);
+    }
+
+    #[test]
+    fn extracts_thread_id_from_notification_action() {
+        let tap: ActionPerformed = serde_json::from_value(json!({
+            "actionId": "tap",
+            "notification": {
+                "id": 1,
+                "title": "Task completed",
+                "extra": { "threadId": "thread-abc" }
+            }
+        }))
+        .unwrap();
+        assert_eq!(notification_thread_id(&tap).as_deref(), Some("thread-abc"));
+
+        let dismiss: ActionPerformed = serde_json::from_value(json!({
+            "actionId": "dismiss",
+            "notification": {
+                "id": 1,
+                "extra": { "threadId": "thread-abc" }
+            }
+        }))
+        .unwrap();
+        assert_eq!(notification_thread_id(&dismiss), None);
+
+        let no_thread: ActionPerformed = serde_json::from_value(json!({
+            "actionId": "tap",
+            "notification": { "id": 2, "title": "VPN connected" }
+        }))
+        .unwrap();
+        assert_eq!(notification_thread_id(&no_thread), None);
     }
 }

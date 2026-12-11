@@ -6,17 +6,19 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Textarea } from "@/components/ui/textarea";
-import { agentProfiles, launchCommand, nextRun, readAgentEnv, readDelegation, delegationInstructions, rememberAgentModels, selectableProfiles, updateClaudeQuota, validateDelegation, workflowNode, workflowTaskError, type AgentThread, type AgentEntry, type AgentProfile, type AgentQuote, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
+import { agentProfiles, knownAgentModels, launchCommand, nextRun, readAgentEnv, readDelegation, delegationInstructions, rememberAgentModels, selectableProfiles, updateClaudeQuota, validateDelegation, workflowNode, workflowTaskError, type AgentThread, type AgentEntry, type AgentProfile, type AgentQuote, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
 import { flushTokenUsage, readPromptUsage, readUsage, trackTokenSession, type RecordTurnUsage } from "@/lib/tokenUsage";
-import { useDebouncedRefHistory, useResizeObserver, useSpeechRecognition } from "@vueuse/core";
-import { useDb } from "@/lib/db";
-import { ArrowDown, ArrowRight, ArrowUp, Brain, Check, ChevronRight, Circle, CircleCheck, CircleSlash, CircleX, Copy, FileText, Crosshair, FolderInput, FolderOpen, Globe, GitBranch, LoaderCircle, MessageSquareQuote, Mic, ImageIcon, Paperclip, Hourglass, ListTodo, OctagonX, Pencil, Reply, ScrollText, Search, ShieldAlert, Square, SquareTerminal, Trash2, Workflow, Wrench, X } from "@lucide/vue";
+import { useDebouncedRefHistory, useIntersectionObserver, useResizeObserver, useSpeechRecognition } from "@vueuse/core";
+import { useDb, eventJournal } from "@/lib/db";
+import { ArrowDown, ArrowRight, ArrowUp, Check, ChevronRight, Circle, CircleCheck, Copy, FileText, Crosshair, FolderOpen, GitBranch, LoaderCircle, MessageSquareQuote, Mic, Paperclip, ListTodo, OctagonX, Reply, ShieldAlert, Square, Workflow, X } from "@lucide/vue";
 import AgentOption from "@/components/AgentOption.vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import type { BrowserPick } from "@/components/AgentBrowser.vue";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import AgentWorking from "@/components/AgentWorking.vue";
+import AgentTurnActivity from "./AgentTurnActivity.vue";
+import AgentExecutionSummary from "./AgentExecutionSummary.vue";
+import { conversationRows, countVisibleRows, historyWindowStart, normalizeResponse, turnMarks, turnSegments, turnStartFor, upsertTool } from "@/lib/acpTimeline";
 import AgentMarkdown, { type LocalFileLink } from "@/components/AgentMarkdown.vue";
 import AgentLocalImage, { localImageMime } from "@/components/AgentLocalImage.vue";
 import AgentToolDetail from "@/components/AgentToolDetail.vue";
@@ -33,7 +35,7 @@ const emit = defineEmits<{
   title: [title: string];
   delegate: [tasks: DelegatedTask[], cwd: string];
   startSession: [];
-  switchMode: [value: string];
+  switchMode: [value: string, modelId?: string];
   openFile: [target: LocalFileLink];
 }>();
 
@@ -42,10 +44,6 @@ const emit = defineEmits<{
 const threadMode = computed(() => props.thread.orchestrator ? `orchestrator:${props.thread.orchestrator.id}` : props.thread.profile.id);
 const teamChoices = computed(() => (props.teams ?? []).filter((team) => team.value === threadMode.value || !team.signedOut));
 const agentChoices = computed(() => selectableProfiles(props.profiles, props.thread.profile.id));
-
-const TOOL_ICONS: Record<string, typeof Wrench> = {
-  read: FileText, edit: Pencil, delete: Trash2, move: FolderInput, search: Search, execute: SquareTerminal, think: Brain, fetch: Globe,
-};
 
 const connecting = ref(false);
 const running = ref(false);
@@ -61,9 +59,12 @@ const modelSelect = computed(() => selects.value.find(isModelOption));
 const pickerOption = computed<AcpOption>(() => modelSelect.value ?? selects.value[0] ?? { id: "", name: t("Model", "Model"), category: "model", type: "select", currentValue: "", options: [] });
 const switcher = computed(() => {
   const teams = teamChoices.value.map(team => ({ value: team.value, name: team.name, team: true }));
-  const agents = agentChoices.value.map(p => ({ value: p.id, name: p.name, command: p.command }));
+  const agents = agentChoices.value.map(p => ({
+    value: p.id, name: p.name, command: p.command, account: p.account,
+    defaultModel: p.defaultModel, knownModels: knownAgentModels.value[p.id],
+  }));
   const current = [...teams, ...agents].find(x => x.value === threadMode.value)
-    ?? { value: threadMode.value, name: props.thread.profile.name, command: props.thread.profile.command, team: !!props.thread.orchestrator };
+    ?? { value: threadMode.value, name: props.thread.profile.name, command: props.thread.profile.command, account: props.thread.profile.account, defaultModel: props.thread.profile.defaultModel, team: !!props.thread.orchestrator };
   return {
     value: threadMode.value,
     current,
@@ -432,12 +433,15 @@ const composer = ref<InstanceType<typeof Textarea> | null>(null);
 const body = ref<HTMLElement | null>(null);
 const rail = ref<HTMLElement | null>(null);
 const content = ref<HTMLElement | null>(null);
-const expandedEntries = ref(new Set<number>());
-function toggleEntry(index: number, event: Event) {
-  const details = event.currentTarget as HTMLDetailsElement;
-  if (details.open) expandedEntries.value.add(index);
-  else expandedEntries.value.delete(index);
-}
+const startedAt = ref(0);
+const recordEvent = eventJournal(props.thread.id, () => {
+  error.value = t("Riwayat event ACP gagal disimpan.", "Could not save ACP event history.");
+});
+const noPermissions = new Set<string>();
+const permissionIds = computed(() => new Set(requests.value.map(r => r.tool.toolCallId)));
+/** Start index of the turn being worked on, or -1. Turn rows are keyed by it, so it must be reactive. */
+const liveTurn = ref(-1);
+watch(busy, (b) => { if (!b) liveTurn.value = -1; }, { flush: "sync" });
 /** Ikuti isi terbaru, kecuali user sedang membaca bagian atas. */
 const stick = ref(true);
 /** Nomor agent yang sedang dipakai; kejadian dan jawaban milik nomor lain diabaikan. */
@@ -474,7 +478,10 @@ watch(error, (e) => {
 });
 function toBottom() {
   stick.value = true;
-  body.value?.scrollTo({ top: body.value.scrollHeight });
+  const el = body.value;
+  if (!el) return;
+  el.scrollTo({ top: el.scrollHeight });
+  lastTop = el.scrollTop;
 }
 let lastTop = 0;
 function onScroll() {
@@ -487,19 +494,90 @@ function onScroll() {
     if (near) stick.value = true;
     else if (el.scrollTop < lastTop - 1) stick.value = false;
     lastTop = el.scrollTop;
+    if (!stick.value && !jumping && pageStart.value > 0 && el.scrollTop <= LAZY_LOAD_THRESHOLD) {
+      void loadEarlier();
+    }
   }
   queueMarkActive();
 }
 
-/** Rail kanan: satu garis per pesan (user lebih panjang); klik = lompat ke pesan itu. */
-const marks = computed(() =>
-  entries.value.flatMap((e, i) => ((e.role === "user" || e.role === "agent") && e.text.trim() ? [{ i, user: e.role === "user", text: e.text.trim() }] : [])),
-);
+/** Turn ranges over the whole log; activity is aggregated per turn, never per consecutive run. */
+const segments = computed(() => turnSegments(entries.value, liveTurn.value));
+/** Rail kanan: satu garis per pesan user dan satu per giliran agent (jawaban terakhirnya). */
+const marks = computed(() => turnMarks(entries.value, segments.value));
 const activeMark = ref(-1);
-/** Hanya entri terakhir yang dibuat di DOM: transkrip panjang memakai banyak memori WebKit. */
-const PAGE = 100;
-const limit = ref(PAGE);
-const firstShown = computed(() => Math.max(0, entries.value.length - limit.value));
+/** Hanya baris percakapan terakhir yang dibuat di DOM; riwayat lama dimuat otomatis saat menggulir ke atas. */
+const HISTORY_PAGE_ROWS = 24;
+const LAZY_LOAD_THRESHOLD = 240;
+const visibleBudget = ref(HISTORY_PAGE_ROWS);
+const firstShown = computed(() => historyWindowStart(entries.value, segments.value, entries.value.length, visibleBudget.value, liveTurn.value));
+// Keep a reader's current page mounted while a long turn streams below it.
+const pageStart = ref(firstShown.value);
+const loadingEarlier = ref(false);
+const historySentinel = ref<HTMLElement | null>(null);
+let loadFrame = 0;
+let jumping = false;
+let jumpTimer: ReturnType<typeof setTimeout> | undefined;
+watch(firstShown, start => {
+  if (stick.value || start < pageStart.value) pageStart.value = start;
+});
+watch(stick, follow => { if (follow) pageStart.value = firstShown.value; });
+const rows = computed(() => conversationRows(entries.value, segments.value, { from: pageStart.value, scope: props.thread.id, liveStart: liveTurn.value }));
+
+async function loadEarlier() {
+  if (loadingEarlier.value || pageStart.value <= 0) return;
+  const nextStart = historyWindowStart(entries.value, segments.value, pageStart.value, HISTORY_PAGE_ROWS, liveTurn.value);
+  if (nextStart >= pageStart.value) return;
+  loadingEarlier.value = true;
+  const el = body.value;
+  const prevHeight = el?.scrollHeight ?? 0;
+  const prevTop = el?.scrollTop ?? 0;
+  const wasStuck = stick.value;
+  pageStart.value = nextStart;
+  visibleBudget.value = Math.max(
+    visibleBudget.value,
+    countVisibleRows(entries.value, segments.value, nextStart, entries.value.length, liveTurn.value),
+  );
+  await nextTick();
+  if (!unmounted && el?.clientHeight) {
+    if (wasStuck) {
+      toBottom();
+    } else {
+      const delta = el.scrollHeight - prevHeight;
+      if (delta > 0) el.scrollTop = prevTop + delta;
+      lastTop = el.scrollTop;
+    }
+    queueMarkActive();
+  }
+  await new Promise<void>(resolve => {
+    loadFrame = requestAnimationFrame(() => {
+      loadFrame = 0;
+      resolve();
+    });
+  });
+  loadingEarlier.value = false;
+  if (!unmounted && props.visible && el?.clientHeight && pageStart.value > 0) {
+    if (el.scrollHeight <= el.clientHeight + LAZY_LOAD_THRESHOLD) {
+      void loadEarlier();
+    } else if (!stick.value && !jumping && el.scrollTop <= LAZY_LOAD_THRESHOLD) {
+      void loadEarlier();
+    }
+  }
+}
+
+function ensureScrollable() {
+  const el = body.value;
+  if (!props.visible || !el?.clientHeight || pageStart.value <= 0 || loadingEarlier.value) return;
+  if (el.scrollHeight <= el.clientHeight + LAZY_LOAD_THRESHOLD) void loadEarlier();
+}
+
+useIntersectionObserver(historySentinel, ([entry]) => {
+  const el = body.value;
+  if (!entry?.isIntersecting || !props.visible || !el?.clientHeight || pageStart.value <= 0 || loadingEarlier.value || jumping) return;
+  const scrollable = el.scrollHeight > el.clientHeight + LAZY_LOAD_THRESHOLD;
+  if (stick.value && scrollable) return;
+  void loadEarlier();
+}, { root: body, rootMargin: `${LAZY_LOAD_THRESHOLD}px 0px 0px 0px` });
 /** Note sistem berurutan yang sama (termasuk riwayat lama tanpa `repeat`):
  *  hanya yang terakhir dirender, sisanya disembunyikan dan dijumlahkan ke badge-nya. */
 const systemRepeatOf = computed(() => {
@@ -519,7 +597,12 @@ const systemRepeatOf = computed(() => {
   });
   return { hidden, totals };
 });
-const entryEl = (i: number) => body.value?.querySelector<HTMLElement>(`[data-entry="${i}"]`);
+const entryEl = (i: number) => body.value?.querySelector<HTMLElement>(`[data-entry="${i}"]`)
+  // Thoughts and tool calls render inside their turn's activity summary.
+  ?? (() => {
+    const turn = segments.value.find(s => s.start <= i && i < s.end);
+    return turn ? body.value?.querySelector<HTMLElement>(`[data-turn="${turn.start}"]`) : undefined;
+  })();
 /** Pesan terakhir yang bagian atasnya sudah lewat sepertiga layar dianggap sedang dibaca. */
 function markActive() {
   const el = body.value;
@@ -564,18 +647,38 @@ function queueMarkActive() {
 }
 onUnmounted(() => {
   if (markFrame) cancelAnimationFrame(markFrame);
+  if (loadFrame) cancelAnimationFrame(loadFrame);
+  clearTimeout(jumpTimer);
 });
 watch(() => [marks.value.length, props.visible], () => nextTick(markActive), { immediate: true });
 async function jumpTo(i: number) {
   stick.value = false;
-  if (i < firstShown.value) {
-    limit.value = entries.value.length - i;
+  jumping = true;
+  clearTimeout(jumpTimer);
+  if (i < pageStart.value) {
+    const nextStart = turnStartFor(entries.value, segments.value, i);
+    pageStart.value = nextStart;
+    visibleBudget.value = Math.max(
+      visibleBudget.value,
+      countVisibleRows(entries.value, segments.value, nextStart, entries.value.length, liveTurn.value),
+    );
     await nextTick();
   }
   entryEl(i)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  jumpTimer = setTimeout(() => { jumping = false; }, 600);
 }
 useResizeObserver([body, content], () => {
-  if (stick.value && props.visible) toBottom();
+  if (!props.visible) return;
+  if (stick.value) toBottom();
+  ensureScrollable();
+});
+watch(() => props.visible, visible => {
+  if (!visible) return;
+  void nextTick(() => {
+    if (stick.value) toBottom();
+    else if (body.value && lastTop > 0 && body.value.scrollTop === 0) body.value.scrollTop = lastTop;
+    ensureScrollable();
+  });
 });
 
 const profileName = (id: string) => props.profiles.find(p => p.id === id)?.name ?? id;
@@ -599,13 +702,7 @@ function chunk(role: "agent" | "thought", text: string, id?: string) {
 
 /** Perbarui tool call, atau tambahkan bila belum ada. Field kosong berarti tidak berubah. */
 function updateTool(change: AcpToolCall) {
-  const fields = Object.fromEntries(Object.entries(change).filter(([k, v]) => v != null && k !== "sessionUpdate"));
-  for (let i = entries.value.length - 1; i >= turnStart; i--) {
-    const entry = entries.value[i];
-    if (entry.role === "tool" && entry.tool.toolCallId === change.toolCallId) return Object.assign(entry.tool, fields);
-  }
-  entries.value.push({ role: "tool", tool: { ...fields, toolCallId: change.toolCallId } });
-  return change;
+  return upsertTool(entries.value, turnStart, change);
 }
 
 /** Satu rencana per giliran; tiap pembaruan berisi daftar lengkapnya. */
@@ -635,8 +732,21 @@ function interrupt() {
   }
 }
 
+const earlyEvents: AcpEvent[] = [];
+function recordCompletion(status: "done" | "failed" | "cancelled") {
+  if (busy.value) entries.value.push({ role: "execution", start: turnStart, duration: Date.now() - startedAt.value, status });
+}
 function handle(e: AcpEvent) {
   if (e.run !== run || !run) return;
+  recordEvent(e);
+  if (e.kind === "update" && connecting.value && !info.value) {
+    earlyEvents.push(e);
+    return;
+  }
+  applyEvent(e);
+}
+function applyEvent(e: AcpEvent) {
+  if ("params" in e && info.value?.sessionId && e.params?.sessionId && e.params.sessionId !== info.value.sessionId) return;
   switch (e.kind) {
     case "log": {
       logs.value.push(e.line);
@@ -658,6 +768,7 @@ function handle(e: AcpEvent) {
       void flushTokenUsage();
       void invoke("acp_stop", { run: exited }).catch(() => {});
       reports.length = 0;
+      recordCompletion(activeTurn?.cancelled ? "cancelled" : "failed");
       running.value = busy.value = false;
       interrupt();
       note(t("Agent berhenti.", "Agent stopped."));
@@ -690,17 +801,16 @@ function handle(e: AcpEvent) {
   if (rateLimit) updateClaudeQuota(live.value.id, rateLimit);
   const metaUsage = readUsage(update?._meta?.usage);
   if (metaUsage && activeTurn?.submitted && activeTurn.run === e.run) activeTurn.recordUsage(metaUsage);
+  const response = normalizeResponse(update, info.value?.protocolVersion ?? 1);
+  if (response?.role === "tool") {
+    if (activeTurn) activeTurn.toolSeen = true;
+    updateTool(response.tool);
+    return;
+  }
+  if (response) return chunk(response.role, response.text, response.id);
   switch (update?.sessionUpdate) {
     case "usage_update":
       return sessionUsage?.recordContext(update);
-    case "agent_message_chunk":
-      return chunk("agent", update.content?.text ?? "", update.messageId);
-    case "agent_thought_chunk":
-      return chunk("thought", update.content?.text ?? "", update.messageId);
-    case "tool_call":
-    case "tool_call_update":
-      if (activeTurn) activeTurn.toolSeen = true;
-      return void updateTool(update);
     case "plan":
       return updatePlan(update.entries ?? []);
     case "available_commands_update":
@@ -875,7 +985,10 @@ function compactHistory(budget = 12000) {
     const refNote = e.role === "user" && e.quotes?.length
       ? `[mention: ${e.quotes.map((q) => quotePreview(q.text, 160)).join(" | ")}] `
       : "";
-    const line = e.role + ": " + refNote + clip(e.text, list.length - i <= 4 ? 2500 : 500);
+    const filesNote = e.role === "user" && e.files?.length
+      ? `[files: ${e.files.filter(Boolean).join(", ")}] `
+      : "";
+    const line = e.role + ": " + refNote + filesNote + clip(e.text, list.length - i <= 4 ? 2500 : 500);
     if (used + line.length > budget) {
       lines.unshift(`(${i + 1} pesan lebih lama dihilangkan)`);
       break;
@@ -901,6 +1014,7 @@ async function start(approved?: ApprovedWorkerProfile) {
   turnStart = entries.value.length;
   // A fallback is a new provider session for the same approved task, not a continuation of the failed provider's transcript.
   restoredContext = approved ? "" : compactHistory();
+  earlyEvents.length = 0;
   info.value = null;
   options.value = [];
   commands.value = [];
@@ -934,6 +1048,10 @@ async function start(approved?: ApprovedWorkerProfile) {
       return false;
     }
     info.value = result;
+    if (result.protocolVersion != null && result.protocolVersion !== 1) {
+      note(t(`Belum mendukung tampilan ACP versi ${result.protocolVersion}.`, `Rendering ACP version ${result.protocolVersion} is unsupported.`));
+    }
+    for (const e of earlyEvents.splice(0)) applyEvent(e);
     setConfigOptions(options.value.length ? options.value : result.configOptions ?? []);
     if (managedPolicy.value && options.value.some(option => !isModelOption(option) && unsafeTeamOption(option.currentValue ?? ""))) {
       await invoke("acp_stop", { run: mine }).catch(() => {});
@@ -951,7 +1069,6 @@ async function start(approved?: ApprovedWorkerProfile) {
     // Model default bisa memunculkan opsi baru; terapkan lagi default opsinya.
     if (!props.workflowWorker) await applyDefaultOptions();
     if (mine !== run) return false;
-    stick.value = true;
     running.value = true;
     await nextTick();
     if (props.visible) composer.value?.$el.focus();
@@ -976,6 +1093,7 @@ async function stop() {
   reports.length = 0;
   if (running.value) note(t("Agent dihentikan.", "Agent stopped."));
   sessionProfile.value = undefined;
+  recordCompletion("cancelled");
   connecting.value = running.value = busy.value = changing.value = false;
   interrupt();
   if (previous) await invoke("acp_stop", { run: previous }).catch(() => {});
@@ -1055,8 +1173,9 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
       : `<referenced-response index="${idx + 1}">\n${q.text}\n</referenced-response>`).join("\n\n")}\n\n`
     : "";
   error.value = "";
+  startedAt.value = Date.now();
+  liveTurn.value = turnStart;
   busy.value = true;
-  toBottom();
   try {
     const parent = await task;
     await turn.writes;
@@ -1069,40 +1188,32 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
       ? `Vanta task manager: parent task ID ${parent.id} for this request. For work with several meaningful steps, create and maintain a plan as the work changes. Vanta mirrors ACP plan updates as subtasks. If you use the vanta-tasks tools instead, pass parentId ${parent.id} to task_add and keep each subtask's status up to date. Use one method for the same steps. Answer simple requests directly.\n\n`
       : "";
     turn.submitted = true;
-    const quoteLinkedFiles: string[] = [];
+    // Lampiran gambar dan gambar ber-path hanya dikirim sebagai teks lokasi file, bukan blok base64.
     const quoteInlineImages: { mimeType: string; data: string }[] = [];
     if (!report && !slashCommand && referenced.length) {
       for (const q of referenced) {
         const img = q.image;
-        if (!img) continue;
+        if (!img || img.path) continue;
         if (img.url?.startsWith("data:image/")) {
           const comma = img.url.indexOf(",");
           const mimeMatch = /^data:(image\/[^;]+);base64$/i.exec(img.url.slice(0, comma));
           if (mimeMatch && info.value?.image && TOOL_IMAGE_TYPES.has(mimeMatch[1].toLowerCase())) {
             quoteInlineImages.push({ mimeType: mimeMatch[1].toLowerCase(), data: img.url.slice(comma + 1) });
           }
-          continue;
         }
-        if (!img.path) continue;
-        const mime = localImageMime(img.path);
-        if (info.value?.image && mime && mime !== "image/svg+xml") {
-          try {
-            const bytes = await invoke<ArrayBuffer>("agent_read_file", { path: img.path });
-            if (bytes.byteLength <= (10 << 20)) {
-              const encoded = await dataUrl(new Blob([bytes], { type: mime }));
-              quoteInlineImages.push({ mimeType: mime, data: encoded.slice(encoded.indexOf(",") + 1) });
-              continue;
-            }
-          } catch {
-            // Jatuh ke tautan file bila gagal membaca byte gambar.
-          }
-        }
-        quoteLinkedFiles.push(img.path);
       }
     }
-    const linkedFiles = report ? [] : [...new Set([...mentioned(text), ...resolved.skillFiles, ...files.filter(f => !inline(f)).map(f => f.path), ...quoteLinkedFiles])];
-    const promptImages = [...files.filter(inline).map(f => ({ mimeType: f.mime, data: f.data })), ...quoteInlineImages];
-    const result = await invoke<AcpPromptResult | null>("acp_prompt", { run: mine, text: prefix + steps + history + referencedBlock + resolved.promptText, files: linkedFiles, images: promptImages });
+    const attachedPaths = report ? [] : [...new Set(files.map((f) => f.path).filter(Boolean))];
+    const attachmentsSuffix = attachedPaths.length
+      ? `\n\nAttached file(s):\n${attachedPaths.map((p) => `- ${p}`).join("\n")}`
+      : "";
+    const linkedFiles = report ? [] : [...new Set([...mentioned(text), ...resolved.skillFiles, ...files.filter((f) => !isImage(f.path)).map((f) => f.path)])];
+    const result = await invoke<AcpPromptResult | null>("acp_prompt", {
+      run: mine,
+      text: prefix + steps + history + referencedBlock + resolved.promptText + attachmentsSuffix,
+      files: linkedFiles,
+      images: quoteInlineImages,
+    });
     const promptUsage = readPromptUsage(result);
     if (promptUsage) turn.recordUsage(promptUsage, true);
     if (mine !== run || (worker && turn.cancelled)) {
@@ -1164,6 +1275,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
     });
     if (activeTurn === turn) [activeTurn, runningTask.value] = [undefined, undefined];
     if (mine === run) {
+      recordCompletion(status === "done" ? "done" : status === "failed" ? "failed" : "cancelled");
       busy.value = false;
       flushReports();
     }
@@ -1320,7 +1432,7 @@ function sendQueued(i: number) {
 }
 
 /** Lampiran: gambar/file yang ditempel (disimpan ke folder sementara) atau dipilih lewat dialog. */
-interface Attachment { name: string; path: string; mime?: string; data?: string; url?: string }
+interface Attachment { name: string; path: string; url?: string }
 interface PreviewImageItem extends Attachment {
   entryIndex?: number;
   canMention?: boolean;
@@ -1361,7 +1473,6 @@ onUnmounted(() => {
     ownedPreviewUrl = "";
   }
 });
-const MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", svg: "image/svg+xml" };
 const TOOL_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp", "image/avif"]);
 
 function toolImages(tool: AcpToolCall) {
@@ -1373,12 +1484,9 @@ function toolImages(tool: AcpToolCall) {
   });
 }
 
-const extMime = (name: string) => MIME[name.split(".").pop()?.toLowerCase() ?? ""] ?? "";
-const isImage = (path: string) => !!extMime(path);
+const isImage = (path: string) => !!localImageMime(path);
 const mimeExt = (mime: string) => mime.split("/")[1]?.replace(/^x-/, "").split("+")[0] || "bin";
-/** Gambar dikirim sebagai blok image bila agent mendukungnya; selain itu sebagai link file. */
-const inline = (f: Attachment) => !!(f.data && info.value?.image);
-const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+const baseName = (path: string) => path.split(/[\\/]/).pop() || path;
 function dataUrl(blob: Blob) {
   return new Promise<string>((ok, fail) => {
     const r = new FileReader();
@@ -1391,12 +1499,10 @@ async function addBlob(blob: Blob, name: string, path?: string) {
   path ??= await invoke<string>("agent_upload", new Uint8Array(await blob.arrayBuffer()), { headers: { "x-name": name.replace(/[^\w.-]+/g, "_") } });
   if (!path) throw new Error(t("Gambar gagal disimpan.", "Failed to save the image."));
   const item: Attachment = { name, path };
-  const mime = blob.type.startsWith("image/") ? blob.type : extMime(name);
+  const mime = blob.type.startsWith("image/") ? blob.type : localImageMime(name);
   if (mime && blob.size <= 10 << 20) {
     const imageBlob = blob.type === mime ? blob : new Blob([blob], { type: mime });
     item.url = await dataUrl(imageBlob);
-    item.mime = mime;
-    item.data = item.url.slice(item.url.indexOf(",") + 1);
   }
   attachments.value.push(item);
 }
@@ -1406,7 +1512,7 @@ async function addPath(path: string) {
   try {
     if (!isImage(path)) throw 0;
     const bytes = await invoke<ArrayBuffer>("agent_read_file", { path });
-    await addBlob(new Blob([bytes], { type: extMime(name) }), name, path);
+    await addBlob(new Blob([bytes], { type: localImageMime(name) }), name, path);
   } catch {
     attachments.value.push({ name, path });
   }
@@ -1598,19 +1704,6 @@ function askTitle(kind?: string | null) {
   }
 }
 
-function statusText(status?: string | null) {
-  switch (status) {
-    case "completed":
-      return t("selesai", "done");
-    case "failed":
-      return t("gagal", "failed");
-    case "cancelled":
-      return t("dibatalkan", "cancelled");
-    default:
-      return t("berjalan", "running");
-  }
-}
-
 async function copyText(text: string, i: number) {
   try {
     await navigator.clipboard.writeText(text);
@@ -1724,7 +1817,11 @@ function autoStart() {
 watch(() => props.visible, () => nextTick(autoStart));
 
 onMounted(() => {
-  void nextTick(autoStart);
+  void nextTick(() => {
+    if (stick.value && props.visible) toBottom();
+    ensureScrollable();
+    autoStart();
+  });
   void invoke<AgentSkill[]>("agent_skills").then((list) => {
     if (!skills.value.length) skills.value = list;
   }).catch(() => {});
@@ -1743,7 +1840,7 @@ onUnmounted(() => {
 
 <template>
   <div
-    class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-t-xl select-text"
+    class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden select-text"
     :class="compact ? 'bg-card' : 'bg-[color-mix(in_oklab,var(--card),var(--background)_30%)]'"
   >
   <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -1758,21 +1855,8 @@ onUnmounted(() => {
         />
       </AppTooltip>
       <slot name="title"><strong class="truncate text-sm">{{ agentName }}</strong></slot>
-      <div class="ml-auto flex shrink-0 items-center gap-1">
+      <div class="ml-auto flex shrink-0 items-center gap-1 empty:hidden">
         <slot name="actions" />
-        <AppTooltip v-if="logs.length" :text="t('Log agent', 'Agent log')">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            class="size-7"
-            :aria-pressed="showLogs"
-            :class="showLogs ? 'bg-accent' : 'text-muted-foreground'"
-            :aria-label="t('Log agent', 'Agent log')"
-            @click="showLogs = !showLogs"
-          >
-            <ScrollText />
-          </Button>
-        </AppTooltip>
       </div>
     </div>
     </Teleport>
@@ -1808,7 +1892,7 @@ onUnmounted(() => {
 
     <!-- Ruang scrollbar di kedua sisi: percakapan tetap sejajar dengan kotak tulis. -->
     <div ref="body" class="min-h-0 flex-1 overflow-auto" :class="compact ? '[scrollbar-gutter:stable]' : '[scrollbar-gutter:stable_both-edges]'" @scroll.passive="onScroll">
-      <div ref="content" class="mx-auto flex min-h-full w-full max-w-3xl flex-col" :class="[compact ? 'gap-2.5 px-3 py-3 text-[13px]' : 'gap-4 px-3 py-6 !pr-14']">
+      <div ref="content" class="mx-auto flex min-h-full w-full max-w-3xl flex-col" :class="compact ? 'gap-2.5 px-3 py-3 text-[13px]' : 'gap-4 px-3 py-6'">
           <p v-if="thread.pendingTask && !running" class="rounded-lg bg-secondary/50 p-3 text-sm whitespace-pre-wrap">{{ thread.pendingTask }}</p>
           <p v-if="waitingForPrerequisites" role="status" class="rounded-lg bg-secondary/50 p-3 text-sm">{{ t("Menunggu hasil agent prasyarat dalam batch ini.", "Waiting for prerequisite workers in this batch.") }}</p>
           <div v-else-if="!entries.length && !thread.pendingTask" class="my-auto text-center">
@@ -1827,11 +1911,34 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <Button v-if="firstShown" variant="ghost" size="sm" type="button" class="self-center text-muted-foreground" @click="limit += PAGE">
-            {{ t(`Tampilkan ${Math.min(firstShown, PAGE)} pesan sebelumnya`, `Show ${Math.min(firstShown, PAGE)} earlier messages`) }}
-          </Button>
-          <template v-for="(entry, i) in entries" :key="i">
-            <template v-if="i >= firstShown && !systemRepeatOf.hidden.has(i)">
+          <div
+            v-if="pageStart"
+            ref="historySentinel"
+            class="flex justify-center py-1"
+            role="status"
+            aria-live="polite"
+          >
+            <span
+              v-if="loadingEarlier"
+              class="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+            >
+              <LoaderCircle class="size-3.5 animate-spin" aria-hidden="true" />
+              {{ t("Memuat riwayat sebelumnya…", "Loading earlier history…") }}
+            </span>
+            <Button
+              v-else
+              variant="ghost"
+              size="sm"
+              type="button"
+              class="h-7 text-xs text-muted-foreground"
+              @click="loadEarlier()"
+            >
+              {{ t("Muat riwayat sebelumnya", "Load earlier history") }}
+            </Button>
+          </div>
+          <template v-for="row in rows" :key="row.key">
+            <AgentTurnActivity v-if="row.kind === 'turn'" :turn="row.turn" :permissions="row.turn.live ? permissionIds : noPermissions" :started-at="startedAt" :cwd="directory" />
+            <template v-else-if="!systemRepeatOf.hidden.has(row.i)" v-for="{entry, i, turn: rowTurn} in [row]" :key="i">
             <div v-if="entry.role === 'user'" :data-entry="i" class="max-w-[85%] scroll-mt-4 self-end rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-sm break-words text-accent-foreground">
               <div v-if="entry.quotes?.length" class="mb-2 flex flex-col gap-1">
                 <AppTooltip v-for="(q, qi) in entry.quotes" :key="qi" :text="q.image?.path || q.text">
@@ -1854,8 +1961,13 @@ onUnmounted(() => {
                   </button>
                 </AppTooltip>
               </div>
-              <div v-if="splitPicks(entry.text).chips.length || entry.files?.some(Boolean)" class="mb-1.5 flex flex-wrap gap-1">
-                <AppTooltip v-for="f in entry.files?.filter(Boolean)" :key="f" :text="f"><span class="inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 text-[11px]"><component :is="isImage(f) ? ImageIcon : FileText" class="size-3 shrink-0 text-muted-foreground" /><span class="truncate">{{ baseName(f) }}</span></span></AppTooltip>
+              <div v-if="splitPicks(entry.text).chips.length || entry.files?.some(Boolean)" class="mb-1.5 flex flex-wrap gap-1.5">
+                <AppTooltip v-for="f in entry.files?.filter(Boolean)" :key="f" :text="f">
+                  <span v-if="isImage(f)" class="inline-flex max-w-full">
+                    <AgentLocalImage :path="f" :alt="baseName(f)" attachment @preview="openImagePreview($event, i)" />
+                  </span>
+                  <span v-else class="inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 text-[11px]"><FileText class="size-3 shrink-0 text-muted-foreground" /><span class="truncate">{{ baseName(f) }}</span></span>
+                </AppTooltip>
                 <template v-for="(c, j) in splitPicks(entry.text).chips.map((c) => ({ ...c, image: c.image || c.indexes.map((idx) => entry.picks?.[idx]).find(Boolean) }))" :key="j">
                   <span v-if="c.image" class="relative inline-flex max-w-full">
                     <Button
@@ -1875,8 +1987,8 @@ onUnmounted(() => {
               </div><AgentMarkdown :text="splitPicks(entry.text).text" :cwd="info?.cwd || thread.cwd" :mentionable="!workflowWorker" @preview="openImagePreview($event, i)" @mention-image="mentionImage($event, i)" @open-file="openMarkdownFile($event, i)" /></div>
 
             <div v-else-if="entry.role === 'agent'" v-show="entry.text" :data-entry="i" class="group scroll-mt-4">
-              <AgentMarkdown :text="entry.text" :cwd="info?.cwd || thread.cwd" :mentionable="!workflowWorker" @preview="openImagePreview($event, i)" @mention-image="mentionImage($event, i)" @open-file="openMarkdownFile($event, i)" />
-              <div class="mt-1.5 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+              <AgentMarkdown :streaming="busy && i === entries.length - 1" :text="entry.text" :cwd="info?.cwd || thread.cwd" :mentionable="!workflowWorker" @preview="openImagePreview($event, i)" @mention-image="mentionImage($event, i)" @open-file="openMarkdownFile($event, i)" />
+              <div v-if="!busy || i !== entries.length - 1" class="mt-1.5 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                 <Button
                   variant="ghost"
                   size="xs"
@@ -1903,35 +2015,11 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <details v-else-if="entry.role === 'thought'" class="group text-sm text-muted-foreground" @toggle="toggleEntry(i, $event)">
-              <summary class="flex w-fit cursor-pointer list-none items-center gap-2 hover:text-foreground [&::-webkit-details-marker]:hidden">
-                <Brain class="size-4" />
-                <span v-if="busy && i === entries.length - 1">{{ t("Sedang berpikir…", "Thinking…") }}</span>
-                <template v-else>{{ t("Pikiran agent", "Agent's thoughts") }}</template>
-                <ChevronRight class="size-3.5 transition-transform group-open:rotate-90" />
-              </summary>
-              <AgentMarkdown v-if="expandedEntries.has(i)" :text="entry.text" :cwd="info?.cwd || thread.cwd" :mentionable="!workflowWorker" class="mt-2 ml-2 border-l-2 pl-4" @preview="openImagePreview($event, i)" @mention-image="mentionImage($event, i)" @open-file="openMarkdownFile($event, i)" />
-            </details>
-
             <template v-else-if="entry.role === 'tool'">
-              <details :data-entry="i" class="group scroll-mt-4 rounded-lg border bg-card" @toggle="toggleEntry(i, $event)">
-                <summary class="flex cursor-pointer list-none items-center gap-2.5 px-3 py-2 [&::-webkit-details-marker]:hidden">
-                  <component :is="TOOL_ICONS[entry.tool.kind ?? ''] ?? Wrench" class="size-4 shrink-0 text-muted-foreground" />
-                  <span class="min-w-0 flex-1 truncate font-mono text-xs">{{ entry.tool.title || entry.tool.name || t("Alat", "Tool") }}</span>
-                  <span class="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-                    {{ statusText(entry.tool.status) }}
-                    <CircleCheck v-if="entry.tool.status === 'completed'" class="size-4 text-success" />
-                    <CircleX v-else-if="entry.tool.status === 'failed'" class="size-4 text-destructive" />
-                    <CircleSlash v-else-if="entry.tool.status === 'cancelled'" class="size-4" />
-                    <Hourglass v-else class="size-4 text-warning" />
-                  </span>
-                  <ChevronRight class="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" />
-                </summary>
-                <AgentToolDetail v-if="expandedEntries.has(i)" :tool="entry.tool" class="border-t p-3" />
-              </details>
               <div
                 v-for="(image, j) in toolImages(entry.tool)"
                 :key="j"
+                :data-entry="j ? undefined : i"
                 class="group/img relative w-fit max-w-full"
               >
                 <Button
@@ -1960,7 +2048,8 @@ onUnmounted(() => {
               </div>
             </template>
 
-            <div v-else-if="entry.role === 'plan'" v-show="entry.plan.length" class="rounded-lg border bg-card p-3.5">
+            <AgentExecutionSummary v-else-if="entry.role === 'execution' && rowTurn" :turn="rowTurn" />
+            <div v-else-if="entry.role === 'plan'" v-show="entry.plan.length" class="ml-3 border-l pl-3">
               <div class="flex items-center gap-2 text-xs font-semibold text-muted-foreground">
                 <ListTodo class="size-4" /> {{ t("Rencana", "Plan") }}
                 <span class="ml-auto font-normal">{{ entry.plan.filter((x) => x.status === "completed").length }}/{{ entry.plan.length }}</span>
@@ -1976,7 +2065,7 @@ onUnmounted(() => {
             </div>
 
             <div v-else-if="entry.role === 'report'" class="rounded-lg border-l-2 border-primary bg-secondary/50 p-3 text-sm break-words whitespace-pre-wrap">{{ entry.text }}</div>
-            <div v-else class="flex justify-center">
+            <div v-else-if="entry.role === 'system'" class="flex justify-center">
               <span v-if="entry.switch" class="inline-flex items-center gap-1.5 rounded-full bg-muted/60 py-1 pr-2.5 pl-2 text-[11px] font-medium text-muted-foreground ring-1 ring-border/60">
                 <template v-for="(id, j) in entry.switch" :key="j">
                   <ArrowRight v-if="j" class="size-3 shrink-0 text-muted-foreground/70" />
@@ -2030,7 +2119,7 @@ onUnmounted(() => {
             <strong class="flex items-center gap-2 text-sm"><Workflow class="size-4 text-primary" />{{ t("Worker sedang mengerjakan tugas", "Workers are running tasks") }}</strong>
             <slot name="delegation" />
           </div>
-          <AgentWorking v-if="busy && !request" />
+          <!-- The live turn's activity summary is the only working indicator. -->
 
         <p v-if="error" role="alert" class="rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 py-2.5 text-sm break-words whitespace-pre-wrap text-destructive">{{ error }}</p>
         <div v-if="showLogs && logs.length" class="grid gap-1.5 text-xs text-muted-foreground">
@@ -2315,7 +2404,7 @@ onUnmounted(() => {
               :disabled="!running || changing || workflowWorker"
               @toggle-default="toggleDefaultModel" @change="changeOption(pickerOption, $event)"
               @change-sibling="(s: AcpOption, value: string) => changeOption(s, value)"
-              @switch="(value: string) => emit('switchMode', value)"
+              @switch="(value: string, modelId?: string) => emit('switchMode', value, modelId)"
             />
           </div>
           <AppTooltip v-if="canDictate" :text="isListening ? t('Hentikan dikte', 'Stop dictation') : t('Dikte pesan', 'Dictate message')">

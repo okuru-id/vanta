@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppLogo from "@/components/AppLogo.vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { dbGet, dbSet, useDb } from "@/lib/db";
 import { useWorkspaceSidebarWidth } from "@/lib/workspaceSidebarWidth";
@@ -97,8 +98,10 @@ import WireguardForm from "@/components/WireguardForm.vue";
 import OpenvpnForm from "@/components/OpenvpnForm.vue";
 import NetbirdForm from "@/components/NetbirdForm.vue";
 import { useEventListener, useTimeoutFn } from "@vueuse/core";
+import TerminalPasswordDialog from "@/components/TerminalPasswordDialog.vue";
 import WindowControls from "@/components/WindowControls.vue";
 import TerminalSshMenu from "@/components/TerminalSshMenu.vue";
+import AgentTasks from "@/components/AgentTasks.vue";
 import ResourceFooter from "@/components/ResourceFooter.vue";
 import TailscaleForm from "@/components/TailscaleForm.vue";
 import { confirm } from "@/lib/confirm";
@@ -174,7 +177,6 @@ const NAV: { view: View; icon: typeof LayoutGrid }[] = [
   { view: "logs", icon: ScrollText },
 ];
 const quickNav = [{ view: "agent", icon: Sparkles }, { view: "local", icon: Terminal }] as const;
-const footerNav = [...quickNav] as const;
 const preferencesNav = { view: "preferences" as View, icon: Cog };
 const workspaceTools = [
   quickNav[0], { view: "orchestrators", icon: Workflow },
@@ -327,6 +329,7 @@ const agentWorkspace = ref<{
   toggleGit: () => void;
   toggleThreadList: () => void;
   hoverThreadList: () => void;
+  selectThreadById: (id: string, revealChat?: boolean) => void;
 } | null>(null);
 const tasksOpen = ref(false);
 watch(view, async (v) => {
@@ -983,6 +986,19 @@ function openMenu(v: View) {
   if (v === "local" && !pickedTerm.value) openLocal();
   else view.value = v;
 }
+const beforeTerminal = ref<View>("agent");
+const showAgentHeader = computed(() => view.value === "agent" || (view.value === "local" && beforeTerminal.value === "agent"));
+function activateThreadHeader(event: MouseEvent) {
+  if (view.value === "local" && event.target instanceof Element && event.target.closest("button")) openMenu("agent");
+}
+function toggleTerminalView() {
+  if (view.value === "local") {
+    openMenu(beforeTerminal.value);
+    return;
+  }
+  if (view.value !== "terminal" && view.value !== "transfer") beforeTerminal.value = view.value;
+  openMenu("local");
+}
 
 function openTermSettings() {
   if (view.value !== "terminal") backTo.value = view.value;
@@ -1113,6 +1129,12 @@ onMounted(async () => {
     logs.value = [...logs.value.slice(-(LOG_LIMIT - 1)), { time: new Date().toLocaleTimeString(), ...e.payload }];
   });
   await listen<string>("auth-url", (e) => (authUrl.value = e.payload));
+  await listen<string>("notification-open-thread", (e) => {
+    const id = e.payload?.trim();
+    if (!id) return;
+    openMenu("agent");
+    void nextTick(() => agentWorkspace.value?.selectThreadById(id, true));
+  });
 
   await reload();
   await meshPoll();
@@ -1219,6 +1241,7 @@ async function installUpdate() {
 <template>
   <Toaster />
   <ConfirmDialog />
+  <TerminalPasswordDialog />
   <!-- Kunci sekarang: tombol pintas aplikasi di belakangnya tidak ikut menerima tombol. -->
   <LockScreen v-if="locked" @keydown.stop @unlocked="locked = false" @reset="reloadPage" />
   <!-- Bukan toast: toast yang dibuat saat jendela masih di tray salah mengukur tingginya. -->
@@ -1269,7 +1292,7 @@ async function installUpdate() {
             class="flex min-w-0 flex-1 items-center gap-2 *:pointer-events-none"
             :class="sidebarMini ? 'justify-center' : isMac ? 'pr-2' : 'px-3'"
           >
-            <span aria-hidden="true" class="vanta-mark shrink-0" style="width: 24px; height: 24px" />
+            <AppLogo class="size-6 shrink-0" />
             <span v-show="!sidebarMini" class="truncate font-display text-base font-bold">{{ appName }}</span>
           </div>
         </AppTooltip>
@@ -1448,14 +1471,30 @@ async function installUpdate() {
           </Button>
         </AppTooltip>
         <!-- Kedua target tetap terpasang agar sesi Agent tidak perlu dibuat ulang saat pindah halaman. -->
-        <div v-show="view === 'agent'" class="flex min-w-0 flex-1 items-center gap-2">
-          <Sparkles class="pointer-events-none hidden size-3.5 shrink-0 text-accent-foreground sm:block" />
-          <h1 class="shrink-0 text-sm font-semibold">Agent</h1>
-          <div id="agent-thread-header" class="flex min-w-0 flex-1 items-center empty:hidden" />
-          <div id="agent-toolbar-actions" data-window-no-drag class="ml-auto flex shrink-0 items-center gap-0.5" />
+        <div v-show="showAgentHeader" class="flex min-w-0 flex-1 items-center gap-2">
+          <Sparkles v-if="view === 'agent'" class="pointer-events-none hidden size-3.5 shrink-0 text-accent-foreground sm:block" />
+          <h1 class="shrink-0 text-sm font-semibold">{{ title(menu) }}</h1>
+          <div id="agent-thread-header" @click="activateThreadHeader" class="flex min-w-0 flex-1 items-center empty:hidden" />
         </div>
-        <div v-if="view !== 'agent'" class="flex min-w-0 flex-1 items-center gap-2">
+        <div v-if="!showAgentHeader" class="flex min-w-0 flex-1 items-center gap-2">
           <span class="min-w-0 truncate text-sm font-semibold">{{ title(menu) }}</span>
+        </div>
+        <div data-window-no-drag class="flex shrink-0 items-center gap-0.5">
+          <AgentTasks
+            v-model:open="tasksOpen"
+            :scope="agentWorkspace?.footer?.scope ?? ''"
+            :queued="agentWorkspace?.footer?.queued"
+            :running="agentWorkspace?.footer?.running"
+            :busy="agentWorkspace?.footer?.busy"
+            :can-send="agentWorkspace?.footer?.canSend"
+            :sending="agentWorkspace?.footer?.sendingQueued"
+            @loaded="(tasks, queued) => agentWorkspace?.footer?.syncQueue(tasks, queued)"
+            @send="id => agentWorkspace?.footer?.send(id)"
+            @rename="(id, text) => agentWorkspace?.footer?.rename(id, text)"
+            @remove="id => agentWorkspace?.footer?.remove(id)"
+            @stop="agentWorkspace?.footer?.stop()"
+          />
+          <div v-show="showAgentHeader" id="agent-toolbar-actions" class="flex shrink-0 items-center gap-0.5 empty:hidden" />
         </div>
         <div v-if="newVersion" class="flex shrink-0 items-center gap-0.5">
           <AppTooltip :text="t(`Perbarui ke ${newVersion}`, `Update to ${newVersion}`)">
@@ -1594,6 +1633,7 @@ async function installUpdate() {
           :tab="x"
           :active="showTerm && termKey === x.key"
           @close="closeTerm(x.key)"
+          @activate="openTab(x.key)"
         />
       </div>
       </div>
@@ -2136,7 +2176,6 @@ async function installUpdate() {
       </div>
     </main>
     <ResourceFooter
-      v-model:tasks-open="tasksOpen"
       :agent="agentWorkspace?.footer"
       :branch="view === 'agent' ? agentWorkspace?.gitBranch : ''"
       @git="agentWorkspace?.toggleGit()"
@@ -2157,17 +2196,18 @@ async function installUpdate() {
           </Button>
         </AppTooltip>
       </template>
-      <AppTooltip v-for="n in footerNav" :key="n.view" :text="withKey(title(n.view), shortcutLabel('switchWorkspace'))">
+      <AppTooltip :text="withKey(title('local'), shortcutLabel('switchWorkspace'))">
         <Button
-          variant="ghost"
+          type="button"
+          :variant="menu === 'local' ? 'secondary' : 'ghost'"
           size="icon"
           class="size-7 shrink-0 rounded-md hover:bg-accent/60 focus-visible:ring-2"
-          :class="menu === n.view ? 'text-primary' : 'text-muted-foreground hover:text-foreground'"
-          :aria-pressed="menu === n.view"
-          :aria-label="title(n.view)"
-          @click="openMenu(n.view)"
+          :class="menu === 'local' ? 'text-primary' : 'text-muted-foreground hover:text-foreground'"
+          :aria-pressed="menu === 'local'"
+          :aria-label="title('local')"
+          @click="toggleTerminalView"
         >
-          <component :is="n.icon" class="size-3.5" />
+          <Terminal aria-hidden="true" class="size-3.5" />
         </Button>
       </AppTooltip>
     </ResourceFooter>

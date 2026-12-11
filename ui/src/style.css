@@ -203,11 +203,6 @@ html[data-window-border="on"]:not(.maximized) body::after {
   .banner-copy { padding-left: 1rem; }
   .banner-stats div { padding: .55rem; }
 }
-.vanta-mark { width: 2.7rem; height: 2.6rem; flex: none; position: relative; }
-.vanta-mark::before, .vanta-mark::after { content: ""; position: absolute; top: 6%; width: 34%; height: 88%; border-radius: .35rem; }
-/* Logo ikut warna tema (--primary): sisi kiri lebih gelap, sisi kanan dari terang ke gelap. */
-.vanta-mark::before { left: 17%; transform: skewX(24deg); background: linear-gradient(145deg, color-mix(in oklab, var(--primary) 80%, white), color-mix(in oklab, var(--primary) 78%, black)); }
-.vanta-mark::after { right: 17%; transform: skewX(-24deg); background: linear-gradient(155deg, color-mix(in oklab, var(--primary) 45%, white), var(--primary) 70%, color-mix(in oklab, var(--primary) 70%, black)); }
 
 .workspace-tool { display:flex; flex-direction:column; gap:1rem; }
 .workspace-tool label { display:flex; align-items:center; gap:.6rem; font-size:.86rem; }
@@ -259,5 +254,8 @@ html[data-window-border="on"]:not(.maximized) body::after {
   border-radius: 0 0 16px 16px; background: color-mix(in oklab, var(--muted) 50%, transparent);
 }
 
-/* Jendela tersembunyi atau tidak fokus: hentikan semua animasi CSS agar WebKit tidak menggambar terus. */
+/* Jendela tersembunyi atau tidak fokus: hentikan animasi CSS agar WebKit tidak menggambar terus.
+   Untuk overlay/transisi berbasis data-state (Reka UI Presence), matikan animasi alih-alih menjedanya
+   agar animationend/unmount tidak macet saat tooltip, menu, popover, atau dialog ditutup saat tidak fokus. */
 html.idle *, html.idle *::before, html.idle *::after { animation-play-state: paused !important; }
+html.idle [data-state] { animation: none !important; }

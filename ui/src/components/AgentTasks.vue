@@ -83,6 +83,11 @@ const ICON = { queued: Circle, running: CirclePlay, done: CircleCheck, failed: C
 const COLOR = { queued: "text-muted-foreground", running: "text-primary", done: "text-success", failed: "text-destructive", cancelled: "text-muted-foreground" };
 const activeCount = computed(() => summary.value?.active ?? 0);
 const active = computed(() => summary.value?.running ?? false);
+const triggerLabel = computed(() => {
+  const base = t("Manajer task", "Task Manager");
+  if (showFinished.value) return `${base} (${activeCount.value}/${summary.value?.total ?? 0})`;
+  return activeCount.value > 0 ? `${base} (${activeCount.value})` : base;
+});
 
 /** Task induk + subtugasnya, hanya yang sedang berjalan (kecuali tombol "task selesai" dinyalakan). */
 const families = computed<Family[]>(() => {
@@ -158,18 +163,31 @@ function clearFinished() {
   </DefineTask>
 
   <Popover v-model:open="open">
-    <PopoverTrigger as-child>
-      <Button type="button" size="xs" variant="ghost" class="h-6 gap-1.5 px-1.5" :disabled="locked">
-        <CirclePlay v-if="active" class="size-3.5 text-primary" />
-        <ListChecks v-else class="size-3.5 text-muted-foreground" />
-        {{ t("Manajer task", "Task Manager") }}
-        <span class="font-normal text-muted-foreground tabular-nums">{{ showFinished ? `${activeCount}/${summary?.total ?? 0}` : activeCount }}</span>
-      </Button>
-    </PopoverTrigger>
+    <AppTooltip :text="triggerLabel">
+      <PopoverTrigger as-child>
+        <Button
+          type="button"
+          :variant="open ? 'secondary' : 'ghost'"
+          size="icon-sm"
+          class="relative size-7 shrink-0"
+          :class="open ? 'text-foreground' : active ? 'text-primary' : 'text-muted-foreground hover:text-foreground'"
+          :disabled="locked"
+          :aria-label="triggerLabel"
+        >
+          <ListChecks aria-hidden="true" />
+          <span
+            v-if="activeCount > 0"
+            aria-hidden="true"
+            class="pointer-events-none absolute top-0 right-0 flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-1 text-[9px] font-semibold leading-none tabular-nums"
+            :class="active ? 'bg-primary text-primary-foreground' : 'bg-muted-foreground/85 text-background'"
+          >{{ activeCount > 99 ? "99+" : activeCount }}</span>
+        </Button>
+      </PopoverTrigger>
+    </AppTooltip>
     <PopoverContent
-      side="top" align="start" :collision-padding="8"
+      side="bottom" align="end" :collision-padding="8"
       :aria-label="t('Manajer task', 'Task Manager')"
-      class="flex max-h-[min(28rem,var(--reka-popover-content-available-height))] w-96 flex-col p-0"
+      class="flex max-h-[min(28rem,var(--reka-popover-content-available-height))] w-96 max-w-[calc(100vw-1rem)] flex-col p-0"
     >
       <div class="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5">
         <h2 class="text-xs font-semibold">{{ t("Manajer task", "Task Manager") }}</h2>
