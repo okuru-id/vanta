@@ -30,7 +30,7 @@ getrandom = "0.2"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 calamine = "0.40"
 # Unduh pet dari codex-pets.net (versi yang sama dengan milik updater).
-reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "system-proxy"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "system-proxy", "socks"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 semver = "1"
 sha2 = "0.10"

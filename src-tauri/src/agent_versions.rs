@@ -1,6 +1,6 @@
 //! Versi CLI/adapter yang dikenal. Perintah dari profil hanya dipakai untuk memilih preset.
 
-use crate::{acp::shell, i18n::tr};
+use crate::{acp::shell, i18n::tr, proxy_exit::ProxyExit};
 use semver::Version;
 use serde::Serialize;
 use serde_json::Value;
@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::Duration;
+use tauri::{AppHandle, Manager};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
@@ -128,13 +129,19 @@ impl Agent {
         }
     }
 
-    async fn latest(self, installed: &Version) -> Result<Version, String> {
+    async fn latest(self, installed: &Version, exit: Option<&reqwest::Client>) -> Result<Version, String> {
         if let Some(package) = self.npm_package() {
             let package = package.replace('/', "%2f");
-            return remote_version(&format!("{NPM_REGISTRY}/{package}/latest"), "/version").await;
+            return remote_version(&format!("{NPM_REGISTRY}/{package}/latest"), "/version", exit).await;
         }
         match self {
             Self::Qoder(bin) => {
+                if exit.is_some() {
+                    return Err(tr(
+                        "Pengecekan versi lewat CLI Qoder tidak didukung saat Proxy Exit aktif.",
+                        "Qoder's CLI version check is unavailable while Proxy Exit is active.",
+                    ).into());
+                }
                 let output = run(&format!("{bin} update --check"), PROBE_TIMEOUT).await?;
                 // Saat sudah terbaru, Qoder keluar sukses tanpa baris versi lama -> versi baru.
                 Ok(qoder_update_version(&output).unwrap_or_else(|| installed.clone()))
@@ -156,17 +163,18 @@ impl Agent {
                     ""
                 };
                 let manifest = format!("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{os}_{arch}{libc}.json");
-                remote_version(&manifest, "/version").await
+                remote_version(&manifest, "/version", exit).await
             }
             Self::Goose => {
                 remote_version(
                     "https://api.github.com/repos/aaif-goose/goose/releases/latest",
                     "/tag_name",
+                    exit,
                 )
                 .await
             }
             Self::Vibe => {
-                remote_version("https://pypi.org/pypi/mistral-vibe/json", "/info/version").await
+                remote_version("https://pypi.org/pypi/mistral-vibe/json", "/info/version", exit).await
             }
             _ => Err(unavailable()),
         }
@@ -527,25 +535,52 @@ fn qoder_update_version(output: &str) -> Option<Version> {
         .find_map(|(_, version)| read_version(version))
 }
 
-async fn remote_version(url: &str, field: &str) -> Result<Version, String> {
-    let client = HTTP
-        .get_or_init(|| {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            reqwest::Client::builder()
-                .timeout(PROBE_TIMEOUT)
-                .user_agent("Vanta")
-                .build()
-                .map_err(|e| e.to_string())
-        })
-        .as_ref()
-        .map_err(Clone::clone)?;
-    let response = client
+async fn remote_version(
+    url: &str,
+    field: &str,
+    exit: Option<&reqwest::Client>,
+) -> Result<Version, String> {
+    // Every URL passed here is a hard-coded public metadata endpoint. An active exit is
+    // used as-is; never retry with the direct client after a proxy error.
+    let client = match exit {
+        Some(client) => client,
+        None => HTTP
+            .get_or_init(|| {
+                let _ = rustls::crypto::ring::default_provider().install_default();
+                reqwest::Client::builder()
+                    .timeout(PROBE_TIMEOUT)
+                    .user_agent("Vanta")
+                    .build()
+                    .map_err(|e| e.to_string())
+            })
+            .as_ref()
+            .map_err(Clone::clone)?,
+    };
+    let mut response = client
         .get(url)
+        .header(reqwest::header::USER_AGENT, "Vanta")
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(|e| e.to_string())?;
-    let data: serde_json::Value = response.json().await.map_err(|e| e.to_string())?;
+    let data: serde_json::Value = if exit.is_some() {
+        const MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
+        if !response.status().is_success()
+            || response.content_length().is_some_and(|len| len > MAX_METADATA_BYTES as u64)
+        {
+            return Err(unavailable());
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
+            if chunk.len() > MAX_METADATA_BYTES.saturating_sub(body.len()) {
+                return Err(unavailable());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&body).map_err(|_| unavailable())?
+    } else {
+        response.json().await.map_err(|e| e.to_string())?
+    };
     data.pointer(field)
         .and_then(|v| v.as_str())
         .and_then(read_version)
@@ -704,11 +739,14 @@ async fn cli_installation(bin: &'static str, package: &'static str) -> Option<Up
 }
 
 #[tauri::command]
-pub async fn agent_version(command: String) -> Option<VersionInfo> {
+pub async fn agent_version(app: AppHandle, command: String) -> Option<VersionInfo> {
     let agent = Agent::from_command(&command)?;
     let installed = agent.installed().await;
     let latest = match &installed {
-        Some(installation) => agent.latest(&installation.version).await.ok(),
+        Some(installation) => match app.state::<ProxyExit>().client_for_metadata() {
+            Ok(exit) => agent.latest(&installation.version, exit.as_ref()).await.ok(),
+            Err(_) => None, // no direct fallback when the selection cannot be read
+        },
         None => None,
     };
     let installable = installed.is_none() && agent.install_command().is_some();
@@ -719,7 +757,7 @@ pub async fn agent_version(command: String) -> Option<VersionInfo> {
 }
 
 #[tauri::command]
-pub async fn agent_install_update(command: String) -> Result<VersionInfo, String> {
+pub async fn agent_install_update(app: AppHandle, command: String) -> Result<VersionInfo, String> {
     let _guard = INSTALLING.try_lock().map_err(|_| {
         tr(
             "Agent lain sedang diperbarui.",
@@ -727,6 +765,7 @@ pub async fn agent_install_update(command: String) -> Result<VersionInfo, String
         )
     })?;
     let agent = Agent::from_command(&command).ok_or_else(unavailable)?;
+    let exit = app.state::<ProxyExit>().client_for_metadata()?;
     let Some(installation) = agent.installed().await else {
         run_install(&agent.install_command().ok_or_else(unavailable)?).await?;
         let installed = agent.installed().await.ok_or_else(|| {
@@ -736,10 +775,10 @@ pub async fn agent_install_update(command: String) -> Result<VersionInfo, String
             )
             .to_string()
         })?;
-        let latest = agent.latest(&installed.version).await.ok();
+        let latest = agent.latest(&installed.version, exit.as_ref()).await.ok();
         return Ok(VersionInfo::from_versions(Some(installed), latest));
     };
-    let latest = agent.latest(&installation.version).await?;
+    let latest = agent.latest(&installation.version, exit.as_ref()).await?;
     if !latest.cmp_precedence(&installation.version).is_gt() {
         return Ok(VersionInfo::from_versions(Some(installation), Some(latest)));
     }
@@ -765,6 +804,58 @@ pub async fn agent_install_update(command: String) -> Result<VersionInfo, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_exit_does_not_launch_qoder_cli_for_metadata() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let result = runtime.block_on(Agent::Qoder("never-launch-this-test-command")
+            .latest(&Version::new(1, 0, 0), Some(&client)));
+        assert!(result.unwrap_err().contains("Qoder"));
+    }
+
+    #[test]
+    fn failed_proxy_metadata_never_reaches_direct_listener() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let direct = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let direct_url = format!("http://{}/version", direct.local_addr().unwrap());
+        let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .proxy(reqwest::Proxy::all(proxy_url).unwrap())
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
+        direct.set_nonblocking(true).unwrap();
+        proxy.set_nonblocking(true).unwrap();
+        let worker = thread::spawn(move || {
+            let start = std::time::Instant::now();
+            while start.elapsed() < Duration::from_secs(3) {
+                match proxy.accept() {
+                    Ok((mut request, _)) => {
+                        request.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+                        let mut bytes = [0; 2048];
+                        assert!(request.read(&mut bytes).unwrap() > 0);
+                        request.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                        return;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(5)),
+                    Err(e) => panic!("proxy test listener: {e}"),
+                }
+            }
+            panic!("the fixed client did not use the configured proxy");
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        assert!(runtime.block_on(remote_version(&direct_url, "/version", Some(&client))).is_err());
+        worker.join().unwrap();
+        assert_eq!(direct.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    }
 
     #[test]
     fn compares_versions_numerically_and_ignores_build_metadata() {

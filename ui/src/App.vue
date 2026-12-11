@@ -3,7 +3,7 @@ import AppLogo from "@/components/AppLogo.vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { dbGet, dbSet, useDb } from "@/lib/db";
 import { useWorkspaceSidebarWidth } from "@/lib/workspaceSidebarWidth";
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { getVersion } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -31,6 +31,7 @@ import {
   Workflow,
   Sun,
   Network,
+  Route,
   Plus,
   RefreshCw,
   Rows2,
@@ -163,7 +164,7 @@ interface RequiredApp {
   installed: boolean;
 }
 
-type View = "vpn" | "files" | "snippets" | "vault" | "keys" | "preferences" | "overview" | "connections" | "ssh" | "local" | "agent" | "orchestrators" | "logs" | "detail" | "terminal" | "transfer";
+type View = "proxy" | "vpn" | "files" | "snippets" | "vault" | "keys" | "preferences" | "overview" | "connections" | "ssh" | "local" | "agent" | "orchestrators" | "logs" | "detail" | "terminal" | "transfer";
 
 const LOG_LIMIT = 500;
 const ACTIVE: Phase[] = ["connecting", "connected", "reconnecting", "disconnecting"];
@@ -180,9 +181,10 @@ const quickNav = [{ view: "agent", icon: Sparkles }, { view: "local", icon: Term
 const preferencesNav = { view: "preferences" as View, icon: Cog };
 const workspaceTools = [
   quickNav[0], { view: "orchestrators", icon: Workflow },
-  ...NAV.slice(0, 4), quickNav[1], ...NAV.slice(4),
+  ...NAV.slice(0, 4), { view: "proxy", icon: Route }, quickNav[1], ...NAV.slice(4),
   { view: "vault", icon: LockKeyhole }, { view: "keys", icon: KeyRound },
 ] as const;
+const WorkspaceProxy = defineAsyncComponent(() => import("@/components/WorkspaceProxy.vue"));
 const preferenceTab = ref("general");
 /** Data terenkripsi dihapus dari layar kunci: muat ulang supaya daftar di memori ikut kosong. */
 const reloadPage = () => location.reload();
@@ -199,7 +201,7 @@ const taskNotificationSound = useDb("vanta-task-notification-sound", true);
 function title(v: View) {
   if (v === "detail") v = listView.value;
   return {
-    vpn: "VPN", files: t("File", "Files"), snippets:"Snippets", vault:"Vault", keys:t("Kunci SSH","SSH keys"), preferences:t("Preferensi","Preferences"),
+    proxy: "Proxy", vpn: "VPN", files: t("File", "Files"), snippets:"Snippets", vault:"Vault", keys:t("Kunci SSH","SSH keys"), preferences:t("Preferensi","Preferences"),
     overview: t("Ringkasan", "Overview"),
     connections: t("Koneksi", "Connections"),
     ssh: "SSH",
@@ -1861,6 +1863,9 @@ async function installUpdate() {
           @delete="removeProfile"
         />
 
+        <KeepAlive>
+          <WorkspaceProxy v-if="view === 'proxy'" />
+        </KeepAlive>
         <WorkspaceFiles v-if="view === 'files'" :hosts="sshHosts" />
         <WorkspaceKeys v-if="view === 'keys'" :hosts="sshHosts" />
         <WorkspaceVault v-if="view === 'vault'" :hide-seconds="vaultTimeout" :query="search" />

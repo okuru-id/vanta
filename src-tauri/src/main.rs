@@ -23,6 +23,11 @@ mod orchestrator;
 mod os_password;
 
 mod profile;
+// The device route prototype is exercised offline before exposing activation.
+#[cfg(test)]
+mod proxy_device;
+mod proxy_exit;
+mod proxy_finder;
 mod pets;
 mod platform;
 #[cfg_attr(not(target_os = "linux"), path = "pty_portable.rs")]
@@ -106,6 +111,7 @@ fn main() {
         .manage(os_password::ActivePrompt::default())
         .manage(acp::Acp::default())
         .manage(resource_usage::ResourceMonitor::default())
+        .manage(proxy_exit::ProxyExit::default())
         // Halaman dimuat ulang = tab terminalnya hilang, jadi sesinya ikut ditutup.
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Started {
@@ -239,6 +245,12 @@ fn main() {
             acp::agent_worktree_remove,
             acp::agent_upload,
             acp::agent_read_file,
+            proxy_finder::proxy_import,
+            proxy_finder::proxy_check,
+            proxy_finder::proxy_fetch_source,
+            proxy_exit::proxy_exit_status,
+            proxy_exit::proxy_exit_connect,
+            proxy_exit::proxy_exit_disconnect,
             browser::browser_proxy,
             browser::browser_tool_result,
             task::task_list, task::task_list_all, task::task_footer, task::task_add, task::task_update, task::task_delete,

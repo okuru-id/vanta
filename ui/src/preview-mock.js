@@ -1,6 +1,8 @@
 // Preview di browser (`npm run dev:ui`): backend Tauri simulasi, semua data hanya ada di memori halaman.
 // Tidak aktif di dalam aplikasi (Tauri menyisipkan __TAURI_INTERNALS__ lebih dulu) dan dibuang dari build.
 if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
+  let mockProxyExit = null;
+  let mockProxyFetched = false;
   const ssh = (id, name, host, user, auth, kind = "ssh") => ({ id, name, auto_reconnect: true, group: id === "web" || id === "db" ? "Produksi" : "", kind, host, user, port: 22, auth, key_path: "" });
   let profiles = [
     { id: "forti", name: "Kantor (contoh)", auto_reconnect: true, group: "Kantor", kind: "fortigate", host: "vpn.example.com", port: 443, username: "budi", trusted_certs: [], set_routes: true, set_dns: true, pppd_use_peerdns: false, exit_node: false },
@@ -300,6 +302,47 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       await sleep(50);
       return !String(command ?? "").includes("definitely-missing-binary");
     },
+    proxy_import: ({ text }) => {
+      const entries = [], seen = new Set();
+      let rejected = 0, duplicates = 0;
+      for (const raw of String(text).split(/\r?\n/).map(line => line.trim()).filter(Boolean)) {
+        try {
+          if (raw.startsWith("#")) continue;
+          const url = new URL((raw.includes("://") ? raw : `http://${raw}`).replace(/^socks5h:/i, "socks5:"));
+          const protocol = url.protocol.slice(0, -1);
+          const port = Number(url.port || ({ http: 80, https: 443 })[protocol]);
+          if (!["http", "https", "socks5"].includes(protocol) || (!/^\d+(?:\.\d+){3}$/.test(url.hostname) && !url.hostname.startsWith("[")) || !/:\d+$/.test(raw)
+            || !port || url.username || url.password || url.search || url.hash || (url.pathname && url.pathname !== "/")) {
+            rejected++;
+            continue;
+          }
+          const key = `${protocol}|${url.hostname}|${port}`;
+          if (seen.has(key)) { duplicates++; continue; }
+          seen.add(key);
+          entries.push({ protocol, host: url.hostname, port });
+        } catch { rejected++; }
+      }
+      return { entries, duplicates, rejected };
+    },
+    proxy_fetch_source: async () => {
+      if (mockProxyFetched) throw "proxy_source_cooldown";
+      mockProxyFetched = true;
+      await sleep(80);
+      return { entries: [{ protocol: "http", host: "192.0.2.12", port: 3128 }], rejected: 0, duplicates: 0 };
+    },
+    proxy_check: async ({ endpoint }) => {
+      await sleep(80);
+      const ok = !endpoint.host.endsWith(".11");
+      return { alive: ok, latencyMs: 42, checkedAt: Date.now(), ...(ok ? { exitIp: "192.0.2.23" } : { reason: "unreachable" }) };
+    },
+    proxy_exit_connect: async ({ endpoint }) => {
+      await sleep(80);
+      if (endpoint.host.endsWith(".11")) throw new Error("Preview fixture unreachable");
+      mockProxyExit = { endpoint, exitIp: "192.0.2.23", checkedAt: Date.now() };
+      return mockProxyExit;
+    },
+    proxy_exit_status: () => mockProxyExit,
+    proxy_exit_disconnect: () => { mockProxyExit = null; return null; },
     agent_version: async ({ command }) => {
       await sleep(200);
       return agentVersion(command);
