@@ -61,7 +61,7 @@ pub enum Action {
     Cancel { thread: String, operation: String },
 }
 impl Action {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         fn id(s: &str) -> bool {
             !s.is_empty() && s.len() <= 80 && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
         }

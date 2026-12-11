@@ -309,6 +309,7 @@ pub fn master_lock(app: tauri::AppHandle) {
     use tauri::Manager;
     lock_db();
     crate::remote_access::disable(&app.state::<crate::remote_access::RemoteAccess>());
+    app.state::<crate::telegram_remote::TelegramRemote>().disable();
     crate::tray::sync_profiles(&app);
 }
 
@@ -382,6 +383,7 @@ fn reset_db() -> Result<(), String> {
 pub fn master_reset(app: tauri::AppHandle) -> Result<(), String> {
     use tauri::Manager;
     crate::remote_access::disable(&app.state::<crate::remote_access::RemoteAccess>());
+    app.state::<crate::telegram_remote::TelegramRemote>().disable();
     reset_db()?;
     crate::tray::sync_profiles(&app);
     Ok(())

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { remoteSharedIds, remoteWrites, type RemoteAction } from "@/lib/remoteAccess";
+import { remoteSharedIds, remoteWrites, telegramSharedIds, telegramWrites, type RemoteAction } from "@/lib/remoteAccess";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { isRecordingShortcut, matchesShortcut } from "@/lib/shortcuts";
 import { dbDelete, dbGet, flushDb, useDb } from "@/lib/db";
@@ -1231,11 +1231,18 @@ function stopWorkers(thread: AgentThread) {
 }
 
 // A remote ticket is explicitly claimed once; no generic invoke forwarding.
+const remoteChannels = {
+  browser: { ids: remoteSharedIds, writes: remoteWrites, event: "remote-access-request", prefix: "remote" },
+  telegram: { ids: telegramSharedIds, writes: telegramWrites, event: "telegram-remote-request", prefix: "telegram" },
+};
+type RemoteChannel = typeof remoteChannels[keyof typeof remoteChannels];
 watch([archivedIds, threadById], () => {
-  const valid = remoteSharedIds.value.filter(id => !archivedIds.value.has(id) && threadById.value.has(id));
-  if (valid.length !== remoteSharedIds.value.length) remoteSharedIds.value = valid;
+  for (const { ids } of Object.values(remoteChannels)) {
+    const valid = ids.value.filter(id => !archivedIds.value.has(id) && threadById.value.has(id));
+    if (valid.length !== ids.value.length) ids.value = valid;
+  }
 });
-const remoteEnabled = (id: string) => remoteSharedIds.value.includes(id) &&
+const remoteEnabled = (channel: RemoteChannel, id: string) => channel.ids.value.includes(id) &&
   !archivedIds.value.has(id) && !threadById.value.get(id)?.parentId && threadById.value.has(id);
 const remoteBatchIds = new WeakMap<string[], string>();
 function remoteBatchId(id: string) {
@@ -1246,29 +1253,29 @@ function remoteBatchId(id: string) {
   return key;
 }
 type RemoteTicket = { id: string; request: RemoteAction };
-async function remoteAction(req: RemoteAction) {
-  if (req.action === "list") return { threads: activeThreads.value.filter(({ id }) => remoteEnabled(id)).slice(0, 30)
+async function remoteAction(channel: RemoteChannel, req: RemoteAction) {
+  if (req.action === "list") return { threads: activeThreads.value.filter(({ id }) => remoteEnabled(channel, id)).slice(0, 30)
     .map(({ id, title }) => ({ id, title: title.slice(0, 160), status: stateText(id) })) };
-  if (!remoteEnabled(req.thread)) return { error: "Thread tidak dibagikan atau sudah diarsipkan." };
+  if (!remoteEnabled(channel, req.thread)) return { error: "Thread tidak dibagikan atau sudah diarsipkan." };
   const chat = chats.get(req.thread);
   if (req.action === "read") {
     const detail = chat?.remoteSnapshot();
     let messages = detail?.messages;
     if (!detail || !detail.loaded) {
       messages = await invoke<{ role: string; text: string }[]>("remote_chat_tail", { thread: req.thread });
-      if (!remoteEnabled(req.thread)) return { error: "Thread tidak lagi dibagikan." };
+      if (!remoteEnabled(channel, req.thread)) return { error: "Thread tidak lagi dibagikan." };
     }
     const parent = threadById.value.get(req.thread);
     if (!parent) return { error: "Thread tidak tersedia." };
     return { title: parent.title.slice(0, 160), status: stateText(req.thread), messages,
-      canReply: remoteWrites.value && !!detail?.canReply,
-      proposal: remoteWrites.value ? detail?.proposal : null,
-      cancelId: remoteWrites.value ? remoteBatchId(req.thread) ?? detail?.cancelId : null,
+      canReply: channel.writes.value && !!detail?.canReply,
+      proposal: channel.writes.value ? detail?.proposal : null,
+      cancelId: channel.writes.value ? remoteBatchId(req.thread) ?? detail?.cancelId : null,
       workers: (batches.get(req.thread) ?? []).slice(0, 16).map(id => ({
         name: threadById.value.get(id)?.profile.name.slice(0, 120) || "Worker", status: stateText(id),
       })) };
   }
-  if (!remoteWrites.value) return { error: "Aksi dari HP dinonaktifkan di Vanta." };
+  if (!channel.writes.value) return { error: "Aksi dari HP dinonaktifkan di Vanta." };
   if (req.action === "reply") return chat?.remoteReply(req.text.trim()) ? { ok: true } :
     { error: "Agent belum siap. Mulai thread di desktop dan pastikan tidak ada tugas atau izin tertunda." };
   if (req.action === "approve" || req.action === "reject") return chat?.remoteDecide(req.proposal, req.action === "approve") ?
@@ -1280,12 +1287,13 @@ async function remoteAction(req: RemoteAction) {
   }
   return { error: "Tidak ada tugas aktif." };
 }
-const unlistenRemote = listen<RemoteTicket>("remote-access-request", async ({ payload: { id, request } }) => {
-  if (!await invoke<boolean>("remote_claim", { id }).catch(() => false)) return;
-  const result = await remoteAction(request).catch(() => ({ error: "Data thread tidak dapat dimuat." }));
-  await invoke("remote_complete", { id, result }).catch(() => {});
-});
-onUnmounted(() => void unlistenRemote.then(unlisten => unlisten()).catch(() => {}));
+const unlistenRemote = Object.values(remoteChannels).map(channel =>
+  listen<RemoteTicket>(channel.event, async ({ payload: { id, request } }) => {
+    if (!await invoke<boolean>(channel.prefix + "_claim", { id }).catch(() => false)) return;
+    const result = await remoteAction(channel, request).catch(() => ({ error: "Data thread tidak dapat dimuat." }));
+    await invoke(channel.prefix + "_complete", { id, result }).catch(() => {});
+  }));
+onUnmounted(() => unlistenRemote.forEach(handle => void handle.then(unlisten => unlisten()).catch(() => {})));
 
 /** Agent yang sedang bekerja: koordinator, atau worker selama batch delegasi berjalan. */
 function workingAgents(thread: AgentThread) {

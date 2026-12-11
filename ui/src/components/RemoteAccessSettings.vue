@@ -7,6 +7,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { useDb } from "@/lib/db";
+import TelegramAccessSettings from "./TelegramAccessSettings.vue";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { t } from "@/lib/i18n";
 import type { AgentThread } from "@/lib/agentThreads";
 import { remoteSharedIds, remoteWrites } from "@/lib/remoteAccess";
@@ -73,6 +75,12 @@ onUnmounted(() => { clearInterval(timer); hidePair(); });
 </script>
 
 <template>
+  <Tabs default-value="browser" class="max-w-3xl">
+    <TabsList class="w-fit">
+      <TabsTrigger value="browser">{{ t("Browser HP", "Phone browser") }}</TabsTrigger>
+      <TabsTrigger value="telegram">Telegram</TabsTrigger>
+    </TabsList>
+    <TabsContent value="browser" force-mount class="data-[state=inactive]:hidden">
   <section class="grid max-w-3xl gap-6 rounded-xl border bg-card p-5" aria-labelledby="remote-title">
     <div class="grid gap-1">
       <h2 id="remote-title" class="flex items-center gap-2 font-semibold"><Smartphone class="size-4" />{{ t("Akses dari HP", "Phone access") }}</h2>
@@ -114,4 +122,7 @@ onUnmounted(() => { clearInterval(timer); hidePair(); });
     </div>
     <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
   </section>
+    </TabsContent>
+    <TabsContent value="telegram"><TelegramAccessSettings /></TabsContent>
+  </Tabs>
 </template>

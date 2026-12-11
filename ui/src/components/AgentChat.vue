@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { remoteTranscript, remoteWrites } from "@/lib/remoteAccess";
+import { remoteTranscript, remoteWrites, telegramWrites } from "@/lib/remoteAccess";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { matchesShortcut, shortcutAria, withShortcut } from "@/lib/shortcuts";
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, toRaw, watch } from "vue";
@@ -1826,7 +1826,7 @@ const remoteCanReply = computed(() => !!sessionUsage && historyLoaded.value && r
   !teamBypassFlag.test(live.value.command) &&
   !options.value.some(o => FULL_ACCESS.includes(o.currentValue) || unsafeTeamOption(o.currentValue)));
 const remoteProposalKey = computed(() => {
-  if (!remoteWrites.value || !props.thread.orchestrator || !approvedTasks.value?.length || proposalError.value || request.value ||
+  if ((!remoteWrites.value && !telegramWrites.value) || !props.thread.orchestrator || !approvedTasks.value?.length || proposalError.value || request.value ||
       !running.value || busy.value || props.delegating) return "";
   const team = props.thread.orchestrator;
   const workers = delegationProfiles.value;

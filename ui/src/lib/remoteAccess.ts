@@ -4,6 +4,8 @@ import type { AgentEntry } from "./agentThreads";
 // Opt-in, per desktop window. Never persisted.
 export const remoteSharedIds = ref<string[]>([]);
 export const remoteWrites = ref(false);
+export const telegramSharedIds = ref<string[]>([]);
+export const telegramWrites = ref(false);
 
 export type RemoteAction =
   | { action: "list" }
