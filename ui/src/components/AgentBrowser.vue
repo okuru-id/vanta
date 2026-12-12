@@ -341,7 +341,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="relative flex min-h-0 min-w-0 flex-col bg-card" @keydown="pickerKey">
+  <div class="flex min-h-0 min-w-0 flex-col bg-card" @keydown="pickerKey">
     <div class="flex items-center gap-0.5 border-b px-1.5 pt-1">
       <AppTooltip v-if="canLeft || canRight" :text="t('Tab sebelumnya', 'Previous tabs')">
         <Button variant="ghost" size="icon-sm" class="size-7 shrink-0" :disabled="!canLeft" :aria-label="t('Tab sebelumnya', 'Previous tabs')" @click="scrollTabs(-1)">

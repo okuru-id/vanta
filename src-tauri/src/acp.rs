@@ -21,7 +21,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 #[cfg(any(test, windows))]
 #[path = "agent_windows_path.rs"]
-mod agent_windows_path;
+pub(crate) mod agent_windows_path;
 
 /// Kejadian untuk UI: `{run, kind: "update"|"permission"|"log"|"exit", ...}`.
 const EVENT: &str = "acp-event";
@@ -230,10 +230,18 @@ fn npx_cached(_: &str) -> Option<String> {
 /// API key di sana tidak terbaca. `exec env`: shell diganti agent, dan `KUNCI=nilai agent` bisa.
 #[cfg(unix)]
 pub(crate) fn shell(command: &str) -> Command {
+    agent_login_shell(&format!("exec env {command}"))
+}
+
+#[cfg(unix)]
+pub(crate) fn agent_login_shell(script: &str) -> Command {
     use std::os::unix::process::CommandExt;
     let shell = std::env::var_os("SHELL").filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
     let mut cmd = platform::command(&shell.to_string_lossy());
-    cmd.args(["-ilc", &format!("exec env {command}")]);
+    // Keep the login profile for tools such as nvm, but skip Conda's implicit activation.
+    cmd.args(["-ilc", script])
+        .env("CONDA_AUTO_ACTIVATE", "false")
+        .env("CONDA_AUTO_ACTIVATE_BASE", "false");
     // Sesi sendiri: shell interaktif tidak merebut terminal tempat aplikasi dijalankan, dan
     // seluruh turunannya bisa dihentikan sekaligus.
     unsafe {
@@ -982,6 +990,15 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::sync::Mutex as StdMutex;
+
+    #[test]
+    fn agent_shell_disables_automatic_conda_activation() {
+        let command = shell("agent --acp");
+        let env: HashMap<_, _> = command.get_envs().collect();
+        assert_eq!(env.get(std::ffi::OsStr::new("CONDA_AUTO_ACTIVATE")), Some(&Some(std::ffi::OsStr::new("false"))));
+        assert_eq!(env.get(std::ffi::OsStr::new("CONDA_AUTO_ACTIVATE_BASE")), Some(&Some(std::ffi::OsStr::new("false"))));
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["-ilc", "exec env agent --acp"]);
+    }
 
     #[test]
     fn label_provider_jcode_memakai_rute_tersedia() {

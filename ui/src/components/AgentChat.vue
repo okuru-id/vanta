@@ -2426,7 +2426,7 @@ onUnmounted(() => {
           v-if="mentionItems.length"
           role="listbox"
           :aria-label="t('Mention respons AI atau file', 'Mention AI responses or files')"
-          class="absolute inset-x-0 bottom-full z-10 mb-2 max-h-72 overflow-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-md [scrollbar-width:thin]"
+          class="overlay-scroll absolute inset-x-0 bottom-full z-10 mb-2 max-h-72 overflow-auto rounded-xl border bg-popover py-1 ps-1 text-popover-foreground shadow-md"
           @mousedown.prevent
         >
           <li
@@ -2457,7 +2457,7 @@ onUnmounted(() => {
           v-if="skillMatches.length"
           role="listbox"
           :aria-label="t('Skill global', 'Global skills')"
-          class="absolute inset-x-0 bottom-full z-10 mb-2 max-h-72 overflow-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-md [scrollbar-width:thin]"
+          class="overlay-scroll absolute inset-x-0 bottom-full z-10 mb-2 max-h-72 overflow-auto rounded-xl border bg-popover py-1 ps-1 text-popover-foreground shadow-md"
           @mousedown.prevent
         >
           <AppTooltip v-for="(s, i) in skillMatches" :key="s.path" :text="s.description">
@@ -2481,7 +2481,7 @@ onUnmounted(() => {
           :id="`agent-commands-${thread.id}`"
           role="listbox"
           :aria-label="t('Perintah agent', 'Agent commands')"
-          class="absolute inset-x-0 bottom-full z-10 mb-2 max-h-72 overflow-auto rounded-xl border bg-popover p-1 text-popover-foreground shadow-md [scrollbar-width:thin]"
+          class="overlay-scroll absolute inset-x-0 bottom-full z-10 mb-2 max-h-72 overflow-auto rounded-xl border bg-popover py-1 ps-1 text-popover-foreground shadow-md"
           @mousedown.prevent
         >
           <!-- mousemove, bukan mouseenter: menggulir dengan tombol panah tidak memindahkan sorotan ke kursor. -->

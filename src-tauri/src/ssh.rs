@@ -125,7 +125,7 @@ impl Terminals {
     }
 
     /// Jalankan `cmd` sebagai sesi baru; hasilnya nomor sesi untuk perintah `ssh_*` lain.
-    fn open(&self, mut cmd: Command, cols: u16, rows: u16) -> Result<u32, String> {
+    pub(crate) fn open(&self, mut cmd: Command, cols: u16, rows: u16) -> Result<u32, String> {
         static NEXT: AtomicU32 = AtomicU32::new(1);
         let program = cmd.get_program().to_string_lossy().into_owned();
         cmd.env("TERM", "xterm-256color").env("COLORTERM", "truecolor");

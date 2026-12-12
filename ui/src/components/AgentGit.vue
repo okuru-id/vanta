@@ -118,7 +118,7 @@ onUnmounted(() => clearInterval(timer));
     <p v-else-if="!files.length" class="p-3 text-xs text-muted-foreground">{{ t("Tidak ada perubahan.", "No changes.") }}</p>
     <div
       v-else
-      class="min-h-0 flex-1 overflow-y-auto p-1"
+      class="overlay-scroll min-h-0 flex-1 overflow-y-auto py-1 ps-1"
     >
       <template v-for="row in rows" :key="'dir' in row ? 'd:' + row.dir.key : row.file.path">
         <AppTooltip v-if="'dir' in row" :text="row.dir.key">

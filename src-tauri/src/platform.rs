@@ -20,6 +20,45 @@ pub fn app_name() -> &'static str {
     if is_dev() { "Vanta Dev" } else { "Vanta" }
 }
 
+#[cfg(all(target_os = "linux", debug_assertions))]
+pub(crate) const DEV_ICON: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ui/public/vanta-dev.svg");
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+pub fn register_dev_desktop(id: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let data = dirs::data_dir().ok_or("direktori data pengguna tidak tersedia")?;
+    let path = data.join("applications").join(format!("{id}.desktop"));
+    let exe = std::env::current_exe()?;
+    let exe = exe.to_str().ok_or("path executable bukan UTF-8")?;
+
+    // Exec memerlukan pengutipan tersendiri selain escape milik key file.
+    let mut exec = String::from("\"");
+    for ch in exe.chars() {
+        match ch {
+            '"' | '`' | '$' | '\\' => exec.push('\\'),
+            '%' => exec.push('%'),
+            _ => {}
+        }
+        exec.push(ch);
+    }
+    exec.push('"');
+
+    let entry = gtk::glib::KeyFile::new();
+    let group = "Desktop Entry";
+    entry.set_string(group, "Type", "Application");
+    entry.set_string(group, "Name", app_name());
+    entry.set_string(group, "Exec", &exec);
+    entry.set_string(group, "Icon", DEV_ICON);
+    entry.set_string(group, "StartupWMClass", id);
+    // Entri ini mengaitkan jendela dengan dock. npm run dev tetap menyiapkan server UI.
+    entry.set_boolean(group, "NoDisplay", true);
+
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(entry.to_data().as_str()) {
+        std::fs::create_dir_all(data.join("applications"))?;
+        entry.save_to_file(path)?;
+    }
+    Ok(())
+}
+
 /// Cari program di PATH, lalu di lokasi instalasi umum per OS.
 pub fn find_program(name: &str, fallbacks: &[&str]) -> Option<String> {
     let exe = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };

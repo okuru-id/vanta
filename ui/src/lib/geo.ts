@@ -6,6 +6,7 @@ import { endpoint, type Profile } from "@/types";
 export interface Place {
   city: string;
   country: string;
+  countryCode?: string;
   lat: number;
   lon: number;
 }
@@ -36,19 +37,21 @@ function lookup(key: string, find: () => Promise<Found>): Promise<Found> {
   return pending.get(key)!;
 }
 
-async function json(url: string) {
-  const res = await fetch(url);
+async function json(url: string, signal?: AbortSignal) {
+  const res = await fetch(url, { signal });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
 
 const geoip = (ip = "") =>
-  json(`https://ipwho.is/${ip}?fields=success,city,country,latitude,longitude`).then((r): Found =>
-    r.success ? { city: r.city || r.country, country: r.country, lat: r.latitude, lon: r.longitude } : null,
+  json(`https://ipwho.is/${encodeURIComponent(ip)}?fields=success,city,country,country_code,latitude,longitude`, AbortSignal.timeout(5000)).then((r): Found =>
+    r.success ? { city: r.city || r.country, country: r.country, countryCode: r.country_code, lat: r.latitude, lon: r.longitude } : null,
   );
 
 /** Lokasi komputer ini (dari IP publiknya). */
 export const selfPlace = () => lookup("self", () => geoip());
+
+export const placeOfIp = (ip: string) => lookup(`ip:${ip}`, () => geoip(ip));
 
 /** Lokasi nama kota yang diisi manual. */
 export const namedPlace = (name: string) =>

@@ -23,6 +23,8 @@ mod orchestrator;
 mod os_password;
 
 mod profile;
+mod proxy_apps;
+mod proxy_browser;
 // The device route prototype is exercised offline before exposing activation.
 #[cfg(test)]
 mod proxy_device;
@@ -88,6 +90,19 @@ fn main() {
         std::process::exit(code);
     }
 
+    let context = tauri::generate_context!();
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    {
+        let id = &context.config().identifier;
+        if id.ends_with(".dev") {
+            // GTK 3 memakai nama program untuk identitas jendela di desktop.
+            gtk::glib::set_prgname(Some(id.as_str()));
+            if let Err(err) = platform::register_dev_desktop(id) {
+                eprintln!("Vanta Dev desktop entry: {err}");
+            }
+        }
+    }
+
     i18n::init();
     tauri::Builder::default()
         // Wajib didaftarkan paling awal: instance kedua langsung keluar dan
@@ -114,7 +129,7 @@ fn main() {
         .manage(proxy_exit::ProxyExit::default())
         // Halaman dimuat ulang = tab terminalnya hilang, jadi sesinya ikut ditutup.
         .on_page_load(|webview, payload| {
-            if payload.event() == tauri::webview::PageLoadEvent::Started {
+            if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
                 webview.state::<os_password::ActivePrompt>().cancel(None);
                 webview.state::<ssh::Terminals>().close_all();
                 acp::stop_all(webview.app_handle());
@@ -147,6 +162,13 @@ fn main() {
             if platform::is_dev() {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.set_title(platform::app_name());
+                    #[cfg(all(target_os = "linux", debug_assertions))]
+                    if app.config().identifier.ends_with(".dev") {
+                        use gtk::prelude::GtkWindowExt;
+                        if let Ok(window) = w.gtk_window() {
+                            let _ = window.set_icon_from_file(platform::DEV_ICON);
+                        }
+                    }
                 }
             }
             // Jendela dibuat tersembunyi (lihat tauri.conf.json) supaya tidak berkedip saat autostart.
@@ -158,12 +180,15 @@ fn main() {
         })
         // Tutup jendela = sembunyikan ke tray; VPN tetap berjalan. Keluar lewat menu tray.
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler({
+            let handle: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             i18n::set_locale,
             resource_usage::resource_usage,
             db::kv_load_settings,
@@ -251,6 +276,12 @@ fn main() {
             proxy_exit::proxy_exit_status,
             proxy_exit::proxy_exit_connect,
             proxy_exit::proxy_exit_disconnect,
+            proxy_apps::proxy_browsers,
+            proxy_apps::proxy_open_browser,
+            proxy_apps::proxy_open_agent,
+            proxy_browser::proxy_browser_available,
+            proxy_browser::proxy_open_vanta_browser,
+            proxy_browser::proxy_browser_control,
             browser::browser_proxy,
             browser::browser_tool_result,
             task::task_list, task::task_list_all, task::task_footer, task::task_add, task::task_update, task::task_delete,
@@ -261,8 +292,16 @@ fn main() {
             update::check_update,
             update::install_update,
             open_link,
-        ])
-        .build(tauri::generate_context!())
+            ];
+            move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
+                if !proxy_browser::allows_app_command(invoke.message.webview().label(), invoke.message.command()) {
+                    invoke.resolver.reject("Command unavailable in this browser view.");
+                    return true;
+                }
+                handle(invoke)
+            }
+        })
+        .build(context)
         .expect("gagal menjalankan aplikasi")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {

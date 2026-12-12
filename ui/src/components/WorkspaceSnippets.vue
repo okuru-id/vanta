@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppTooltip from "@/components/AppTooltip.vue";
+import PaginatedList from "@/components/PaginatedList.vue";
 import { useDb } from "@/lib/db";
 import { computed, ref, watch } from "vue";
 import { Braces, Pencil, Play, Plus, Star, Trash2, X } from "@lucide/vue";
@@ -22,6 +23,7 @@ interface Snippet {
   favorite: boolean;
 }
 const snippets = useDb<Snippet[]>("vanta-snippets", []);
+const page = ref(1);
 const empty = () => ({ id: "", name: "", tag: "", command: "", favorite: false });
 const draft = ref(empty()),
   tag = ref(""),
@@ -32,6 +34,7 @@ const card = "rounded-[15px] border bg-card";
 /** Pilihan dropdown tidak boleh kosong, jadi "semua tag" diberi nilai sendiri. */
 const ALL = "\u0000all";
 const tagFilter = computed({ get: () => tag.value || ALL, set: (v: string) => (tag.value = v === ALL ? "" : v) });
+const filterKey = computed(() => JSON.stringify([props.query, tag.value, stars.value]));
 const values = ref<Record<string, string>>({});
 const variables = computed(() => [
   ...new Set([...(selected.value?.command.matchAll(/\{\{(\w+)\}\}/g) || [])].map((m) => m[1])),
@@ -49,6 +52,7 @@ const rows = computed(() =>
 function save() {
   const item = { ...draft.value, id: draft.value.id || crypto.randomUUID() };
   snippets.value = [item, ...snippets.value.filter((s) => s.id !== item.id)];
+  page.value = 1;
   draft.value = empty();
   selected.value = undefined;
 }
@@ -115,7 +119,7 @@ async function remove(s: Snippet) {
             <SelectTrigger id="snippet-target" class="w-full"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem :value="0">{{ t("Terminal lokal baru", "New local terminal") }}</SelectItem>
-              <SelectItem v-for="tab in tabs.filter((x) => !x.transfer)" :key="tab.key" :value="tab.key">{{ tabTitle(tab) }}</SelectItem>
+              <SelectItem v-for="tab in tabs.filter((x) => !x.transfer && !x.proxyAgent)" :key="tab.key" :value="tab.key">{{ tabTitle(tab) }}</SelectItem>
             </SelectContent>
           </Select>
         </Field>
@@ -141,33 +145,37 @@ async function remove(s: Snippet) {
           <Star :class="stars && 'fill-current text-warning'" />{{ t("Favorit", "Favorites") }}
         </Button>
       </div>
-      <ul v-if="rows.length">
-        <li v-for="s in rows" :key="s.id" class="flex flex-wrap items-center gap-3 border-b px-4 py-2.5 last:border-0">
-          <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><Braces class="size-4" /></span>
-          <div class="grid min-w-0 flex-1 gap-0.5">
-            <span class="flex items-center gap-2">
-              <strong class="truncate">{{ s.name }}</strong>
-              <Badge v-if="s.tag" variant="outline">{{ s.tag }}</Badge>
-            </span>
-            <AppTooltip :text="s.command"><code class="truncate text-xs text-muted-foreground">{{ s.command }}</code></AppTooltip>
+      <PaginatedList v-model="page" :items="rows" :filter-key="filterKey" :label="t('Halaman snippet', 'Snippet pages')">
+        <template #default="{ items }">
+          <li v-for="s in items" :key="s.id" class="flex flex-wrap items-center gap-3 border-b px-4 py-2.5 last:border-0">
+            <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><Braces class="size-4" /></span>
+            <div class="grid min-w-0 flex-1 gap-0.5">
+              <span class="flex items-center gap-2">
+                <strong class="truncate">{{ s.name }}</strong>
+                <Badge v-if="s.tag" variant="outline">{{ s.tag }}</Badge>
+              </span>
+              <AppTooltip :text="s.command"><code class="truncate text-xs text-muted-foreground">{{ s.command }}</code></AppTooltip>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <Button variant="outline" size="sm" @click="selected = s"><Play />{{ t("Siapkan", "Prepare") }}</Button>
+              <Button variant="ghost" size="icon-sm" :aria-label="t('Favorit', 'Favorite')" :aria-pressed="s.favorite" @click="s.favorite = !s.favorite">
+                <Star :class="s.favorite && 'fill-current text-warning'" />
+              </Button>
+              <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${s.name}`" @click="draft = { ...s }"><Pencil /></Button>
+              <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${s.name}`, `Delete ${s.name}`)" @click="remove(s)"><Trash2 /></Button>
+            </div>
+          </li>
+        </template>
+        <template #empty>
+          <div class="grid justify-items-center gap-1.5 px-4 py-8 text-center">
+            <span class="grid size-12 place-items-center rounded-xl bg-secondary text-muted-foreground"><Braces /></span>
+            <p class="font-semibold">{{ snippets.length ? t("Tidak ditemukan", "No matches") : t("Belum ada snippet", "No snippets yet") }}</p>
+            <p class="text-sm text-muted-foreground">
+              {{ snippets.length ? t("Ubah pencarian atau filter.", "Change the search or filters.") : t("Simpan perintah yang sering dipakai di atas.", "Save frequently used commands above.") }}
+            </p>
           </div>
-          <div class="flex items-center gap-1.5">
-            <Button variant="outline" size="sm" @click="selected = s"><Play />{{ t("Siapkan", "Prepare") }}</Button>
-            <Button variant="ghost" size="icon-sm" :aria-label="t('Favorit', 'Favorite')" :aria-pressed="s.favorite" @click="s.favorite = !s.favorite">
-              <Star :class="s.favorite && 'fill-current text-warning'" />
-            </Button>
-            <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${s.name}`" @click="draft = { ...s }"><Pencil /></Button>
-            <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${s.name}`, `Delete ${s.name}`)" @click="remove(s)"><Trash2 /></Button>
-          </div>
-        </li>
-      </ul>
-      <div v-else class="grid justify-items-center gap-1.5 px-4 py-8 text-center">
-        <span class="grid size-12 place-items-center rounded-xl bg-secondary text-muted-foreground"><Braces /></span>
-        <p class="font-semibold">{{ snippets.length ? t("Tidak ditemukan", "No matches") : t("Belum ada snippet", "No snippets yet") }}</p>
-        <p class="text-sm text-muted-foreground">
-          {{ snippets.length ? t("Ubah pencarian atau filter.", "Change the search or filters.") : t("Simpan perintah yang sering dipakai di atas.", "Save frequently used commands above.") }}
-        </p>
-      </div>
+        </template>
+      </PaginatedList>
     </section>
   </div>
 </template>

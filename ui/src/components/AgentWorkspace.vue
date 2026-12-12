@@ -1369,10 +1369,10 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
           v-if="!sidebarMini || threadListOpen"
           id="agent-thread-list"
           aria-labelledby="agent-thread-list-title"
-          class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden px-2 pt-1"
+          class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ps-2 pt-1"
           :class="sidebarMini && 'absolute inset-y-0 left-full z-20 w-[min(max(280px,var(--thread-panel-width)),calc(100vw-76px))] rounded-r-xl border bg-sidebar py-2 shadow-lg'"
         >
-          <div class="flex shrink-0 items-center gap-1 pl-2">
+          <div class="flex shrink-0 items-center gap-1 pe-2 pl-2">
             <h2 id="agent-thread-list-title" class="flex-1 text-xs font-semibold tracking-wide text-label uppercase">
               {{ t("Thread Agent", "Agent threads") }}
             </h2>
@@ -1412,7 +1412,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
                   :aria-label="t('Cari arsip', 'Search archive')"
                   :placeholder="t('Cari arsip…', 'Search archive…')"
                 />
-                <ul v-if="shownArchivedThreads.length" class="max-h-[50vh] space-y-1 overflow-y-auto">
+                <ul v-if="shownArchivedThreads.length" class="overlay-scroll max-h-[50vh] space-y-1 overflow-y-auto">
                   <li v-for="thread in shownArchivedThreads" :key="thread.id" class="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent/40">
                     <div class="min-w-0 flex-1">
                       <AppTooltip :text="thread.title"><p class="truncate text-sm font-medium">{{ thread.title }}</p></AppTooltip>
@@ -1434,23 +1434,25 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
               </DialogContent>
             </Dialog>
           </div>
-          <InputGroup v-if="active || projectSearch" class="mb-1.5 h-8 shrink-0 bg-background">
-            <InputGroupAddon class="pl-2"><Search class="size-3.5" /></InputGroupAddon>
-            <InputGroupInput
-              ref="projectSearchInput"
-              v-model="projectSearch"
-              type="search"
-              class="h-full min-w-0 text-[13px] [&::-webkit-search-cancel-button]:appearance-none"
-              :aria-label="t('Cari thread', 'Search threads')"
-              :placeholder="t('Cari thread…', 'Search threads…')"
-              @keydown="projectSearch && dismissByKey($event, clearProjectSearch)"
-            />
-            <InputGroupAddon v-if="projectSearch" align="inline-end" class="pr-2">
-              <InputGroupButton size="icon-xs" :aria-label="t('Hapus pencarian thread', 'Clear thread search')" @click="clearProjectSearch"><X /></InputGroupButton>
-            </InputGroupAddon>
-          </InputGroup>
+          <div v-if="active || projectSearch" class="mb-1.5 shrink-0 pe-2">
+            <InputGroup class="h-8 bg-background">
+              <InputGroupAddon class="pl-2"><Search class="size-3.5" /></InputGroupAddon>
+              <InputGroupInput
+                ref="projectSearchInput"
+                v-model="projectSearch"
+                type="search"
+                class="h-full min-w-0 text-[13px] [&::-webkit-search-cancel-button]:appearance-none"
+                :aria-label="t('Cari thread', 'Search threads')"
+                :placeholder="t('Cari thread…', 'Search threads…')"
+                @keydown="projectSearch && dismissByKey($event, clearProjectSearch)"
+              />
+              <InputGroupAddon v-if="projectSearch" align="inline-end" class="pr-2">
+                <InputGroupButton size="icon-xs" :aria-label="t('Hapus pencarian thread', 'Clear thread search')" @click="clearProjectSearch"><X /></InputGroupButton>
+              </InputGroupAddon>
+            </InputGroup>
+          </div>
           <p class="sr-only" role="status">{{ projectAnnouncement }}</p>
-          <div ref="projectList" class="min-h-0 flex-1 space-y-0.5 overflow-y-auto [scrollbar-width:thin] [scrollbar-color:transparent_transparent] hover:[scrollbar-color:var(--border)_transparent] focus-within:[scrollbar-color:var(--border)_transparent]">
+          <div ref="projectList" class="overlay-scroll min-h-0 flex-1 space-y-0.5 overflow-y-auto">
             <p v-if="!projects.size" class="px-2 py-2 text-xs text-muted-foreground">{{ filteringProjects ? t("Tidak ada hasil.", "No results.") : t("Belum ada thread.", "No threads yet.") }}</p>
             <Collapsible
               v-for="([path, families], index) in projects"
@@ -1708,7 +1710,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
         data-agent-browser
         class="border-t md:border-t-0"
         :class="[
-          (id !== selected || filesShown) && 'pointer-events-none invisible absolute right-0 top-0 w-full',
+          id === selected && !filesShown ? 'relative' : 'pointer-events-none invisible absolute right-0 top-0 w-full',
           browserFull
             ? (id === selected ? 'min-h-0 flex-1' : 'h-full')
             : ['h-[50vh] md:w-[var(--agent-browser-w)] md:shrink-0', id === selected ? 'md:h-auto' : 'md:h-full'],

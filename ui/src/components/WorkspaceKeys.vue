@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppTooltip from "@/components/AppTooltip.vue";
+import PaginatedList from "@/components/PaginatedList.vue";
 import { useDb } from "@/lib/db";
 import { ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
@@ -26,6 +27,7 @@ interface PublicKey {
 }
 const card = "rounded-[15px] border bg-card";
 const keys = useDb<PublicKey[]>("vanta-public-keys", []);
+const page = ref(1);
 const preferred = useDb("vanta-default-key", "");
 const name = ref(""),
   server = ref(""),
@@ -86,6 +88,7 @@ async function manage(mode: "generate" | "import" | "deploy", key?: PublicKey) {
     if (mode === "import" && !path) return;
     const item = await invoke<PublicKey>(mode === "generate" ? "generate_key" : "inspect_key", { name: name.value, path });
     keys.value = [item, ...keys.value.filter((k) => k.path !== item.path)];
+    page.value = 1;
     name.value = "";
     adding.value = false;
   } catch (e) {
@@ -142,47 +145,51 @@ async function manage(mode: "generate" | "import" | "deploy", key?: PublicKey) {
         <Button @click="(message = ''), (adding = true)"><Plus />{{ t("Tambah key", "Add key") }}</Button>
       </div>
       <Alert v-if="message && !adding" class="m-4 w-auto"><AlertDescription>{{ message }}</AlertDescription></Alert>
-      <ul v-if="keys.length">
-        <li v-for="k in keys" :key="k.path" class="flex flex-wrap items-center gap-3 border-b px-4 py-2.5 last:border-0">
-          <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><KeyRound class="size-4" /></span>
-          <div class="grid min-w-0 flex-1 gap-0.5">
-            <span class="flex items-center gap-2">
-              <strong class="truncate">{{ k.path.split(/[\\/]/).pop() }}</strong>
-              <Badge v-if="preferred === k.path" variant="outline" class="bg-success/10 text-success">Default</Badge>
-            </span>
-            <AppTooltip :text="k.fingerprint"><code class="truncate text-xs text-muted-foreground">{{ k.fingerprint }}</code></AppTooltip>
-          </div>
-          <div class="flex items-center gap-1.5">
-            <Button variant="ghost" size="sm" @click="preferred = preferred === k.path ? '' : k.path">
-              {{ preferred === k.path ? t("Hapus default", "Unset default") : t("Jadikan default", "Set default") }}
-            </Button>
-            <DropdownMenu v-for="act in [
-                { label: t('Salin', 'Copy'), icon: Copy, run: copyKey },
-                { label: t('Unduh', 'Download'), icon: Download, run: downloadKey },
-              ]" :key="act.label">
-              <DropdownMenuTrigger as-child>
-                <Button variant="outline" size="sm"><component :is="act.icon" />{{ act.label }}<ChevronDown class="opacity-60" /></Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem @select="act.run(k, false)">Public key</DropdownMenuItem>
-                <DropdownMenuItem @select="act.run(k, true)">Private key</DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <AppTooltip :text="!server ? t('Pilih server dulu', 'Choose a server first') : undefined">
-              <span class="inline-flex rounded-md" :tabindex="server ? undefined : 0">
-                <Button size="sm" :disabled="busy || !server" @click="manage('deploy', k)">
-                  <Upload />{{ t("Pasang", "Deploy") }}
-                </Button>
+      <PaginatedList v-model="page" :items="keys" :label="t('Halaman SSH Keys', 'SSH key pages')">
+        <template #default="{ items }">
+          <li v-for="k in items" :key="k.path" class="flex flex-wrap items-center gap-3 border-b px-4 py-2.5 last:border-0">
+            <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><KeyRound class="size-4" /></span>
+            <div class="grid min-w-0 flex-1 gap-0.5">
+              <span class="flex items-center gap-2">
+                <strong class="truncate">{{ k.path.split(/[\\/]/).pop() }}</strong>
+                <Badge v-if="preferred === k.path" variant="outline" class="bg-success/10 text-success">Default</Badge>
               </span>
-            </AppTooltip>
+              <AppTooltip :text="k.fingerprint"><code class="truncate text-xs text-muted-foreground">{{ k.fingerprint }}</code></AppTooltip>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <Button variant="ghost" size="sm" @click="preferred = preferred === k.path ? '' : k.path">
+                {{ preferred === k.path ? t("Hapus default", "Unset default") : t("Jadikan default", "Set default") }}
+              </Button>
+              <DropdownMenu v-for="act in [
+                  { label: t('Salin', 'Copy'), icon: Copy, run: copyKey },
+                  { label: t('Unduh', 'Download'), icon: Download, run: downloadKey },
+                ]" :key="act.label">
+                <DropdownMenuTrigger as-child>
+                  <Button variant="outline" size="sm"><component :is="act.icon" />{{ act.label }}<ChevronDown class="opacity-60" /></Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem @select="act.run(k, false)">Public key</DropdownMenuItem>
+                  <DropdownMenuItem @select="act.run(k, true)">Private key</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <AppTooltip :text="!server ? t('Pilih server dulu', 'Choose a server first') : undefined">
+                <span class="inline-flex rounded-md" :tabindex="server ? undefined : 0">
+                  <Button size="sm" :disabled="busy || !server" @click="manage('deploy', k)">
+                    <Upload />{{ t("Pasang", "Deploy") }}
+                  </Button>
+                </span>
+              </AppTooltip>
+            </div>
+          </li>
+        </template>
+        <template #empty>
+          <div class="grid justify-items-center gap-1.5 px-4 py-8 text-center">
+            <span class="grid size-12 place-items-center rounded-xl bg-secondary text-muted-foreground"><KeyRound /></span>
+            <p class="font-semibold">{{ t("Belum ada public key", "No public keys yet") }}</p>
+            <p class="text-sm text-muted-foreground">{{ t("Klik Tambah key untuk membuat atau mengimpor key.", "Click Add key to generate or import a key.") }}</p>
           </div>
-        </li>
-      </ul>
-      <div v-else class="grid justify-items-center gap-1.5 px-4 py-8 text-center">
-        <span class="grid size-12 place-items-center rounded-xl bg-secondary text-muted-foreground"><KeyRound /></span>
-        <p class="font-semibold">{{ t("Belum ada public key", "No public keys yet") }}</p>
-        <p class="text-sm text-muted-foreground">{{ t("Klik Tambah key untuk membuat atau mengimpor key.", "Click Add key to generate or import a key.") }}</p>
-      </div>
+        </template>
+      </PaginatedList>
     </section>
   </div>
 </template>

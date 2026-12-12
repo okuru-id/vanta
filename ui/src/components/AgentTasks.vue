@@ -201,11 +201,11 @@ function clearFinished() {
           ><History /></Button>
         </AppTooltip>
       </div>
-      <div class="min-h-0 overflow-y-auto overscroll-contain">
+      <div class="overlay-scroll min-h-0 overflow-y-auto overscroll-contain">
         <p v-if="!groups.length" class="px-3 py-3 text-xs text-muted-foreground">
           {{ showFinished ? t("Belum ada task.", "No tasks yet.") : t("Tidak ada task aktif.", "No active tasks.") }}
         </p>
-        <ul v-else class="p-1">
+        <ul v-else class="py-1 ps-1">
           <li v-for="group in groups" :key="group.path" class="mb-1">
             <AppTooltip :text="group.path">
               <div class="flex items-center gap-1.5 px-2 pb-0.5 pt-1 text-[11px] font-medium text-muted-foreground">

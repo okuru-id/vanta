@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { toast } from "vue-sonner";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
@@ -19,6 +19,7 @@ import { THEMES, combo, termConfig, termOptions } from "@/lib/terminal";
 import { paneDirs, paneSessions } from "@/lib/split";
 import { runsVim, showsVim } from "@/lib/vim";
 import type { Transfer } from "@/types";
+import { proxyEndpointUrl, useProxyInventory, type ProxyAgentLaunch, type ProxyCheck } from "@/lib/proxy-apps";
 
 const props = defineProps<{
   /** ID profil SSH; kosong = shell lokal. */
@@ -30,6 +31,7 @@ const props = defineProps<{
   focused: boolean;
   /** Jalankan scp, bukan shell. */
   transfer?: Transfer;
+  proxyAgent?: ProxyAgentLaunch;
   snippet?: {command: string};
   /** Nomor panel; shell lokal memakainya untuk mewarisi folder saat dibagi. */
   pane?: number;
@@ -72,9 +74,18 @@ async function start() {
   term.focus();
   try {
     const size = { cols: term.cols, rows: term.rows };
-    const s = props.id
-      ? await invoke<number>("ssh_open", { id: props.id, ...size, transfer: props.transfer })
-      : await invoke<number>("shell_open", { ...size, cwd: props.pane ? paneDirs.get(props.pane) : undefined });
+    let s: number;
+    if (props.proxyAgent) {
+      const address = proxyEndpointUrl(props.proxyAgent.endpoint);
+      term.writeln(t(`Memeriksa proxy ${address}…`, `Checking proxy ${address}…`));
+      const { recordCheck } = useProxyInventory();
+      const progress = new Channel<ProxyCheck>(check => recordCheck(address, check));
+      s = await invoke<number>("proxy_open_agent", { ...props.proxyAgent, ...size, progress });
+    } else if (props.id) {
+      s = await invoke<number>("ssh_open", { id: props.id, ...size, transfer: props.transfer });
+    } else {
+      s = await invoke<number>("shell_open", { ...size, cwd: props.pane ? paneDirs.get(props.pane) : undefined });
+    }
     if (disposed) return void invoke("ssh_close", { session: s });
     session = s;
     lastPrompt = "";
@@ -106,7 +117,8 @@ async function start() {
     return;
   }
   // Kode shell lokal hanya hasil perintah terakhirnya, jadi 255 pun bukan kegagalan.
-  if (termConfig.closeOnExit && code !== null && (code !== 255 || !props.id)) emit("close");
+  const canClose = props.proxyAgent ? code === 0 : code !== null && (code !== 255 || !props.id);
+  if (termConfig.closeOnExit && canClose) emit("close");
   else ended.value = true;
 }
 
@@ -161,7 +173,7 @@ term.attachCustomKeyEventHandler((e) => {
 let entered = false;
 term.onLineFeed(() => {
   lineFeeds++;
-  if (!entered || props.transfer) return;
+  if (!entered || props.transfer || props.proxyAgent) return;
   entered = false;
   // Selama app berjalan, Enter adalah input untuk app itu.
   if (!app.value && term.buffer.active.type === "normal") app.value = startedApp(term.buffer.active);
@@ -263,10 +275,10 @@ const menu = (): MenuEntry[] => [
   { label: t("Tempel", "Paste"), icon: ClipboardPaste, shortcut: termConfig.pasteKey, disabled: ended.value, action: paste },
   { label: t("Pilih semua", "Select all"), icon: TextSelect, action: () => term.selectAll() },
   { label: t("Bersihkan layar", "Clear screen"), icon: Eraser, action: () => term.clear() },
-  { label: "Snippets", icon: Braces, children: snippetMenu() },
+  ...(!props.proxyAgent ? [{ label: "Snippets", icon: Braces, children: snippetMenu() }] : []),
   "-",
-  { label: t("Bagi ke kanan", "Split right"), icon: Columns2, shortcut: termConfig.splitRightKey, disabled: !!props.transfer, action: () => emit("split", true) },
-  { label: t("Bagi ke bawah", "Split down"), icon: Rows2, shortcut: termConfig.splitDownKey, disabled: !!props.transfer, action: () => emit("split", false) },
+  { label: t("Bagi ke kanan", "Split right"), icon: Columns2, shortcut: termConfig.splitRightKey, disabled: !!(props.transfer || props.proxyAgent), action: () => emit("split", true) },
+  { label: t("Bagi ke bawah", "Split down"), icon: Rows2, shortcut: termConfig.splitDownKey, disabled: !!(props.transfer || props.proxyAgent), action: () => emit("split", false) },
 ];
 
 // Ditunda sebentar supaya animasi sidebar tidak mengirim puluhan perubahan ukuran.

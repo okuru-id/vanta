@@ -22,7 +22,7 @@ fn merge_paths(
 }
 
 #[cfg(windows)]
-pub(super) fn refresh(cmd: &mut std::process::Command) {
+pub(crate) fn refresh(cmd: &mut std::process::Command) {
     use std::env;
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 

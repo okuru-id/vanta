@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "proxy-browser-toolbar",
+  "description": "Listen for address changes in the local Proxy Exit toolbar",
+  "webviews": ["proxy-browser-*-toolbar"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

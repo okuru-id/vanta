@@ -42,6 +42,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cn": "^0.5.2",
+    "country-flag-icons": "^1.6.20",
     "diff": "^8.0.4",
     "lucide-vue-next": "^1.0.0",
     "markdown-it": "^15.0.3",

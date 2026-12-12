@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PaginatedList from "@/components/PaginatedList.vue";
 import { useDb } from "@/lib/db";
 import { computed, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
@@ -20,6 +21,7 @@ interface RecordInfo {
   updated: number;
 }
 const entries = useDb<RecordInfo[]>("vanta-vault-index", []);
+const page = ref(1);
 const name = ref(""),
   kind = ref("Password"),
   value = ref(""),
@@ -73,6 +75,7 @@ async function action(mode: "write" | "read" | "delete", row?: RecordInfo) {
       const others = entries.value.filter((x) => x.id !== id);
       entries.value =
         mode === "write" ? [{ id, name: name.value.trim(), kind: kind.value, updated: Date.now() }, ...others] : others;
+      if (mode === "write") page.value = 1;
       name.value = value.value = edit.value = "";
       adding.value = false;
     }
@@ -138,33 +141,37 @@ async function action(mode: "write" | "read" | "delete", row?: RecordInfo) {
         <Button @click="startEdit()"><Plus />{{ t("Tambah rahasia", "Add secret") }}</Button>
       </div>
       <Alert v-if="error && !adding" variant="destructive" class="m-4 w-auto"><AlertDescription>{{ error }}</AlertDescription></Alert>
-      <ul v-if="rows.length">
-        <li v-for="row in rows" :key="row.id" class="flex flex-wrap items-center gap-3 border-b px-4 py-2.5 last:border-0">
-          <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><LockKeyhole class="size-4" /></span>
-          <div class="grid min-w-0 flex-1 gap-0.5">
-            <span class="flex items-center gap-2">
-              <strong class="truncate">{{ row.name }}</strong>
-              <Badge variant="outline">{{ row.kind }}</Badge>
-            </span>
-            <small class="text-xs text-muted-foreground">{{ t("Diperbarui", "Updated") }} {{ new Date(row.updated).toLocaleDateString() }}</small>
-            <code v-if="shown === row.id" class="mt-1 rounded-md bg-muted px-2 py-1 text-xs break-all">{{ revealed }}</code>
+      <PaginatedList v-model="page" :items="rows" :filter-key="query" :label="t('Halaman Vault', 'Vault pages')">
+        <template #default="{ items }">
+          <li v-for="row in items" :key="row.id" class="flex flex-wrap items-center gap-3 border-b px-4 py-2.5 last:border-0">
+            <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><LockKeyhole class="size-4" /></span>
+            <div class="grid min-w-0 flex-1 gap-0.5">
+              <span class="flex items-center gap-2">
+                <strong class="truncate">{{ row.name }}</strong>
+                <Badge variant="outline">{{ row.kind }}</Badge>
+              </span>
+              <small class="text-xs text-muted-foreground">{{ t("Diperbarui", "Updated") }} {{ new Date(row.updated).toLocaleDateString() }}</small>
+              <code v-if="shown === row.id" class="mt-1 rounded-md bg-muted px-2 py-1 text-xs break-all">{{ revealed }}</code>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <Button variant="outline" size="sm" :disabled="busy" @click="shown === row.id ? (shown = revealed = '') : action('read', row)">
+                <component :is="shown === row.id ? EyeOff : Eye" />{{ shown === row.id ? t("Sembunyikan", "Hide") : t("Tampilkan", "Reveal") }}
+              </Button>
+              <Button variant="ghost" size="icon-sm" :disabled="busy" :aria-label="`Edit ${row.name}`" @click="startEdit(row)"><Pencil /></Button>
+              <Button variant="ghost" size="icon-sm" :disabled="busy" :aria-label="t(`Hapus ${row.name}`, `Delete ${row.name}`)" @click="action('delete', row)"><Trash2 /></Button>
+            </div>
+          </li>
+        </template>
+        <template #empty>
+          <div class="grid justify-items-center gap-1.5 px-4 py-8 text-center">
+            <span class="grid size-12 place-items-center rounded-xl bg-secondary text-muted-foreground"><LockKeyhole /></span>
+            <p class="font-semibold">{{ query ? t("Tidak ditemukan", "No matches") : t("Belum ada rahasia", "No secrets yet") }}</p>
+            <p class="text-sm text-muted-foreground">
+              {{ query ? t("Coba kata kunci lain.", "Try another keyword.") : t("Klik Tambah rahasia untuk menyimpan password, token API, atau webhook.", "Click Add secret to store a password, API token, or webhook.") }}
+            </p>
           </div>
-          <div class="flex items-center gap-1.5">
-            <Button variant="outline" size="sm" :disabled="busy" @click="shown === row.id ? (shown = revealed = '') : action('read', row)">
-              <component :is="shown === row.id ? EyeOff : Eye" />{{ shown === row.id ? t("Sembunyikan", "Hide") : t("Tampilkan", "Reveal") }}
-            </Button>
-            <Button variant="ghost" size="icon-sm" :disabled="busy" :aria-label="`Edit ${row.name}`" @click="startEdit(row)"><Pencil /></Button>
-            <Button variant="ghost" size="icon-sm" :disabled="busy" :aria-label="t(`Hapus ${row.name}`, `Delete ${row.name}`)" @click="action('delete', row)"><Trash2 /></Button>
-          </div>
-        </li>
-      </ul>
-      <div v-else class="grid justify-items-center gap-1.5 px-4 py-8 text-center">
-        <span class="grid size-12 place-items-center rounded-xl bg-secondary text-muted-foreground"><LockKeyhole /></span>
-        <p class="font-semibold">{{ query ? t("Tidak ditemukan", "No matches") : t("Belum ada rahasia", "No secrets yet") }}</p>
-        <p class="text-sm text-muted-foreground">
-          {{ query ? t("Coba kata kunci lain.", "Try another keyword.") : t("Klik Tambah rahasia untuk menyimpan password, token API, atau webhook.", "Click Add secret to store a password, API token, or webhook.") }}
-        </p>
-      </div>
+        </template>
+      </PaginatedList>
     </section>
   </div>
 </template>

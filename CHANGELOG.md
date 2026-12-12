@@ -4,6 +4,29 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.1.42] - 2026-12-12
+
+### Ditambahkan
+
+- **Ruang kerja ProxyFinder & Proxy Exit** di **Alat ruang kerja → Proxy**:
+  - Mendukung 3 sumber daftar proxy (**ProxyLister**, **ProxyScrape** untuk HTTP/SOCKS5, dan **Proxifly** untuk HTTP), impor manual, serta pilihan negara IP keluar sebelum **Ambil daftar**.
+  - Menguji kandidat dari perangkat, memverifikasi negara lewat GeoIP IP keluar, dan menyimpan hingga 10 proxy terbaik per pengambilan (memprioritaskan proxy lolos HTTPS lalu latensi terendah), dengan tombol **Tampilkan semua proxy** untuk daftar lama.
+  - **Proxy Exit** untuk mengarahkan pengecekan metadata versi agent lewat proxy pilihan, lengkap dengan **Browser Vanta** (jendela WebView bawaan dengan sesi proxy tersendiri dan bilah alamat di Linux dan Windows) serta pilihan **Browser lain** (Chrome, Chromium, Microsoft Edge).
+  - Menu **Buka lewat proxy** pada tiap baris proxy untuk meluncurkan browser (termasuk Browser Vanta pada Exit aktif) maupun sesi terminal agent CLI (Claude Code dan Codex CLI) lewat proxy.
+- **Paginasi daftar alat ruang kerja** pada tab Proxy, Vault, SSH Keys, dan Snippets, serta ikon bendera negara berdasarkan kode negara IP keluar.
+
+### Diubah
+
+- Menyeragamkan tampilan scrollbar overlay pada daftar thread, arsip, chat, berkas, Git, tugas, dan pemilih opsi.
+- Menambahkan dukungan ikon `.desktop` untuk build dev Linux (`Vanta Dev`) serta menonaktifkan aktivasi otomatis Conda pada shell login agent.
+
+### Diperbaiki
+
+- Panel browser dari thread Agent lain tidak lagi mengambil ruang chat saat tersembunyi atau saat berpindah thread.
+- Warna latar tema pilihan kini pulih otomatis setelah membuka kunci master password, termasuk migrasi format terenkripsi lama agar layar kunci juga memakai warna latar tersebut.
+- Kolom **Negara** pada ProxyFinder kini menampilkan bendera sesuai hasil GeoIP IP keluar dari uji terakhir, bukan data lama dari katalog.
+- Menambahkan fallback `tar.exe` bawaan Windows pada workflow build untuk mengekstrak `tauri-cli` jika `unzip` tidak tersedia di Git Bash.
+
 ## [0.1.41] - 2026-12-11
 
 ### Diperbaiki
@@ -111,6 +134,8 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.1.42]: https://github.com/okuru-id/vanta/compare/v0.1.41...v0.1.42
+[0.1.41]: https://github.com/okuru-id/vanta/compare/v0.1.40...v0.1.41
 [0.1.40]: https://github.com/okuru-id/vanta/compare/v0.1.39...v0.1.40
 [0.1.39]: https://github.com/okuru-id/vanta/compare/v0.1.38...v0.1.39
 [0.1.38]: https://github.com/okuru-id/vanta/compare/v0.1.37...v0.1.38

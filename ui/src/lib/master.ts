@@ -1,7 +1,8 @@
 // Master password: data di vanta.db dienkripsi, dan Vanta bisa dikunci.
-import { createApp, ref } from "vue";
+import { createApp, h, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import LockScreen from "@/components/LockScreen.vue";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { flushDb } from "./db";
 
 export interface MasterStatus { enabled: boolean; unlocked: boolean }
@@ -24,7 +25,11 @@ export function waitForUnlock(): Promise<void> {
     const el = document.createElement("div");
     document.body.append(el);
     const done = () => { app.unmount(); el.remove(); resolve(); };
-    const app = createApp(LockScreen, { onUnlocked: done, onReset: done });
+    const app = createApp({
+      render: () => h(TooltipProvider, { delayDuration: 350 }, {
+        default: () => h(LockScreen, { onUnlocked: done, onReset: done }),
+      }),
+    });
     app.mount(el);
   });
 }

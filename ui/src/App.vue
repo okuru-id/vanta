@@ -4,7 +4,7 @@ import AppTooltip from "@/components/AppTooltip.vue";
 import { dbGet, dbSet, useDb } from "@/lib/db";
 import { useWorkspaceSidebarWidth } from "@/lib/workspaceSidebarWidth";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
-import { getVersion } from "@tauri-apps/api/app";
+import { getIdentifier, getVersion } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -109,9 +109,11 @@ import { confirm } from "@/lib/confirm";
 import { textMenu, type MenuEntry } from "@/lib/context-menu";
 import { isMac } from "@/lib/os";
 
-const appName = import.meta.env.DEV ? "Vanta Dev" : "Vanta";
+const isDevBuild = ref(import.meta.env.DEV);
+const appName = computed(() => isDevBuild.value ? "Vanta Dev" : "Vanta");
 import ConnectionKindPicker from "@/components/ConnectionKindPicker.vue";
 import { closePane, newTab, restoreTab, saveLocalTabs, tabTitle, splitPane, type SavedTab, type TermTab } from "@/lib/split";
+import { proxyAgentNames, type ProxyAgentLaunch } from "@/lib/proxy-apps";
 import { ACCENTS, BACKGROUNDS, backgroundLabel, FONTS, FONT_SIZES, WINDOW_RADII, accent, background, font, fontSize, setFont, setFontSize, type Font, type FontSize, isDark, mode, setAccent, setBackground, setMode, setWindowBorder, setWindowRadius, windowBorder, windowRadius, type Accent, type Background, type Mode, type WindowRadius } from "@/lib/theme";
 import { THEMES, termConfig } from "@/lib/terminal";
 import { lang, setLang, t, type Lang } from "@/lib/i18n";
@@ -217,7 +219,7 @@ function title(v: View) {
 const view = ref<View>(startPage.value);
 const isWorkspaceTool = computed(() => workspaceTools.some(item => item.view === view.value));
 const hasWorkspaceHeaderContent = computed(() =>
-  ["connections", "ssh", "local", "vpn", "logs"].includes(view.value),
+  ["connections", "ssh", "local", "vpn"].includes(view.value),
 );
 const search = ref("");
 const searchBox = ref<HTMLInputElement | null>(null);
@@ -952,6 +954,12 @@ function openLocal() {
   if (!terms.value.some((x) => !x.id)) localCount = 0;
   showTab(newTab("", `Terminal ${++localCount}`));
 }
+function openProxyAgent(launch: ProxyAgentLaunch) {
+  const tab = newTab("", `${proxyAgentNames[launch.agent]} · Proxy`);
+  tab.proxyAgent = launch;
+  beforeTerminal.value = "proxy";
+  showTab(tab);
+}
 /** Tab shell lokal dibuka lagi saat app mulai, di folder kerja terakhirnya. */
 const savedLocal = useDb<SavedTab[]>("vanta-local-terms", []);
 terms.value.push(...savedLocal.value.map(restoreTab));
@@ -959,7 +967,7 @@ localCount = terms.value.length;
 pickedTerm.value = terms.value[0]?.key ?? 0;
 // Folder kerja berubah karena `cd` di shell, jadi dibaca ulang secara berkala.
 let savingLocal = false;
-watch(() => terms.value.some(tab => !tab.id), (hasLocal, _, onCleanup) => {
+watch(() => terms.value.some(tab => !tab.id && !tab.proxyAgent), (hasLocal, _, onCleanup) => {
   if (!hasLocal) {
     if (savedLocal.value.length) savedLocal.value = [];
     return;
@@ -969,7 +977,7 @@ watch(() => terms.value.some(tab => !tab.id), (hasLocal, _, onCleanup) => {
     savingLocal = true;
     try {
       const next = await saveLocalTabs(terms.value);
-      if (terms.value.some(tab => !tab.id) && JSON.stringify(next) !== JSON.stringify(savedLocal.value)) savedLocal.value = next;
+      if (terms.value.some(tab => !tab.id && !tab.proxyAgent) && JSON.stringify(next) !== JSON.stringify(savedLocal.value)) savedLocal.value = next;
     } finally {
       savingLocal = false;
     }
@@ -979,7 +987,7 @@ watch(() => terms.value.some(tab => !tab.id), (hasLocal, _, onCleanup) => {
 function runSnippet(key: number, command: string) {
   if (!key) openLocal();
   const tab = key ? terms.value.find(x => x.key === key) : shownTerm.value;
-  if (!tab || tab.transfer) return;
+  if (!tab || tab.transfer || tab.proxyAgent) return;
   view.value = "local";
   termKey.value = tab.key;
   tab.snippet = { pane: tab.pane, command };
@@ -1031,7 +1039,7 @@ function tabMenu(x: TermTab): MenuEntry[] {
   const i = terms.value.indexOf(x);
   const right = terms.value.slice(i + 1).filter((y) => termKind(y) === termKind(x));
   return [
-    { label: t("Duplikat", "Duplicate"), icon: CopyPlus, disabled: !!x.transfer, action: () => (x.id ? showTab(newTab(x.id, x.name)) : openLocal()) },
+    { label: t("Duplikat", "Duplicate"), icon: CopyPlus, disabled: !!(x.transfer || x.proxyAgent), action: () => (x.id ? showTab(newTab(x.id, x.name)) : openLocal()) },
     { label: t("Ganti nama", "Rename"), icon: Pencil, action: () => ((oldName = x.name), (renaming.value = x.key)) },
     "-",
     { label: t("Pindah ke kiri", "Move left"), icon: ArrowLeft, disabled: i === 0, action: () => moveTab(x, i - 1) },
@@ -1200,6 +1208,7 @@ onUnmounted(() => clearInterval(updateTimer));
 
 const appVersion = ref("");
 getVersion().then((v) => (appVersion.value = v));
+getIdentifier().then(id => { isDevBuild.value = id.endsWith(".dev"); }).catch(() => {});
 const checking = ref(false);
 /** Tombol di sidebar: hasilnya selalu diberitahukan, dan notifikasi yang sudah dijawab muncul lagi. */
 async function manualCheck() {
@@ -1295,7 +1304,7 @@ async function installUpdate() {
             class="flex min-w-0 flex-1 items-center gap-2 *:pointer-events-none"
             :class="sidebarMini ? 'justify-center' : isMac ? 'pr-2' : 'px-3'"
           >
-            <AppLogo class="size-6 shrink-0" />
+            <AppLogo :dev="isDevBuild" class="size-6 shrink-0" />
             <span v-show="!sidebarMini" class="truncate font-display text-base font-bold">{{ appName }}</span>
           </div>
         </AppTooltip>
@@ -1358,7 +1367,7 @@ async function installUpdate() {
                 :class="[
                   sidebarMini
                     ? 'max-h-full grid-cols-1 gap-1 [scrollbar-width:thin] [scrollbar-color:var(--border)_transparent]'
-                    : 'gap-0.5 px-1 [scrollbar-width:thin] [scrollbar-color:transparent_transparent] hover:[scrollbar-color:var(--border)_transparent] focus-within:[scrollbar-color:var(--border)_transparent]',
+                    : 'overlay-scroll gap-0.5 ps-1',
                   !sidebarMini && (view === 'agent' ? 'max-h-[clamp(8rem,calc(100dvh_-_21rem),27rem)]' : 'max-h-[clamp(8rem,calc(100dvh_-_23.5rem),27rem)]')
                 ]"
               >
@@ -1588,7 +1597,7 @@ async function installUpdate() {
               <ArrowUpDown class="size-4" aria-hidden="true" />
             </button>
           </AppTooltip>
-          <template v-if="shownTerm && !shownTerm.transfer">
+          <template v-if="shownTerm && !shownTerm.transfer && !shownTerm.proxyAgent">
             <AppTooltip v-if="typeof shownTerm.root !== 'number'" :text="withKey(t('Tutup panel yang aktif', 'Close the active pane'), termConfig.closePaneKey)">
               <button
                 type="button"
@@ -1711,17 +1720,15 @@ async function installUpdate() {
               class="text-muted-foreground" :class="!isWorkspaceTool && 'mt-1'"
             >
               {{
-                view === "logs"
-                  ? t("Output program VPN dari sesi ini.", "Output from the VPN programs in this session.")
-                  : view === "ssh"
-                    ? t("Buka sesi SSH ke server Anda langsung di aplikasi, dengan password atau key.", "Open SSH sessions to your servers right in the app, with a password or key.")
-                    : view === "local"
-                      ? t("Jalankan perintah di komputer ini.", "Run commands on this computer.")
+                view === "ssh"
+                  ? t("Buka sesi SSH ke server Anda langsung di aplikasi, dengan password atau key.", "Open SSH sessions to your servers right in the app, with a password or key.")
+                  : view === "local"
+                    ? t("Jalankan perintah di komputer ini.", "Run commands on this computer.")
                     : view === "terminal"
                       ? t("Atur tampilan dan perilaku terminal.", "Adjust how terminals look and behave.")
                       : view === "transfer"
                         ? t(`Kirim file ke ${transferHost?.name}, atau ambil file dari sana.`, `Send files to ${transferHost?.name}, or get files from it.`)
-                      : t("Kelola, pantau, dan amankan semua koneksi VPN di satu tempat.", "Manage, monitor and secure all your VPN connections in one place.")
+                        : t("Kelola, pantau, dan amankan semua koneksi VPN di satu tempat.", "Manage, monitor and secure all your VPN connections in one place.")
               }}
             </p>
           </div>
@@ -1864,7 +1871,7 @@ async function installUpdate() {
         />
 
         <KeepAlive>
-          <WorkspaceProxy v-if="view === 'proxy'" />
+          <WorkspaceProxy v-if="view === 'proxy'" @open-agent="openProxyAgent" />
         </KeepAlive>
         <WorkspaceFiles v-if="view === 'files'" :hosts="sshHosts" />
         <WorkspaceKeys v-if="view === 'keys'" :hosts="sshHosts" />

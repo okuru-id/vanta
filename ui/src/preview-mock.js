@@ -2,7 +2,7 @@
 // Tidak aktif di dalam aplikasi (Tauri menyisipkan __TAURI_INTERNALS__ lebih dulu) dan dibuang dari build.
 if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
   let mockProxyExit = null;
-  let mockProxyFetched = false;
+  const mockProxyFetched = new Set();
   const ssh = (id, name, host, user, auth, kind = "ssh") => ({ id, name, auto_reconnect: true, group: id === "web" || id === "db" ? "Produksi" : "", kind, host, user, port: 22, auth, key_path: "" });
   let profiles = [
     { id: "forti", name: "Kantor (contoh)", auto_reconnect: true, group: "Kantor", kind: "fortigate", host: "vpn.example.com", port: 443, username: "budi", trusted_certs: [], set_routes: true, set_dns: true, pppd_use_peerdns: false, exit_node: false },
@@ -95,14 +95,49 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
   };
   const desktopKeys = () => { throw new Error("OpenSSH key management requires the desktop app."); };
   // GeoIP palsu: preview tidak memanggil layanan luar.
-  const cities = { "": ["Jakarta", "Indonesia", -6.2, 106.85], "203.0.113.1": ["Singapore", "Singapore", 1.35, 103.82], "203.0.113.2": ["Surabaya", "Indonesia", -7.25, 112.75], "203.0.113.3": ["Tokyo", "Japan", 35.68, 139.69] };
+  const cities = {
+    "": ["Jakarta", "Indonesia", -6.2, 106.85, "ID"],
+    "203.0.113.1": ["Singapore", "Singapore", 1.35, 103.82, "SG"],
+    "203.0.113.2": ["Surabaya", "Indonesia", -7.25, 112.75, "ID"],
+    "203.0.113.3": ["Tokyo", "Japan", 35.68, 139.69, "JP"],
+  };
+  const proxyLocations = { "192.0.2.23": cities[""], "192.0.2.24": cities["203.0.113.1"] };
+  const proxyExitIp = (endpoint) => {
+    const host = Number(endpoint.host.split(".").at(-1));
+    if ([15, 25].includes(host)) return "192.0.2.24";
+    if (host === 26) return "203.0.113.3";
+    return "192.0.2.23";
+  };
+  const mockProxyCheck = (endpoint) => {
+    const checkedAt = Date.now();
+    if (endpoint.host.endsWith(".11")) return { alive: false, latencyMs: 42, checkedAt, reason: "unreachable" };
+    return { alive: true, latencyMs: endpoint.host.endsWith(".25") ? 23 : 42, checkedAt, exitIp: proxyExitIp(endpoint), supportsHttps: !endpoint.host.endsWith(".13") };
+  };
+  const checkProxyForApp = async (endpoint, progress, needsHttps) => {
+    const localize = (id, en) => document.documentElement.lang === "id" ? id : en;
+    await sleep(200);
+    const check = mockProxyCheck(endpoint);
+    callbacks[progress.id]?.({ index: 0, message: check });
+    callbacks[progress.id]?.({ index: 1, end: true });
+    if (!check.alive) throw localize("Proxy gagal terhubung.", "The proxy could not connect.");
+    if (needsHttps === "exit" && !check.supportsHttps) throw localize(
+      "Browser lewat Exit memerlukan koneksi HTTPS. Uji ulang proxy atau pilih proxy lain.",
+      "Opening a browser through Exit requires HTTPS. Test the proxy again or choose another one.",
+    );
+    if (needsHttps === "agent" && !check.supportsHttps) throw localize(
+      "Agent CLI memerlukan proxy berstatus Lolos HTTPS.",
+      "An agent CLI requires a proxy marked HTTPS passed.",
+    );
+    return check.supportsHttps;
+  };
   const realFetch = window.fetch.bind(window);
   window.fetch = async (url, init) => {
     const u = new URL(String(url), location.href);
     const reply = (body) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
     if (u.host === "ipwho.is") {
-      const c = cities[u.pathname.slice(1)];
-      return reply(c ? { success: true, city: c[0], country: c[1], latitude: c[2], longitude: c[3] } : { success: false });
+      const ip = decodeURIComponent(u.pathname.slice(1));
+      const c = cities[ip] ?? proxyLocations[ip];
+      return reply(c ? { success: true, city: c[0], country: c[1], latitude: c[2], longitude: c[3], country_code: c[4] } : { success: false });
     }
     if (u.host === "geocoding-api.open-meteo.com") {
       const c = Object.values(cities).find((x) => x[0].toLowerCase() === u.searchParams.get("name").toLowerCase());
@@ -324,25 +359,75 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       }
       return { entries, duplicates, rejected };
     },
-    proxy_fetch_source: async () => {
-      if (mockProxyFetched) throw "proxy_source_cooldown";
-      mockProxyFetched = true;
-      await sleep(80);
-      return { entries: [{ protocol: "http", host: "192.0.2.12", port: 3128 }], rejected: 0, duplicates: 0 };
+    proxy_fetch_source: async ({ source = "proxy_lister", country, progress }) => {
+      let index = 0;
+      const report = message => callbacks[progress.id]?.({ index: index++, message });
+      const hosts = { proxy_lister: [12, 11], proxy_scrape: [13, 12], proxifly: [15, 11] };
+      const countryHosts = { ID: [12, 13, 11], SG: [15, 12, 25], JP: [26, 12] };
+      const checks = (country ? countryHosts[country] ?? [] : hosts[source]).map(host => {
+        const endpoint = { protocol: "http", host: `192.0.2.${host}`, port: 3128 };
+        return { endpoint, check: mockProxyCheck(endpoint) };
+      });
+      try {
+        const search = `${source}:${country ?? "all"}`;
+        if (mockProxyFetched.has(search)) throw "proxy_source_cooldown";
+        mockProxyFetched.add(search);
+        await sleep(350);
+        const unchecked = checks.length ? 1 : 0;
+        report({ phase: "checking", total: checks.length + unchecked });
+        for (const result of checks) {
+          report({ phase: "started", endpoint: result.endpoint });
+          await sleep(300);
+          report({ phase: "finished", ...result });
+        }
+        if (unchecked) report({ phase: "started", endpoint: { protocol: "socks5", host: "192.0.2.14", port: 1080 } });
+        return { checks, rejected: 0, duplicates: 0, unchecked };
+      } finally {
+        callbacks[progress.id]?.({ index, end: true });
+      }
     },
     proxy_check: async ({ endpoint }) => {
       await sleep(80);
-      const ok = !endpoint.host.endsWith(".11");
-      return { alive: ok, latencyMs: 42, checkedAt: Date.now(), ...(ok ? { exitIp: "192.0.2.23" } : { reason: "unreachable" }) };
+      return mockProxyCheck(endpoint);
     },
-    proxy_exit_connect: async ({ endpoint }) => {
+    proxy_exit_connect: async ({ endpoint, progress }) => {
       await sleep(80);
-      if (endpoint.host.endsWith(".11")) throw new Error("Preview fixture unreachable");
-      mockProxyExit = { endpoint, exitIp: "192.0.2.23", checkedAt: Date.now() };
+      const result = mockProxyCheck(endpoint);
+      const { alive, reason, ...check } = result;
+      callbacks[progress?.id]?.({ index: 0, message: result });
+      callbacks[progress?.id]?.({ index: 1, end: true });
+      if (!alive) throw reason;
+      if (!check.supportsHttps) throw "proxy_exit_requires_https";
+      mockProxyExit = { endpoint, ...check };
       return mockProxyExit;
     },
     proxy_exit_status: () => mockProxyExit,
     proxy_exit_disconnect: () => { mockProxyExit = null; return null; },
+    proxy_browsers: () => ["chrome", "chromium"],
+    proxy_browser_available: () => true,
+    proxy_open_vanta_browser: async ({ progress }) => {
+      if (!mockProxyExit) throw "Activate Proxy Exit first.";
+      await checkProxyForApp(mockProxyExit.endpoint, progress, "exit");
+    },
+    proxy_browser_control: ({ action }) => {
+      if (action.kind === "location") return "https://ifconfig.io/";
+      if (action.kind !== "navigate") return null;
+      const text = action.address.trim();
+      const url = new URL(text.includes("://") ? text : `https://${text}`);
+      if (!["http:", "https:"].includes(url.protocol) || !url.hostname.includes(".") || url.hostname.endsWith(".localhost")) {
+        throw "Enter a public HTTP or HTTPS address.";
+      }
+      emit("proxy-browser-location", url.href);
+      return null;
+    },
+    proxy_open_browser: ({ endpoint, progress, requireHttps }) => checkProxyForApp(endpoint, progress, requireHttps ? "exit" : undefined),
+    proxy_open_agent: async ({ agent, endpoint, cwd, cols, rows, progress }) => {
+      await checkProxyForApp(endpoint, progress, "agent");
+      const n = next++;
+      const s = (sessions[n] = { queue: [], line: "", cols, rows, prompt: `${agent}> ` });
+      push(s, `Agent simulasi · ${endpoint.protocol}://${endpoint.host}:${endpoint.port}\r\n${cwd}\r\n${s.prompt}`);
+      return n;
+    },
     agent_version: async ({ command }) => {
       await sleep(200);
       return agentVersion(command);
@@ -416,6 +501,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     resource_usage: () => ({ cpuPercent: 2.4, memoryBytes: 342 * 1024 ** 2, memoryKind: "pss" }),
     ssh_close: ({ session }) => { const s = sessions[session]; delete sessions[session]; s?.wake?.(); },
     "plugin:app|version": () => "0.0.0",
+    "plugin:app|identifier": () => "id.okuru.vanta.dev",
     "plugin:event|listen": ({ event, handler }) => { (listeners[event] ??= []).push(handler); return handler; },
     "plugin:path|resolve_directory": () => "/home/contoh/Downloads",
     "plugin:dialog|open": ({ options: o }) =>

@@ -65,7 +65,14 @@ jobs:
           cd "$RUNNER_TEMP"
           curl -fsSLO "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.12.3/$FILE"
           case "$FILE" in
-            *.zip) unzip -o "$FILE" -d ~/.cargo/bin ;;
+            *.zip)
+              if command -v unzip >/dev/null 2>&1; then
+                unzip -o "$FILE" -d ~/.cargo/bin
+              else
+                # Git Bash di runner Windows terbaru tidak menyertakan unzip; tar bawaan Windows bisa membuka zip.
+                "$(cygpath -u "${SYSTEMROOT:-${SystemRoot:-C:\\Windows}}")/System32/tar.exe" -xf "$FILE" -C "$(cygpath -w ~/.cargo/bin)"
+              fi
+              ;;
             *) tar xzf "$FILE" -C ~/.cargo/bin ;;
           esac
 

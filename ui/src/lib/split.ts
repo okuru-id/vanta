@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Transfer } from "@/types";
+import type { ProxyAgentLaunch } from "@/lib/proxy-apps";
 
 // Satu tab terminal bisa dibagi jadi beberapa panel. Susunannya pohon biner, tetapi digambar
 // sebagai daftar datar (`place`): panel tidak pernah pindah induk, jadi sesi SSH-nya tetap hidup.
@@ -37,6 +38,8 @@ export interface TermTab {
   apps: Record<number, string>;
   /** Tab ini menjalankan scp, bukan shell; tidak bisa dibagi. */
   transfer?: Transfer;
+  /** CLI sementara yang diluncurkan dari ProxyFinder. */
+  proxyAgent?: ProxyAgentLaunch;
 }
 
 let last = 0;
@@ -74,7 +77,7 @@ export const paneSessions = new Map<number, number>();
 export const paneDirs = new Map<number, string>();
 
 export async function splitPane(tab: TermTab, row: boolean) {
-  if (tab.transfer) return;
+  if (tab.transfer || tab.proxyAgent) return;
   const from = tab.pane;
   const session = tab.id ? 0 : paneSessions.get(from);
   const dir = session ? await invoke<string | null>("shell_cwd", { session }).catch(() => null) : null;
@@ -142,7 +145,7 @@ export interface SavedTab {
 /** Keadaan tab shell lokal sekarang, dengan folder kerja terbaru tiap panel. */
 export async function saveLocalTabs(tabs: TermTab[]): Promise<SavedTab[]> {
   return Promise.all(
-    tabs.filter((t) => !t.id && !t.transfer).map(async (t) => {
+    tabs.filter((t) => !t.id && !t.transfer && !t.proxyAgent).map(async (t) => {
       const dirs: Record<number, string> = {};
       for (const p of panes(t.root)) {
         const session = paneSessions.get(p);

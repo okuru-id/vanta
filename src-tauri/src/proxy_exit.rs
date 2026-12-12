@@ -1,13 +1,12 @@
-//! Explicit, in-memory egress selection for Vanta's public agent-version metadata.
-//! This must never configure the WebView, shell environment, OS, or agent sessions.
+//! In-memory exit selection for public metadata and explicitly launched browser sessions.
 
 use crate::{
     i18n::tr,
-    proxy_finder::{check_proxy, proxy_client, ProxyEndpoint},
+    proxy_finder::{check_proxy, proxy_client, ProxyCheck, ProxyEndpoint},
 };
 use serde::Serialize;
 use std::{sync::Mutex, time::Duration};
-use tauri::State;
+use tauri::{ipc::Channel, State};
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,6 +14,8 @@ pub struct ProxyExitStatus {
     endpoint: ProxyEndpoint,
     exit_ip: String,
     checked_at: u64,
+    latency_ms: u64,
+    supports_https: Option<bool>,
 }
 
 struct Selection<T> {
@@ -64,6 +65,10 @@ impl ProxyExit {
     pub(crate) fn client_for_metadata(&self) -> Result<Option<reqwest::Client>, String> {
         Ok(self.selection()?.active.as_ref().map(|exit| exit.client.clone()))
     }
+
+    pub(crate) fn active_endpoint(&self) -> Result<Option<ProxyEndpoint>, String> {
+        Ok(self.selection()?.active.as_ref().map(|exit| exit.info.endpoint.clone()))
+    }
 }
 
 #[tauri::command]
@@ -72,18 +77,29 @@ pub fn proxy_exit_status(exit: State<'_, ProxyExit>) -> Result<Option<ProxyExitS
 }
 
 #[tauri::command]
-pub async fn proxy_exit_connect(
+pub(crate) async fn proxy_exit_connect(
     exit: State<'_, ProxyExit>,
     endpoint: ProxyEndpoint,
+    progress: Channel<ProxyCheck>,
 ) -> Result<ProxyExitStatus, String> {
     let endpoint = endpoint.normalized()?;
     let revision = exit.selection()?.begin();
     let result = check_proxy(&endpoint).await?;
+    let _ = progress.send(result.clone());
     let Some(exit_ip) = result.exit_ip.filter(|_| result.alive) else {
         return Err(result.reason.unwrap_or("unexpected_response").into());
     };
+    if result.supports_https != Some(true) {
+        return Err("proxy_exit_requires_https".into());
+    }
     let client = proxy_client(&endpoint, Duration::from_secs(12))?;
-    let info = ProxyExitStatus { endpoint, exit_ip, checked_at: result.checked_at };
+    let info = ProxyExitStatus {
+        endpoint,
+        exit_ip,
+        checked_at: result.checked_at,
+        latency_ms: result.latency_ms,
+        supports_https: result.supports_https,
+    };
     if !exit.selection()?.complete(revision, Exit { info: info.clone(), client }) {
         return Err(tr("Pemilihan proxy dibatalkan.", "Proxy selection was canceled.").into());
     }

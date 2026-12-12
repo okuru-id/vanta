@@ -91,6 +91,7 @@ function drag(e: PointerEvent, { split, box }: Bar) {
         :snippet="tab.snippet?.pane === key ? tab.snippet : undefined"
         @consumed="delete tab.snippet"
         :transfer="tab.transfer"
+        :proxy-agent="tab.proxyAgent"
         :active="active"
         :focused="tab.pane === key"
         @close="closePane(tab, key) || emit('close')"

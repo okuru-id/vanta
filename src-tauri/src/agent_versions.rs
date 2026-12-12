@@ -1,18 +1,24 @@
 //! Versi CLI/adapter yang dikenal. Perintah dari profil hanya dipakai untuk memilih preset.
 
 use crate::{acp::shell, i18n::tr, proxy_exit::ProxyExit};
+#[cfg(unix)]
+use crate::acp::agent_login_shell;
 use semver::Version;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
+#[cfg(unix)]
+use std::ffi::OsString;
 use sha2::{Digest, Sha512};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 use tauri::{AppHandle, Manager};
 use tokio::process::Command;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Semaphore};
 use tokio::time::timeout;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(12);
@@ -28,6 +34,7 @@ const MCODE_UPDATE: &str = "printf 'y\\n' | script -q /dev/null mcode update";
 const MCODE_UPDATE: &str = "mcode update";
 static HTTP: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 static INSTALLING: Mutex<()> = Mutex::const_new(());
+static PROBING: Semaphore = Semaphore::const_new(2);
 
 #[derive(Clone, Copy)]
 enum Agent {
@@ -86,7 +93,7 @@ impl Agent {
             Self::Adapter(package) => return adapter_installation(package).await,
             // `vibe` tidak punya --version; uv mencatat versi paketnya.
             Self::Vibe => {
-                let output = run("uv tool list", PROBE_TIMEOUT).await.ok()?;
+                let output = run_probe("uv tool list").await.ok()?;
                 let line = output.lines().find(|l| l.starts_with("mistral-vibe "))?;
                 return Some(Installation {
                     version: read_version(line)?,
@@ -103,7 +110,7 @@ impl Agent {
             Self::NpmCli { bin, .. } => (bin, Update::Manual),
             Self::Goose => ("goose", Update::ManagedCli("goose update")),
         };
-        let output = run(&format!("{bin} --version"), PROBE_TIMEOUT).await.ok()?;
+        let output = run_probe(&format!("{bin} --version")).await.ok()?;
         let version = read_version(&output)?;
         let updater = match self {
             Self::Copilot | Self::Gemini | Self::NpmCli { .. } => {
@@ -142,7 +149,7 @@ impl Agent {
                         "Qoder's CLI version check is unavailable while Proxy Exit is active.",
                     ).into());
                 }
-                let output = run(&format!("{bin} update --check"), PROBE_TIMEOUT).await?;
+                let output = run_probe(&format!("{bin} update --check")).await?;
                 // Saat sudah terbaru, Qoder keluar sukses tanpa baris versi lama -> versi baru.
                 Ok(qoder_update_version(&output).unwrap_or_else(|| installed.clone()))
             }
@@ -409,6 +416,10 @@ fn search_executable(exe: &Path, candidates: &[PathBuf], path: Option<&std::ffi:
 const LOGIN_PATH_MARKER: &[u8] = b"VANTA_AGENT_LOGIN_PATH:";
 #[cfg(unix)]
 const LOGIN_PATH_SCRIPT: &str = "printf '\\000VANTA_AGENT_LOGIN_PATH:%s\\000' \"$PATH\"";
+#[cfg(unix)]
+const LOGIN_PATH_REFRESH_WINDOW: Duration = Duration::from_secs(2);
+#[cfg(unix)]
+static LOGIN_PATH_CACHE: Mutex<Option<(Instant, Option<OsString>)>> = Mutex::const_new(None);
 
 #[cfg(unix)]
 fn parse_login_path(stdout: &[u8]) -> Option<&std::ffi::OsStr> {
@@ -419,15 +430,20 @@ fn parse_login_path(stdout: &[u8]) -> Option<&std::ffi::OsStr> {
 }
 
 #[cfg(unix)]
-async fn login_path() -> Option<std::ffi::OsString> {
-    use std::os::unix::process::CommandExt;
-    let shell = std::env::var_os("SHELL").filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
-    let mut process = crate::platform::command(&shell.to_string_lossy());
-    // Use the same interactive login startup as ACP, but sample PATH with a fixed
-    // script. Profile text never becomes shell syntax or a command to execute.
-    process.args(["-ilc", LOGIN_PATH_SCRIPT]);
-    unsafe { process.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) }); }
-    let output = probe_output(process, HashMap::new()).await?;
+async fn login_path() -> Option<OsString> {
+    // A window-focus event checks multiple profiles against the same login PATH.
+    let mut cache = LOGIN_PATH_CACHE.lock().await;
+    if let Some((_, path)) = cache.as_ref().filter(|(checked_at, _)| checked_at.elapsed() < LOGIN_PATH_REFRESH_WINDOW) {
+        return path.clone();
+    }
+    let path = probe_login_path().await;
+    *cache = Some((Instant::now(), path.clone()));
+    path
+}
+
+#[cfg(unix)]
+async fn probe_login_path() -> Option<OsString> {
+    let output = probe_output(agent_login_shell(LOGIN_PATH_SCRIPT), HashMap::new()).await?;
     if !output.status.success() { return None; }
     parse_login_path(&output.stdout).map(std::ffi::OsStr::to_os_string)
 }
@@ -481,6 +497,7 @@ async fn probe(command: &str, env: HashMap<String, String>) -> Option<String> {
 }
 
 async fn probe_output(mut process: std::process::Command, env: HashMap<String, String>) -> Option<std::process::Output> {
+    let _permit = PROBING.acquire().await.ok()?;
     if let Some(home) = dirs::home_dir() {
         process.current_dir(home);
     }
@@ -640,17 +657,22 @@ async fn run(command: &str, limit: Duration) -> Result<String, String> {
     })
 }
 
+async fn run_probe(command: &str) -> Result<String, String> {
+    let _permit = PROBING.acquire().await.map_err(|_| unavailable())?;
+    run(command, PROBE_TIMEOUT).await
+}
+
 async fn run_install(command: &str) -> Result<String, String> {
     #[cfg(windows)]
     if let Some(prerequisite) = command.split_ascii_whitespace().next() {
         match prerequisite {
-            "npm" if run("node --version && npm --version", PROBE_TIMEOUT).await.is_err() => {
+            "npm" if run_probe("node --version && npm --version").await.is_err() => {
                 return Err(tr(
                     "Node.js atau npm belum bisa dijalankan. Pasang Node.js LTS dari https://nodejs.org/en/download dan pastikan npm dapat dijalankan di Command Prompt, lalu coba lagi.",
                     "Node.js or npm could not start. Install Node.js LTS from https://nodejs.org/en/download and confirm npm runs in Command Prompt, then try again.",
                 ).into());
             }
-            "uv" if run("uv --version", PROBE_TIMEOUT).await.is_err() => {
+            "uv" if run_probe("uv --version").await.is_err() => {
                 return Err(tr(
                     "uv belum bisa dijalankan. Ikuti panduan instalasi Windows di https://docs.astral.sh/uv/getting-started/installation/ lalu coba lagi.",
                     "uv could not start. Follow the Windows installation guide at https://docs.astral.sh/uv/getting-started/installation/ and try again.",
@@ -663,7 +685,7 @@ async fn run_install(command: &str) -> Result<String, String> {
 }
 
 async fn command_path(command: &str) -> Option<PathBuf> {
-    let output = run(command, PROBE_TIMEOUT).await.ok()?;
+    let output = run_probe(command).await.ok()?;
     // On Windows `where` can return several entries in PATH order.
     output
         .lines()

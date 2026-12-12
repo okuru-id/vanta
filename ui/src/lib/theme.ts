@@ -89,8 +89,14 @@ const storedMode = read(MODE_KEY);
 export const mode = ref<Mode>(storedMode === "light" || storedMode === "system" ? storedMode : "dark");
 const storedAccent = read(ACCENT_KEY);
 export const accent = ref<Accent>(storedAccent && storedAccent in ACCENTS ? (storedAccent as Accent) : "blue");
-const storedBg = read(BG_KEY);
-export const background = ref<Background>(storedBg && storedBg in BACKGROUNDS ? (storedBg as Background) : "navy");
+function savedBackground(): Background {
+  const stored = read(BG_KEY);
+  return stored && Object.prototype.hasOwnProperty.call(BACKGROUNDS, stored) ? stored as Background : "navy";
+}
+export const background = ref(savedBackground());
+export function restoreBackground() {
+  background.value = savedBackground();
+}
 const storedRadius = read(RADIUS_KEY);
 export const windowRadius = ref<WindowRadius>(storedRadius && storedRadius in WINDOW_RADII ? (storedRadius as WindowRadius) : "md");
 export const windowBorder = ref(read(BORDER_KEY) !== "off");

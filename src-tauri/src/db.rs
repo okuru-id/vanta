@@ -27,11 +27,12 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 pub(crate) static TEST_DB_SERIAL: Mutex<()> = Mutex::new(());
 
 const ENC: &str = "enc1:";
+const BACKGROUND_KEY: &str = "vanta-background";
 pub(crate) const TASK_NOTIFICATIONS_KEY: &str = "vanta-task-notifications";
 pub(crate) const TASK_NOTIFICATION_SOUND_KEY: &str = "vanta-task-notification-sound";
 /// Pengaturan tampilan dan notifikasi yang tetap berlaku saat basis data terkunci.
 const PLAIN_KV: &[&str] = &[
-    "vanta-lang", "vanta-theme", "vanta-accent", "vanta-font", "vanta-font-size",
+    "vanta-lang", "vanta-theme", "vanta-accent", BACKGROUND_KEY, "vanta-font", "vanta-font-size",
     "vanta-window-radius", "vanta-window-border",
     TASK_NOTIFICATIONS_KEY, TASK_NOTIFICATION_SOUND_KEY,
 ];
@@ -161,7 +162,7 @@ fn seal(table: &str, id: &str, plain: &str) -> Result<String, String> {
 
 /// Nilai tersimpan, dibuka bila terenkripsi.
 fn open(table: &str, id: &str, stored: String) -> Result<String, String> {
-    if !stored.starts_with(ENC) || plain_kv(table, id) {
+    if !stored.starts_with(ENC) {
         return Ok(stored);
     }
     let key = KEY.lock().unwrap();
@@ -279,9 +280,25 @@ pub fn master_status() -> Result<MasterStatus, String> {
 }
 
 fn unlock_with(password: &str) -> Result<(), String> {
-    let master = read_master(&db()?.lock().unwrap())?.ok_or_else(|| tr("Master password belum diatur", "No master password is set"))?;
+    let c = db()?.lock().unwrap();
+    let master = read_master(&c)?.ok_or_else(|| tr("Master password belum diatur", "No master password is set"))?;
     let key = unwrap_dek(&master, password)?;
+    // Versi lama mengenkripsi warna latar. Pulihkan nilainya untuk layar kunci berikutnya.
+    if let Err(error) = migrate_background(&c, &key) {
+        eprintln!("Vanta background migration: {error}");
+    }
     *KEY.lock().unwrap() = Some(key);
+    Ok(())
+}
+
+fn migrate_background(c: &Connection, key: &[u8; 32]) -> Result<(), String> {
+    let stored: Option<String> = c.query_row("SELECT value FROM kv WHERE key = ?1", [BACKGROUND_KEY], |row| row.get(0))
+        .optional().map_err(|e| e.to_string())?;
+    if let Some(value) = stored.filter(|value| value.starts_with(ENC)) {
+        let plain = open_with(key, &aad("kv", BACKGROUND_KEY), &value)?;
+        let background = std::str::from_utf8(&plain).map_err(|e| e.to_string())?;
+        kv_write(c, BACKGROUND_KEY, Some(background))?;
+    }
     Ok(())
 }
 
@@ -348,7 +365,7 @@ pub fn master_disable(password: String) -> Result<(), String> {
     let master = read_master(&c)?.ok_or_else(|| tr("Master password belum diatur", "No master password is set"))?;
     let dek = unwrap_dek(&master, &password)?;
     rewrite_all(&mut c, |table, id, v| {
-        if !v.starts_with(ENC) || plain_kv(table, id) {
+        if !v.starts_with(ENC) {
             return Ok(v);
         }
         String::from_utf8(open_with(&dek, &aad(table, id), &v)?.to_vec()).map_err(|e| e.to_string())
@@ -403,7 +420,7 @@ pub fn kv_load_settings() -> Result<HashMap<String, String>, String> {
     let mut settings = HashMap::new();
     for row in rows {
         let (key, value) = row.map_err(|e| e.to_string())?;
-        if !locked || !value.starts_with(ENC) || plain_kv("kv", &key) {
+        if !locked || !value.starts_with(ENC) {
             let value = open("kv", &key, value)?;
             settings.insert(key, value);
         }
@@ -687,6 +704,7 @@ mod tests {
         secret_set("m1", "rahasia-vpn").unwrap();
         kv_set("vanta-m-snippets".into(), Some("[\"df -h\"]".into())).unwrap();
         kv_set("vanta-theme".into(), Some("dark".into())).unwrap();
+        kv_set(BACKGROUND_KEY.into(), Some("forest".into())).unwrap();
         profiles_store(&[("pm".into(), "ssh".into(), "{\"host\":\"srv\"}".into())]).unwrap();
 
         assert!(master_enable("pendek".into()).is_err());
@@ -702,7 +720,16 @@ mod tests {
         }
         assert!(raw("profiles", "id", "data", "pm").starts_with(ENC));
         assert_eq!(raw("kv", "key", "value", "vanta-theme"), "dark");
+        assert_eq!(raw("kv", "key", "value", BACKGROUND_KEY), "forest");
         assert_eq!(secret_get("m1").as_deref(), Some("rahasia-vpn"));
+
+        // Simpan warna latar dalam format versi lama sebelum mencoba startup terkunci.
+        {
+            let c = db().unwrap().lock().unwrap();
+            let key = KEY.lock().unwrap();
+            let encrypted = seal_with(key.as_ref().unwrap(), &aad("kv", BACKGROUND_KEY), b"forest");
+            c.execute("UPDATE kv SET value = ?1 WHERE key = ?2", params![encrypted, BACKGROUND_KEY]).unwrap();
+        }
 
         // Terkunci: rahasia tidak terbaca, tabel profil tidak boleh tertimpa.
         lock_db();
@@ -714,11 +741,13 @@ mod tests {
         assert!(secret_set("m2", "x").is_err());
         let kv = kv_load_settings().unwrap();
         assert!(kv.contains_key("vanta-theme") && !kv.contains_key("vanta-m-snippets"));
+        assert!(!kv.contains_key(BACKGROUND_KEY));
         assert_eq!(kv[TASK_NOTIFICATIONS_KEY], "false");
         assert_eq!(kv[TASK_NOTIFICATION_SOUND_KEY], "false");
 
         assert!(unlock_with("salah-sandinya").is_err());
         unlock_with("kata-sandi-panjang").unwrap();
+        assert_eq!(raw("kv", "key", "value", BACKGROUND_KEY), "forest");
         assert_eq!(profiles_load().unwrap(), vec!["{\"host\":\"srv\"}".to_string()]);
 
         // Ganti password: data tetap terbaca dengan password baru saja.
@@ -744,6 +773,7 @@ mod tests {
         // Lupa password: data terenkripsi dihapus, sisanya tetap.
         master_enable("kata-sandi-panjang".into()).unwrap();
         lock_db();
+        assert_eq!(kv_load_settings().unwrap()[BACKGROUND_KEY], "forest");
         reset_db().unwrap();
         assert_eq!(secret_get("m1"), None);
         assert_eq!(kv_load_settings().unwrap()["vanta-theme"], "dark");
@@ -753,6 +783,7 @@ mod tests {
         secret_delete("m1");
         kv_set(TASK_NOTIFICATIONS_KEY.into(), None).unwrap();
         kv_set(TASK_NOTIFICATION_SOUND_KEY.into(), None).unwrap();
+        kv_set(BACKGROUND_KEY.into(), None).unwrap();
         kv_set("vanta-m-snippets".into(), None).unwrap();
         profiles_store(&[]).unwrap();
     }

@@ -15,10 +15,19 @@ async function start() {
   await initDb();
   if (status.enabled && !status.unlocked) {
     await import("./style.css");
-    (await import("./lib/theme")).applyTheme();
+    const theme = await import("./lib/theme");
+    theme.applyTheme();
     await waitForUnlock();
     await masterStatus();
     await initDb();
+    theme.restoreBackground();
   }
 }
-start().finally(() => import("./boot"));
+const browserLanguage = new URLSearchParams(location.search).get("proxy-browser");
+if (browserLanguage === "id" || browserLanguage === "en") {
+  document.documentElement.lang = browserLanguage;
+  void Promise.all([import("vue"), import("./components/ProxyBrowserToolbar.vue"), import("./style.css")])
+    .then(([{ createApp }, { default: Toolbar }]) => createApp(Toolbar, { language: browserLanguage }).mount("#app"));
+} else {
+  start().finally(() => import("./boot"));
+}

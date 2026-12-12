@@ -341,7 +341,7 @@ function onKey(event: KeyboardEvent) {
             <Input ref="search" v-model="query" :placeholder="searchPlaceholder" :aria-label="t('Cari', 'Search') + ' ' + option.name" class="h-8 border-0 bg-transparent px-0 text-xs shadow-none focus-visible:ring-0 md:text-xs dark:bg-transparent" />
           </div>
 
-          <div ref="list" class="picker-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <div ref="list" class="overlay-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
             <!-- View A: All providers -->
             <template v-if="switcher && rail === 'all'">
               <div v-for="section in allSections" :key="section.provider.key" class="mb-2 last:mb-0">
@@ -517,7 +517,7 @@ function onKey(event: KeyboardEvent) {
         </div>
 
         <!-- Right panel: Sibling session options (Thinking Level, Mode, etc.) -->
-        <div v-if="showRightPanel" class="picker-scroll shrink-0 overflow-y-auto overscroll-contain rounded-md bg-muted/60 pb-2 ps-0.5" :class="showMiddle ? 'w-max max-w-[40%]' : 'min-w-0 flex-1'">
+        <div v-if="showRightPanel" class="overlay-scroll shrink-0 overflow-y-auto overscroll-contain rounded-md bg-muted/60 pb-2 ps-0.5" :class="showMiddle ? 'w-max max-w-[40%]' : 'min-w-0 flex-1'">
           <section v-for="(panel, pi) in panels" :key="panel.option.id" class="flex flex-col" :class="pi ? 'mt-2 pt-2' : ''">
             <div class="mb-1 flex h-9 items-center px-1.5 text-muted-foreground"><span class="truncate">{{ panel.option.name }}</span></div>
             <Button v-for="item in panel.items" :key="item.value" variant="ghost" :disabled="disabled" :aria-pressed="item.value === panel.option.currentValue" class="flex h-8 w-full justify-between gap-2 !px-1.5 text-xs" @click="item.value !== panel.option.currentValue && emit('changeSibling', panel.option, item.value)">

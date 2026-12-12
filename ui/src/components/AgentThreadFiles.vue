@@ -572,7 +572,7 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
       <p v-if="gitError || git?.truncated" class="px-3 pb-2 text-[10px] text-muted-foreground" role="status">
         {{ gitError || t("Status Git ditampilkan sebagian.", "Git status is partially shown.") }}
       </p>
-      <div class="min-h-0 flex-1 overflow-y-auto px-2 pb-2 [scrollbar-width:thin]">
+      <div class="overlay-scroll min-h-0 flex-1 overflow-y-auto pb-2 ps-2">
         <ul class="space-y-px" :aria-busy="loading">
           <li v-for="{ item, depth, parent } in shown" :key="item.path">
             <AppTooltip :text="item.path">
