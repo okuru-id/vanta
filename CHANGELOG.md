@@ -4,6 +4,12 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.1.43] - 2026-12-13
+
+### Diperbaiki
+
+- Jendela utama Vanta di Wayland kembali bisa diubah ukurannya dengan menarik tepi atau sudut. Kursor menyesuaikan arah tarikan dan ukuran minimum tetap 960 × 600.
+
 ## [0.1.42] - 2026-12-12
 
 ### Ditambahkan
@@ -134,6 +140,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.1.43]: https://github.com/okuru-id/vanta/compare/v0.1.42...v0.1.43
 [0.1.42]: https://github.com/okuru-id/vanta/compare/v0.1.41...v0.1.42
 [0.1.41]: https://github.com/okuru-id/vanta/compare/v0.1.40...v0.1.41
 [0.1.40]: https://github.com/okuru-id/vanta/compare/v0.1.39...v0.1.40

@@ -49,6 +49,8 @@ mod tray;
 mod update;
 #[cfg(windows)]
 mod win;
+#[cfg(target_os = "linux")]
+mod window_resize;
 mod wireguard;
 mod workspace;
 
@@ -151,11 +153,15 @@ fn main() {
             #[cfg(target_os = "linux")]
             if let Some(w) = app.get_webview_window("main") {
                 use webkit2gtk::{CacheModel, WebContextExt, WebViewExt};
-                let _ = w.with_webview(|v| {
-                    if let Some(ctx) = v.inner().context() {
+                if let Err(err) = w.with_webview(|v| {
+                    let webview = v.inner();
+                    if let Some(ctx) = webview.context() {
                         ctx.set_cache_model(CacheModel::DocumentViewer);
                     }
-                });
+                    window_resize::attach(&webview);
+                }) {
+                    eprintln!("Vanta: gagal menyiapkan webview utama: {err}");
+                }
             }
             tray::init(app.handle())?;
             // Judul jendela membedakan instance dev dari app terinstall yang berjalan bersamaan.
