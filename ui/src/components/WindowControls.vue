@@ -34,7 +34,8 @@ const buttons = computed(() => {
       >
         <svg class="size-4" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
           <circle cx="8" cy="8" r="7.5" :fill="b.color" stroke="black" stroke-opacity=".22" />
-          <path :d="b.path" fill="none" stroke="#26221f" stroke-width="2" stroke-linejoin="round"
+          <path :d="b.path" fill="none" stroke="#26221f" stroke-width="1.5" stroke-linejoin="round"
+            transform="translate(8 8) scale(0.75) translate(-8 -8)"
             class="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100" />
         </svg>
       </Button>

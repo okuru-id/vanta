@@ -229,7 +229,7 @@ const wideLayout = ref(wideQuery.matches);
 const onWideLayout = (e: MediaQueryListEvent) => (wideLayout.value = e.matches);
 wideQuery.addEventListener("change", onWideLayout);
 onUnmounted(() => wideQuery.removeEventListener("change", onWideLayout));
-/** Chat pindah ke panel kanan selama panel Thread files terbuka. */
+/** Chat berada di panel kiri selama panel Thread files terbuka. */
 const chatDocked = computed(() => filesShown.value && wideLayout.value);
 const browserShown = computed(() => browserOpen.value && !filesShown.value);
 const fileWorkspace = computed(() => {
@@ -455,15 +455,16 @@ function onBrowserSeparatorKey(e: KeyboardEvent) {
   e.preventDefault();
 }
 
-/** Lebar chat saat didok di kanan panel Thread files (px). */
-const chatDockWidth = useDb("vanta-agent-chat-dock-width", 440);
+/** Lebar chat di sebelah kiri panel Thread files (px). */
+const DEFAULT_CHAT_DOCK_WIDTH = 360;
+const chatDockWidth = useDb("vanta-agent-chat-dock-width", DEFAULT_CHAT_DOCK_WIDTH);
 const draggingChatDock = ref(false);
 function clampChatDockWidth(width: number) {
   return Math.round(Math.max(320, Math.min(Math.min(panelRoom(), 760), width)));
 }
-const clampedChatDockWidth = computed(() => clampChatDockWidth(Number(chatDockWidth.value) || 440));
+const clampedChatDockWidth = computed(() => clampChatDockWidth(Number(chatDockWidth.value) || DEFAULT_CHAT_DOCK_WIDTH));
 let chatDockStartX = 0;
-let chatDockStartWidth = 440;
+let chatDockStartWidth = DEFAULT_CHAT_DOCK_WIDTH;
 function grabChatDock(e: PointerEvent) {
   (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   chatDockStartX = e.clientX;
@@ -472,12 +473,12 @@ function grabChatDock(e: PointerEvent) {
 }
 function dragChatDock(e: PointerEvent) {
   if (!draggingChatDock.value || !(e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) return;
-  chatDockWidth.value = clampChatDockWidth(chatDockStartWidth - (e.clientX - chatDockStartX));
+  chatDockWidth.value = clampChatDockWidth(chatDockStartWidth + (e.clientX - chatDockStartX));
 }
 function onChatDockSeparatorKey(e: KeyboardEvent) {
   if (matchesShortcut("panelWider", e)) chatDockWidth.value = clampChatDockWidth(clampedChatDockWidth.value + 16);
   else if (matchesShortcut("panelNarrower", e)) chatDockWidth.value = clampChatDockWidth(clampedChatDockWidth.value - 16);
-  else if (matchesShortcut("panelReset", e)) chatDockWidth.value = 440;
+  else if (matchesShortcut("panelReset", e)) chatDockWidth.value = DEFAULT_CHAT_DOCK_WIDTH;
   else return;
   e.preventDefault();
 }
@@ -1586,7 +1587,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
       <section
         v-show="!(fullBrowser && chatHidden) && (!filesShown || chatDocked)"
         class="flex min-h-0 min-w-0 flex-col"
-        :class="fullBrowser ? 'absolute z-20 overflow-hidden rounded-xl border bg-card shadow-2xl' : filesShown ? 'flex-1 md:order-3 md:w-[var(--agent-chat-dock-w)] md:flex-none md:shrink-0 md:border-l' : 'flex-1'"
+        :class="fullBrowser ? 'absolute z-20 overflow-hidden rounded-xl border bg-card shadow-2xl' : filesShown ? 'flex-1 md:w-[var(--agent-chat-dock-w)] md:flex-none md:shrink-0 md:border-r' : 'flex-1'"
         :style="fullBrowser ? { left: `${floatRect.x}px`, top: `${floatRect.y}px`, width: `${floatRect.w}px`, height: `${floatRect.h}px` } : undefined"
       >
         <AppTooltip v-if="fullBrowser" :text="t('Geser untuk memindah · Klik 2x ke pojok kanan bawah', 'Drag to move · Double-click to dock bottom-right')">
@@ -1668,17 +1669,27 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
           tabindex="0"
           :aria-label="t('Ubah lebar chat', 'Resize chat')"
           :aria-valuenow="clampedChatDockWidth"
-          class="relative z-10 -mx-1 hidden w-2 shrink-0 cursor-col-resize touch-none select-none outline-none before:absolute before:inset-y-0 before:left-1/2 before:w-px before:-translate-x-1/2 before:transition-colors focus-visible:before:w-0.5 focus-visible:before:bg-ring md:order-2 md:block"
+          class="relative z-10 -mx-1 hidden w-2 shrink-0 cursor-col-resize touch-none select-none outline-none before:absolute before:inset-y-0 before:left-1/2 before:w-px before:-translate-x-1/2 before:transition-colors focus-visible:before:w-0.5 focus-visible:before:bg-ring md:block"
           :class="draggingChatDock ? 'before:w-0.5 before:bg-primary' : 'before:bg-border hover:before:w-0.5 hover:before:bg-primary/70'"
           @mousedown.prevent
           @pointerdown="grabChatDock"
           @pointermove="dragChatDock"
           @pointerup="draggingChatDock = false"
           @pointercancel="draggingChatDock = false"
-          @dblclick="chatDockWidth = 440"
+          @dblclick="chatDockWidth = DEFAULT_CHAT_DOCK_WIDTH"
           @keydown="onChatDockSeparatorKey"
         />
       </AppTooltip>
+      <AgentThreadFiles
+        v-if="filesShown && current"
+        :key="current.id"
+        :cwd="fileWorkspace"
+        :workspace="editorTabs(current.id)"
+        :focus-on-mount="!chatDocked"
+        v-model:side="filesSide"
+        @close="closeFiles"
+        @saved="refreshGitBranch()"
+      />
       <AppTooltip v-if="browserShown && !fullBrowser" :text="t('Geser untuk ubah lebar · Klik 2x untuk reset', 'Drag to resize · Double-click to reset')">
         <div
           role="separator"
@@ -1720,17 +1731,6 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
         @pick="pick => { if (id === selected) chats.get(id)?.attach(pick); }"
         @close="setBrowserOpen(id, false)"
         @toggle-full="browserFull = !browserFull"
-      />
-      <AgentThreadFiles
-        v-if="filesShown && current"
-        :key="current.id"
-        class="md:order-1"
-        :cwd="fileWorkspace"
-        :workspace="editorTabs(current.id)"
-        :focus-on-mount="!chatDocked"
-        v-model:side="filesSide"
-        @close="closeFiles"
-        @saved="refreshGitBranch()"
       />
     </div>
 

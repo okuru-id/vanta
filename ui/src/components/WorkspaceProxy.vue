@@ -57,6 +57,7 @@ const exitNeedsHttps = computed(() => t(
 ));
 const query = ref("");
 const protocol = ref("all");
+const countryFilter = ref("all");
 const resultFilter = ref("all");
 const latencySort = ref("import");
 const activeFilterCount = computed(() => [protocol.value !== "all", resultFilter.value !== "all", latencySort.value !== "import"].filter(Boolean).length);
@@ -77,29 +78,22 @@ const fetchedCountry = ref<{ code: string; urls: Set<string> } | null>(null);
 const checkingCountries = ref(false);
 const FETCH_RESULT_LIMIT = 10;
 const sourceRun = ref<ProxySource>("proxy_lister");
-const sourceLogLabel = computed(() => {
-  const name = proxySources[sourceRun.value];
-  return t(`Log uji ${name}`, `${name} check log`);
-});
 const sourceTotal = ref<number | null>(null);
-const sourceAttempts = ref(new Map<string, ProxyCheck | null>());
+const sourcePassed = ref(0);
+const sourceFailed = ref(0);
 const sourceSummary = ref("");
 const sourceError = ref("");
-const sourceSuccess = ref(false);
 const manualImportOpen = ref(false);
-const sourceLog = computed(() => {
-  const entries = [...sourceAttempts.value].reverse();
-  return fetchingSource.value
-    ? entries.sort(([, a], [, b]) => Number(a !== null) - Number(b !== null))
-    : entries;
-});
 const sourceStatus = computed(() => {
   if (!fetchingSource.value) return sourceSummary.value;
   if (checkingCountries.value) return t("Memeriksa negara IP keluar…", "Verifying exit IP countries…");
   const name = proxySources[sourceRun.value];
   if (sourceTotal.value === null) return t(`Mengambil daftar dari ${name}…`, `Downloading the list from ${name}…`);
-  const completed = sourceLog.value.filter(([, check]) => check !== null).length;
-  return t(`Menguji proxy dari ${name} · ${completed} dari ${sourceTotal.value} selesai`, `Testing proxies from ${name} · ${completed} of ${sourceTotal.value} complete`);
+  const progress = `${sourcePassed.value + sourceFailed.value}/${sourceTotal.value}`;
+  return t(
+    `${name} · ${progress} diuji · ${sourcePassed.value} lolos · ${sourceFailed.value} gagal`,
+    `${name} · ${progress} tested · ${sourcePassed.value} passed · ${sourceFailed.value} failed`,
+  );
 });
 function lastCheck(url: string) { return recentChecks(url)[0]; }
 function qualityTier(check?: ProxyCheck) {
@@ -131,6 +125,7 @@ const filtered = computed(() => {
     if (protocol.value !== "all" && row.endpoint.protocol !== protocol.value) return false;
     if (!row.url.toLowerCase().includes(term)) return false;
     const check = lastCheck(row.url);
+    if (countryFilter.value !== "all" && countryCodeForIp(check?.alive ? check.exitIp : undefined) !== countryFilter.value) return false;
     switch (resultFilter.value) {
       case "https": return check?.alive && check.supportsHttps === true;
       case "reachable": return check?.alive === true;
@@ -164,17 +159,29 @@ const countryOptions = computed(() => countries
   .map(code => ({ code, name: countryLabel(code) }))
   .sort((a, b) => a.name.localeCompare(b.name, lang.value)));
 const unknownCountry = computed(() => t("Negara IP keluar belum diketahui", "Exit IP country unknown"));
-const visibleExitIps = computed(() => new Set(
-  [activeExitMeasurement.value?.exitIp, ...pageExitIpsByUrl.value.values()]
-    .filter((ip): ip is string => Boolean(ip)),
-));
-watch(visibleExitIps, async (ips, _, onCleanup) => {
+const loadingFilterCountries = ref(false);
+const exitIpsToResolve = computed(() => {
+  const rowIps = countryFilter.value === "all"
+    ? [...pageExitIpsByUrl.value.values()]
+    : endpoints.value.map(({ url }) => {
+        const check = lastCheck(url);
+        return check?.alive ? check.exitIp : undefined;
+      });
+  return new Set(
+    [activeExitMeasurement.value?.exitIp, ...rowIps].filter((ip): ip is string => Boolean(ip)),
+  );
+});
+watch(exitIpsToResolve, async (ips, _, onCleanup) => {
   let cancelled = false;
   onCleanup(() => { cancelled = true; });
-  for (const ip of ips) {
-    if (cancelled) break;
-    await resolveExitCountry(ip);
+  const unresolved = [...ips].filter(ip => !(ip in countriesByIp.value));
+  const filtering = countryFilter.value !== "all";
+  loadingFilterCountries.value = filtering && unresolved.length > 0;
+  const batchSize = filtering ? 4 : 1;
+  for (let start = 0; start < unresolved.length && !cancelled; start += batchSize) {
+    await Promise.all(unresolved.slice(start, start + batchSize).map(resolveExitCountry));
   }
+  if (!cancelled) loadingFilterCountries.value = false;
 }, { immediate: true });
 function countryCodeForIp(ip?: string) {
   const code = ip && countriesByIp.value[ip];
@@ -206,7 +213,7 @@ const selectAllState = computed(() => {
 });
 watch(pages, count => { page.value = Math.min(page.value, count); });
 watch([pageSize, latencySort], () => { page.value = 1; });
-watch([query, protocol, resultFilter, fetchedCountry], () => {
+watch([query, protocol, countryFilter, resultFilter, fetchedCountry], () => {
   page.value = 1;
   checkedUrls.value.clear();
 });
@@ -285,6 +292,7 @@ function showAllProxies() {
   fetchedCountry.value = null;
   query.value = "";
   protocol.value = "all";
+  countryFilter.value = "all";
   resultFilter.value = "all";
 }
 async function add() {
@@ -313,17 +321,20 @@ async function fetchSource() {
     sourceRun.value = source;
     fetchingSource.value = true;
     sourceTotal.value = null;
-    sourceAttempts.value.clear();
+    sourcePassed.value = 0;
+    sourceFailed.value = 0;
     sourceSummary.value = "";
     sourceError.value = "";
-    sourceSuccess.value = false;
     manualImportOpen.value = false;
     let receivingProgress = true;
     try {
       const progress = new Channel<SourceProgress>(event => {
         if (!receivingProgress) return;
         if (event.phase === "checking") sourceTotal.value = event.total;
-        else sourceAttempts.value.set(endpointUrl(event.endpoint), event.phase === "finished" ? event.check : null);
+        if (event.phase === "finished") {
+          if (event.check.alive) sourcePassed.value++;
+          else sourceFailed.value++;
+        }
       });
       const data = await invoke<SourceResult>("proxy_fetch_source", { source, country, progress });
       const passed = data.checks.filter(({ check }) => check.alive);
@@ -345,16 +356,15 @@ async function fetchSource() {
       const known = new Set(endpoints.value.map(row => row.url));
       for (const { endpoint, check } of data.checks) {
         const url = endpointUrl(endpoint);
-        sourceAttempts.value.set(url, check);
         if (known.has(url)) recordCheck(url, check);
       }
       query.value = "";
       protocol.value = "all";
+      countryFilter.value = "all";
       resultFilter.value = "reachable";
       latencySort.value = "quality";
       page.value = 1;
       fetchedCountry.value = country ? { code: country, urls: new Set(best.map(({ endpoint }) => endpointUrl(endpoint))) } : null;
-      sourceSuccess.value = matching.length > 0;
       let summary = country
         ? t(`${matching.length} proxy dengan IP keluar ${countryLabel(country)} lolos HTTPS · ${merged.added} ditambah`,
             `${matching.length} proxies with a ${countryLabel(country)} exit IP passed HTTPS · ${merged.added} added`)
@@ -492,11 +502,6 @@ function passedCheckLabel(check: Extract<ProxyCheck, { alive: true }>) {
   if (check.supportsHttps === false) return t("Lolos HTTP saja", "HTTP only");
   return t("HTTPS belum terverifikasi", "HTTPS unverified");
 }
-function sourceCheckLabel(check: ProxyCheck | null) {
-  if (!check) return fetchingSource.value ? t("Sedang diuji…", "Testing…") : t("Uji belum selesai", "Check incomplete");
-  if (check.alive) return `${passedCheckLabel(check)} · ${check.latencyMs} ms`;
-  return reasonLabel(check.reason) || t("Gagal", "Failed");
-}
 function resultLabel(url: string) {
   const result = lastCheck(url);
   if (!result) return t("Belum diuji", "Not tested");
@@ -534,7 +539,7 @@ onActivated(async () => {
         <CardHeader class="flex flex-wrap items-start gap-3 px-4">
           <div class="grid min-w-0 flex-1 basis-72 gap-1.5">
             <CardTitle class="text-sm">ProxyFinder</CardTitle>
-            <CardDescription>{{ t("Pilih negara IP keluar. Vanta menguji kandidat hingga 30 detik dan menyimpan hingga 10 hasil terbaik.", "Choose an exit IP country. Vanta tests candidates for up to 30 seconds and saves up to 10 of the best results.") }}</CardDescription>
+            <CardDescription>{{ t("Pilih negara IP keluar. Vanta menguji hingga 30 detik dan menyimpan hingga 10 proxy terbaik.", "Pick an exit country. Vanta tests for up to 30s and saves up to 10 top proxies.") }}</CardDescription>
           </div>
           <CardAction class="ml-auto flex flex-wrap items-center justify-end gap-2">
             <CollapsibleTrigger as-child>
@@ -641,17 +646,6 @@ onActivated(async () => {
         <div v-if="sourceStatus || sourceError" class="min-w-0 rounded-lg border px-3 py-2 text-xs">
           <p v-if="sourceError" role="alert" class="text-destructive">{{ sourceError }}</p>
           <p v-else role="status" class="font-medium tabular-nums">{{ sourceStatus }}</p>
-          <ul
-            v-if="sourceLog.length && !sourceSuccess"
-            tabindex="0"
-            :aria-label="sourceLogLabel"
-            class="mt-2 max-h-48 divide-y overflow-y-auto border-t"
-          >
-            <li v-for="[url, check] in sourceLog" :key="url" class="flex flex-wrap justify-between gap-x-3 gap-y-0.5 py-1.5">
-              <span class="break-all font-mono">{{ url }}</span>
-              <span :class="check?.alive === false ? 'text-destructive' : 'text-muted-foreground'">{{ sourceCheckLabel(check) }}</span>
-            </li>
-          </ul>
         </div>
       </CardContent>
     </Card>
@@ -668,6 +662,37 @@ onActivated(async () => {
           <Search class="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
           <Input v-model="query" class="h-9 pl-8" :placeholder="t('Cari IP atau port', 'Find IP or port')" :aria-label="t('Cari proxy', 'Find proxy')" />
         </div>
+        <Combobox v-model="countryFilter">
+          <ComboboxAnchor as-child>
+            <ComboboxTrigger as-child>
+              <Button variant="outline" class="max-w-48" :aria-label="t('Filter negara IP keluar', 'Filter exit IP country')">
+                <Globe v-if="countryFilter === 'all'" aria-hidden="true" class="size-4" />
+                <span v-else :class="`flag:${countryFilter}`" aria-hidden="true" class="shrink-0 rounded-xs ring-1 ring-border" />
+                <span class="truncate">{{ countryFilter === "all" ? allCountries : countryLabel(countryFilter) }}</span>
+                <ChevronDown aria-hidden="true" class="size-4 shrink-0 opacity-50" />
+              </Button>
+            </ComboboxTrigger>
+          </ComboboxAnchor>
+          <ComboboxList inline align="start" class="min-w-56">
+            <ComboboxInput
+              :display-value="() => ''"
+              :placeholder="t('Cari negara…', 'Search countries…')"
+              :aria-label="t('Cari negara', 'Search countries')"
+            />
+            <ComboboxViewport class="max-h-64">
+              <ComboboxEmpty>{{ t("Negara tidak ditemukan.", "No countries found.") }}</ComboboxEmpty>
+              <ComboboxItem value="all" :text-value="allCountries">
+                <span class="flex-1">{{ allCountries }}</span>
+                <ComboboxItemIndicator><Check /></ComboboxItemIndicator>
+              </ComboboxItem>
+              <ComboboxItem v-for="{ code, name } in countryOptions" :key="code" :value="code" :text-value="`${name} ${code}`">
+                <span :class="`flag:${code}`" class="shrink-0 rounded-xs ring-1 ring-border" aria-hidden="true" />
+                <span class="flex-1">{{ name }}</span>
+                <ComboboxItemIndicator><Check /></ComboboxItemIndicator>
+              </ComboboxItem>
+            </ComboboxViewport>
+          </ComboboxList>
+        </Combobox>
         <DropdownMenu :modal="false">
           <DropdownMenuTrigger as-child>
             <Button variant="outline">
@@ -701,7 +726,11 @@ onActivated(async () => {
             </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
-        <span class="text-xs tabular-nums text-muted-foreground">{{ filtered.length }} / {{ endpoints.length }}</span>
+        <span v-if="loadingFilterCountries" role="status" class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+          <LoaderCircle aria-hidden="true" class="size-3.5 motion-safe:animate-spin" />
+          {{ t("Memeriksa negara…", "Checking countries…") }}
+        </span>
+        <span v-else class="text-xs tabular-nums text-muted-foreground">{{ filtered.length }} / {{ endpoints.length }}</span>
       </div>
 
       <div v-if="selectedForRemoval.length" class="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-2">
@@ -834,7 +863,7 @@ onActivated(async () => {
               </div>
             </TableCell>
           </TableRow>
-          <TableEmpty v-if="!filtered.length" :colspan="5" class="text-muted-foreground">
+          <TableEmpty v-if="!filtered.length && !loadingFilterCountries" :colspan="5" class="text-muted-foreground">
             {{ endpoints.length || fetchedCountry ? t("Tidak ada proxy yang cocok.", "No proxies match these filters.") : t("Belum ada proxy.", "No proxies yet.") }}
           </TableEmpty>
         </TableBody>

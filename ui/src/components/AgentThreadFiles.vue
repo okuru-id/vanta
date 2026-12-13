@@ -121,13 +121,13 @@ function setSidebarWidth(width: number) {
 }
 function resizeSidebar(event: PointerEvent) {
   if (!resizingSidebar.value || !filePanel.value) return;
-  setSidebarWidth(event.clientX - filePanel.value.getBoundingClientRect().left);
+  setSidebarWidth(filePanel.value.getBoundingClientRect().right - event.clientX);
 }
 function sidebarKey(event: KeyboardEvent) {
   if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
   event.preventDefault();
   event.stopPropagation();
-  setSidebarWidth((fileSidebar.value?.offsetWidth ?? 160) + (event.key === "ArrowRight" ? 16 : -16));
+  setSidebarWidth((fileSidebar.value?.offsetWidth ?? 160) + (event.key === "ArrowLeft" ? 16 : -16));
 }
 const limit = ref(120);
 const loading = ref(false);
@@ -511,11 +511,121 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
 
 <template>
   <div id="agent-thread-files" ref="filePanel" class="flex min-h-0 min-w-0 flex-1 overflow-hidden" @keydown="keyboard">
+    <section class="flex min-h-0 min-w-0 flex-1 flex-col bg-background" :aria-label="t('Editor kode', 'Code editor')">
+      <div v-if="tabs.length" role="tablist" :aria-label="t('File terbuka', 'Open files')" class="flex h-9 shrink-0 overflow-x-auto border-b bg-muted/40 [scrollbar-width:none]">
+        <ContextMenu v-for="(file, index) in tabs" :key="file.path" :modal="false">
+        <ContextMenuTrigger as-child>
+        <div class="group flex shrink-0 items-stretch border-r" draggable="true"
+          :class="[editing === file ? 'bg-background shadow-[inset_0_2px_var(--primary)]' : 'text-muted-foreground hover:bg-muted', dropTarget === file.path && 'bg-accent', draggedTab === file.path && 'opacity-50']"
+          @dragstart="startTabDrag(file, $event)"
+          @dragover.prevent="dropTarget = draggedTab ? file.path : ''" @drop.prevent="dropTab(file, $event)"
+          @dragend="draggedTab = ''; dropTarget = ''">
+          <AppTooltip :text="file.path">
+            <button
+              :id="'thread-file-tab-' + index" type="button" role="tab" :aria-selected="editing === file"
+              :aria-controls="editing === file ? 'thread-file-document' : undefined"
+              :tabindex="editing === file ? 0 : -1" :data-path="file.path"
+              class="flex max-w-48 min-w-0 items-center gap-2 px-3 text-xs focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+              @click="selectTab(file)" @keydown="tabKeys($event, file)"
+            >
+              <WorkspaceFileIcon :name="file.name" class="size-3.5" />
+              <span class="truncate">{{ file.name }}</span>
+              <span v-if="file.dirty" class="size-1.5 shrink-0 rounded-full bg-amber-500" :aria-label="t('Belum disimpan', 'Unsaved')" />
+            </button>
+          </AppTooltip>
+          <Button variant="ghost" size="icon-xs" class="self-center mr-1" :disabled="file.saving"
+            :aria-label="t('Tutup tab ' + file.name, 'Close tab ' + file.name)" @click="requestClose(file)"><X /></Button>
+        </div>
+        </ContextMenuTrigger>
+        <ContextMenuContent>
+          <ContextMenuItem :disabled="index === 0" @select="moveTab(file, index - 1); selectTab(file)">{{ t('Pindah ke kiri', 'Move left') }}</ContextMenuItem>
+          <ContextMenuItem :disabled="index === tabs.length - 1" @select="moveTab(file, index + 1); selectTab(file)">{{ t('Pindah ke kanan', 'Move right') }}</ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem :disabled="file.saving" @select="requestClose(file)">{{ t('Tutup tab', 'Close tab') }}</ContextMenuItem>
+          <ContextMenuItem :disabled="!tabs.some(tab => tab !== file && !tab.saving)" @select="closeOthers(file)">{{ t('Tutup tab lain', 'Close other tabs') }}</ContextMenuItem>
+        </ContextMenuContent>
+        </ContextMenu>
+      </div>
+      <div v-if="editing" id="thread-file-document" role="tabpanel" :aria-labelledby="'thread-file-tab-' + tabs.indexOf(editing)" class="flex min-h-0 flex-1 flex-col">
+        <header class="flex h-9 shrink-0 items-center gap-2 border-b px-3">
+          <AppTooltip :text="editing.path"><span class="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">{{ editing.path.split(/[\\/]/).filter(Boolean).join(" › ") }}</span></AppTooltip>
+          <Button v-if="!previewKind(editing.name) && (editingInRepo || diffVisible)" variant="ghost" size="xs" class="shrink-0"
+            :aria-pressed="diffVisible" :disabled="!editing.loaded" @click="toggleDiff(editing)">
+            <GitCompareArrows />{{ diffVisible ? t("Kembali ke editor", "Back to editor") : t("Diff Git", "Git diff") }}
+          </Button>
+          <AppTooltip v-if="!previewKind(editing.name)" :text="withShortcut(t('Simpan', 'Save'), 'fileSave')">
+            <Button variant="ghost" size="xs" class="shrink-0" :disabled="!editing.dirty || editing.saving || !!editing.readonly" @click="save">
+              <LoaderCircle v-if="editing.saving" class="animate-spin" /><Save v-else />{{ t("Simpan", "Save") }}
+            </Button>
+          </AppTooltip>
+        </header>
+        <div v-if="pendingClose === editing.path" role="alert" class="flex flex-wrap items-center gap-2 border-b border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs">
+          <span class="flex-1">{{ t("Tutup tab tanpa menyimpan perubahan?", "Close the tab without saving changes?") }}</span>
+          <Button id="thread-file-keep" variant="outline" size="xs" @click="closeQueue = []; pendingClose = ''; codeEditor?.focus()">{{ t("Lanjutkan edit", "Keep editing") }}</Button>
+          <Button variant="destructive" size="xs" @click="closeFile(editing)">{{ t("Buang perubahan", "Discard changes") }}</Button>
+        </div>
+        <div v-if="editing.error" role="alert" class="flex shrink-0 items-center gap-2 border-b bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <CircleAlert class="size-4 shrink-0" /><span class="flex-1">{{ editing.error }}</span>
+          <Button v-if="!editing.loaded" variant="outline" size="xs" @click="loadFile(editing)">{{ t("Coba lagi", "Retry") }}</Button>
+        </div>
+        <p v-if="editing.readonly" class="border-b px-3 py-2 text-xs text-muted-foreground">{{ editing.readonly }}</p>
+        <div v-if="editing.loading" role="status" class="grid flex-1 place-content-center gap-2 text-center text-xs text-muted-foreground">
+          <LoaderCircle class="mx-auto size-5 animate-spin" />{{ t("Membuka file…", "Opening file…") }}
+        </div>
+        <WorkbookPreview v-else-if="previewKind(editing.name) === 'workbook'" :key="editing.path" :root="root" :path="editing.path" />
+        <Preview v-else-if="previewKind(editing.name)" :key="editing.path" :root="root" :path="editing.path" :kind="previewKind(editing.name)" />
+        <Editor v-else-if="editing.loaded" v-show="!diffVisible" :key="editing.path" ref="codeEditor" :file="editing"
+          @save="save" @ready="focusCodeEditor" @cursor="(line, column) => cursor = { line, column }" @language="language = $event" />
+        <div v-else class="flex-1" />
+        <section v-if="diffVisible" class="flex min-h-0 flex-1 flex-col" :aria-label="t('Perubahan Git', 'Git changes')">
+          <p class="shrink-0 border-b bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+            {{ t("Versi tersimpan dibandingkan dengan HEAD. Perubahan yang belum disimpan tidak ikut tampil.", "Saved file compared with HEAD. Unsaved edits are not included.") }}
+          </p>
+          <p v-if="diffLoading" role="status" class="flex items-center gap-2 px-3 py-3 text-xs text-muted-foreground"><LoaderCircle class="size-4 animate-spin" />{{ t("Memuat diff…", "Loading diff…") }}</p>
+          <p v-else-if="diffError" role="alert" class="px-3 py-3 text-xs text-destructive">{{ diffError }}</p>
+          <p v-else-if="!diff?.patch" class="px-3 py-3 text-xs text-muted-foreground">{{ t("Tidak ada perubahan yang ditampilkan Git untuk file ini.", "Git shows no changes for this file.") }}</p>
+          <div v-else class="min-h-0 flex-1 overflow-auto" tabindex="0" :aria-label="t('Isi diff Git', 'Git diff contents')">
+            <pre class="w-max min-w-full py-2 font-mono text-xs leading-relaxed"><code><span v-for="(line, index) in diffLines.slice(0, maxDiffLines)" :key="index" class="block min-h-[1.625em] px-3" :class="diffClass(line)">{{ line }}</span></code></pre>
+            <p v-if="diff.truncated || diffLines.length > maxDiffLines" class="border-t px-3 py-2 text-xs text-muted-foreground">{{ t("Diff terlalu besar. Hanya bagian awal yang ditampilkan.", "The diff is too large. Only the beginning is shown.") }}</p>
+          </div>
+        </section>
+        <footer v-if="!previewKind(editing.name)" class="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t bg-card px-3 py-1.5 font-mono text-[10px] text-muted-foreground">
+          <span class="flex items-center gap-1.5" role="status">
+            <Check v-if="editing.notice && !editing.dirty" class="size-3 text-emerald-500" />
+            {{ editing.dirty ? t("Belum disimpan", "Unsaved changes") : editing.notice || shortcut }}
+          </span>
+          <span v-if="editing.loaded" class="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>{{ t("Baris", "Ln") }} {{ cursor.line }}, {{ t("Kol", "Col") }} {{ cursor.column }}</span>
+            <span>UTF-8{{ editing.bom ? " BOM" : "" }}</span>
+            <span>{{ editing.mixed ? t("Campuran", "Mixed EOL") : editing.crlf ? "CRLF" : "LF" }}</span>
+            <span>{{ language }}</span>
+          </span>
+        </footer>
+      </div>
+      <div v-else class="grid min-h-0 flex-1 place-content-center gap-3 px-8 text-center text-muted-foreground">
+        <FileCode class="mx-auto size-8 opacity-65" aria-hidden="true" />
+        <div>
+          <h2 class="text-sm font-semibold text-foreground">{{ t("Editor kode", "Code editor") }}</h2>
+          <p class="mt-1 text-xs">{{ t("Pilih file dari panel di kanan untuk membuka tab.", "Select a file on the right to open it in a tab.") }}</p>
+        </div>
+        <Button variant="outline" size="sm" class="mx-auto" @click="emit('close')"><MessageSquare />{{ t("Kembali ke chat", "Back to chat") }}</Button>
+      </div>
+    </section>
+
+    <div role="separator" aria-orientation="vertical" aria-controls="thread-file-sidebar" tabindex="0"
+      :aria-label="t('Ubah lebar daftar file', 'Resize file list')"
+      :aria-valuenow="fileSidebar?.offsetWidth" :aria-valuemin="120" :aria-valuemax="Math.max(120, (filePanel?.clientWidth ?? 280) - 160)"
+      class="relative z-10 -mx-1 w-2 shrink-0 cursor-col-resize touch-none select-none outline-none before:absolute before:inset-y-0 before:left-1/2 before:w-px hover:before:bg-primary focus-visible:before:w-0.5 focus-visible:before:bg-ring"
+      @pointerdown="resizingSidebar = true; ($event.currentTarget as HTMLElement).setPointerCapture($event.pointerId)"
+      @pointermove="resizeSidebar" @pointerup="resizingSidebar = false" @pointercancel="resizingSidebar = false"
+      @dblclick="sidebarWidth = null" @keydown="sidebarKey"
+    />
+
     <aside
       id="thread-file-sidebar" ref="fileSidebar"
       :aria-label="t('File thread', 'Thread files')"
       :style="sidebarWidth === null ? undefined : { width: `${sidebarWidth}px`, maxWidth: 'calc(100% - 160px)' }"
-      class="flex min-h-0 w-[clamp(10rem,23%,17rem)] shrink-0 flex-col overflow-hidden border-r bg-card"
+      class="flex min-h-0 w-[clamp(12rem,30%,21rem)] max-w-[max(120px,calc(100%_-_160px))] shrink-0 flex-col overflow-hidden border-l bg-card"
     >
       <header class="flex shrink-0 items-center gap-1.5 border-b px-2.5 py-1.5">
         <span class="grid size-7 shrink-0 place-items-center rounded-md bg-accent text-accent-foreground">
@@ -617,115 +727,5 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
       </div>
       </template>
     </aside>
-
-    <div role="separator" aria-orientation="vertical" aria-controls="thread-file-sidebar" tabindex="0"
-      :aria-label="t('Ubah lebar daftar file', 'Resize file list')"
-      :aria-valuenow="fileSidebar?.offsetWidth" :aria-valuemin="120" :aria-valuemax="Math.max(120, (filePanel?.clientWidth ?? 280) - 160)"
-      class="relative z-10 -mx-1 w-2 shrink-0 cursor-col-resize touch-none select-none outline-none before:absolute before:inset-y-0 before:left-1/2 before:w-px hover:before:bg-primary focus-visible:before:w-0.5 focus-visible:before:bg-ring"
-      @pointerdown="resizingSidebar = true; ($event.currentTarget as HTMLElement).setPointerCapture($event.pointerId)"
-      @pointermove="resizeSidebar" @pointerup="resizingSidebar = false" @pointercancel="resizingSidebar = false"
-      @dblclick="sidebarWidth = null" @keydown="sidebarKey"
-    />
-
-    <section class="flex min-h-0 min-w-0 flex-1 flex-col bg-background" :aria-label="t('Editor kode', 'Code editor')">
-      <div v-if="tabs.length" role="tablist" :aria-label="t('File terbuka', 'Open files')" class="flex h-9 shrink-0 overflow-x-auto border-b bg-muted/40 [scrollbar-width:none]">
-        <ContextMenu v-for="(file, index) in tabs" :key="file.path" :modal="false">
-        <ContextMenuTrigger as-child>
-        <div class="group flex shrink-0 items-stretch border-r" draggable="true"
-          :class="[editing === file ? 'bg-background shadow-[inset_0_2px_var(--primary)]' : 'text-muted-foreground hover:bg-muted', dropTarget === file.path && 'bg-accent', draggedTab === file.path && 'opacity-50']"
-          @dragstart="startTabDrag(file, $event)"
-          @dragover.prevent="dropTarget = draggedTab ? file.path : ''" @drop.prevent="dropTab(file, $event)"
-          @dragend="draggedTab = ''; dropTarget = ''">
-          <AppTooltip :text="file.path">
-            <button
-              :id="'thread-file-tab-' + index" type="button" role="tab" :aria-selected="editing === file"
-              :aria-controls="editing === file ? 'thread-file-document' : undefined"
-              :tabindex="editing === file ? 0 : -1" :data-path="file.path"
-              class="flex max-w-48 min-w-0 items-center gap-2 px-3 text-xs focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-              @click="selectTab(file)" @keydown="tabKeys($event, file)"
-            >
-              <WorkspaceFileIcon :name="file.name" class="size-3.5" />
-              <span class="truncate">{{ file.name }}</span>
-              <span v-if="file.dirty" class="size-1.5 shrink-0 rounded-full bg-amber-500" :aria-label="t('Belum disimpan', 'Unsaved')" />
-            </button>
-          </AppTooltip>
-          <Button variant="ghost" size="icon-xs" class="self-center mr-1" :disabled="file.saving"
-            :aria-label="t('Tutup tab ' + file.name, 'Close tab ' + file.name)" @click="requestClose(file)"><X /></Button>
-        </div>
-        </ContextMenuTrigger>
-        <ContextMenuContent>
-          <ContextMenuItem :disabled="index === 0" @select="moveTab(file, index - 1); selectTab(file)">{{ t('Pindah ke kiri', 'Move left') }}</ContextMenuItem>
-          <ContextMenuItem :disabled="index === tabs.length - 1" @select="moveTab(file, index + 1); selectTab(file)">{{ t('Pindah ke kanan', 'Move right') }}</ContextMenuItem>
-          <ContextMenuSeparator />
-          <ContextMenuItem :disabled="file.saving" @select="requestClose(file)">{{ t('Tutup tab', 'Close tab') }}</ContextMenuItem>
-          <ContextMenuItem :disabled="!tabs.some(tab => tab !== file && !tab.saving)" @select="closeOthers(file)">{{ t('Tutup tab lain', 'Close other tabs') }}</ContextMenuItem>
-        </ContextMenuContent>
-        </ContextMenu>
-      </div>
-      <div v-if="editing" id="thread-file-document" role="tabpanel" :aria-labelledby="'thread-file-tab-' + tabs.indexOf(editing)" class="flex min-h-0 flex-1 flex-col">
-        <header class="flex h-9 shrink-0 items-center gap-2 border-b px-3">
-          <AppTooltip :text="editing.path"><span class="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">{{ editing.path.split(/[\\/]/).filter(Boolean).join(" › ") }}</span></AppTooltip>
-          <Button v-if="!previewKind(editing.name) && (editingInRepo || diffVisible)" variant="ghost" size="xs" class="shrink-0"
-            :aria-pressed="diffVisible" :disabled="!editing.loaded" @click="toggleDiff(editing)">
-            <GitCompareArrows />{{ diffVisible ? t("Kembali ke editor", "Back to editor") : t("Diff Git", "Git diff") }}
-          </Button>
-          <AppTooltip v-if="!previewKind(editing.name)" :text="withShortcut(t('Simpan', 'Save'), 'fileSave')">
-            <Button variant="ghost" size="xs" class="shrink-0" :disabled="!editing.dirty || editing.saving || !!editing.readonly" @click="save">
-              <LoaderCircle v-if="editing.saving" class="animate-spin" /><Save v-else />{{ t("Simpan", "Save") }}
-            </Button>
-          </AppTooltip>
-        </header>
-        <div v-if="pendingClose === editing.path" role="alert" class="flex flex-wrap items-center gap-2 border-b border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs">
-          <span class="flex-1">{{ t("Tutup tab tanpa menyimpan perubahan?", "Close the tab without saving changes?") }}</span>
-          <Button id="thread-file-keep" variant="outline" size="xs" @click="closeQueue = []; pendingClose = ''; codeEditor?.focus()">{{ t("Lanjutkan edit", "Keep editing") }}</Button>
-          <Button variant="destructive" size="xs" @click="closeFile(editing)">{{ t("Buang perubahan", "Discard changes") }}</Button>
-        </div>
-        <div v-if="editing.error" role="alert" class="flex shrink-0 items-center gap-2 border-b bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          <CircleAlert class="size-4 shrink-0" /><span class="flex-1">{{ editing.error }}</span>
-          <Button v-if="!editing.loaded" variant="outline" size="xs" @click="loadFile(editing)">{{ t("Coba lagi", "Retry") }}</Button>
-        </div>
-        <p v-if="editing.readonly" class="border-b px-3 py-2 text-xs text-muted-foreground">{{ editing.readonly }}</p>
-        <div v-if="editing.loading" role="status" class="grid flex-1 place-content-center gap-2 text-center text-xs text-muted-foreground">
-          <LoaderCircle class="mx-auto size-5 animate-spin" />{{ t("Membuka file…", "Opening file…") }}
-        </div>
-        <WorkbookPreview v-else-if="previewKind(editing.name) === 'workbook'" :key="editing.path" :root="root" :path="editing.path" />
-        <Preview v-else-if="previewKind(editing.name)" :key="editing.path" :root="root" :path="editing.path" :kind="previewKind(editing.name)" />
-        <Editor v-else-if="editing.loaded" v-show="!diffVisible" :key="editing.path" ref="codeEditor" :file="editing"
-          @save="save" @ready="focusCodeEditor" @cursor="(line, column) => cursor = { line, column }" @language="language = $event" />
-        <div v-else class="flex-1" />
-        <section v-if="diffVisible" class="flex min-h-0 flex-1 flex-col" :aria-label="t('Perubahan Git', 'Git changes')">
-          <p class="shrink-0 border-b bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-            {{ t("Versi tersimpan dibandingkan dengan HEAD. Perubahan yang belum disimpan tidak ikut tampil.", "Saved file compared with HEAD. Unsaved edits are not included.") }}
-          </p>
-          <p v-if="diffLoading" role="status" class="flex items-center gap-2 px-3 py-3 text-xs text-muted-foreground"><LoaderCircle class="size-4 animate-spin" />{{ t("Memuat diff…", "Loading diff…") }}</p>
-          <p v-else-if="diffError" role="alert" class="px-3 py-3 text-xs text-destructive">{{ diffError }}</p>
-          <p v-else-if="!diff?.patch" class="px-3 py-3 text-xs text-muted-foreground">{{ t("Tidak ada perubahan yang ditampilkan Git untuk file ini.", "Git shows no changes for this file.") }}</p>
-          <div v-else class="min-h-0 flex-1 overflow-auto" tabindex="0" :aria-label="t('Isi diff Git', 'Git diff contents')">
-            <pre class="w-max min-w-full py-2 font-mono text-xs leading-relaxed"><code><span v-for="(line, index) in diffLines.slice(0, maxDiffLines)" :key="index" class="block min-h-[1.625em] px-3" :class="diffClass(line)">{{ line }}</span></code></pre>
-            <p v-if="diff.truncated || diffLines.length > maxDiffLines" class="border-t px-3 py-2 text-xs text-muted-foreground">{{ t("Diff terlalu besar. Hanya bagian awal yang ditampilkan.", "The diff is too large. Only the beginning is shown.") }}</p>
-          </div>
-        </section>
-        <footer v-if="!previewKind(editing.name)" class="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t bg-card px-3 py-1.5 font-mono text-[10px] text-muted-foreground">
-          <span class="flex items-center gap-1.5" role="status">
-            <Check v-if="editing.notice && !editing.dirty" class="size-3 text-emerald-500" />
-            {{ editing.dirty ? t("Belum disimpan", "Unsaved changes") : editing.notice || shortcut }}
-          </span>
-          <span v-if="editing.loaded" class="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span>{{ t("Baris", "Ln") }} {{ cursor.line }}, {{ t("Kol", "Col") }} {{ cursor.column }}</span>
-            <span>UTF-8{{ editing.bom ? " BOM" : "" }}</span>
-            <span>{{ editing.mixed ? t("Campuran", "Mixed EOL") : editing.crlf ? "CRLF" : "LF" }}</span>
-            <span>{{ language }}</span>
-          </span>
-        </footer>
-      </div>
-      <div v-else class="grid min-h-0 flex-1 place-content-center gap-3 px-8 text-center text-muted-foreground">
-        <FileCode class="mx-auto size-8 opacity-65" aria-hidden="true" />
-        <div>
-          <h2 class="text-sm font-semibold text-foreground">{{ t("Editor kode", "Code editor") }}</h2>
-          <p class="mt-1 text-xs">{{ t("Pilih file dari panel di kiri untuk membuka tab.", "Select a file on the left to open it in a tab.") }}</p>
-        </div>
-        <Button variant="outline" size="sm" class="mx-auto" @click="emit('close')"><MessageSquare />{{ t("Kembali ke chat", "Back to chat") }}</Button>
-      </div>
-    </section>
   </div>
 </template>
