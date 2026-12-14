@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { isRecordingShortcut, matchesShortcut } from "@/lib/shortcuts";
 import { dbDelete, dbGet, flushDb, useDb } from "@/lib/db";
@@ -33,9 +34,8 @@ import { newThreadFileTabs, type ThreadFileTabs } from "@/lib/threadFileTabs";
 const AgentChat = defineAsyncComponent(() => import("./AgentChat.vue"));
 const AgentThreadFiles = defineAsyncComponent(() => import("./AgentThreadFiles.vue"));
 
-const props = defineProps<{ tasksOpen: boolean; active: boolean; sidebarMini?: boolean; threadSearch: string }>();
+const props = defineProps<{ tasksOpen: boolean; active: boolean; sidebarMini?: boolean }>();
 const emit = defineEmits<{
-  "update:threadSearch": [text: string];
   state: [running: boolean, busy: boolean, count: number, waiting: boolean];
   failure: [];
   activate: [];
@@ -184,7 +184,7 @@ function dismissPinnedThreadList() {
 useEventListener(window, "click", (event: MouseEvent) => {
   if (threadListMode.value !== "pinned") return;
   const inside = event.composedPath().some(node => node instanceof Element &&
-    node.matches("#agent-thread-list, #agent-thread-list-trigger, #agent-thread-search, .agent-thread-list-menu"));
+    node.matches("#agent-thread-list, #agent-thread-list-trigger, .agent-thread-list-menu"));
   if (!inside) dismissPinnedThreadList();
 }, { capture: true });
 
@@ -506,12 +506,9 @@ function dismissByKey(event: KeyboardEvent, dismiss: () => void) {
   event.stopPropagation();
   dismiss();
 }
-const projectQueries = computed(() => [props.threadSearch.trim().toLowerCase()].filter(Boolean));
-const filteringProjects = computed(() => projectQueries.value.length > 0);
 const collapsed = useDb<Record<string, boolean>>("vanta-agent-collapsed", {}, storageOptions.onError);
-const isOpen = (key: string) => filteringProjects.value || !collapsed.value[key];
+const isOpen = (key: string) => !collapsed.value[key];
 const toggle = (key: string) => {
-  if (filteringProjects.value) return;
   collapsed.value = { ...collapsed.value, [key]: isOpen(key) };
 };
 /** Ciutkan/bentangkan semua proyek sekaligus. */
@@ -569,7 +566,7 @@ function openDelegationHistory(root: AgentThread) {
   selectThread(root);
   historyTrigger = trigger instanceof HTMLElement ? trigger : null;
   historyParentId.value = root.id;
-  historyQuery.value = props.threadSearch.trim();
+  historyQuery.value = "";
 }
 function focusHistoryAfterMenu(event: Event, id: string) {
   if (historyParentId.value !== id) return;
@@ -638,14 +635,7 @@ const projects = computed(() => {
   const result = new Map<string, ProjectFamily[]>();
   for (const path of orderedProjectPaths.value) {
     const families = projectGroups.value.get(path) ?? [];
-    const folder = `${projectName(path)} ${path}`.toLowerCase();
-    const search = projectQueries.value.filter(query => !folder.includes(query));
-    const matches = families.flatMap(({ root, children }) => {
-      const matchesQuery = (thread: AgentThread) => search.every(query => threadSearchText(thread).includes(query));
-      const visible = search.length ? children.filter(matchesQuery) : children;
-      return matchesQuery(root) || visible.length ? [{ root, children }] : [];
-    });
-    if (matches.length) result.set(path, matches);
+    if (families.length) result.set(path, families);
   }
   return result;
 });
@@ -1392,7 +1382,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
             <h2 id="agent-thread-list-title" class="flex-1 text-xs font-semibold tracking-wide text-label uppercase">
               {{ t("Thread Agent", "Agent threads") }}
             </h2>
-            <AppTooltip v-if="projects.size && !filteringProjects" :text="anyOpen ? t('Ciutkan semua', 'Collapse all') : t('Bentangkan semua', 'Expand all')">
+            <AppTooltip v-if="projects.size" :text="anyOpen ? t('Ciutkan semua', 'Collapse all') : t('Bentangkan semua', 'Expand all')">
               <Button
                 size="icon-xs"
                 variant="ghost"
@@ -1450,15 +1440,9 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
               </DialogContent>
             </Dialog>
           </div>
-          <div class="py-1 pe-2">
-            <Input id="agent-thread-search" type="search" class="h-8 text-xs" :model-value="threadSearch"
-              :aria-label="t('Filter thread', 'Filter threads')" :placeholder="t('Filter thread…', 'Filter threads…')"
-              @update:model-value="emit('update:threadSearch', String($event))"
-              @keydown="threadSearch && dismissByKey($event, () => emit('update:threadSearch', ''))" />
-          </div>
           <p class="sr-only" role="status">{{ projectAnnouncement }}</p>
           <div ref="projectList" class="overlay-scroll min-h-0 flex-1 space-y-0.5 overflow-y-auto">
-            <p v-if="!projects.size" class="px-2 py-2 text-xs text-muted-foreground">{{ filteringProjects ? t("Tidak ada hasil.", "No results.") : t("Belum ada thread.", "No threads yet.") }}</p>
+            <p v-if="!projects.size" class="px-2 py-2 text-xs text-muted-foreground">{{ t("Belum ada thread.", "No threads yet.") }}</p>
             <Collapsible
               v-for="([path, families], index) in projects"
               :key="path"
@@ -1540,6 +1524,9 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
         </section>
       </div>
     </Teleport>
+    <div v-if="current && !historyParent && !filesShown && !fullBrowser" class="workspace-page shrink-0 px-4 pt-2">
+      <WorkspacePagePanel title="Agent" :description="current.cwd" compact />
+    </div>
     <section
       v-if="historyParent"
       id="vanta-delegation-history"
@@ -1668,11 +1655,11 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
             </div>
           </template>
         </AgentChat>
-        <div v-if="!current" class="m-auto flex max-w-sm flex-col items-center gap-3 px-5 py-8 text-center">
-          <span class="grid size-14 place-items-center rounded-2xl border border-primary/25 bg-accent text-accent-foreground"><GitBranch class="size-7" /></span>
-          <h2 class="text-xl font-bold">{{ t("Mulai thread proyek", "Start a project thread") }}</h2>
-          <p class="text-sm text-muted-foreground">{{ t("Pilih folder kerja dan agent untuk tugas pertama Anda.", "Choose a working folder and an agent for your first task.") }}</p>
-          <Button variant="outline" @click="compose()"><Plus />{{ t("Buat thread", "Create thread") }}</Button>
+        <div v-if="!current" class="workspace-page grid flex-1 content-start gap-5 overflow-auto px-4 pt-2 pb-8">
+          <WorkspacePagePanel title="Agent" :description="t('Pilih folder kerja dan agent untuk memulai thread proyek.', 'Choose a working folder and an agent to start a project thread.')" />
+          <div class="workspace-actions justify-end">
+            <Button @click="compose()"><Plus />{{ t("Buat thread", "Create thread") }}</Button>
+          </div>
         </div>
       </section>
       <AppTooltip v-if="chatDocked && !fullBrowser" :text="t('Geser untuk ubah lebar · Klik 2x untuk reset', 'Drag to resize · Double-click to reset')">

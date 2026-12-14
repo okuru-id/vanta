@@ -1,18 +1,23 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { listen } from "@tauri-apps/api/event";
-import { Trash2 } from "@lucide/vue";
+import { ScrollText, Trash2 } from "@lucide/vue";
 import { toast } from "vue-sonner";
 import { invoke, type ActivityLogRow, type ConnectionLogLine, type LogLevel } from "@/lib/activityIpc";
 import { t } from "@/lib/i18n";
 import { confirm } from "@/lib/confirm";
+import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
+import { Badge } from "@/components/ui/badge";
+import { Table, TableBody, TableCaption, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { activityLogEntries, sourceName } from "@/lib/activityLogEntries";
+import { useSearchTarget } from "@/lib/global-search/target";
+import type { SearchTarget } from "@/lib/global-search/types";
 import type { Profile } from "@/types";
 
-const props = defineProps<{ profileId?: string; query: string; profiles: Profile[]; connectionLogs: ConnectionLogLine[] }>();
-const emit = defineEmits<{ clear: [] }>();
+const props = defineProps<{ profileId?: string; query: string; target?: SearchTarget; profiles: Profile[]; connectionLogs: ConnectionLogLine[] }>();
+const emit = defineEmits<{ clear: []; handled: [] }>();
 const events = ref<ActivityLogRow[]>([]);
 const loading = ref(true);
 const storageError = ref(false);
@@ -28,10 +33,10 @@ const levels = {
   anomaly: () => t("Anomali", "Anomaly"),
 };
 const levelColor = {
-  info: "text-zinc-300",
-  warning: "text-amber-300",
-  error: "text-red-300",
-  anomaly: "text-violet-300",
+  info: "text-muted-foreground",
+  warning: "bg-warning/10 text-warning",
+  error: "bg-destructive/10 text-destructive",
+  anomaly: "bg-violet-500/10 text-violet-700 dark:text-violet-300",
 };
 const entries = computed(() => activityLogEntries(events.value, props.connectionLogs, props.profiles)
   .filter(row => !props.profileId || row.profileId === props.profileId));
@@ -49,6 +54,15 @@ const visible = computed(() => {
     && (!search || `${row.label} ${row.text}`.toLocaleLowerCase().includes(search))
   );
 });
+const { highlighted } = useSearchTarget(props, () => emit("handled"), target => {
+  if (storageError.value) return;
+  const row = entries.value.find(entry => entry.key === target.id);
+  if (!row) return -1;
+  if (level.value !== "all" && level.value !== row.level) level.value = "all";
+  if (source.value !== "all" && source.value !== row.source) source.value = "all";
+  if (connection.value !== "all" && connection.value !== row.profileId) connection.value = "all";
+  return visible.value.indexOf(row);
+}, { root: () => logEl.value, ready: () => !loading.value });
 watch(sources, current => {
   if (source.value !== "all" && !current.includes(source.value)) source.value = "all";
 });
@@ -126,48 +140,75 @@ async function clearLogs() {
 </script>
 
 <template>
-  <section class="overflow-hidden rounded-[15px] border bg-card">
-    <div class="flex flex-wrap items-center gap-2 border-b p-3">
-      <h3 class="mr-auto text-sm font-semibold">{{ profileId ? t("Log koneksi", "Connection log") : t("Log aktivitas", "Activity log") }}</h3>
+  <section class="grid min-w-0 gap-5">
+    <WorkspacePagePanel v-if="!profileId" :title="t('Log aktivitas', 'Activity log')"
+      :description="t('Periksa aktivitas Vanta dan riwayat koneksi.', 'Review Vanta activity and connection history.')">
+      <div><ScrollText aria-hidden="true" /><dt>{{ t("Entri", "Entries") }}</dt><dd>{{ entries.length }}</dd></div>
+    </WorkspacePagePanel>
+    <div class="workspace-actions">
+      <h3 v-if="profileId" class="mr-auto text-sm font-semibold">{{ t("Log koneksi", "Connection log") }}</h3>
       <Select v-model="level">
-        <SelectTrigger size="sm" :aria-label="t('Filter level log', 'Filter log level')"><SelectValue /></SelectTrigger>
+        <SelectTrigger :aria-label="t('Filter level log', 'Filter log level')"><SelectValue /></SelectTrigger>
         <SelectContent>
           <SelectItem value="all">{{ t("Semua level", "All levels") }}</SelectItem>
           <SelectItem v-for="(label, value) in levels" :key="value" :value="value">{{ label() }}</SelectItem>
         </SelectContent>
       </Select>
       <Select v-if="!profileId" v-model="source">
-        <SelectTrigger size="sm" :aria-label="t('Filter sumber log', 'Filter log source')"><SelectValue /></SelectTrigger>
+        <SelectTrigger :aria-label="t('Filter sumber log', 'Filter log source')"><SelectValue /></SelectTrigger>
         <SelectContent>
           <SelectItem value="all">{{ t("Semua sumber", "All sources") }}</SelectItem>
           <SelectItem v-for="item in sources" :key="item" :value="item">{{ sourceName(item) }}</SelectItem>
         </SelectContent>
       </Select>
       <Select v-if="!profileId && connections.length" v-model="connection">
-        <SelectTrigger size="sm" :aria-label="t('Filter koneksi log', 'Filter logs by connection')"><SelectValue /></SelectTrigger>
+        <SelectTrigger :aria-label="t('Filter koneksi log', 'Filter logs by connection')"><SelectValue /></SelectTrigger>
         <SelectContent>
           <SelectItem value="all">{{ t("Semua koneksi", "All connections") }}</SelectItem>
           <SelectItem v-for="item in connections" :key="item.id" :value="item.id">{{ item.name }}</SelectItem>
         </SelectContent>
       </Select>
-      <Button size="sm" variant="ghost" :disabled="!entries.length" @click="clearLogs">
+      <Button variant="outline" class="ms-auto" :disabled="!entries.length" @click="clearLogs">
         <Trash2 />{{ t("Bersihkan", "Clear") }}
       </Button>
     </div>
-    <p v-if="storageError" role="status" class="border-b px-4 py-2 text-sm text-destructive">
+    <p v-if="storageError" role="status" class="text-sm text-destructive">
       {{ t("Penyimpanan riwayat log tidak dapat diakses.", "Log history storage is unavailable.") }}
     </p>
-    <div ref="logEl" class="overflow-auto bg-[#080d18] p-4 font-mono text-xs leading-relaxed text-zinc-200" :class="profileId ? 'h-72' : 'h-[clamp(18rem,60dvh,48rem)]'">
-      <p v-if="!visible.length" class="italic text-zinc-400">
-        {{ loading ? t("Memuat log…", "Loading logs…") : entries.length ? t("Tidak ada log yang cocok.", "No matching logs.") : t("Belum ada log.", "No logs yet.") }}
-      </p>
-      <div v-for="row in visible" :key="row.key" class="flex flex-wrap gap-x-2 border-b border-white/5 py-1.5 sm:flex-nowrap">
-        <time class="shrink-0 text-zinc-400">{{ clock.format(row.time) }}</time>
-        <span class="shrink-0" :class="levelColor[row.level]">{{ levels[row.level]() }}</span>
-        <span class="shrink-0 text-[#baf47f]">[{{ row.label }}]</span>
-        <span class="min-w-0 break-words whitespace-pre-wrap">{{ row.text }}</span>
-        <span v-if="row.count > 1" class="shrink-0 text-zinc-400">×{{ row.count }}</span>
+    <div class="workspace-table">
+      <div ref="logEl" class="log-table-scroll overflow-auto"
+        :class="profileId ? 'h-72' : 'h-[clamp(18rem,60dvh,48rem)]'" tabindex="0"
+        :aria-label="profileId ? t('Log koneksi', 'Connection log') : t('Log aktivitas', 'Activity log')">
+        <Table>
+          <TableCaption class="sr-only">{{ profileId ? t("Log koneksi", "Connection log") : t("Log aktivitas", "Activity log") }}</TableCaption>
+          <TableHeader class="sticky top-0 z-10">
+            <TableRow>
+              <TableHead scope="col">{{ t("Waktu", "Time") }}</TableHead>
+              <TableHead scope="col">Level</TableHead>
+              <TableHead scope="col">{{ t("Sumber", "Source") }}</TableHead>
+              <TableHead scope="col" class="w-full">{{ t("Pesan", "Message") }}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableEmpty v-if="!visible.length" :colspan="4" class="text-center whitespace-normal text-muted-foreground">
+              <span role="status">{{ loading ? t("Memuat log…", "Loading logs…") : entries.length ? t("Tidak ada log yang cocok.", "No matching logs.") : t("Belum ada log.", "No logs yet.") }}</span>
+            </TableEmpty>
+            <TableRow v-for="row in visible" :key="row.key" :data-search-destination="highlighted === row.key || undefined"
+              :tabindex="highlighted === row.key ? -1 : undefined" :class="highlighted === row.key && 'bg-accent/50'">
+              <TableCell class="text-xs text-muted-foreground tabular-nums">{{ clock.format(row.time) }}</TableCell>
+              <TableCell><Badge variant="outline" :class="levelColor[row.level]">{{ levels[row.level]() }}</Badge></TableCell>
+              <TableCell class="max-w-40 truncate text-xs text-muted-foreground" :title="row.label">{{ row.label }}</TableCell>
+              <TableCell class="min-w-48 text-xs break-words whitespace-pre-wrap">
+                {{ row.text }} <span v-if="row.count > 1" class="text-muted-foreground">×{{ row.count }}</span>
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
       </div>
     </div>
   </section>
 </template>
+
+<style scoped>
+.log-table-scroll :deep([data-slot=table-container]) { overflow: visible; }
+</style>

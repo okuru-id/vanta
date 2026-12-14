@@ -2,7 +2,9 @@
 import type { SearchTarget } from "@/lib/global-search/types";
 import { useSearchTarget } from "@/lib/global-search/target";
 import AppTooltip from "@/components/AppTooltip.vue";
-import PaginatedList from "@/components/PaginatedList.vue";
+import PaginatedTable from "@/components/PaginatedTable.vue";
+import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
+import { TableCell, TableRow } from "@/components/ui/table";
 import { useSnippets, type Snippet } from "@/lib/snippets";
 import { computed, ref, useTemplateRef, watch } from "vue";
 import { Braces, Pencil, Play, Plus, Star, Trash2, X } from "@lucide/vue";
@@ -17,7 +19,7 @@ import { t } from "@/lib/i18n";
 import { locked } from "@/lib/master";
 import { confirm } from "@/lib/confirm";
 import { tabTitle, type TermTab } from "@/lib/split";
-const props = defineProps<{ target?: SearchTarget; tabs: TermTab[]; query: string }>();
+const props = defineProps<{ target?: SearchTarget; tabs: TermTab[] }>();
 const emit = defineEmits<{ handled: []; run: [tab: number, command: string] }>();
 const snippets = useSnippets();
 const page = ref(1);
@@ -40,7 +42,7 @@ const card = "rounded-[15px] border bg-card";
 /** Pilihan dropdown tidak boleh kosong, jadi "semua tag" diberi nilai sendiri. */
 const ALL = "\u0000all";
 const tagFilter = computed({ get: () => tag.value || ALL, set: (v: string) => (tag.value = v === ALL ? "" : v) });
-const filterKey = computed(() => JSON.stringify([props.query, tag.value, stars.value]));
+const filterKey = computed(() => JSON.stringify([tag.value, stars.value]));
 const values = ref<Record<string, string>>({});
 const variables = computed(() => [
   ...new Set([...(selected.value?.command.matchAll(/\{\{(\w+)\}\}/g) || [])].map((m) => m[1])),
@@ -51,8 +53,7 @@ const rows = computed(() =>
   snippets.value.filter(
     (s) =>
       (!stars.value || s.favorite) &&
-      (!tag.value || tag.value === s.tag) &&
-      (s.name + " " + s.command).toLowerCase().includes(props.query.trim().toLowerCase()),
+      (!tag.value || tag.value === s.tag),
   ),
 );
 function openEditor(event: MouseEvent | undefined, snippet?: Snippet) {
@@ -98,17 +99,20 @@ async function confirmRun() {
   if (!locked.value && selected.value === snippet && text === command.value && key === target.value) emit("run", key, text);
 }
 const { list, highlighted } = useSearchTarget(props, () => emit("handled"), target => {
-  const index = snippets.value.findIndex(item => item.id === target.id);
-  const row = snippets.value[index];
-  tag.value = "";
-  stars.value = false;
+  const row = snippets.value.find(item => item.id === target.id);
+  if (!row) return -1;
+  if (tag.value && tag.value !== row.tag) tag.value = "";
+  if (stars.value && !row.favorite) stars.value = false;
   selected.value = target.operation === "run" ? row : undefined;
   if (row && target.operation === "edit") openEditor(undefined, row);
-  return index;
+  return rows.value.indexOf(row);
 });
 </script>
 <template>
-  <div class="grid gap-4">
+  <div class="grid min-w-0 gap-5">
+    <WorkspacePagePanel :title="'Snippets'" :description="t('Simpan perintah yang sering dipakai dan jalankan dari terminal.', 'Save frequently used commands and run them in a terminal.')">
+      <div><Braces aria-hidden="true" /><dt>{{ t("Tersimpan", "Saved") }}</dt><dd>{{ snippets.length }}</dd></div>
+    </WorkspacePagePanel>
     <Dialog v-model:open="editorOpen">
       <DialogContent class="max-h-[calc(100dvh-2rem)] overflow-y-auto" @close-auto-focus="restoreEditorFocus">
         <form class="grid gap-4" @submit.prevent="save">
@@ -171,37 +175,38 @@ const { list, highlighted } = useSearchTarget(props, () => emit("handled"), targ
     </section>
 
     <!-- Daftar snippet -->
-    <section :class="card" class="overflow-hidden">
-      <div class="flex flex-wrap items-center gap-3 border-b py-2 pr-2 pl-4">
-        <h2 class="mr-auto text-sm font-semibold">
-          Snippet <span class="font-normal text-muted-foreground">· {{ snippets.length }}</span>
-        </h2>
-        <Select v-model="tagFilter">
-          <SelectTrigger class="w-36" aria-label="Tag"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem :value="ALL">{{ t("Semua tag", "All tags") }}</SelectItem>
-            <SelectItem v-for="v in new Set(snippets.map((s) => s.tag).filter(Boolean))" :key="v" :value="v">{{ v }}</SelectItem>
-          </SelectContent>
-        </Select>
-        <Button variant="outline" :aria-pressed="stars" @click="stars = !stars">
-          <Star :class="stars && 'fill-current text-warning'" />{{ t("Favorit", "Favorites") }}
-        </Button>
-        <Button ref="newSnippetButton" type="button" @click="openEditor($event)">
-          <Plus />{{ t("Tambah snippet", "New snippet") }}
-        </Button>
-      </div>
-      <PaginatedList ref="list" v-model="page" :items="rows" :filter-key="filterKey" :label="t('Halaman snippet', 'Snippet pages')">
-        <template #default="{ items }">
-          <li v-for="s in items" :key="s.id" :data-search-destination="highlighted === s.id || undefined" tabindex="-1" :class="highlighted === s.id && 'bg-accent/50'" class="flex flex-wrap items-center gap-3 border-b px-4 py-2.5 last:border-0">
-            <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><Braces class="size-4" /></span>
-            <div class="grid min-w-0 flex-1 gap-0.5">
-              <span class="flex items-center gap-2">
-                <strong class="truncate">{{ s.name }}</strong>
-                <Badge v-if="s.tag" variant="outline">{{ s.tag }}</Badge>
-              </span>
-              <AppTooltip :text="s.command"><code class="truncate text-xs text-muted-foreground">{{ s.command }}</code></AppTooltip>
+    <div class="workspace-actions">
+      <Select v-model="tagFilter">
+        <SelectTrigger class="w-36" aria-label="Tag"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem :value="ALL">{{ t("Semua tag", "All tags") }}</SelectItem>
+          <SelectItem v-for="v in new Set(snippets.map((s) => s.tag).filter(Boolean))" :key="v" :value="v">{{ v }}</SelectItem>
+        </SelectContent>
+      </Select>
+      <Button variant="outline" :aria-pressed="stars" @click="stars = !stars">
+        <Star :class="stars && 'fill-current text-warning'" />{{ t("Favorit", "Favorites") }}
+      </Button>
+      <Button ref="newSnippetButton" class="ms-auto" type="button" @click="openEditor($event)">
+        <Plus />{{ t("Tambah snippet", "New snippet") }}
+      </Button>
+    </div>
+    <PaginatedTable ref="list" v-model="page" :items="rows" :filter-key="filterKey" :label="t('Halaman snippet', 'Snippet pages')" caption="Snippets"
+      :columns="[t('Snippet', 'Snippet'), 'Tag', t('Aksi', 'Actions')]">
+      <template #default="{ items }">
+        <TableRow v-for="s in items" :key="s.id" :data-search-destination="highlighted === s.id || undefined"
+          tabindex="-1" :class="highlighted === s.id && 'bg-accent/50'">
+          <TableCell>
+            <div class="flex items-center gap-3">
+              <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><Braces class="size-4" /></span>
+              <div class="grid min-w-0 gap-0.5">
+                <strong class="max-w-48 truncate sm:max-w-64">{{ s.name }}</strong>
+                <AppTooltip :text="s.command"><code class="max-w-48 truncate text-xs text-muted-foreground sm:max-w-72">{{ s.command }}</code></AppTooltip>
+              </div>
             </div>
-            <div class="flex items-center gap-1.5">
+          </TableCell>
+          <TableCell><Badge v-if="s.tag" variant="outline" class="max-w-32 truncate">{{ s.tag }}</Badge><span v-else class="text-muted-foreground">—</span></TableCell>
+          <TableCell>
+            <div class="flex justify-end gap-1.5">
               <Button variant="outline" size="sm" @click="selected = s"><Play />{{ t("Siapkan", "Prepare") }}</Button>
               <Button variant="ghost" size="icon-sm" :aria-label="t('Favorit', 'Favorite')" :aria-pressed="s.favorite" @click="s.favorite = !s.favorite">
                 <Star :class="s.favorite && 'fill-current text-warning'" />
@@ -209,18 +214,18 @@ const { list, highlighted } = useSearchTarget(props, () => emit("handled"), targ
               <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${s.name}`" @click="openEditor($event, s)"><Pencil /></Button>
               <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${s.name}`, `Delete ${s.name}`)" @click="remove(s)"><Trash2 /></Button>
             </div>
-          </li>
-        </template>
-        <template #empty>
-          <div class="grid justify-items-center gap-1.5 px-4 py-8 text-center">
-            <span class="grid size-12 place-items-center rounded-xl bg-secondary text-muted-foreground"><Braces /></span>
-            <p class="font-semibold">{{ snippets.length ? t("Tidak ditemukan", "No matches") : t("Belum ada snippet", "No snippets yet") }}</p>
-            <p class="text-sm text-muted-foreground">
-              {{ snippets.length ? t("Ubah pencarian atau filter.", "Change the search or filters.") : t("Simpan perintah yang sering dipakai di sini.", "Save frequently used commands here.") }}
-            </p>
-          </div>
-        </template>
-      </PaginatedList>
-    </section>
+          </TableCell>
+        </TableRow>
+      </template>
+      <template #empty>
+        <div class="grid justify-items-center gap-1.5 px-4 py-8 text-center">
+          <span class="grid size-12 place-items-center rounded-xl bg-secondary text-muted-foreground"><Braces /></span>
+          <p class="font-semibold">{{ snippets.length ? t("Tidak ditemukan", "No matches") : t("Belum ada snippet", "No snippets yet") }}</p>
+          <p class="text-sm text-muted-foreground">
+            {{ snippets.length ? t("Ubah filter.", "Change the filters.") : t("Simpan perintah yang sering dipakai di sini.", "Save frequently used commands here.") }}
+          </p>
+        </div>
+      </template>
+    </PaginatedTable>
   </div>
 </template>

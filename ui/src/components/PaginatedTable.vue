@@ -3,11 +3,14 @@ import { ChevronLeft, ChevronRight } from "@lucide/vue";
 import { computed, ref, watch } from "vue";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCaption, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { t } from "@/lib/i18n";
 
 const props = defineProps<{
   items: readonly Item[];
   label: string;
+  caption: string;
+  columns: string[];
   filterKey?: string;
 }>();
 defineSlots<{
@@ -27,11 +30,24 @@ watch(pages, (lastPage) => { page.value = Math.min(page.value, lastPage); });
 </script>
 
 <template>
-  <template v-if="items.length">
-    <ul>
-      <slot :items="pageItems" />
-    </ul>
-    <nav :aria-label="label" class="flex flex-wrap items-center gap-2 border-t px-5 py-3 text-xs text-muted-foreground tabular-nums">
+  <div class="workspace-table">
+    <Table>
+      <TableCaption class="sr-only">{{ caption }}</TableCaption>
+      <TableHeader>
+        <TableRow>
+          <TableHead v-for="(column, index) in columns" :key="column" scope="col" :class="index === columns.length - 1 && 'text-right'">
+            {{ column }}
+          </TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        <slot v-if="items.length" :items="pageItems" />
+        <TableEmpty v-else :colspan="columns.length" class="text-center whitespace-normal text-muted-foreground">
+          <slot name="empty" />
+        </TableEmpty>
+      </TableBody>
+    </Table>
+    <nav v-if="items.length" :aria-label="label" class="workspace-pagination">
       <span>{{ t("Baris per halaman", "Rows per page") }}</span>
       <Select v-model="pageSize">
         <SelectTrigger size="sm" class="text-xs" :aria-label="t('Baris per halaman', 'Rows per page')"><SelectValue /></SelectTrigger>
@@ -48,6 +64,5 @@ watch(pages, (lastPage) => { page.value = Math.min(page.value, lastPage); });
         <ChevronRight />
       </Button>
     </nav>
-  </template>
-  <slot v-else name="empty" />
+  </div>
 </template>

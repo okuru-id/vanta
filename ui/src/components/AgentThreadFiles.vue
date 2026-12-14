@@ -4,7 +4,8 @@ import AppTooltip from "@/components/AppTooltip.vue";
 import { matchesShortcut, shortcutLabel, withShortcut } from "@/lib/shortcuts";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { Check, ChevronDown, ChevronRight, CircleAlert, Ellipsis, Eye, EyeOff, FileCode, FileSearch, FolderOpen, GitCompareArrows, LoaderCircle, MessageSquare, PanelLeftClose, PanelLeftOpen, RefreshCw, Save, Search, SplitSquareHorizontal, X } from "@lucide/vue";
+import { useElementSize } from "@vueuse/core";
+import { Check, ChevronDown, ChevronRight, CircleAlert, Ellipsis, Eye, EyeOff, FileCode, FileSearch, FolderOpen, GitCompareArrows, LoaderCircle, MessageSquare, PanelRightClose, PanelRightOpen, RefreshCw, Save, Search, SplitSquareHorizontal, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -161,21 +162,23 @@ function openTextMatch(file: ThreadSearchFile, match?: ThreadSearchMatch) {
 }
 const filePanel = ref<HTMLElement | null>(null);
 const fileSidebar = ref<HTMLElement | null>(null);
+const { width: panelWidth } = useElementSize(filePanel);
+const { width: measuredSidebarWidth } = useElementSize(fileSidebar, undefined, { box: "border-box" });
+const maxSidebarWidth = computed(() => Math.max(120, Math.floor(panelWidth.value) - 160));
 const sidebarWidth = ref<number | null>(null);
 const resizingSidebar = ref(false);
 function setSidebarWidth(width: number) {
-  const available = filePanel.value?.clientWidth ?? 0;
-  sidebarWidth.value = Math.max(120, Math.min(width, Math.max(120, available - 160)));
+  sidebarWidth.value = Math.max(120, Math.min(width, maxSidebarWidth.value));
 }
 function resizeSidebar(event: PointerEvent) {
   if (!resizingSidebar.value || !filePanel.value) return;
-  setSidebarWidth(event.clientX - filePanel.value.getBoundingClientRect().left);
+  setSidebarWidth(filePanel.value.getBoundingClientRect().right - event.clientX);
 }
 function sidebarKey(event: KeyboardEvent) {
   if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
   event.preventDefault();
   event.stopPropagation();
-  setSidebarWidth((fileSidebar.value?.offsetWidth ?? 160) + (event.key === "ArrowLeft" ? -16 : 16));
+  setSidebarWidth((fileSidebar.value?.offsetWidth ?? 160) + (event.key === "ArrowLeft" ? 16 : -16));
 }
 const limit = ref(120);
 const loading = ref(false);
@@ -621,131 +624,8 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
         <ThreadWorkspaceSearch v-if="quickOpen" ref="quickSearch" :root="root" :include-hidden="showHidden" mode="files" @open="openQuickResult" />
       </DialogContent>
     </Dialog>
-    <aside
-      v-show="sidebarOpen" id="thread-file-sidebar" ref="fileSidebar"
-      :aria-label="t('File thread', 'Thread files')"
-      :style="sidebarWidth === null ? undefined : { width: `${sidebarWidth}px`, maxWidth: 'calc(100% - 160px)' }"
-      class="@container flex min-h-0 w-[clamp(10rem,29%,20rem)] max-w-[max(120px,calc(100%_-_160px))] shrink-0 flex-col overflow-hidden border-r bg-card"
-    >
-      <header class="flex shrink-0 items-center gap-1.5 border-b px-2.5 py-1.5">
-        <span class="grid size-7 shrink-0 place-items-center rounded-md bg-accent text-accent-foreground">
-          <FolderOpen aria-hidden="true" class="size-4" />
-        </span>
-        <div class="min-w-0 flex-1">
-          <h2 class="text-xs font-semibold">Explorer</h2>
-          <AppTooltip :text="listing?.path || cwd"><p class="truncate font-mono text-[10px] text-muted-foreground">{{ folderName }}</p></AppTooltip>
-        </div>
-        <AppTooltip :text="t('Segarkan file', 'Refresh files')">
-          <Button
-            variant="ghost" size="icon-xs" :disabled="loading"
-            :aria-label="t('Segarkan file', 'Refresh files')"
-            @click="refresh"
-          ><RefreshCw /></Button>
-        </AppTooltip>
-        <AppTooltip :text="t('Tutup panel file', 'Close files panel')">
-          <Button
-            ref="closeButton"
-            variant="ghost" size="icon-xs"
-            :aria-label="t('Tutup panel file', 'Close files panel')"
-            @click="emit('close')"
-          ><MessageSquare /></Button>
-        </AppTooltip>
-      </header>
-      <Tabs v-model="sidebarTab" class="shrink-0 px-2 pt-2">
-        <TabsList class="h-7 w-full">
-          <TabsTrigger value="files" class="min-w-0 px-1 text-xs" :aria-label="t('File', 'Files')"><FolderOpen /><span class="hidden @xs:inline">{{ t('File', 'Files') }}</span></TabsTrigger>
-          <TabsTrigger value="search" class="min-w-0 px-1 text-xs" :aria-label="t('Pencarian', 'Search')"><Search /><span class="hidden @xs:inline">{{ t('Cari', 'Search') }}</span></TabsTrigger>
-          <TabsTrigger value="git" class="min-w-0 px-1 text-xs" aria-label="Git"><GitCompareArrows /><span class="hidden @xs:inline">Git</span></TabsTrigger>
-        </TabsList>
-      </Tabs>
-      <AgentGit v-if="side === 'git'" :cwd="root" class="min-h-0 flex-1" @open="openChanged" />
-      <ThreadWorkspaceSearch v-else-if="searching" ref="projectSearch" :root="root" :include-hidden="showHidden"
-        :refresh="searchRefresh" mode="text" @open="openTextMatch" />
-      <template v-else>
-      <div class="flex shrink-0 items-center gap-1.5 p-2">
-        <InputGroup class="h-7 min-w-0 flex-1">
-          <InputGroupAddon><Search class="size-3" /></InputGroupAddon>
-          <InputGroupInput
-            v-model="query" type="search" class="text-xs"
-            :aria-label="t('Filter file yang dimuat', 'Filter loaded files')"
-            :placeholder="t('Filter file yang dimuat…', 'Filter loaded files…')"
-            @input="limit = 120"
-          />
-        </InputGroup>
-        <AppTooltip :text="t('File tersembunyi', 'Hidden files')">
-          <Button
-            variant="ghost" size="icon-xs" :aria-pressed="showHidden"
-            :aria-label="t('File tersembunyi', 'Hidden files')"
-            @click="showHidden = !showHidden; limit = 120"
-          ><Eye v-if="showHidden" /><EyeOff v-else /></Button>
-        </AppTooltip>
-      </div>
-      <p v-if="error" role="alert" class="mx-2 mb-2 rounded-md border border-destructive/30 px-2 py-1.5 text-xs text-destructive">{{ error }}</p>
-      <p v-if="loading && !listing" role="status" class="px-3 py-3 text-xs text-muted-foreground">{{ t("Membuka folder…", "Opening folder…") }}</p>
-      <p v-if="gitError || git?.truncated" class="px-3 pb-2 text-[10px] text-muted-foreground" role="status">
-        {{ gitError || t("Status Git ditampilkan sebagian.", "Git status is partially shown.") }}
-      </p>
-      <div class="overlay-scroll min-h-0 flex-1 overflow-y-auto pb-2 ps-2">
-        <ul class="space-y-px" :aria-busy="loading">
-          <li v-for="{ item, depth, parent } in shown" :key="item.path">
-            <AppTooltip :text="item.path">
-              <Button
-                :ref="(el) => storeButton(item.path, el)" variant="ghost" size="xs" type="button"
-                class="group/file h-7 w-full min-w-0 justify-start gap-2 text-left font-normal"
-                :style="{ paddingLeft: `${8 + depth * 16}px` }"
-                :aria-expanded="item.directory ? expanded.has(item.path) : undefined"
-                :aria-current="editing?.path === item.path ? 'true' : undefined"
-                :class="editing?.path === item.path && 'bg-accent text-accent-foreground'"
-                @click="openItem(item)"
-              >
-                <LoaderCircle v-if="item.directory && folderLoading.has(item.path)" class="size-3 animate-spin" />
-                <ChevronDown v-else-if="item.directory && expanded.has(item.path)" class="size-3" />
-                <ChevronRight v-else-if="item.directory" class="size-3" />
-                <span v-else class="w-3 shrink-0" />
-                <WorkspaceFileIcon :name="item.name" :directory="item.directory" class="size-4 shrink-0" />
-                <span class="min-w-0 flex-1 truncate">{{ item.name }}</span>
-                <span v-if="tabs.some(tab => tab.path === item.path && tab.dirty)" class="size-1.5 rounded-full bg-amber-500" :aria-label="t('Belum disimpan', 'Unsaved')" />
-                <template v-for="status in [folderGit[parent]?.entries.find(entry => entry.name === item.name)]" :key="status?.code">
-                  <AppTooltip v-if="status" :text="status.directory ? t('Berisi perubahan Git', 'Contains Git changes') : gitLabel(status.code)">
-                    <span
-                      class="shrink-0 font-mono text-[10px] font-semibold tracking-tight"
-                      :class="status.code === '??' ? 'text-emerald-800 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300'"
-                      :aria-label="status.directory ? t('Berisi perubahan Git', 'Contains Git changes') : gitLabel(status.code)">
-                      {{ status.directory ? '•' : status.code.replace(/ /g, '') }}
-                    </span>
-                  </AppTooltip>
-                </template>
-              </Button>
-            </AppTooltip>
-            <p v-if="folderErrors[item.path] && expanded.has(item.path)" role="alert" class="px-2 text-xs text-destructive">{{ folderErrors[item.path] }}</p>
-            <p v-else-if="item.directory && expanded.has(item.path) && children[item.path]?.length === 0" class="px-4 text-xs text-muted-foreground">{{ t('Folder kosong', 'Empty folder') }}</p>
-          </li>
-        </ul>
-        <p v-if="!loading && listing && !filtered.length" class="px-1 py-2 text-xs text-muted-foreground">
-          {{ query ? t("Tidak ada file yang cocok.", "No matching files.") : t("Tidak ada file untuk ditampilkan.", "No files to display.") }}
-        </p>
-        <Button v-if="filtered.length > limit" variant="ghost" size="xs" class="mt-1 w-full" @click="limit += 120">
-          {{ t("Tampilkan lebih banyak", "Show more") }}
-        </Button>
-      </div>
-      </template>
-    </aside>
-
-    <div v-if="sidebarOpen" role="separator" aria-orientation="vertical" aria-controls="thread-file-sidebar" tabindex="0"
-      :aria-label="t('Ubah lebar daftar file', 'Resize file list')"
-      :aria-valuenow="fileSidebar?.offsetWidth" :aria-valuemin="120" :aria-valuemax="Math.max(120, (filePanel?.clientWidth ?? 280) - 160)"
-      class="relative z-10 -mx-1 w-2 shrink-0 cursor-col-resize touch-none select-none outline-none before:absolute before:inset-y-0 before:left-1/2 before:w-px hover:before:bg-primary focus-visible:before:w-0.5 focus-visible:before:bg-ring"
-      @pointerdown="resizingSidebar = true; ($event.currentTarget as HTMLElement).setPointerCapture($event.pointerId)"
-      @pointermove="resizeSidebar" @pointerup="resizingSidebar = false" @pointercancel="resizingSidebar = false"
-      @dblclick="sidebarWidth = null" @keydown="sidebarKey"
-    />
-
     <section class="@container flex min-h-0 min-w-0 flex-1 flex-col bg-background" :aria-label="t('Editor kode', 'Code editor')">
       <header class="flex h-9 shrink-0 items-center gap-1 border-b bg-card px-2">
-        <Button variant="ghost" size="icon-xs" :aria-expanded="sidebarOpen" aria-controls="thread-file-sidebar"
-          :aria-label="t('Tampilkan atau sembunyikan Explorer', 'Show or hide Explorer')" @click="sidebarOpen = !sidebarOpen">
-          <PanelLeftClose v-if="sidebarOpen" /><PanelLeftOpen v-else />
-        </Button>
         <Button variant="ghost" size="xs" :title="withShortcut(t('Buka file cepat', 'Quick Open'), 'threadFileQuickOpen')" @click="openQuick">
           <FileSearch />{{ t('Buka file', 'Open file') }}
         </Button>
@@ -773,6 +653,10 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
             <DropdownMenuItem :disabled="!codeEditor || diffVisible" @select="codeEditor?.toggleWrap()">{{ t('Alihkan bungkus baris', 'Toggle word wrap') }}<DropdownMenuShortcut>{{ shortcutLabel('codeWrap') }}</DropdownMenuShortcut></DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+        <Button variant="ghost" size="icon-xs" :aria-expanded="sidebarOpen" aria-controls="thread-file-sidebar"
+          :aria-label="t('Tampilkan atau sembunyikan Explorer', 'Show or hide Explorer')" @click="sidebarOpen = !sidebarOpen">
+          <PanelRightClose v-if="sidebarOpen" /><PanelRightOpen v-else />
+        </Button>
       </header>
       <div v-if="saveAllErrors.length" role="alert" class="flex shrink-0 items-center gap-2 border-b bg-destructive/10 px-3 py-1 text-xs text-destructive">
         <span class="min-w-0 flex-1 truncate" :title="saveAllErrors.join(', ')">{{ t('Gagal menyimpan', 'Could not save') }} {{ saveAllErrors.join(', ') }}</span>
@@ -897,5 +781,123 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
         <Button variant="outline" size="sm" class="mx-auto" @click="emit('close')"><MessageSquare />{{ t("Kembali ke chat", "Back to chat") }}</Button>
       </div>
     </section>
+
+    <div v-if="sidebarOpen" role="separator" aria-orientation="vertical" aria-controls="thread-file-sidebar" tabindex="0"
+      :aria-label="t('Ubah lebar daftar file', 'Resize file list')"
+      :aria-valuenow="Math.round(measuredSidebarWidth)" :aria-valuemin="120" :aria-valuemax="maxSidebarWidth"
+      class="relative z-10 -mx-1 w-2 shrink-0 cursor-col-resize touch-none select-none outline-none before:absolute before:inset-y-0 before:left-1/2 before:w-px hover:before:bg-primary focus-visible:before:w-0.5 focus-visible:before:bg-ring"
+      @pointerdown="resizingSidebar = true; ($event.currentTarget as HTMLElement).setPointerCapture($event.pointerId)"
+      @pointermove="resizeSidebar" @lostpointercapture="resizingSidebar = false"
+      @dblclick="sidebarWidth = null" @keydown="sidebarKey"
+    />
+    <aside
+      v-show="sidebarOpen" id="thread-file-sidebar" ref="fileSidebar"
+      :aria-label="t('File thread', 'Thread files')"
+      :style="sidebarWidth === null ? undefined : { width: `${sidebarWidth}px` }"
+      class="@container flex min-h-0 w-[clamp(10rem,29%,20rem)] max-w-[max(120px,calc(100%_-_160px))] shrink-0 flex-col overflow-hidden border-l bg-card"
+    >
+      <header class="flex shrink-0 items-center gap-1.5 border-b px-2.5 py-1.5">
+        <span class="grid size-7 shrink-0 place-items-center rounded-md bg-accent text-accent-foreground">
+          <FolderOpen aria-hidden="true" class="size-4" />
+        </span>
+        <div class="min-w-0 flex-1">
+          <h2 class="text-xs font-semibold">Explorer</h2>
+          <AppTooltip :text="listing?.path || cwd"><p class="truncate font-mono text-[10px] text-muted-foreground">{{ folderName }}</p></AppTooltip>
+        </div>
+        <AppTooltip :text="t('Segarkan file', 'Refresh files')">
+          <Button
+            variant="ghost" size="icon-xs" :disabled="loading"
+            :aria-label="t('Segarkan file', 'Refresh files')"
+            @click="refresh"
+          ><RefreshCw /></Button>
+        </AppTooltip>
+        <AppTooltip :text="t('Tutup panel file', 'Close files panel')">
+          <Button
+            ref="closeButton"
+            variant="ghost" size="icon-xs"
+            :aria-label="t('Tutup panel file', 'Close files panel')"
+            @click="emit('close')"
+          ><MessageSquare /></Button>
+        </AppTooltip>
+      </header>
+      <Tabs v-model="sidebarTab" class="shrink-0 px-2 pt-2">
+        <TabsList class="h-7 w-full">
+          <TabsTrigger value="files" class="min-w-0 px-1 text-xs" :aria-label="t('File', 'Files')"><FolderOpen /><span class="hidden @xs:inline">{{ t('File', 'Files') }}</span></TabsTrigger>
+          <TabsTrigger value="search" class="min-w-0 px-1 text-xs" :aria-label="t('Pencarian', 'Search')"><Search /><span class="hidden @xs:inline">{{ t('Cari', 'Search') }}</span></TabsTrigger>
+          <TabsTrigger value="git" class="min-w-0 px-1 text-xs" aria-label="Git"><GitCompareArrows /><span class="hidden @xs:inline">Git</span></TabsTrigger>
+        </TabsList>
+      </Tabs>
+      <AgentGit v-if="side === 'git'" :cwd="root" class="min-h-0 flex-1" @open="openChanged" />
+      <ThreadWorkspaceSearch v-else-if="searching" ref="projectSearch" :root="root" :include-hidden="showHidden"
+        :refresh="searchRefresh" mode="text" @open="openTextMatch" />
+      <template v-else>
+      <div class="flex shrink-0 items-center gap-1.5 p-2">
+        <InputGroup class="h-7 min-w-0 flex-1">
+          <InputGroupAddon><Search class="size-3" /></InputGroupAddon>
+          <InputGroupInput
+            v-model="query" type="search" class="text-xs"
+            :aria-label="t('Filter file yang dimuat', 'Filter loaded files')"
+            :placeholder="t('Filter file yang dimuat…', 'Filter loaded files…')"
+            @input="limit = 120"
+          />
+        </InputGroup>
+        <AppTooltip :text="t('File tersembunyi', 'Hidden files')">
+          <Button
+            variant="ghost" size="icon-xs" :aria-pressed="showHidden"
+            :aria-label="t('File tersembunyi', 'Hidden files')"
+            @click="showHidden = !showHidden; limit = 120"
+          ><Eye v-if="showHidden" /><EyeOff v-else /></Button>
+        </AppTooltip>
+      </div>
+      <p v-if="error" role="alert" class="mx-2 mb-2 rounded-md border border-destructive/30 px-2 py-1.5 text-xs text-destructive">{{ error }}</p>
+      <p v-if="loading && !listing" role="status" class="px-3 py-3 text-xs text-muted-foreground">{{ t("Membuka folder…", "Opening folder…") }}</p>
+      <p v-if="gitError || git?.truncated" class="px-3 pb-2 text-[10px] text-muted-foreground" role="status">
+        {{ gitError || t("Status Git ditampilkan sebagian.", "Git status is partially shown.") }}
+      </p>
+      <div class="overlay-scroll min-h-0 flex-1 overflow-y-auto pb-2 ps-2">
+        <ul class="space-y-px" :aria-busy="loading">
+          <li v-for="{ item, depth, parent } in shown" :key="item.path">
+            <AppTooltip :text="item.path">
+              <Button
+                :ref="(el) => storeButton(item.path, el)" variant="ghost" size="xs" type="button"
+                class="group/file h-7 w-full min-w-0 justify-start gap-2 text-left font-normal"
+                :style="{ paddingLeft: `${8 + depth * 16}px` }"
+                :aria-expanded="item.directory ? expanded.has(item.path) : undefined"
+                :aria-current="editing?.path === item.path ? 'true' : undefined"
+                :class="editing?.path === item.path && 'bg-accent text-accent-foreground'"
+                @click="openItem(item)"
+              >
+                <LoaderCircle v-if="item.directory && folderLoading.has(item.path)" class="size-3 animate-spin" />
+                <ChevronDown v-else-if="item.directory && expanded.has(item.path)" class="size-3" />
+                <ChevronRight v-else-if="item.directory" class="size-3" />
+                <span v-else class="w-3 shrink-0" />
+                <WorkspaceFileIcon :name="item.name" :directory="item.directory" class="size-4 shrink-0" />
+                <span class="min-w-0 flex-1 truncate">{{ item.name }}</span>
+                <span v-if="tabs.some(tab => tab.path === item.path && tab.dirty)" class="size-1.5 rounded-full bg-amber-500" :aria-label="t('Belum disimpan', 'Unsaved')" />
+                <template v-for="status in [folderGit[parent]?.entries.find(entry => entry.name === item.name)]" :key="status?.code">
+                  <AppTooltip v-if="status" :text="status.directory ? t('Berisi perubahan Git', 'Contains Git changes') : gitLabel(status.code)">
+                    <span
+                      class="shrink-0 font-mono text-[10px] font-semibold tracking-tight"
+                      :class="status.code === '??' ? 'text-emerald-800 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300'"
+                      :aria-label="status.directory ? t('Berisi perubahan Git', 'Contains Git changes') : gitLabel(status.code)">
+                      {{ status.directory ? '•' : status.code.replace(/ /g, '') }}
+                    </span>
+                  </AppTooltip>
+                </template>
+              </Button>
+            </AppTooltip>
+            <p v-if="folderErrors[item.path] && expanded.has(item.path)" role="alert" class="px-2 text-xs text-destructive">{{ folderErrors[item.path] }}</p>
+            <p v-else-if="item.directory && expanded.has(item.path) && children[item.path]?.length === 0" class="px-4 text-xs text-muted-foreground">{{ t('Folder kosong', 'Empty folder') }}</p>
+          </li>
+        </ul>
+        <p v-if="!loading && listing && !filtered.length" class="px-1 py-2 text-xs text-muted-foreground">
+          {{ query ? t("Tidak ada file yang cocok.", "No matching files.") : t("Tidak ada file untuk ditampilkan.", "No files to display.") }}
+        </p>
+        <Button v-if="filtered.length > limit" variant="ghost" size="xs" class="mt-1 w-full" @click="limit += 120">
+          {{ t("Tampilkan lebih banyak", "Show more") }}
+        </Button>
+      </div>
+      </template>
+    </aside>
   </div>
 </template>

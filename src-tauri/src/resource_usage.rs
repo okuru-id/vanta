@@ -11,12 +11,33 @@ struct Sampler {
     has_sample: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum MemoryKind {
     #[cfg(target_os = "linux")]
     Pss,
     Rss,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MemoryBreakdown {
+    vanta_bytes: u64,
+    webview_bytes: u64,
+}
+
+impl MemoryBreakdown {
+    fn add(&mut self, is_vanta: bool, bytes: u64) {
+        if is_vanta {
+            self.vanta_bytes += bytes;
+        } else {
+            self.webview_bytes += bytes;
+        }
+    }
+
+    fn total(&self) -> u64 {
+        self.vanta_bytes + self.webview_bytes
+    }
 }
 
 #[derive(Serialize)]
@@ -25,6 +46,7 @@ pub struct ResourceUsage {
     cpu_percent: Option<f32>,
     memory_bytes: u64,
     memory_kind: MemoryKind,
+    memory_breakdown: MemoryBreakdown,
 }
 
 impl Sampler {
@@ -56,11 +78,17 @@ impl Sampler {
             .has_sample
             .then(|| processes.clone().map(Process::cpu_usage).sum());
         self.has_sample = true;
-        let (memory_bytes, memory_kind) = memory_usage(processes);
+        let (memory_breakdown, memory_kind) = memory_usage(
+            processes.map(|process| (process.pid(), process.memory())),
+            root,
+            #[cfg(target_os = "linux")]
+            pss_bytes,
+        );
         Some(ResourceUsage {
             cpu_percent,
-            memory_bytes,
+            memory_bytes: memory_breakdown.total(),
             memory_kind,
+            memory_breakdown,
         })
     }
 }
@@ -87,20 +115,32 @@ fn belongs_to<'a>(system: &'a System, mut process: &'a Process, root: Pid) -> bo
     false
 }
 
-fn memory_usage<'a>(processes: impl Iterator<Item = &'a Process> + Clone) -> (u64, MemoryKind) {
+fn memory_usage(
+    processes: impl Iterator<Item = (Pid, u64)>,
+    root: Pid,
+    #[cfg(target_os = "linux")] pss_for: impl Fn(Pid) -> Option<u64>,
+) -> (MemoryBreakdown, MemoryKind) {
+    let mut rss = MemoryBreakdown::default();
     #[cfg(target_os = "linux")]
-    {
-        let pss = processes
-            .clone()
-            .filter(|process| process.memory() > 0)
-            .try_fold(0, |sum, process| {
-                pss_bytes(process.pid()).map(|bytes| sum + bytes)
+    let mut pss = Some(MemoryBreakdown::default());
+
+    for (pid, rss_bytes) in processes {
+        let is_vanta = pid == root;
+        rss.add(is_vanta, rss_bytes);
+        #[cfg(target_os = "linux")]
+        if rss_bytes > 0 {
+            pss = pss.and_then(|mut breakdown| {
+                breakdown.add(is_vanta, pss_for(pid)?);
+                Some(breakdown)
             });
-        if let Some(bytes) = pss.filter(|bytes| *bytes > 0) {
-            return (bytes, MemoryKind::Pss);
         }
     }
-    (processes.map(Process::memory).sum(), MemoryKind::Rss)
+
+    #[cfg(target_os = "linux")]
+    if let Some(breakdown) = pss.filter(|breakdown| breakdown.total() > 0) {
+        return (breakdown, MemoryKind::Pss);
+    }
+    (rss, MemoryKind::Rss)
 }
 
 #[cfg(target_os = "linux")]
@@ -109,6 +149,72 @@ fn pss_bytes(pid: Pid) -> Option<u64> {
     let pss = report.lines().find_map(|line| line.strip_prefix("Pss:"))?;
     let kib: u64 = pss.split_whitespace().next()?.parse().ok()?;
     Some(kib * 1024)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn memory_usage_sums_pss_for_vanta_and_webviews() {
+        let root = Pid::from_u32(1);
+        let webview = Pid::from_u32(2);
+        let other_webview = Pid::from_u32(3);
+        let empty_webview = Pid::from_u32(4);
+        let processes = [
+            (root, 80),
+            (webview, 50),
+            (other_webview, 35),
+            (empty_webview, 0),
+        ];
+
+        let (breakdown, kind) = memory_usage(processes.into_iter(), root, |pid| {
+            assert_ne!(pid, empty_webview);
+            Some(if pid == root { 60 } else { 20 })
+        });
+
+        assert_eq!(kind, MemoryKind::Pss);
+        assert_eq!(breakdown.vanta_bytes, 60);
+        assert_eq!(breakdown.webview_bytes, 40);
+        assert_eq!(breakdown.total(), 100);
+    }
+
+    #[test]
+    fn memory_usage_uses_rss_for_both_groups_when_pss_is_unavailable() {
+        let root = Pid::from_u32(1);
+        let webview = Pid::from_u32(2);
+        let other_webview = Pid::from_u32(3);
+        let processes = [(root, 80), (webview, 50), (other_webview, 35)];
+
+        let (breakdown, kind) = memory_usage(
+            processes.into_iter(),
+            root,
+            #[cfg(target_os = "linux")]
+            |pid| (pid == root).then_some(60),
+        );
+
+        assert_eq!(kind, MemoryKind::Rss);
+        assert_eq!(breakdown.vanta_bytes, 80);
+        assert_eq!(breakdown.webview_bytes, 85);
+        assert_eq!(breakdown.total(), 165);
+    }
+
+    #[test]
+    fn memory_usage_reports_zero_for_absent_webviews() {
+        let root = Pid::from_u32(1);
+        let (breakdown, kind) = memory_usage(
+            [(root, 80)].into_iter(),
+            root,
+            #[cfg(target_os = "linux")]
+            |_| Some(0),
+        );
+
+        assert_eq!(kind, MemoryKind::Rss);
+        assert_eq!(breakdown.vanta_bytes, 80);
+        assert_eq!(breakdown.webview_bytes, 0);
+        assert_eq!(breakdown.total(), 80);
+    }
 }
 
 #[tauri::command]

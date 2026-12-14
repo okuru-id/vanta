@@ -51,8 +51,6 @@ const definitions = {
   filesParent: ["fileList", "Backspace"],
   filesFind: ["fileList", `${mod}+F`],
   filesClear: ["fileList", "Escape"],
-  fileSearchSubmit: ["fileSearch", "Enter"],
-  fileSearchClear: ["fileSearch", "Escape"],
   fileSave: ["save", `${mod}+S`],
   localEditorClose: ["localEditor", "Escape"],
   editorTabPrevious: ["editorTabs", "ArrowLeft"],

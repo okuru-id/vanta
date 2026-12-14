@@ -181,20 +181,32 @@ html[data-window-border="on"]:not(.maximized) body::after {
 .overlay-scroll:focus-within::-webkit-scrollbar-thumb { background: var(--border); }
 .overlay-scroll::-webkit-scrollbar-thumb:hover { background: var(--input); }
 .workspace-banner {
-  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
-  container-type: inline-size; min-height: 8.5rem; padding: 1.25rem;
+  display: flex; flex-flow: row wrap; align-items: center; justify-content: space-between; gap: 1rem;
+  min-width: 0; min-height: 8.5rem; padding: 1.25rem;
   background: #090f22 url("./assets/workspace-globe.webp") left center / cover no-repeat;
   border: 1px solid #293453; border-radius: 1rem; color: white;
 }
-.banner-copy { padding-left: clamp(1rem, 14cqw, 12rem); text-shadow: 0 1px 8px #050917; }
+.workspace-page { container-type: inline-size; }
+.banner-copy { flex: 1 1 14rem; padding-inline-start: clamp(0rem, 10cqw, 9rem); text-shadow: 0 1px 8px #050917; overflow-wrap: anywhere; }
 .banner-copy p { margin-top: .3rem; font-size: .86rem; color: #ced9f2; }
-.banner-stats { display: flex; gap: .5rem; }
-.banner-stats div { padding: .7rem; display: grid; grid-template-columns: auto auto; align-items: center; column-gap: .6rem; background: #10162bd9; border: 1px solid #28334e; border-radius: .85rem; }
+.workspace-banner-compact { min-height: 3.5rem; padding: .55rem 1rem; }
+.workspace-banner-compact .banner-copy p { @apply mt-0.5 truncate; }
+.banner-stats { display: flex; flex-wrap: wrap; min-width: 0; gap: .5rem; }
+.banner-stats > div { min-width: 0; padding: .7rem; display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; column-gap: .6rem; background: #10162bd9; border: 1px solid #28334e; border-radius: .85rem; }
 .banner-stats svg { width: 1.35rem; grid-row: span 2; color: #a599ff; }
 .banner-stats div:nth-child(2) svg { color: #50cbff; }
 .banner-stats div:nth-child(3) svg { color: #f1c760; }
 .banner-stats dt { grid-column: 2; grid-row: 2; font-size: .68rem; color: #bfcae2; }
-.banner-stats dd { grid-column: 2; grid-row: 1; font-weight: 700; font-size: 1.2rem; }
+.banner-stats dd { grid-column: 2; grid-row: 1; font-weight: 700; font-size: 1.1rem; overflow-wrap: anywhere; }
+.workspace-actions { @apply flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2; }
+.workspace-table { @apply min-w-0 overflow-hidden rounded-[15px] border bg-card; }
+.workspace-pagination { @apply flex flex-wrap items-center gap-2 border-t px-5 py-3 text-xs text-muted-foreground tabular-nums; }
+.workspace-table :where([data-slot=table-header]) { @apply bg-muted; }
+.workspace-table :where([data-slot=table-head]) { @apply text-[11px] font-bold tracking-[1px] text-foreground/75 uppercase; }
+.workspace-table :where([data-slot=table-header] [data-slot=table-row]:hover) { @apply bg-transparent; }
+.workspace-table :where([data-slot=table-head], [data-slot=table-cell]:not([colspan])):first-child { @apply ps-5; }
+.workspace-table :where([data-slot=table-head], [data-slot=table-cell]:not([colspan])):last-child { @apply pe-5; }
+.workspace-table :where([data-slot=table-body] [data-slot=table-cell]:first-child:not([colspan])) { @apply py-3.5; }
 .workspace-status { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: .8rem; }
 .workspace-status button { --tint: #22aa80; display: flex; align-items: center; gap: .8rem; text-align: left; padding: 1.15rem; border: 1px solid var(--border); border-radius: .9rem; background: linear-gradient(115deg,color-mix(in srgb,var(--tint) 13%,var(--card)),var(--card)); }
 .workspace-status button:nth-child(2) { --tint: #a56ee9; }
@@ -204,9 +216,15 @@ html[data-window-border="on"]:not(.maximized) body::after {
 .workspace-status svg:last-child { width: 1rem; margin-left: auto; color: var(--muted-foreground); }
 .workspace-status span { font-size: .75rem; color: var(--muted-foreground); }
 .workspace-status strong { display: block; font-size: .92rem; color: var(--foreground); }
-@container (max-width: 760px) {
-  .banner-copy { padding-left: 1rem; }
-  .banner-stats div { padding: .55rem; }
+@container (max-width: 44rem) {
+  .banner-copy { padding-inline-start: 0; }
+  .banner-stats > div { padding: .55rem; }
+}
+@container (max-width: 32rem) {
+  .workspace-banner { background-position: right center; }
+  .workspace-status { grid-template-columns: minmax(0,1fr); }
+  .workspace-table :where([data-slot=table-head], [data-slot=table-cell]:not([colspan])):first-child { @apply ps-3; }
+  .workspace-table :where([data-slot=table-head], [data-slot=table-cell]:not([colspan])):last-child { @apply pe-3; }
 }
 
 .workspace-tool { display:flex; flex-direction:column; gap:1rem; }

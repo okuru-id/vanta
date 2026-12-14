@@ -31,6 +31,8 @@ export interface AgentProfile {
   envKeys?: string[];
   /** Akun Antigravity (agy) atau Codex; kosong = akun bawaan. Lihat `agyAccountDir`/`codexAccountDir`. */
   account?: string;
+  /** Grup tampilan di tabel Settings; kosong = tanpa grup. */
+  group?: string;
   /** Semua permintaan izin tool disetujui otomatis (agy juga dijalankan dengan --dangerously-skip-permissions). */
   bypass?: boolean;
 }

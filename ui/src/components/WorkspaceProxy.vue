@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
 import { computed, onActivated, ref, watch } from "vue";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -8,7 +9,6 @@ import "country-flag-icons/3x2/flags.css";
 import { toast } from "vue-sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Combobox, ComboboxAnchor, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxItemIndicator, ComboboxList, ComboboxTrigger, ComboboxViewport } from "@/components/ui/combobox";
@@ -18,6 +18,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCaption, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { confirm } from "@/lib/confirm";
 import { placeOfIp } from "@/lib/geo";
+import { useSearchTarget } from "@/lib/global-search/target";
+import type { SearchTarget } from "@/lib/global-search/types";
 import { lang, t } from "@/lib/i18n";
 import { proxyBusy as busy, proxyExitStatus as exitStatus, MAX_ENDPOINTS, type ExitStatus, proxyAgentNames, proxyBrowserNames, proxyEndpointUrl as endpointUrl, useProxyInventory, type ProxyAgent, type ProxyAgentLaunch, type ProxyBrowser, type ProxyCheck, type ProxyEndpoint, type ProxyRow } from "@/lib/proxy-apps";
 
@@ -39,8 +41,9 @@ type SourceProgress =
   | { phase: "checking"; total: number }
   | { phase: "started"; endpoint: ProxyEndpoint }
   | { phase: "finished"; endpoint: ProxyEndpoint; check: ProxyCheck };
-const props = defineProps<{ searchResultRevision: number }>();
-const emit = defineEmits<{ openAgent: [launch: ProxyAgentLaunch] }>();
+const props = defineProps<{ target?: SearchTarget }>();
+const emit = defineEmits<{ handled: []; openAgent: [launch: ProxyAgentLaunch] }>();
+const root = ref<HTMLElement | null>(null);
 const browsers = ref<{ id: ProxyBrowser; name: string }[]>([]);
 const vantaBrowserAvailable = ref(false);
 const agents = (Object.keys(proxyAgentNames) as ProxyAgent[]).map(id => ({ id, name: proxyAgentNames[id] }));
@@ -54,7 +57,6 @@ const exitNeedsHttps = computed(() => t(
   "Proxy Exit memerlukan proxy yang lolos HTTPS.",
   "Proxy Exit requires a proxy that passes HTTPS.",
 ));
-const query = defineModel<string>("query", { required: true });
 const protocol = ref("all");
 const countryFilter = ref("all");
 const resultFilter = ref("all");
@@ -115,21 +117,22 @@ const activeExitMeasurement = computed(() => {
   if (check?.alive && check.supportsHttps === true && check.checkedAt >= status.checkedAt) return check;
   return status;
 });
+function matchesResult(check?: ProxyCheck) {
+  switch (resultFilter.value) {
+    case "https": return check?.alive && check.supportsHttps === true;
+    case "reachable": return check?.alive === true;
+    case "failed": return check?.alive === false;
+    case "untested": return !check;
+    default: return true;
+  }
+}
 const filtered = computed(() => {
-  const term = query.value.trim().toLowerCase();
   const rows = endpoints.value.filter(row => {
     if (fetchedCountry.value && !fetchedCountry.value.urls.has(row.url)) return false;
     if (protocol.value !== "all" && row.endpoint.protocol !== protocol.value) return false;
-    if (!row.url.toLowerCase().includes(term)) return false;
     const check = lastCheck(row.url);
     if (countryFilter.value !== "all" && countryCodeForIp(check?.alive ? check.exitIp : undefined) !== countryFilter.value) return false;
-    switch (resultFilter.value) {
-      case "https": return check?.alive && check.supportsHttps === true;
-      case "reachable": return check?.alive === true;
-      case "failed": return check?.alive === false;
-      case "untested": return !check;
-      default: return true;
-    }
+    return matchesResult(check);
   });
   if (latencySort.value === "asc") {
     rows.sort((a, b) => measuredLatency(lastCheck(a.url)) - measuredLatency(lastCheck(b.url)));
@@ -210,7 +213,7 @@ const selectAllState = computed(() => {
 });
 watch(pages, count => { page.value = Math.min(page.value, count); });
 watch([pageSize, latencySort], () => { page.value = 1; });
-watch([query, protocol, countryFilter, resultFilter, fetchedCountry], () => {
+watch([protocol, countryFilter, resultFilter, fetchedCountry], () => {
   page.value = 1;
   checkedUrls.value.clear();
 });
@@ -285,17 +288,22 @@ function mergeInventory(entries: ProxyEndpoint[]) {
   if (full) error.value = t("Daftar penuh (maks. 200 endpoint).", "The list is full (max 200 endpoints).");
   return { added: rows.length, duplicates };
 }
-function resetProxyFilters() {
+function showAllProxies() {
   fetchedCountry.value = null;
   protocol.value = "all";
   countryFilter.value = "all";
   resultFilter.value = "all";
 }
-function showAllProxies() {
-  resetProxyFilters();
-  query.value = "";
-}
-watch(() => props.searchResultRevision, resetProxyFilters);
+const { highlighted } = useSearchTarget(props, () => emit("handled"), target => {
+  const row = endpoints.value.find(item => item.url === target.id);
+  if (!row) return -1;
+  const check = lastCheck(row.url);
+  if (fetchedCountry.value && !fetchedCountry.value.urls.has(row.url)) fetchedCountry.value = null;
+  if (protocol.value !== "all" && protocol.value !== row.endpoint.protocol) protocol.value = "all";
+  if (countryFilter.value !== "all" && countryCodeForIp(check?.alive ? check.exitIp : undefined) !== countryFilter.value) countryFilter.value = "all";
+  if (!matchesResult(check)) resultFilter.value = "all";
+  return filtered.value.indexOf(row);
+}, { root: () => root.value, reveal: index => { page.value = Math.floor(index / pageSize.value) + 1; } });
 async function add() {
   const raw = address.value.trim();
   if (!raw) return;
@@ -359,7 +367,6 @@ async function fetchSource() {
         const url = endpointUrl(endpoint);
         if (known.has(url)) recordCheck(url, check);
       }
-      query.value = "";
       protocol.value = "all";
       countryFilter.value = "all";
       resultFilter.value = "reachable";
@@ -531,134 +538,130 @@ onActivated(async () => {
 </script>
 
 <template>
-  <div class="grid min-w-0 gap-4" :aria-busy="busy && !fetchingSource">
+  <div ref="root" class="grid min-w-0 gap-5" :aria-busy="busy && !fetchingSource">
+    <WorkspacePagePanel title="Proxy"
+      :description="t('Pilih sumber dan negara IP keluar. ProxyFinder menguji hingga 30 detik dan menyimpan hingga 10 proxy terbaik.', 'Choose a source and exit IP country. ProxyFinder tests for up to 30s and saves up to 10 top proxies.')">
+      <div><Globe aria-hidden="true" /><dt>Proxy</dt><dd>{{ endpoints.length }}</dd></div>
+    </WorkspacePagePanel>
     <p v-if="error" role="alert" class="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">{{ error }}</p>
     <p role="status" aria-live="polite" :class="notice ? 'text-xs text-muted-foreground' : 'sr-only'">{{ notice }}</p>
 
-    <Card class="gap-4 py-4">
-      <Collapsible v-model:open="manualImportOpen" class="grid gap-4">
-        <CardHeader class="flex flex-wrap items-start gap-3 px-4">
-          <div class="grid min-w-0 flex-1 basis-72 gap-1.5">
-            <CardTitle class="text-sm">ProxyFinder</CardTitle>
-            <CardDescription>{{ t("Pilih negara IP keluar. Vanta menguji hingga 30 detik dan menyimpan hingga 10 proxy terbaik.", "Pick an exit country. Vanta tests for up to 30s and saves up to 10 top proxies.") }}</CardDescription>
-          </div>
-          <CardAction class="ml-auto flex flex-wrap items-center justify-end gap-2">
-            <CollapsibleTrigger as-child>
-              <Button size="sm" variant="outline" :disabled="busy">
-                <Minus v-if="manualImportOpen" class="size-4" />
-                <Plus v-else class="size-4" />
-                {{ t("Impor manual", "Manual import") }}
-              </Button>
-            </CollapsibleTrigger>
-            <div class="flex flex-wrap items-center gap-2">
-              <Select v-model="selectedSource" :disabled="busy">
-                <SelectTrigger size="sm" :aria-label="t('Sumber proxy', 'Proxy source')">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem v-for="(name, id) in proxySources" :key="id" :value="id">{{ name }}</SelectItem>
-                </SelectContent>
-              </Select>
-              <Combobox v-model="selectedCountry" :disabled="busy">
-                <ComboboxAnchor as-child>
-                  <ComboboxTrigger as-child>
-                    <Button size="sm" variant="outline" class="max-w-48" :aria-label="t('Negara IP keluar untuk pengambilan', 'Fetch exit IP country')">
-                      <span class="truncate">{{ selectedCountry === "all" ? allCountries : countryLabel(selectedCountry) }}</span>
-                      <ChevronDown class="size-4 opacity-50" aria-hidden="true" />
-                    </Button>
-                  </ComboboxTrigger>
-                </ComboboxAnchor>
-                <ComboboxList align="start" class="min-w-56">
-                  <ComboboxInput auto-focus :display-value="() => ''" :placeholder="t('Cari negara…', 'Search countries…')" :aria-label="t('Cari negara', 'Search countries')" />
-                  <ComboboxViewport class="max-h-64">
-                    <ComboboxEmpty>{{ t("Negara tidak ditemukan.", "No matching countries.") }}</ComboboxEmpty>
-                    <ComboboxItem value="all" :text-value="allCountries">
-                      <span class="flex-1">{{ allCountries }}</span>
-                      <ComboboxItemIndicator><Check /></ComboboxItemIndicator>
-                    </ComboboxItem>
-                    <ComboboxItem v-for="{ code, name } in countryOptions" :key="code" :value="code" :text-value="`${name} ${code}`">
-                      <span class="flex-1">{{ name }}</span>
-                      <ComboboxItemIndicator><Check /></ComboboxItemIndicator>
-                    </ComboboxItem>
-                  </ComboboxViewport>
-                </ComboboxList>
-              </Combobox>
-              <Button variant="outline" size="sm" :disabled="busy" @click="fetchSource">
-                <LoaderCircle v-if="fetchingSource" aria-hidden="true" class="size-4 motion-safe:animate-spin" />
-                <RefreshCw v-else aria-hidden="true" class="size-4" />
-                {{ fetchingSource ? t("Sedang diproses…", "In progress…") : t("Ambil daftar", "Fetch list") }}
-              </Button>
-            </div>
-          </CardAction>
-        </CardHeader>
-        <CollapsibleContent class="px-4">
-          <p class="mb-2 text-xs text-muted-foreground">{{ t("Impor proxy yang Anda diizinkan gunakan, satu IP publik dan port per baris, tanpa kredensial.", "Import proxies you are authorized to use, one public IP and port per line, without credentials.") }}</p>
-          <form class="grid grid-cols-[minmax(0,1fr)_auto] gap-2" @submit.prevent="add">
-            <Textarea v-model="address" rows="2" maxlength="16000" class="min-h-16 resize-y font-mono text-xs" placeholder="http://IP-publik:8080" :aria-label="t('Alamat proxy, satu per baris', 'Proxy addresses, one per line')" />
-            <Button type="submit" size="sm" class="h-9" :disabled="busy || !address.trim()"><Plus class="size-4" /> {{ t("Impor", "Import") }}</Button>
-          </form>
-        </CollapsibleContent>
-      </Collapsible>
-      <CardContent v-if="exitStatus || sourceStatus || sourceError" class="grid gap-3 px-4">
-        <div v-if="activeExitMeasurement" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-xs">
-          <div class="grid min-w-0 gap-1">
-            <p><span class="font-medium">Proxy Exit</span> <span class="font-mono break-all">{{ active }}</span></p>
-            <p class="text-muted-foreground">
-              {{ t("IP keluar saat uji HTTPS", "Exit IP from HTTPS check") }} ·
-              <span class="font-mono text-foreground">{{ activeExitMeasurement.exitIp }}</span> ·
-              {{ activeExitCountry }} · {{ timeLabel(activeExitMeasurement.checkedAt) }}
-            </p>
-            <p class="text-muted-foreground">{{ t("Vanta juga memakai Exit untuk cek versi agent.", "Vanta also uses Exit to check agent versions.") }}</p>
-            <p v-if="vantaBrowserAvailable && exitStatus?.endpoint.protocol === 'https'" id="exit-browser-proxy-hint" class="text-muted-foreground">
-              {{ vantaBrowserProxyHint }}
-            </p>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <Button
-              v-if="vantaBrowserAvailable"
-              size="sm"
-              :disabled="busy || exitStatus?.endpoint.protocol === 'https'"
-              :aria-describedby="exitStatus?.endpoint.protocol === 'https' ? 'exit-browser-proxy-hint' : undefined"
-              @click="openVantaBrowser"
-            >
-              <Globe class="size-4" aria-hidden="true" /> {{ vantaBrowserLabel }}
-            </Button>
-            <DropdownMenu v-if="browsers.length || !vantaBrowserAvailable" :modal="false">
-              <DropdownMenuTrigger as-child>
-                <Button variant="outline" size="sm" :disabled="busy">
-                  <ExternalLink class="size-4" aria-hidden="true" />
-                  {{ vantaBrowserAvailable ? t("Browser lain", "Other browsers") : t("Buka browser lewat Exit", "Open browser through Exit") }}
+    <Collapsible v-model:open="manualImportOpen" class="grid min-w-0 gap-3">
+      <div class="workspace-actions">
+        <CollapsibleTrigger as-child>
+          <Button size="sm" variant="outline" :disabled="busy">
+            <Minus v-if="manualImportOpen" class="size-4" />
+            <Plus v-else class="size-4" />
+            {{ t("Impor manual", "Manual import") }}
+          </Button>
+        </CollapsibleTrigger>
+        <div class="flex flex-wrap items-center gap-2">
+          <Select v-model="selectedSource" :disabled="busy">
+            <SelectTrigger size="sm" :aria-label="t('Sumber proxy', 'Proxy source')">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem v-for="(name, id) in proxySources" :key="id" :value="id">{{ name }}</SelectItem>
+            </SelectContent>
+          </Select>
+          <Combobox v-model="selectedCountry" :disabled="busy">
+            <ComboboxAnchor as-child>
+              <ComboboxTrigger as-child>
+                <Button size="sm" variant="outline" class="max-w-48" :aria-label="t('Negara IP keluar untuk pengambilan', 'Fetch exit IP country')">
+                  <span class="truncate">{{ selectedCountry === "all" ? allCountries : countryLabel(selectedCountry) }}</span>
+                  <ChevronDown class="size-4 opacity-50" aria-hidden="true" />
                 </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem v-for="browser in browsers" :key="browser.id" @select="openExitBrowser(browser.id)">
-                  {{ browser.name }}
-                </DropdownMenuItem>
-                <DropdownMenuItem v-if="!browsers.length" disabled>
-                  {{ t("Browser yang didukung tidak ditemukan", "No supported browser found") }}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <Button variant="outline" size="sm" :disabled="busy" @click="disconnect">
-              <Unplug class="size-4" /> {{ t("Putuskan Exit", "Disconnect Exit") }}
-            </Button>
-          </div>
+              </ComboboxTrigger>
+            </ComboboxAnchor>
+            <ComboboxList align="start" class="min-w-56">
+              <ComboboxInput auto-focus :display-value="() => ''" :placeholder="t('Cari negara…', 'Search countries…')" :aria-label="t('Cari negara', 'Search countries')" />
+              <ComboboxViewport class="max-h-64">
+                <ComboboxEmpty>{{ t("Negara tidak ditemukan.", "No matching countries.") }}</ComboboxEmpty>
+                <ComboboxItem value="all" :text-value="allCountries">
+                  <span class="flex-1">{{ allCountries }}</span>
+                  <ComboboxItemIndicator><Check /></ComboboxItemIndicator>
+                </ComboboxItem>
+                <ComboboxItem v-for="{ code, name } in countryOptions" :key="code" :value="code" :text-value="`${name} ${code}`">
+                  <span class="flex-1">{{ name }}</span>
+                  <ComboboxItemIndicator><Check /></ComboboxItemIndicator>
+                </ComboboxItem>
+              </ComboboxViewport>
+            </ComboboxList>
+          </Combobox>
+          <Button variant="outline" size="sm" :disabled="busy" @click="fetchSource">
+            <LoaderCircle v-if="fetchingSource" aria-hidden="true" class="size-4 motion-safe:animate-spin" />
+            <RefreshCw v-else aria-hidden="true" class="size-4" />
+            {{ fetchingSource ? t("Sedang diproses…", "In progress…") : t("Ambil daftar", "Fetch list") }}
+          </Button>
         </div>
-        <div v-if="sourceStatus || sourceError" class="min-w-0 rounded-lg border px-3 py-2 text-xs">
-          <p v-if="sourceError" role="alert" class="text-destructive">{{ sourceError }}</p>
-          <p v-else role="status" class="font-medium tabular-nums">{{ sourceStatus }}</p>
+      </div>
+      <CollapsibleContent class="rounded-[15px] border bg-card p-4">
+        <p class="mb-2 text-xs text-muted-foreground">{{ t("Impor proxy yang Anda diizinkan gunakan, satu IP publik dan port per baris, tanpa kredensial.", "Import proxies you are authorized to use, one public IP and port per line, without credentials.") }}</p>
+        <form class="grid grid-cols-[minmax(0,1fr)_auto] gap-2" @submit.prevent="add">
+          <Textarea v-model="address" rows="2" maxlength="16000" class="min-h-16 resize-y font-mono text-xs" placeholder="http://IP-publik:8080" :aria-label="t('Alamat proxy, satu per baris', 'Proxy addresses, one per line')" />
+          <Button type="submit" size="sm" class="h-9" :disabled="busy || !address.trim()"><Plus class="size-4" /> {{ t("Impor", "Import") }}</Button>
+        </form>
+      </CollapsibleContent>
+    </Collapsible>
+    <div v-if="exitStatus || sourceStatus || sourceError" class="grid min-w-0 gap-3">
+      <div v-if="activeExitMeasurement" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-xs">
+        <div class="grid min-w-0 gap-1">
+          <p><span class="font-medium">Proxy Exit</span> <span class="font-mono break-all">{{ active }}</span></p>
+          <p class="text-muted-foreground">
+            {{ t("IP keluar saat uji HTTPS", "Exit IP from HTTPS check") }} ·
+            <span class="font-mono text-foreground">{{ activeExitMeasurement.exitIp }}</span> ·
+            {{ activeExitCountry }} · {{ timeLabel(activeExitMeasurement.checkedAt) }}
+          </p>
+          <p class="text-muted-foreground">{{ t("Vanta juga memakai Exit untuk cek versi agent.", "Vanta also uses Exit to check agent versions.") }}</p>
+          <p v-if="vantaBrowserAvailable && exitStatus?.endpoint.protocol === 'https'" id="exit-browser-proxy-hint" class="text-muted-foreground">
+            {{ vantaBrowserProxyHint }}
+          </p>
         </div>
-      </CardContent>
-    </Card>
+        <div class="flex flex-wrap items-center gap-2">
+          <Button
+            v-if="vantaBrowserAvailable"
+            size="sm"
+            :disabled="busy || exitStatus?.endpoint.protocol === 'https'"
+            :aria-describedby="exitStatus?.endpoint.protocol === 'https' ? 'exit-browser-proxy-hint' : undefined"
+            @click="openVantaBrowser"
+          >
+            <Globe class="size-4" aria-hidden="true" /> {{ vantaBrowserLabel }}
+          </Button>
+          <DropdownMenu v-if="browsers.length || !vantaBrowserAvailable" :modal="false">
+            <DropdownMenuTrigger as-child>
+              <Button variant="outline" size="sm" :disabled="busy">
+                <ExternalLink class="size-4" aria-hidden="true" />
+                {{ vantaBrowserAvailable ? t("Browser lain", "Other browsers") : t("Buka browser lewat Exit", "Open browser through Exit") }}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem v-for="browser in browsers" :key="browser.id" @select="openExitBrowser(browser.id)">
+                {{ browser.name }}
+              </DropdownMenuItem>
+              <DropdownMenuItem v-if="!browsers.length" disabled>
+                {{ t("Browser yang didukung tidak ditemukan", "No supported browser found") }}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Button variant="outline" size="sm" :disabled="busy" @click="disconnect">
+            <Unplug class="size-4" /> {{ t("Putuskan Exit", "Disconnect Exit") }}
+          </Button>
+        </div>
+      </div>
+      <div v-if="sourceStatus || sourceError" class="min-w-0 rounded-lg border px-3 py-2 text-xs">
+        <p v-if="sourceError" role="alert" class="text-destructive">{{ sourceError }}</p>
+        <p v-else role="status" class="font-medium tabular-nums">{{ sourceStatus }}</p>
+      </div>
+    </div>
 
-    <div v-if="endpoints.length || !fetchingSource" class="min-w-0 overflow-hidden rounded-[15px] border bg-card">
-      <div v-if="fetchedCountry" class="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs">
+    <template v-if="endpoints.length || !fetchingSource">
+      <div v-if="fetchedCountry" class="workspace-actions justify-between text-xs">
         <span>{{ t(`Hasil pengambilan · ${countryLabel(fetchedCountry.code)}`, `Fetch results · ${countryLabel(fetchedCountry.code)}`) }}</span>
         <Button size="sm" variant="ghost" :disabled="busy" @click="showAllProxies">
           {{ t("Tampilkan semua proxy", "Show all proxies") }}
         </Button>
       </div>
-      <div v-if="endpoints.length" class="flex flex-wrap items-center gap-3 border-b p-4">
+      <div v-if="endpoints.length" class="workspace-actions">
         <Combobox v-model="countryFilter">
           <ComboboxAnchor as-child>
             <ComboboxTrigger as-child>
@@ -730,157 +733,161 @@ onActivated(async () => {
         <span v-else class="text-xs tabular-nums text-muted-foreground">{{ filtered.length }} / {{ endpoints.length }}</span>
       </div>
 
-      <div v-if="selectedForRemoval.length" class="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-2">
+      <div v-if="selectedForRemoval.length" class="workspace-actions justify-between">
         <span class="text-xs text-muted-foreground">{{ t(`${selectedForRemoval.length} terpilih`, `${selectedForRemoval.length} selected`) }}</span>
         <Button size="sm" variant="destructive" :disabled="busy" @click="removeSelected"><Trash2 class="size-4" /> {{ t("Hapus terpilih", "Remove selected") }}</Button>
       </div>
-      <Table v-if="filtered.length || !fetchingSource" :class="{ 'min-w-[38rem]': filtered.length }">
-        <TableCaption class="sr-only">{{ t("Daftar proxy", "Proxy inventory") }}</TableCaption>
-        <TableHeader class="bg-muted">
-          <TableRow class="text-[11px] tracking-[1px] uppercase hover:bg-transparent [&>th]:font-bold [&>th]:text-foreground/75">
-            <TableHead scope="col" class="w-10 pl-5">
-              <Checkbox
-                :model-value="selectAllState"
-                :disabled="busy || !selectableUrls.length"
-                :aria-label="t('Pilih semua proxy yang cocok dengan filter', 'Select all proxies matching filters')"
-                :title="t('Pilih semua hasil di semua halaman', 'Select all results across pages')"
-                class="data-[state=indeterminate]:border-primary data-[state=indeterminate]:bg-primary data-[state=indeterminate]:text-primary-foreground"
-                @update:model-value="toggleAll"
-              >
-                <Minus v-if="selectAllState === 'indeterminate'" class="size-3.5" />
-                <Check v-else class="size-3.5" />
-              </Checkbox>
-            </TableHead>
-            <TableHead scope="col">{{ t("Alamat proxy", "Proxy address") }}</TableHead>
-            <TableHead scope="col" class="w-px text-center" :title="t('Negara IP keluar', 'Exit IP country')">{{ t("Negara", "Country") }}</TableHead>
-            <TableHead scope="col">{{ t("Hasil uji", "Check result") }}</TableHead>
-            <TableHead scope="col" class="pr-5 text-right">{{ t("Tindakan", "Actions") }}</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          <TableRow v-for="row in displayRows" :key="row.url" :data-state="checkedUrls.has(row.url) ? 'selected' : undefined">
-            <TableCell class="py-3.5 pl-5">
-              <Checkbox
-                :model-value="checkedUrls.has(row.url)"
-                :disabled="busy || active === row.url"
-                :aria-label="t(`Pilih ${row.url}`, `Select ${row.url}`)"
-                @update:model-value="toggleRow(row.url, $event)"
-              />
-            </TableCell>
-            <TableCell class="whitespace-normal">
-              <div class="flex flex-wrap items-center gap-2">
-                <Badge variant="secondary" class="uppercase">{{ row.endpoint.protocol }}</Badge>
-                <span class="break-all font-mono text-xs">{{ row.url }}</span>
-                <Badge v-if="active === row.url" variant="outline">{{ t("Exit aktif", "Active Exit") }}</Badge>
-              </div>
-            </TableCell>
-            <TableCell class="text-center">
-              <span
-                v-if="row.countryCode"
-                :class="`flag:${row.countryCode}`"
-                class="rounded-xs align-middle ring-1 ring-border"
-                role="img"
-                :aria-label="countryNames.of(row.countryCode) ?? row.countryCode"
-                :title="countryNames.of(row.countryCode) ?? row.countryCode"
-              />
-              <span v-else class="inline-flex align-middle text-muted-foreground" role="img" :aria-label="unknownCountry" :title="unknownCountry">
-                <Globe class="size-4" aria-hidden="true" />
-              </span>
-            </TableCell>
-            <TableCell class="text-xs whitespace-normal text-muted-foreground">
-              <p>{{ resultLabel(row.url) }}</p>
-              <details v-if="recentChecks(row.url).length > 1" class="mt-1">
-                <summary class="w-fit cursor-pointer">{{ t("Riwayat 7 hari", "7-day history") }} ({{ recentChecks(row.url).length }})</summary>
-                <ul class="mt-1 grid gap-0.5 pl-3">
-                  <li v-for="(item, i) in recentChecks(row.url)" :key="i">
-                    {{ new Date(item.checkedAt).toLocaleString() }} · {{ item.alive ? `${passedCheckLabel(item)} · ${item.latencyMs} ms` : (reasonLabel(item.reason) || t("Gagal", "Failed")) }}
-                  </li>
-                </ul>
-              </details>
-            </TableCell>
-            <TableCell class="w-px pr-5">
-              <div class="flex items-center justify-end gap-1.5">
-                <DropdownMenu :modal="false">
-                  <DropdownMenuTrigger as-child>
-                    <Button size="icon" variant="ghost" class="size-8" :title="t('Salin proxy', 'Copy proxy')" :aria-label="t('Salin proxy', 'Copy proxy')">
-                      <ClipboardCopy class="size-4" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem @select="copy(row, 'address')">{{ t("Alamat", "Address") }}</DropdownMenuItem>
-                    <DropdownMenuItem @select="copy(row, 'curl')">cURL</DropdownMenuItem>
-                    <DropdownMenuItem @select="copy(row, 'python')">Python</DropdownMenuItem>
-                    <DropdownMenuItem @select="copy(row, 'browser')">Browser</DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-                <DropdownMenu :modal="false">
-                  <DropdownMenuTrigger as-child>
-                    <Button size="icon" variant="ghost" class="size-8" :disabled="busy" :title="launchLabel" :aria-label="launchLabel">
-                      <ExternalLink class="size-4" aria-hidden="true" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuLabel>{{ launchLabel }}</DropdownMenuLabel>
-                    <DropdownMenuLabel v-if="isHttpOnly(row.url)" class="max-w-56 font-normal text-muted-foreground">
-                      {{ t("Browser hanya untuk situs HTTP. Agent CLI memerlukan HTTPS.", "Browser access is limited to HTTP sites. Agent CLIs require HTTPS.") }}
-                    </DropdownMenuLabel>
-                    <template v-if="vantaBrowserAvailable">
-                      <DropdownMenuItem :disabled="active !== row.url || row.endpoint.protocol === 'https'" @select="openVantaBrowser">
-                        {{ vantaBrowserLabel }}
-                      </DropdownMenuItem>
-                      <DropdownMenuLabel v-if="row.endpoint.protocol === 'https' || active !== row.url" class="max-w-56 font-normal text-muted-foreground">
-                        {{ row.endpoint.protocol === 'https'
-                          ? vantaBrowserProxyHint
-                          : t("Aktifkan Exit pada proxy yang lolos HTTPS.", "Activate Exit on a proxy that passes HTTPS.") }}
+      <div class="workspace-table">
+        <Table v-if="filtered.length || !fetchingSource" :class="{ 'min-w-[38rem]': filtered.length }">
+          <TableCaption class="sr-only">{{ t("Daftar proxy", "Proxy inventory") }}</TableCaption>
+          <TableHeader>
+            <TableRow>
+              <TableHead scope="col" class="w-10">
+                <Checkbox
+                  :model-value="selectAllState"
+                  :disabled="busy || !selectableUrls.length"
+                  :aria-label="t('Pilih semua proxy yang cocok dengan filter', 'Select all proxies matching filters')"
+                  :title="t('Pilih semua hasil di semua halaman', 'Select all results across pages')"
+                  class="data-[state=indeterminate]:border-primary data-[state=indeterminate]:bg-primary data-[state=indeterminate]:text-primary-foreground"
+                  @update:model-value="toggleAll"
+                >
+                  <Minus v-if="selectAllState === 'indeterminate'" class="size-3.5" />
+                  <Check v-else class="size-3.5" />
+                </Checkbox>
+              </TableHead>
+              <TableHead scope="col">{{ t("Alamat proxy", "Proxy address") }}</TableHead>
+              <TableHead scope="col" class="w-px text-center" :title="t('Negara IP keluar', 'Exit IP country')">{{ t("Negara", "Country") }}</TableHead>
+              <TableHead scope="col">{{ t("Hasil uji", "Check result") }}</TableHead>
+              <TableHead scope="col" class="text-right">{{ t("Tindakan", "Actions") }}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow v-for="row in displayRows" :key="row.url" :data-state="checkedUrls.has(row.url) ? 'selected' : undefined"
+              :data-search-destination="highlighted === row.url || undefined" tabindex="-1"
+              :class="highlighted === row.url && 'bg-accent/50'">
+              <TableCell>
+                <Checkbox
+                  :model-value="checkedUrls.has(row.url)"
+                  :disabled="busy || active === row.url"
+                  :aria-label="t(`Pilih ${row.url}`, `Select ${row.url}`)"
+                  @update:model-value="toggleRow(row.url, $event)"
+                />
+              </TableCell>
+              <TableCell class="whitespace-normal">
+                <div class="flex flex-wrap items-center gap-2">
+                  <Badge variant="secondary" class="uppercase">{{ row.endpoint.protocol }}</Badge>
+                  <span class="break-all font-mono text-xs">{{ row.url }}</span>
+                  <Badge v-if="active === row.url" variant="outline">{{ t("Exit aktif", "Active Exit") }}</Badge>
+                </div>
+              </TableCell>
+              <TableCell class="text-center">
+                <span
+                  v-if="row.countryCode"
+                  :class="`flag:${row.countryCode}`"
+                  class="rounded-xs align-middle ring-1 ring-border"
+                  role="img"
+                  :aria-label="countryNames.of(row.countryCode) ?? row.countryCode"
+                  :title="countryNames.of(row.countryCode) ?? row.countryCode"
+                />
+                <span v-else class="inline-flex align-middle text-muted-foreground" role="img" :aria-label="unknownCountry" :title="unknownCountry">
+                  <Globe class="size-4" aria-hidden="true" />
+                </span>
+              </TableCell>
+              <TableCell class="text-xs whitespace-normal text-muted-foreground">
+                <p>{{ resultLabel(row.url) }}</p>
+                <details v-if="recentChecks(row.url).length > 1" class="mt-1">
+                  <summary class="w-fit cursor-pointer">{{ t("Riwayat 7 hari", "7-day history") }} ({{ recentChecks(row.url).length }})</summary>
+                  <ul class="mt-1 grid gap-0.5 pl-3">
+                    <li v-for="(item, i) in recentChecks(row.url)" :key="i">
+                      {{ new Date(item.checkedAt).toLocaleString() }} · {{ item.alive ? `${passedCheckLabel(item)} · ${item.latencyMs} ms` : (reasonLabel(item.reason) || t("Gagal", "Failed")) }}
+                    </li>
+                  </ul>
+                </details>
+              </TableCell>
+              <TableCell class="w-px">
+                <div class="flex items-center justify-end gap-1.5">
+                  <DropdownMenu :modal="false">
+                    <DropdownMenuTrigger as-child>
+                      <Button size="icon" variant="ghost" class="size-8" :title="t('Salin proxy', 'Copy proxy')" :aria-label="t('Salin proxy', 'Copy proxy')">
+                        <ClipboardCopy class="size-4" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem @select="copy(row, 'address')">{{ t("Alamat", "Address") }}</DropdownMenuItem>
+                      <DropdownMenuItem @select="copy(row, 'curl')">cURL</DropdownMenuItem>
+                      <DropdownMenuItem @select="copy(row, 'python')">Python</DropdownMenuItem>
+                      <DropdownMenuItem @select="copy(row, 'browser')">Browser</DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                  <DropdownMenu :modal="false">
+                    <DropdownMenuTrigger as-child>
+                      <Button size="icon" variant="ghost" class="size-8" :disabled="busy" :title="launchLabel" :aria-label="launchLabel">
+                        <ExternalLink class="size-4" aria-hidden="true" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuLabel>{{ launchLabel }}</DropdownMenuLabel>
+                      <DropdownMenuLabel v-if="isHttpOnly(row.url)" class="max-w-56 font-normal text-muted-foreground">
+                        {{ t("Browser hanya untuk situs HTTP. Agent CLI memerlukan HTTPS.", "Browser access is limited to HTTP sites. Agent CLIs require HTTPS.") }}
                       </DropdownMenuLabel>
-                    </template>
-                    <DropdownMenuItem v-for="browser in browsers" :key="browser.id" @select="openBrowser(row, browser.id)">
-                      {{ browser.name }}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem v-if="!vantaBrowserAvailable && !browsers.length" disabled>
-                      {{ t("Browser yang didukung tidak ditemukan", "No supported browser found") }}
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <template v-if="row.endpoint.protocol !== 'socks5'">
-                      <DropdownMenuLabel>{{ t("Agent CLI di terminal", "Agent CLI in terminal") }}</DropdownMenuLabel>
-                      <DropdownMenuItem v-for="agent in agents" :key="agent.id" :disabled="isHttpOnly(row.url)" @select="openAgent(row, agent.id)">
-                        {{ agent.name }}
+                      <template v-if="vantaBrowserAvailable">
+                        <DropdownMenuItem :disabled="active !== row.url || row.endpoint.protocol === 'https'" @select="openVantaBrowser">
+                          {{ vantaBrowserLabel }}
+                        </DropdownMenuItem>
+                        <DropdownMenuLabel v-if="row.endpoint.protocol === 'https' || active !== row.url" class="max-w-56 font-normal text-muted-foreground">
+                          {{ row.endpoint.protocol === 'https'
+                            ? vantaBrowserProxyHint
+                            : t("Aktifkan Exit pada proxy yang lolos HTTPS.", "Activate Exit on a proxy that passes HTTPS.") }}
+                        </DropdownMenuLabel>
+                      </template>
+                      <DropdownMenuItem v-for="browser in browsers" :key="browser.id" @select="openBrowser(row, browser.id)">
+                        {{ browser.name }}
                       </DropdownMenuItem>
-                    </template>
-                    <DropdownMenuItem v-else disabled>
-                      {{ t("Agent CLI memerlukan HTTP atau HTTPS", "Agent CLI requires HTTP or HTTPS") }}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-                <Button size="sm" variant="outline" :disabled="busy" @click="testProxy(row)"><Activity class="size-4" /> {{ t("Uji", "Test") }}</Button>
-                <Button v-if="active !== row.url && lastCheck(row.url)?.alive" size="sm" variant="secondary" :disabled="busy || isHttpOnly(row.url)" :title="isHttpOnly(row.url) ? exitNeedsHttps : undefined" @click="connect(row)">
-                  <Plug class="size-4" /> {{ active ? t("Ganti Exit", "Switch Exit") : t("Aktifkan Exit", "Activate Exit") }}
-                </Button>
-                <Button size="icon" variant="ghost" class="size-8" :disabled="busy || active === row.url" :title="t('Hapus proxy', 'Remove proxy')" :aria-label="t('Hapus proxy', 'Remove proxy')" @click="remove([row.url])"><Trash2 class="size-4" /></Button>
-              </div>
-            </TableCell>
-          </TableRow>
-          <TableEmpty v-if="!filtered.length && !loadingFilterCountries" :colspan="5" class="text-muted-foreground">
-            {{ endpoints.length || fetchedCountry ? t("Tidak ada proxy yang cocok.", "No proxies match these filters.") : t("Belum ada proxy.", "No proxies yet.") }}
-          </TableEmpty>
-        </TableBody>
-      </Table>
-      <nav v-if="filtered.length" class="flex flex-wrap items-center justify-between gap-2 border-t px-5 py-3 text-xs text-muted-foreground tabular-nums" :aria-label="t('Halaman daftar proxy', 'Proxy pages')">
-        <div class="flex items-center gap-2">
-          <span>{{ t("Baris per halaman", "Rows per page") }}</span>
-          <Select v-model="pageSize">
-            <SelectTrigger size="sm" :aria-label="t('Baris per halaman', 'Rows per page')"><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="size in PAGE_SIZES" :key="size" :value="size">{{ size }}</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <div class="flex items-center gap-2">
-          <Button size="icon-sm" variant="outline" :disabled="page === 1" :aria-label="t('Halaman sebelumnya', 'Previous page')" @click="page--"><ChevronLeft /></Button>
-          <span aria-live="polite">{{ t("Halaman", "Page") }} {{ page }} / {{ pages }}</span>
-          <Button size="icon-sm" variant="outline" :disabled="page === pages" :aria-label="t('Halaman berikutnya', 'Next page')" @click="page++"><ChevronRight /></Button>
-        </div>
-      </nav>
-    </div>
+                      <DropdownMenuItem v-if="!vantaBrowserAvailable && !browsers.length" disabled>
+                        {{ t("Browser yang didukung tidak ditemukan", "No supported browser found") }}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <template v-if="row.endpoint.protocol !== 'socks5'">
+                        <DropdownMenuLabel>{{ t("Agent CLI di terminal", "Agent CLI in terminal") }}</DropdownMenuLabel>
+                        <DropdownMenuItem v-for="agent in agents" :key="agent.id" :disabled="isHttpOnly(row.url)" @select="openAgent(row, agent.id)">
+                          {{ agent.name }}
+                        </DropdownMenuItem>
+                      </template>
+                      <DropdownMenuItem v-else disabled>
+                        {{ t("Agent CLI memerlukan HTTP atau HTTPS", "Agent CLI requires HTTP or HTTPS") }}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                  <Button size="sm" variant="outline" :disabled="busy" @click="testProxy(row)"><Activity class="size-4" /> {{ t("Uji", "Test") }}</Button>
+                  <Button v-if="active !== row.url && lastCheck(row.url)?.alive" size="sm" variant="secondary" :disabled="busy || isHttpOnly(row.url)" :title="isHttpOnly(row.url) ? exitNeedsHttps : undefined" @click="connect(row)">
+                    <Plug class="size-4" /> {{ active ? t("Ganti Exit", "Switch Exit") : t("Aktifkan Exit", "Activate Exit") }}
+                  </Button>
+                  <Button size="icon" variant="ghost" class="size-8" :disabled="busy || active === row.url" :title="t('Hapus proxy', 'Remove proxy')" :aria-label="t('Hapus proxy', 'Remove proxy')" @click="remove([row.url])"><Trash2 class="size-4" /></Button>
+                </div>
+              </TableCell>
+            </TableRow>
+            <TableEmpty v-if="!filtered.length && !loadingFilterCountries" :colspan="5" class="text-muted-foreground">
+              {{ endpoints.length || fetchedCountry ? t("Tidak ada proxy yang cocok.", "No proxies match these filters.") : t("Belum ada proxy.", "No proxies yet.") }}
+            </TableEmpty>
+          </TableBody>
+        </Table>
+        <nav v-if="filtered.length" class="workspace-pagination justify-between" :aria-label="t('Halaman daftar proxy', 'Proxy pages')">
+          <div class="flex items-center gap-2">
+            <span>{{ t("Baris per halaman", "Rows per page") }}</span>
+            <Select v-model="pageSize">
+              <SelectTrigger size="sm" :aria-label="t('Baris per halaman', 'Rows per page')"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="size in PAGE_SIZES" :key="size" :value="size">{{ size }}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div class="flex items-center gap-2">
+            <Button size="icon-sm" variant="outline" :disabled="page === 1" :aria-label="t('Halaman sebelumnya', 'Previous page')" @click="page--"><ChevronLeft /></Button>
+            <span aria-live="polite">{{ t("Halaman", "Page") }} {{ page }} / {{ pages }}</span>
+            <Button size="icon-sm" variant="outline" :disabled="page === pages" :aria-label="t('Halaman berikutnya', 'Next page')" @click="page++"><ChevronRight /></Button>
+          </div>
+        </nav>
+      </div>
+    </template>
   </div>
 </template>

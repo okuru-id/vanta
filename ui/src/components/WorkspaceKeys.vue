@@ -2,7 +2,9 @@
 import type { SearchTarget } from "@/lib/global-search/types";
 import { useSearchTarget } from "@/lib/global-search/target";
 import AppTooltip from "@/components/AppTooltip.vue";
-import PaginatedList from "@/components/PaginatedList.vue";
+import PaginatedTable from "@/components/PaginatedTable.vue";
+import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
+import { TableCell, TableRow } from "@/components/ui/table";
 import { useDb } from "@/lib/db";
 import { ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
@@ -29,7 +31,6 @@ interface PublicKey {
   fingerprint: string;
   public: string;
 }
-const card = "rounded-[15px] border bg-card";
 const keys = useDb<PublicKey[]>("vanta-public-keys", []);
 const page = ref(1);
 const preferred = useDb("vanta-default-key", "");
@@ -118,7 +119,10 @@ const { list, highlighted } = useSearchTarget(props, () => emit("handled"), targ
 });
 </script>
 <template>
-  <div class="grid gap-4">
+  <div class="grid min-w-0 gap-5">
+    <WorkspacePagePanel :title="t('Kunci SSH', 'SSH keys')" :description="t('Buat, impor, dan pasang kunci SSH ke server.', 'Generate, import, and deploy SSH keys to servers.')">
+      <div><KeyRound aria-hidden="true" /><dt>{{ t("Public key", "Public keys") }}</dt><dd>{{ keys.length }}</dd></div>
+    </WorkspacePagePanel>
     <!-- Buat atau impor -->
     <Dialog v-model:open="adding">
       <DialogContent>
@@ -158,34 +162,37 @@ const { list, highlighted } = useSearchTarget(props, () => emit("handled"), targ
       </DialogContent>
     </Dialog>
     <!-- Daftar key -->
-    <section :class="card" class="overflow-hidden">
-      <div class="flex flex-wrap items-center gap-3 border-b py-2 pr-2 pl-4">
-        <h2 class="mr-auto text-sm font-semibold">
-          {{ t("Public key", "Public keys") }} <span class="font-normal text-muted-foreground">· {{ keys.length }}</span>
-        </h2>
-        <Select v-model="server" :disabled="!hosts.length">
-          <SelectTrigger class="w-64" :aria-label="t('Server untuk pemasangan', 'Deployment server')">
-            <Server class="text-muted-foreground" /><SelectValue class="flex-1 text-left" :placeholder="t('Pilih server tujuan', 'Choose target server')" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem v-for="p in hosts" :key="p.id" :value="p.id">{{ p.name }}</SelectItem>
-          </SelectContent>
-        </Select>
-        <Button @click="(message = ''), (adding = true)"><Plus />{{ t("Tambah key", "Add key") }}</Button>
-      </div>
-      <Alert v-if="message && !adding" class="m-4 w-auto"><AlertDescription>{{ message }}</AlertDescription></Alert>
-      <PaginatedList ref="list" v-model="page" :items="keys" :label="t('Halaman SSH Keys', 'SSH key pages')">
-        <template #default="{ items }">
-          <li v-for="k in items" :key="k.path" :data-search-destination="highlighted === k.path || undefined" tabindex="-1" :class="highlighted === k.path && 'bg-accent/50'" class="flex flex-wrap items-center gap-3 border-b px-4 py-2.5 last:border-0">
-            <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><KeyRound class="size-4" /></span>
-            <div class="grid min-w-0 flex-1 gap-0.5">
-              <span class="flex items-center gap-2">
-                <strong class="truncate">{{ k.label || k.path.split(/[\\/]/).pop() }}</strong>
-                <Badge v-if="preferred === k.path" variant="outline" class="bg-success/10 text-success">Default</Badge>
-              </span>
-              <AppTooltip :text="k.fingerprint"><code class="truncate text-xs text-muted-foreground">{{ k.fingerprint }}</code></AppTooltip>
+    <div class="workspace-actions">
+      <Select v-model="server" :disabled="!hosts.length">
+        <SelectTrigger class="w-64 max-w-full" :aria-label="t('Server untuk pemasangan', 'Deployment server')">
+          <Server class="text-muted-foreground" /><SelectValue class="flex-1 text-left" :placeholder="t('Pilih server tujuan', 'Choose target server')" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem v-for="p in hosts" :key="p.id" :value="p.id">{{ p.name }}</SelectItem>
+        </SelectContent>
+      </Select>
+      <Button class="ms-auto" @click="(message = ''), (adding = true)"><Plus />{{ t("Tambah key", "Add key") }}</Button>
+    </div>
+    <Alert v-if="message && !adding"><AlertDescription>{{ message }}</AlertDescription></Alert>
+    <PaginatedTable ref="list" v-model="page" :items="keys" :label="t('Halaman SSH Keys', 'SSH key pages')" :caption="t('Daftar public key', 'Public keys list')"
+      :columns="[t('Public key', 'Public key'), t('Aksi', 'Actions')]">
+      <template #default="{ items }">
+        <TableRow v-for="k in items" :key="k.path" :data-search-destination="highlighted === k.path || undefined"
+          tabindex="-1" :class="highlighted === k.path && 'bg-accent/50'">
+          <TableCell>
+            <div class="flex items-center gap-3">
+              <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><KeyRound class="size-4" /></span>
+              <div class="grid min-w-0 gap-0.5">
+                <span class="flex items-center gap-2">
+                  <strong class="max-w-48 truncate">{{ k.label || k.path.split(/[\\/]/).pop() }}</strong>
+                  <Badge v-if="preferred === k.path" variant="outline" class="bg-success/10 text-success">Default</Badge>
+                </span>
+                <AppTooltip :text="k.fingerprint"><code class="max-w-48 truncate text-xs text-muted-foreground sm:max-w-64">{{ k.fingerprint }}</code></AppTooltip>
+              </div>
             </div>
-            <div class="flex items-center gap-1.5">
+          </TableCell>
+          <TableCell>
+            <div class="flex justify-end gap-1.5">
               <Button variant="ghost" size="sm" @click="preferred = preferred === k.path ? '' : k.path">
                 {{ preferred === k.path ? t("Hapus default", "Unset default") : t("Jadikan default", "Set default") }}
               </Button>
@@ -209,16 +216,16 @@ const { list, highlighted } = useSearchTarget(props, () => emit("handled"), targ
                 </span>
               </AppTooltip>
             </div>
-          </li>
-        </template>
-        <template #empty>
-          <div class="grid justify-items-center gap-1.5 px-4 py-8 text-center">
-            <span class="grid size-12 place-items-center rounded-xl bg-secondary text-muted-foreground"><KeyRound /></span>
-            <p class="font-semibold">{{ t("Belum ada public key", "No public keys yet") }}</p>
-            <p class="text-sm text-muted-foreground">{{ t("Klik Tambah key untuk membuat atau mengimpor key.", "Click Add key to generate or import a key.") }}</p>
-          </div>
-        </template>
-      </PaginatedList>
-    </section>
+          </TableCell>
+        </TableRow>
+      </template>
+      <template #empty>
+        <div class="grid justify-items-center gap-1.5 px-4 py-8 text-center">
+          <span class="grid size-12 place-items-center rounded-xl bg-secondary text-muted-foreground"><KeyRound /></span>
+          <p class="font-semibold">{{ t("Belum ada public key", "No public keys yet") }}</p>
+          <p class="text-sm text-muted-foreground">{{ t("Klik Tambah key untuk membuat atau mengimpor key.", "Click Add key to generate or import a key.") }}</p>
+        </div>
+      </template>
+    </PaginatedTable>
   </div>
 </template>

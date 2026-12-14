@@ -14,11 +14,23 @@ export interface FileItem {
   modified?: number;
   server?: string;
 }
-export interface FileContext {
-  local?: string;
-  remote?: string;
+export type FileSide = "local" | "remote";
+export interface FileSearchFolder {
+  side: FileSide;
+  path: string;
   server?: string;
+  hidden: boolean;
+  token: symbol;
+}
+export interface FileContext {
+  local?: FileSearchFolder;
+  remote?: FileSearchFolder;
   items: FileItem[];
+}
+export interface FileSearchBatch {
+  folder: FileSearchFolder;
+  items: FileItem[];
+  limited: boolean;
 }
 export interface SearchResult {
   kind: Kind;

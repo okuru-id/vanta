@@ -46,7 +46,7 @@ export function providers(data: Resources, loadLogs: () => boolean): SearchProvi
       return {
         kind: ssh ? "ssh" : "vpn", id: p.id, title: p.name, actions, last,
         subtitle: [KINDS[p.kind].label, address, p.group].filter(Boolean).join(" · "), status, online,
-        keywords: [address, p.group, p.kind === "ssh" ? p.user : ""].join(" "),
+        keywords: [address, p.group, KINDS[p.kind].label, p.kind === "ssh" ? p.user : ""].join(" "),
         preview: {
           [t("Protokol", "Protocol")]: KINDS[p.kind].label,
           [p.kind === "ssh" ? "Host" : "Endpoint"]: p.kind === "ssh" ? p.host : address,
@@ -94,7 +94,7 @@ export function providers(data: Resources, loadLogs: () => boolean): SearchProvi
     }) },
     { kind: "threads", search: () => data.threads.map(th => ({
       kind: "threads", id: th.id, title: th.title, subtitle: [th.profile.name, th.repo || th.cwd].filter(Boolean).join(" · "),
-      keywords: [th.profile.name, th.orchestrator?.name, th.repo, th.cwd].join(" "),
+      keywords: [th.profile.name, th.orchestrator?.name, th.delegatedTitle, th.repo, th.cwd].join(" "),
       actions: th.cwd ? ["workspace"] : [], online: data.running.includes(th.id),
       status: data.running.includes(th.id) ? t("Aktif", "Running") : undefined,
     })) },
@@ -111,17 +111,16 @@ export function providers(data: Resources, loadLogs: () => boolean): SearchProvi
       kind: "orchestrators", id: orchestrator.id, title: orchestrator.name,
       subtitle: [coordinator?.name, ...workers.map(w => w.name)].filter(Boolean).join(" · "),
     })) },
-    { kind: "proxy", search: () => proxies.value.map(({ endpoint: e }) => ({
-      kind: "proxy", id: e.protocol + ":" + e.host + ":" + e.port, title: e.host + ":" + e.port, subtitle: e.protocol,
+    { kind: "proxy", search: () => proxies.value.map(({ url, endpoint: e }) => ({
+      kind: "proxy", id: url, title: e.host + ":" + e.port, subtitle: e.protocol, keywords: url,
     })) },
     { kind: "logs", search: () => {
       if (!loadLogs()) return [];
       const profiles = data.profiles;
       return invoke<ActivityLogRow[]>("activity_log_list").then(rows =>
         activityLogEntries(rows, [], profiles, true).reverse().map(row => ({
-          kind: "logs" as const, id: row.key, title: row.text || row.label, subtitle: row.label,
+          kind: "logs" as const, id: row.key, title: row.text || row.label, subtitle: row.label, keywords: row.level,
         })));
     } },
-    { kind: "files", search: () => data.files.items.map(fileResult) },
   ];
 }

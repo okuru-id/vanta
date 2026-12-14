@@ -7,10 +7,10 @@ import { providers, fileResult } from "./providers";
 import { useRegistry } from "./registry";
 import { createIndexer, groupResults, inScope, keyOf, parseQuery, prefixes, rank } from "./ranking";
 import { remember } from "./history";
-import type { FileItem, HistoryEntry, Resources, Scope, SearchResult } from "./types";
+import type { FileItem, FileSearchBatch, FileSearchFolder, HistoryEntry, Resources, Scope, SearchResult } from "./types";
 
 export const fileRevision = ref(0);
-export function useGlobalSearch(data: Resources, open: Ref<boolean>) {
+export function useGlobalSearch(data: Resources, open: Ref<boolean>, folder: Ref<FileSearchFolder | undefined>) {
   const query = ref("");
   const tab = ref<Scope>("all");
   const connecting = ref(false);
@@ -18,12 +18,25 @@ export function useGlobalSearch(data: Resources, open: Ref<boolean>) {
   const enabled = computed(() => open.value && !locked.value);
   const history = useDb<HistoryEntry[]>("vanta-search-history", []);
   const expanded = ref<Record<string, number>>({});
-  const remoteQuery = ref("");
+  const recursiveQuery = ref("");
+  const recursiveLimited = ref(false);
   const wantsLogs = computed(() => !!parsed.value.text && inScope(parsed.value.scope, "logs"));
-  const wantsFiles = computed(() => parsed.value.scope === "files" || (!!parsed.value.text && parsed.value.scope === "all"));
-  const roots = computed(() => [data.currentThread?.cwd, data.files.local]);
+  const scopedFolder = computed(() => parsed.value.scope === "files" ? folder.value : undefined);
+  const folderChanged = computed(() => {
+    const current = scopedFolder.value;
+    return !!current && data.files[current.side]?.token !== current.token;
+  });
+  const wantsFiles = computed(() => !scopedFolder.value &&
+    (parsed.value.scope === "files" || (!!parsed.value.text && parsed.value.scope === "all")));
+  const roots = computed(() => [data.currentThread?.cwd, data.files.local?.path]);
   const truncated = ref([false, false]);
   const sources = providers(data, () => wantsLogs.value);
+  sources.push({ kind: "files", search() {
+    const current = scopedFolder.value;
+    if (folderChanged.value || (!current && !wantsFiles.value)) return [];
+    const items = data.files.items;
+    return (current ? items.filter(item => item.server === current.server) : items).map(fileResult);
+  } });
   // Keep a single snapshot per live root. Switching filters or reopening does not rescan.
   for (const slot of [0, 1]) {
     let cache: Promise<SearchResult[]> | undefined;
@@ -53,15 +66,25 @@ export function useGlobalSearch(data: Resources, open: Ref<boolean>) {
       return cache;
     } });
   }
-  const canRemote = computed(() => parsed.value.scope === "files" && !!parsed.value.text && !!data.files.remote && !!data.files.server);
+  const recursiveFolder = computed(() => {
+    if (parsed.value.scope !== "files" || folderChanged.value) return;
+    return scopedFolder.value ?? data.files.remote;
+  });
+  const canRecurse = computed(() => !!recursiveFolder.value && !!parsed.value.text);
   sources.push({ kind: "files", search(signal) {
-    const { server, remote: path } = data.files;
-    const term = remoteQuery.value;
-    if (!term || !server || !path) return [];
+    recursiveLimited.value = false;
+    const current = recursiveFolder.value;
+    const term = recursiveQuery.value;
+    if (!term || !current) return [];
+    const { path, server, hidden } = current;
     return new Promise<SearchResult[]>((resolve, reject) => {
       const timer = setTimeout(() => {
-        invoke<FileItem[]>("search_files", { path, server, query: term })
-          .then(rows => resolve(rows.map(item => fileResult({ ...item, server }))), reject);
+        invoke<FileItem[]>("search_files", { path, server: server ?? null, query: term }).then(rows => {
+          if (signal.aborted) return;
+          recursiveLimited.value = rows.length >= 300;
+          const visible = hidden ? rows : rows.filter(item => !item.name.startsWith("."));
+          resolve(visible.map(item => fileResult({ ...item, server })));
+        }, reject);
       }, 200);
       signal.addEventListener("abort", () => { clearTimeout(timer); resolve([]); }, { once: true });
     });
@@ -70,9 +93,9 @@ export function useGlobalSearch(data: Resources, open: Ref<boolean>) {
   watch([open, () => parsed.value.scope], () => {
     if (!open.value || parsed.value.scope !== "vpn") connecting.value = false;
   });
-  watch([query, tab, open, () => data.files.server, () => data.files.remote], () => {
+  watch([query, tab, open, recursiveFolder], () => {
     expanded.value = {};
-    remoteQuery.value = "";
+    recursiveQuery.value = "";
   }, { flush: "sync" });
   watch(locked, () => { query.value = ""; tab.value = "all"; });
   const byId = computed(() => new Map(index.value.map(row => [row.key, row.item])));
@@ -146,6 +169,15 @@ export function useGlobalSearch(data: Resources, open: Ref<boolean>) {
   function record(item: SearchResult) {
     history.value = remember(history.value, keyOf(item), parsed.value.scope, !!parsed.value.text);
   }
-  return { query, tab, connecting, parsed, expanded, labels, results, errors, pending, groups, record, canRemote, remoteQuery, truncated: computed(() => truncated.value.some(Boolean)),
+  const batch = computed<FileSearchBatch | undefined>(() => {
+    const current = scopedFolder.value;
+    if (!current || folderChanged.value || !parsed.value.text || pending.value.includes("files")) return;
+    const items = groups.value.get("files")?.flatMap(row => row.file ? [row.file] : []);
+    if (items?.length) return { folder: current, items, limited: recursiveLimited.value };
+  });
+  return {
+    query, tab, connecting, parsed, expanded, labels, results, errors, pending, groups, record,
+    scopedFolder, folderChanged, batch, canRecurse, recursiveFolder, recursiveQuery,
+    truncated: computed(() => recursiveLimited.value || (wantsFiles.value && truncated.value.some(Boolean))),
   };
 }

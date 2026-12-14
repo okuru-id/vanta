@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, ref, shallowRef, watch } from "vue";
 import { useMediaQuery } from "@vueuse/core";
 import { ArrowLeft, Ellipsis, LoaderCircle, PanelRight, RefreshCw, X } from "@lucide/vue";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -11,15 +11,18 @@ import { isMac } from "@/lib/os";
 import { locked } from "@/lib/master";
 import { fileRevision, useGlobalSearch } from "@/lib/global-search/useGlobalSearch";
 import { inScope, keyOf } from "@/lib/global-search/ranking";
-import type { Operation, Resources, Scope, SearchResult } from "@/lib/global-search/types";
+import type { FileSearchBatch, FileSearchFolder, Operation, Resources, Scope, SearchResult } from "@/lib/global-search/types";
 import SearchFilters from "./SearchFilters.vue";
 import SearchResults from "./SearchResults.vue";
 import SearchPreview from "./SearchPreview.vue";
 
-const props = defineProps<{ data: Resources; initial: Scope }>();
-const emit = defineEmits<{ run: [item: SearchResult, operation: Operation] }>();
+const props = defineProps<{ data: Resources; initial: Scope; initialFolder?: FileSearchFolder }>();
+const emit = defineEmits<{ run: [item: SearchResult, operation: Operation, folder?: FileSearchFolder]; showFiles: [batch: FileSearchBatch] }>();
 const open = defineModel<boolean>("open", { required: true });
-const { query, tab, connecting, parsed, expanded, labels, results, errors, pending, groups, record, canRemote, remoteQuery, truncated } = useGlobalSearch(props.data, open);
+const folder = shallowRef<FileSearchFolder>();
+const { query, tab, connecting, parsed, expanded, labels, results, errors, pending, groups, record,
+  scopedFolder, folderChanged, batch, canRecurse, recursiveFolder, recursiveQuery, truncated,
+} = useGlobalSearch(props.data, open, folder);
 const list = ref<InstanceType<typeof SearchResults>>();
 const input = ref<{ $el: HTMLElement }>();
 const focus = () => input.value?.$el.querySelector("input")?.focus();
@@ -44,7 +47,7 @@ const loading = computed(() => pending.value.some(kind => inScope(parsed.value.s
 const total = computed(() => [...groups.value.values()].reduce((sum, items) => sum + items.length, 0));
 const mod = isMac ? "Cmd" : "Ctrl";
 let origin: HTMLElement | null = null;
-let queued: { item: SearchResult; op: Operation } | undefined;
+let queued: { item: SearchResult; op: Operation; folder?: FileSearchFolder } | { batch: FileSearchBatch } | undefined;
 let moved = false;
 watch(open, value => {
   if (!value) return;
@@ -52,6 +55,7 @@ watch(open, value => {
   queued = undefined;
   preview.value = menu.value = false;
   query.value = "";
+  folder.value = props.initialFolder;
   tab.value = props.initial;
   moved = false;
 }, { immediate: true, flush: "sync" });
@@ -87,7 +91,13 @@ function choose(item: SearchResult, op: Operation = item.primary || "open") {
     return;
   }
   if (op !== "clear") record(item);
-  queued = { item, op };
+  const source = item.file && (scopedFolder.value ?? (item.file.server ? props.data.files.remote : undefined));
+  queued = { item, op, folder: source };
+  open.value = false;
+}
+function showFiles() {
+  if (!batch.value || locked.value || !open.value) return;
+  queued = { batch: batch.value };
   open.value = false;
 }
 function afterClose(event: Event) {
@@ -98,7 +108,10 @@ function afterClose(event: Event) {
   if (!locked.value) origin?.focus({ preventScroll: true });
   origin = null;
   query.value = "";
-  if (action && !locked.value) emit("run", action.item, action.op);
+  folder.value = undefined;
+  if (!action || locked.value) return;
+  if ("batch" in action) emit("showFiles", action.batch);
+  else emit("run", action.item, action.op, action.folder);
 }
 function showMenu(item?: SearchResult) {
   if (!item || item.disabled || !item.actions?.length) return;
@@ -159,7 +172,7 @@ function onHighlight(payload?: { value: unknown }) {
           <Button variant="ghost" size="sm" class="px-1.5 text-xs text-muted-foreground" :aria-label="t('Tutup', 'Close')" @click="open = false"><kbd class="hidden rounded border px-1.5 text-[10px] sm:block">Esc</kbd><ArrowLeft class="sm:hidden" /></Button>
         </div>
         <SearchFilters :labels="labels" :scope="parsed.scope" @change="change">
-          <Button v-if="parsed.scope === 'files'" size="icon-sm" variant="ghost" :aria-label="t('Muat ulang indeks', 'Refresh index')" @click="fileRevision++"><RefreshCw /></Button>
+          <Button v-if="parsed.scope === 'files' && !scopedFolder" size="icon-sm" variant="ghost" :aria-label="t('Muat ulang indeks', 'Refresh index')" @click="fileRevision++"><RefreshCw /></Button>
           <Button v-if="selected?.preview || preview" size="icon-sm" variant="ghost" :aria-pressed="preview" :aria-label="t('Pratinjau', 'Preview')" :disabled="!selected?.preview" :class="preview && 'bg-accent'" @click="preview = !preview"><PanelRight /></Button>
         </SearchFilters>
         <div v-if="connecting" class="flex shrink-0 items-center justify-between px-4 text-xs text-muted-foreground">
@@ -170,9 +183,16 @@ function onHighlight(payload?: { value: unknown }) {
           {{ t("Gagal memuat", "Could not load") }} {{ labels[error.kind] }}
           <Button size="sm" variant="link" @click="focus(); error.retry()">{{ t("Coba lagi", "Retry") }}</Button>
         </div>
-        <div v-if="parsed.scope === 'files' && (canRemote || truncated)" class="flex shrink-0 items-center gap-2 px-3 text-xs text-muted-foreground">
+        <div v-if="scopedFolder" class="flex shrink-0 items-center gap-2 border-b px-3 text-xs text-muted-foreground">
+          <span v-if="folderChanged" role="status">{{ t("Folder sudah berganti.", "The folder has changed.") }}</span>
+          <span v-else class="truncate" :title="scopedFolder.path">{{ scopedFolder.path }}</span>
+          <Button variant="link" size="sm" class="ml-auto shrink-0" @click="folder = undefined; focus()">{{ t("Semua lokasi", "All locations") }}</Button>
+        </div>
+        <div v-if="parsed.scope === 'files' && (canRecurse || truncated)" class="flex shrink-0 items-center gap-2 px-3 text-xs text-muted-foreground">
           <span v-if="truncated">{{ t("Indeks dibatasi", "Index limited") }}</span>
-          <Button v-if="canRemote" variant="link" size="sm" :disabled="!!remoteQuery" @click="focus(); remoteQuery = parsed.text">{{ t("Cari juga di subfolder SFTP", "Also search SFTP subfolders") }}</Button>
+          <Button v-if="canRecurse" variant="link" size="sm" :disabled="!!recursiveQuery" @click="focus(); recursiveQuery = parsed.text">
+            {{ recursiveFolder?.server ? t("Cari juga di subfolder SFTP", "Also search SFTP subfolders") : t("Cari juga di subfolder", "Also search subfolders") }}
+          </Button>
         </div>
         <div class="relative flex min-h-0 flex-1">
           <div v-show="desktop || !withPreview" class="relative min-w-0 flex-1">
@@ -191,7 +211,7 @@ function onHighlight(payload?: { value: unknown }) {
         </div>
         <div role="status" aria-live="polite" class="sr-only">{{ total }} {{ t("hasil", "results") }}</div>
       </Combobox>
-      <footer class="flex shrink-0 items-center gap-4 border-t px-3 py-1.5 text-[11px] text-muted-foreground">
+      <footer class="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-t px-3 py-1.5 text-[11px] text-muted-foreground sm:gap-x-4">
         <span class="hidden sm:block">↑ ↓ &nbsp;{{ t("Navigasi", "Navigate") }}</span>
         <Button size="sm" variant="ghost" class="h-7 px-1.5 text-xs" :disabled="!selected || selected.disabled" @click="selected && choose(selected)"><kbd class="hidden sm:inline">↵</kbd>{{ operations[primary] }}</Button>
         <DropdownMenu v-if="selected?.actions?.length" v-model:open="menu">
@@ -202,7 +222,8 @@ function onHighlight(payload?: { value: unknown }) {
             <DropdownMenuItem v-for="op in selected.actions" :key="op" @select="choose(selected!, op)">{{ operations[op] }}</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        <span class="ml-auto hidden sm:block">Esc &nbsp;{{ t("Tutup", "Close") }}</span>
+        <Button v-if="batch" size="sm" variant="outline" class="ml-auto" @click="showFiles">{{ t("Tampilkan hasil di panel", "Show results in panel") }}</Button>
+        <span v-else class="ml-auto hidden sm:block">Esc &nbsp;{{ t("Tutup", "Close") }}</span>
       </footer>
     </DialogContent>
   </Dialog>

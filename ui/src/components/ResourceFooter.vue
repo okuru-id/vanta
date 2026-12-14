@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import AppTooltip from "@/components/AppTooltip.vue";
+import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { invoke } from "@tauri-apps/api/core";
-import { Cpu, MemoryStick } from "@lucide/vue";
+import { ChevronUp, Cpu, MemoryStick } from "@lucide/vue";
 import { computed, onMounted, onUnmounted, shallowRef } from "vue";
 import { lang, t } from "@/lib/i18n";
 import type AgentChat from "./AgentChat.vue";
@@ -14,6 +16,7 @@ interface ResourceUsage {
   cpuPercent: number | null;
   memoryBytes: number;
   memoryKind: "pss" | "rss";
+  memoryBreakdown: { vantaBytes: number; webviewBytes: number };
 }
 
 const usage = shallowRef<ResourceUsage | null>(null);
@@ -23,11 +26,16 @@ const cpu = computed(() => usage.value?.cpuPercent == null
   ? "—"
   : `${cpuFormat.value.format(usage.value.cpuPercent / 100)} core`);
 const memory = computed(() => usage.value
-  ? `${integer.value.format(usage.value.memoryBytes / 1024 ** 2)} MiB ${usage.value.memoryKind.toUpperCase()}`
+  ? `${formatMemory(usage.value.memoryBytes)} ${usage.value.memoryKind.toUpperCase()}`
   : "—");
+const memoryTitle = computed(() => t("Rincian RAM", "RAM breakdown"));
 const memoryDescription = computed(() => usage.value?.memoryKind === "pss"
-  ? t("RAM Vanta. PSS membagi RAM bersama sesuai porsi tiap proses.", "Vanta RAM. PSS counts each process's share of shared RAM.")
-  : t("RAM Vanta. RSS menghitung RAM bersama di setiap proses yang memakainya.", "Vanta RAM. RSS counts shared RAM in each process that uses it."));
+  ? t("PSS membagi RAM bersama sesuai porsi tiap proses.", "PSS counts each process's share of shared RAM.")
+  : t("RSS menghitung RAM bersama di setiap proses yang memakainya.", "RSS counts shared RAM in each process that uses it."));
+
+function formatMemory(bytes: number) {
+  return `${integer.value.format(bytes / 1024 ** 2)} MiB`;
+}
 
 const SAMPLE_INTERVAL_MS = 8000;
 let active = false;
@@ -108,17 +116,54 @@ function onQuotaWheel(event: WheelEvent) {
           <dd class="font-medium">{{ cpu }}</dd>
         </div>
       </AppTooltip>
-      <AppTooltip :text="usage ? memoryDescription : t('Data RAM belum tersedia', 'RAM data is unavailable')">
-        <div
-          class="flex items-center gap-0.5"
-        >
-          <dt class="flex items-center gap-0.5 text-muted-foreground">
-            <MemoryStick aria-hidden="true" class="size-3 shrink-0" />
-            <span class="sr-only xl:not-sr-only">RAM</span>
-          </dt>
-          <dd class="font-medium">{{ memory }}</dd>
-        </div>
-      </AppTooltip>
+      <div>
+        <dt class="sr-only">RAM</dt>
+        <dd>
+          <Popover>
+            <PopoverTrigger as-child>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                class="group h-5 gap-0.5 px-1 text-xs"
+                :aria-label="`${memoryTitle} (${memory})`"
+              >
+                <MemoryStick aria-hidden="true" class="size-3 shrink-0 text-muted-foreground" />
+                <span class="hidden text-muted-foreground xl:inline">RAM</span>
+                <span>{{ memory }}</span>
+                <ChevronUp aria-hidden="true" class="size-3 shrink-0 text-muted-foreground group-data-[state=open]:rotate-180" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent
+              side="top"
+              align="end"
+              :collision-padding="8"
+              class="w-56 space-y-2 p-3 text-xs"
+              :aria-label="memoryTitle"
+            >
+              <h2 class="font-semibold">{{ memoryTitle }}</h2>
+              <template v-if="usage">
+                <dl class="space-y-1.5 tabular-nums">
+                  <div class="flex items-center justify-between gap-3">
+                    <dt>{{ t("Proses Vanta", "Vanta process") }}</dt>
+                    <dd>{{ formatMemory(usage.memoryBreakdown.vantaBytes) }}</dd>
+                  </div>
+                  <div class="flex items-center justify-between gap-3">
+                    <dt>WebView</dt>
+                    <dd>{{ formatMemory(usage.memoryBreakdown.webviewBytes) }}</dd>
+                  </div>
+                  <div class="flex items-center justify-between gap-3 border-t pt-1.5 font-medium">
+                    <dt>Total</dt>
+                    <dd>{{ memory }}</dd>
+                  </div>
+                </dl>
+                <p class="leading-snug text-muted-foreground">{{ memoryDescription }}</p>
+              </template>
+              <p v-else class="text-muted-foreground">{{ t("Data RAM belum tersedia", "RAM data is unavailable") }}</p>
+            </PopoverContent>
+          </Popover>
+        </dd>
+      </div>
     </dl>
     <div class="flex shrink-0 items-center gap-1 border-l pl-1 empty:hidden"><slot /></div>
     </div>

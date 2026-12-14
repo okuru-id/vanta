@@ -166,7 +166,8 @@ Gunakan `\` sebelum awalan untuk mencari karakter literal. Panah memilih hasil, 
 **Aliran data**
 
 - `App.vue` menyediakan navigasi, status koneksi, tab terminal, sesi agent, serta tujuan aksi. Komponen di `ui/src/components/global-search/` menampilkan hasil. Modul tujuan menerima ID untuk menemukan baris yang tepat setelah dimuat, termasuk saat daftar memakai pagination.
-- `ui/src/lib/global-search/` memisahkan provider, pengindeksan, ranking, dan riwayat. Provider menyiapkan metadata tampilan. Jangan mengirim objek kredensial, command snippet, isi file, percakapan atau teks log mentah ke indeks. Filter lokal tetap tersedia di daftar masing-masing.
+- `ui/src/lib/global-search/` memisahkan provider, pengindeksan, ranking, dan riwayat. Provider menyiapkan metadata tampilan. Jangan mengirim objek kredensial, command snippet, isi file, percakapan atau teks log mentah ke indeks.
+- Gunakan palet untuk pencarian daftar utama. Filter pilihan seperti grup, tag, protokol, negara, dan level log tersedia di modul masing-masing. Pencarian kontekstual tersedia di pemilih dialog, arsip, riwayat delegasi, detail log koneksi, proyek, editor, dan jawaban agent.
 - Ranking mengutamakan kecocokan persis, awalan, substring, lalu fuzzy. Frekuensi, waktu akses, konteks, judul dan ID menentukan urutan berikutnya. Kategori menampilkan lima hasil awal. Daftar virtual mempertahankan fokus saat hasil tambahan muncul.
 - `vanta-search-history` menyimpan maksimal 50 ID hasil, kategori, waktu, frekuensi, dan penanda penggunaan kueri di database lokal. Pencarian terakhir dibangun ulang dari label saat ini. Teks kueri, path file, Vault, SSH key, proxy, log, dan tab terminal tidak disimpan dalam riwayat ini. Hapus riwayat melalui palet atau Pengaturan → Keamanan. Waktu pemakaian koneksi milik modul koneksi tetap terpisah.
 
@@ -174,7 +175,8 @@ Gunakan `\` sebelum awalan untuk mencari karakter literal. Panah memilih hasil, 
 
 - IPC `global_file_index` membaca metadata workspace thread terpilih dan folder lokal aktif. Batasnya 30.000 entri per root, mengikuti aturan ignore, tanpa menelusuri symlink, folder tersembunyi, atau seluruh direktori home dan root filesystem. Daftar folder yang sudah dibuka di File tetap dapat dicari.
 - Snapshot di memori dibuang saat root berubah, file disimpan, folder dimuat ulang, indeks di-refresh, atau Vanta dikunci. Perubahan dari luar Vanta dapat memerlukan refresh manual pada tab File.
-- Pencarian rekursif SFTP hanya berjalan melalui aksi eksplisit di tab File setelah server dibuka di modul File. Pencarian ini memakai batas server yang sama dengan modul File. Membuka hasil remote memilih item di folder server. Editor File menangani file teks lokal. Respons IPC yang terlambat tidak mengganti hasil baru, meski operasi native yang sudah berjalan dapat berlanjut hingga selesai.
+- Tombol **Cari** dan `Ctrl/Cmd+F` pada daftar File membuka palet untuk folder panel yang aktif. Aksi **Cari juga di subfolder** memulai pencarian rekursif lokal atau SFTP. **Tampilkan hasil di panel** memungkinkan pemilihan dan transfer beberapa hasil sekaligus.
+- Pencarian rekursif SFTP memerlukan koneksi panel aktif dan aksi eksplisit di palet. Membuka hasil remote memilih item di folder server. Editor File menangani file teks lokal. Palet mengabaikan respons IPC jika kueri atau folder berganti, meski operasi native yang sedang berjalan dapat berlanjut hingga selesai.
 
 ## 6. Keamanan
 

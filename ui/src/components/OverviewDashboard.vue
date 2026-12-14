@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Bot, CalendarDays, CircleCheck, CirclePlay, Download, Globe, House, Info, Laptop, LoaderCircle,
+  ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Bot, CalendarDays, CircleCheck, CirclePlay, Download, Globe, Info, Laptop, LoaderCircle,
   Route, ShieldCheck, ShieldOff, SquareTerminal, Terminal, Upload, Zap,
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -88,16 +89,10 @@ const card = "rounded-[15px] border bg-card";
 </script>
 
 <template>
-  <div class="flex flex-wrap items-center gap-4">
-    <House class="size-8 text-muted-foreground" />
-    <div class="mr-auto">
-      <h1 class="sr-only">{{ t("Ringkasan", "Overview") }}</h1>
-      <p class="text-muted-foreground">
-        {{ t("Dashboard ringkas: status koneksi, topologi jaringan, dan aktivitas terbaru.", "At a glance: connection status, network topology and recent activity.") }}
-      </p>
-    </div>
-    <span class="flex items-center gap-2 rounded-[10px] border bg-card px-4 py-2.5 text-sm tabular-nums"><CalendarDays class="size-4 text-muted-foreground" />{{ date }}</span>
-  </div>
+  <WorkspacePagePanel :title="t('Ringkasan', 'Overview')"
+    :description="t('Status koneksi, topologi jaringan, dan aktivitas terbaru.', 'Connection status, network topology, and recent activity.')">
+    <div><CalendarDays aria-hidden="true" /><dt>{{ t("Tanggal", "Date") }}</dt><dd>{{ date }}</dd></div>
+  </WorkspacePagePanel>
 
   <div class="grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
     <div class="grid min-w-0 gap-5">
@@ -256,7 +251,7 @@ const card = "rounded-[15px] border bg-card";
     <section :class="card" class="p-5">
       <div class="flex items-center justify-between">
         <h2 class="flex items-center gap-2 text-base font-bold"><Zap class="size-5 text-success" />{{ t("Aktivitas terbaru", "Recent activity") }}</h2>
-        <button type="button" class="flex items-center gap-1 text-xs text-accent-foreground hover:underline" @click="emit('go', 'logs')">{{ t("Lihat semua", "View all") }}<ArrowRight class="size-3.5" /></button>
+        <Button variant="link" size="sm" class="text-accent-foreground" @click="emit('go', 'logs')">{{ t("Lihat semua", "View all") }}<ArrowRight class="size-3.5" /></Button>
       </div>
       <ul class="mt-3">
         <li v-for="(a, i) in activity" :key="i" class="flex items-center gap-3 border-b py-3 last:border-0">

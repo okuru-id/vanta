@@ -60,8 +60,6 @@ const props = defineProps<{
   filtered?: boolean;
   favorites?: string[];
   lastUsed?: Record<string, number>;
-  /** Teks dari kotak cari global. */
-  query?: string;
 }>();
 const emit = defineEmits<{ open: [p: Profile]; connect: [p: Profile]; disconnect: [p: Profile]; transfer: [p: Profile]; favorite: [id: string]; delete: [p: Profile] }>();
 
@@ -71,12 +69,10 @@ const folder = ref("all");
 const groupNames = computed(() => [...new Set(props.profiles.map((p) => p.group).filter(Boolean))].sort((a, b) => a.localeCompare(b)));
 
 const rows = computed(() => {
-  const q = (props.query || "").trim().toLowerCase();
   const list = props.profiles.filter(
     (p) =>
       (kind.value === "all" || p.kind === kind.value) &&
-      (folder.value === "all" || folder.value === (p.group ? "g:" + p.group : "none")) &&
-      (!q || `${p.name} ${p.group} ${endpoint(p)} ${subtitle(p)}`.toLowerCase().includes(q)),
+      (folder.value === "all" || folder.value === (p.group ? "g:" + p.group : "none")),
   );
   // Urut per grup (tanpa grup paling bawah); urutan di dalam grup tetap.
   return grouped.value ? list.sort((a, b) => groupOrder(a).localeCompare(groupOrder(b))) : list;
@@ -106,7 +102,7 @@ const pages = computed(() => Math.max(1, Math.ceil(items.value.length / pageSize
 const page = computed(() => Math.min(wanted.value, pages.value));
 const start = computed(() => (page.value - 1) * pageSize.value);
 const pageRows = computed(() => items.value.slice(start.value, start.value + pageSize.value));
-watch([() => props.query, kind, folder, pageSize], () => (wanted.value = 1));
+watch([kind, folder, pageSize], () => (wanted.value = 1));
 
 const STATUS_TEXT: Record<Phase, string> = {
   connected: "text-success",
@@ -159,11 +155,10 @@ function rowMenu(p: Profile): MenuEntry[] {
 </script>
 
 <template>
-  <div class="overflow-hidden rounded-[15px] border bg-card">
+  <div class="grid min-w-0 gap-5">
     <div
       v-if="!workspace"
-      class="flex flex-wrap items-center gap-y-3 border-b p-4"
-      :class="$slots.actions ? 'gap-x-2' : 'gap-x-3'"
+      class="workspace-actions"
     >
       <Select v-if="!ssh" v-model="kind">
         <SelectTrigger :aria-label="t('Filter tipe', 'Filter type')"><SelectValue /></SelectTrigger>
@@ -181,161 +176,165 @@ function rowMenu(p: Profile): MenuEntry[] {
         </SelectContent>
       </Select>
       <span class="text-xs text-muted-foreground" :class="!$slots.actions && 'ml-auto'">{{ rows.length }} {{ t("koneksi", rows.length === 1 ? "connection" : "connections") }}</span>
-      <div v-if="$slots.actions" class="ml-auto"><slot name="actions" /></div>
+      <div v-if="$slots.actions" class="ms-auto min-w-0"><slot name="actions" /></div>
     </div>
 
-    <Table>
-      <TableHeader class="bg-muted">
-        <TableRow class="text-[11px] tracking-[1px] uppercase hover:bg-transparent [&>th]:font-bold [&>th]:text-foreground/75">
-          <TableHead class="pl-5">{{ t("Koneksi", "Connection") }}</TableHead>
-          <TableHead v-if="!ssh">{{ t("Tipe", "Type") }}</TableHead>
-          <TableHead class="hidden md:table-cell">
-            <span class="inline-flex items-center gap-1">
-              Endpoint
-              <AppTooltip :text="hideEndpoints ? t('Tampilkan endpoint dan login', 'Show endpoints and logins') : t('Sensor endpoint dan login', 'Hide endpoints and logins')">
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  :aria-pressed="hideEndpoints"
-                  :aria-label="hideEndpoints ? t('Tampilkan endpoint dan login', 'Show endpoints and logins') : t('Sensor endpoint dan login', 'Hide endpoints and logins')"
-                  @click="hideEndpoints = !hideEndpoints"
-                >
-                  <component :is="hideEndpoints ? EyeOff : Eye" />
-                </Button>
-              </AppTooltip>
-            </span>
-          </TableHead>
-          <TableHead v-if="!ssh">Status</TableHead>
-          <TableHead v-if="workspace" class="hidden xl:table-cell">{{ t("Terakhir dipakai", "Last used") }}</TableHead>
-          <TableHead class="pr-5 text-right">{{ t("Aksi", "Actions") }}</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        <template v-for="(p, i) in pageRows" :key="'id' in p ? p.id : 'group:' + p.group">
-        <TableRow v-if="grouped && (i === 0 || pageRows[i - 1].group !== p.group)" class="bg-muted/40 hover:bg-muted/40">
-          <TableCell :colspan="columns" class="p-0 text-xs font-semibold text-muted-foreground">
-            <button
-              type="button"
-              class="flex w-full items-center gap-2 py-2 pl-5 text-left hover:text-foreground"
-              :aria-expanded="!folded.includes(p.group)"
-              @click="toggleGroup(p.group)"
-            >
-              <ChevronRight class="size-3.5 transition-transform" :class="!folded.includes(p.group) && 'rotate-90'" />
-              <Folder class="size-3.5" />{{ p.group || t("Tanpa grup", "No group") }}
-              <span class="font-normal">· {{ count(p.group) }}</span>
-            </button>
-          </TableCell>
-        </TableRow>
-        <ContextActions v-if="'id' in p" :items="() => rowMenu(p)">
-        <TableRow class="group/row cursor-pointer" @click="emit('open', p)">
-          <TableCell class="py-3.5 pl-5">
-            <div class="flex items-center gap-3">
-              <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground">
-                <KindIcon :kind="p.kind" class="size-4" />
+    <div class="workspace-table">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>{{ t("Koneksi", "Connection") }}</TableHead>
+            <TableHead v-if="!ssh">{{ t("Tipe", "Type") }}</TableHead>
+            <TableHead class="hidden md:table-cell">
+              <span class="inline-flex items-center gap-1">
+                Endpoint
+                <AppTooltip :text="hideEndpoints ? t('Tampilkan endpoint dan login', 'Show endpoints and logins') : t('Sensor endpoint dan login', 'Hide endpoints and logins')">
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    :aria-pressed="hideEndpoints"
+                    :aria-label="hideEndpoints ? t('Tampilkan endpoint dan login', 'Show endpoints and logins') : t('Sensor endpoint dan login', 'Hide endpoints and logins')"
+                    @click="hideEndpoints = !hideEndpoints"
+                  >
+                    <component :is="hideEndpoints ? EyeOff : Eye" />
+                  </Button>
+                </AppTooltip>
               </span>
-              <span class="grid min-w-0 gap-0.5">
-                <span class="truncate font-semibold">{{ p.name }}</span>
-                <span class="truncate text-xs text-muted-foreground" :class="hideEndpoints && 'tracking-widest select-none'">{{ hideEndpoints ? MASK : subtitle(p) }}</span>
-              </span>
-            </div>
-          </TableCell>
-          <TableCell v-if="!ssh">
-            <Badge variant="outline" :class="p.kind === 'ssh' ? 'text-violet-500 dark:text-violet-300 bg-violet-500/10' : 'text-success bg-success/10'">{{ KINDS[p.kind].label }}</Badge>
-          </TableCell>
-          <TableCell class="hidden max-w-56 text-muted-foreground md:table-cell">
-            <div class="flex items-center gap-1">
-              <span class="truncate" :class="hideEndpoints && 'tracking-widest select-none'">{{ hideEndpoints ? MASK : endpoint(p) || "—" }}</span>
-              <AppTooltip :text="t('Salin konfigurasi', 'Copy config')">
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  class="shrink-0 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100"
-                  :aria-label="t('Salin konfigurasi', 'Copy config')"
-                  @click.stop="copyConfig(p)"
-                >
-                  <Copy />
-                </Button>
-              </AppTooltip>
-            </div>
-          </TableCell>
-          <TableCell v-if="!ssh" class="text-xs" :class="STATUS_TEXT[phaseOf(p)]">{{ p.kind === "ssh" ? "—" : "● " + PHASE_TEXT[phaseOf(p)] }}</TableCell>
-          <TableCell v-if="workspace" class="hidden text-xs text-muted-foreground xl:table-cell">{{ lastUsed?.[p.id] ? dateFormat.format(lastUsed[p.id]) : "—" }}</TableCell>
-          <TableCell class="pr-5">
-            <div class="flex items-center justify-end gap-1.5" @click.stop>
-              <Button v-if="p.kind !== 'ssh' && running(p)" size="sm" variant="secondary" :disabled="busy" @click="emit('disconnect', p)">
-                Disconnect
-              </Button>
+            </TableHead>
+            <TableHead v-if="!ssh">Status</TableHead>
+            <TableHead v-if="workspace" class="hidden xl:table-cell">{{ t("Terakhir dipakai", "Last used") }}</TableHead>
+            <TableHead class="text-right">{{ t("Aksi", "Actions") }}</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          <template v-for="(p, i) in pageRows" :key="'id' in p ? p.id : 'group:' + p.group">
+          <TableRow v-if="grouped && (i === 0 || pageRows[i - 1].group !== p.group)" class="bg-muted/40 hover:bg-muted/40">
+            <TableCell :colspan="columns" class="p-0 text-xs font-semibold text-muted-foreground">
               <Button
-                v-else
+                type="button"
+                variant="ghost"
                 size="sm"
-                variant="secondary"
-                :disabled="(busy && p.kind !== 'ssh') || phaseOf(p) === 'disconnecting'"
-                @click="emit('connect', p)"
+                class="h-auto w-full justify-start rounded-none py-2 ps-5 text-left text-xs font-semibold hover:bg-transparent hover:text-foreground"
+                :aria-expanded="!folded.includes(p.group)"
+                @click="toggleGroup(p.group)"
               >
-                {{ p.kind === 'ssh' ? t("Buka terminal", "Open terminal") : "Connect" }}
+                <ChevronRight class="size-3.5 transition-transform" :class="!folded.includes(p.group) && 'rotate-90'" />
+                <Folder class="size-3.5" />{{ p.group || t("Tanpa grup", "No group") }}
+                <span class="font-normal">· {{ count(p.group) }}</span>
               </Button>
-              <AppTooltip v-if="p.kind === 'ssh'" :text="t('Transfer file (SCP)', 'Transfer files (SCP)')">
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  class="size-8 text-muted-foreground"
-                  :aria-label="`${t('Transfer file', 'Transfer files')} ${p.name}`"
-                  @click="emit('transfer', p)"
-                >
-                  <ArrowUpDown class="size-3.5" />
+            </TableCell>
+          </TableRow>
+          <ContextActions v-if="'id' in p" :items="() => rowMenu(p)">
+          <TableRow class="group/row cursor-pointer" @click="emit('open', p)">
+            <TableCell>
+              <div class="flex items-center gap-3">
+                <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground">
+                  <KindIcon :kind="p.kind" class="size-4" />
+                </span>
+                <span class="grid min-w-0 gap-0.5">
+                  <span class="truncate font-semibold">{{ p.name }}</span>
+                  <span class="truncate text-xs text-muted-foreground" :class="hideEndpoints && 'tracking-widest select-none'">{{ hideEndpoints ? MASK : subtitle(p) }}</span>
+                </span>
+              </div>
+            </TableCell>
+            <TableCell v-if="!ssh">
+              <Badge variant="outline" :class="p.kind === 'ssh' ? 'text-violet-500 dark:text-violet-300 bg-violet-500/10' : 'text-success bg-success/10'">{{ KINDS[p.kind].label }}</Badge>
+            </TableCell>
+            <TableCell class="hidden max-w-56 text-muted-foreground md:table-cell">
+              <div class="flex items-center gap-1">
+                <span class="truncate" :class="hideEndpoints && 'tracking-widest select-none'">{{ hideEndpoints ? MASK : endpoint(p) || "—" }}</span>
+                <AppTooltip :text="t('Salin konfigurasi', 'Copy config')">
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    class="shrink-0 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100"
+                    :aria-label="t('Salin konfigurasi', 'Copy config')"
+                    @click.stop="copyConfig(p)"
+                  >
+                    <Copy />
+                  </Button>
+                </AppTooltip>
+              </div>
+            </TableCell>
+            <TableCell v-if="!ssh" class="text-xs" :class="STATUS_TEXT[phaseOf(p)]">{{ p.kind === "ssh" ? "—" : "● " + PHASE_TEXT[phaseOf(p)] }}</TableCell>
+            <TableCell v-if="workspace" class="hidden text-xs text-muted-foreground xl:table-cell">{{ lastUsed?.[p.id] ? dateFormat.format(lastUsed[p.id]) : "—" }}</TableCell>
+            <TableCell>
+              <div class="flex items-center justify-end gap-1.5" @click.stop>
+                <Button v-if="p.kind !== 'ssh' && running(p)" size="sm" variant="secondary" :disabled="busy" @click="emit('disconnect', p)">
+                  Disconnect
                 </Button>
-              </AppTooltip>
-              <AppTooltip :text="`Edit ${p.name}`">
                 <Button
-                  size="icon"
-                  variant="ghost"
-                  class="size-8 text-muted-foreground"
-                  :aria-label="`Edit ${p.name}`"
-                  @click="emit('open', p)"
+                  v-else
+                  size="sm"
+                  variant="secondary"
+                  :disabled="(busy && p.kind !== 'ssh') || phaseOf(p) === 'disconnecting'"
+                  @click="emit('connect', p)"
                 >
-                  <Pencil class="size-3.5" />
+                  {{ p.kind === 'ssh' ? t("Buka terminal", "Open terminal") : "Connect" }}
                 </Button>
-              </AppTooltip>
-              <Button v-if="workspace" size="icon-sm" variant="ghost" :aria-pressed="favorites?.includes(p.id)" :aria-label="t('Favorit', 'Favorite') + ' ' + p.name" @click="emit('favorite', p.id)">
-                <Star :class="favorites?.includes(p.id) && 'fill-amber-400 text-amber-400'" />
-              </Button>
-            </div>
-          </TableCell>
-        </TableRow>
-        </ContextActions>
-        </template>
-        <TableEmpty v-if="rows.length === 0" :colspan="columns" class="text-muted-foreground">
-          {{
-            profiles.length || (workspace && filtered)
-              ? t("Tidak ada koneksi yang cocok.", "No matching connections.")
-              : ssh
-                ? t("Belum ada server SSH. Klik Tambah SSH untuk mulai.", "No SSH servers yet. Click Add SSH to start.")
-                : t("Belum ada koneksi. Klik Tambah koneksi untuk mulai.", "No connections yet. Click Add connection to start.")
-          }}
-        </TableEmpty>
-      </TableBody>
-    </Table>
+                <AppTooltip v-if="p.kind === 'ssh'" :text="t('Transfer file (SCP)', 'Transfer files (SCP)')">
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    class="size-8 text-muted-foreground"
+                    :aria-label="`${t('Transfer file', 'Transfer files')} ${p.name}`"
+                    @click="emit('transfer', p)"
+                  >
+                    <ArrowUpDown class="size-3.5" />
+                  </Button>
+                </AppTooltip>
+                <AppTooltip :text="`Edit ${p.name}`">
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    class="size-8 text-muted-foreground"
+                    :aria-label="`Edit ${p.name}`"
+                    @click="emit('open', p)"
+                  >
+                    <Pencil class="size-3.5" />
+                  </Button>
+                </AppTooltip>
+                <Button v-if="workspace" size="icon-sm" variant="ghost" :aria-pressed="favorites?.includes(p.id)" :aria-label="t('Favorit', 'Favorite') + ' ' + p.name" @click="emit('favorite', p.id)">
+                  <Star :class="favorites?.includes(p.id) && 'fill-amber-400 text-amber-400'" />
+                </Button>
+              </div>
+            </TableCell>
+          </TableRow>
+          </ContextActions>
+          </template>
+          <TableEmpty v-if="rows.length === 0" :colspan="columns" class="text-muted-foreground">
+            {{
+              profiles.length || (workspace && filtered)
+                ? t("Tidak ada koneksi yang cocok.", "No matching connections.")
+                : ssh
+                  ? t("Belum ada server SSH. Klik Tambah SSH untuk mulai.", "No SSH servers yet. Click Add SSH to start.")
+                  : t("Belum ada koneksi. Klik Tambah koneksi untuk mulai.", "No connections yet. Click Add connection to start.")
+            }}
+          </TableEmpty>
+        </TableBody>
+      </Table>
 
-    <nav
-      v-if="rows.length"
-      :aria-label="t('Halaman tabel', 'Table pages')"
-      class="flex flex-wrap items-center gap-2 border-t px-5 py-3 text-xs text-muted-foreground tabular-nums"
-    >
-      <span>{{ t("Baris per halaman", "Rows per page") }}</span>
-      <Select v-model="pageSize">
-        <SelectTrigger size="sm" class="text-xs" :aria-label="t('Baris per halaman', 'Rows per page')"><SelectValue /></SelectTrigger>
-        <SelectContent>
-          <SelectItem v-for="n in PAGE_SIZES" :key="n" :value="n">{{ n }}</SelectItem>
-        </SelectContent>
-      </Select>
-      <span class="mr-auto ml-2">{{ start + 1 }}–{{ start + pageRows.length }} {{ t("dari", "of") }} {{ items.length }}</span>
-      <Button size="icon-sm" variant="outline" :disabled="page === 1" :aria-label="t('Halaman sebelumnya', 'Previous page')" @click="wanted = page - 1">
-        <ChevronLeft />
-      </Button>
-      <span aria-live="polite">{{ t("Halaman", "Page") }} {{ page }} / {{ pages }}</span>
-      <Button size="icon-sm" variant="outline" :disabled="page === pages" :aria-label="t('Halaman berikutnya', 'Next page')" @click="wanted = page + 1">
-        <ChevronRight />
-      </Button>
-    </nav>
+      <nav
+        v-if="rows.length"
+        :aria-label="t('Halaman tabel', 'Table pages')"
+        class="workspace-pagination"
+      >
+        <span>{{ t("Baris per halaman", "Rows per page") }}</span>
+        <Select v-model="pageSize">
+          <SelectTrigger size="sm" class="text-xs" :aria-label="t('Baris per halaman', 'Rows per page')"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem v-for="n in PAGE_SIZES" :key="n" :value="n">{{ n }}</SelectItem>
+          </SelectContent>
+        </Select>
+        <span class="mr-auto ml-2">{{ start + 1 }}–{{ start + pageRows.length }} {{ t("dari", "of") }} {{ items.length }}</span>
+        <Button size="icon-sm" variant="outline" :disabled="page === 1" :aria-label="t('Halaman sebelumnya', 'Previous page')" @click="wanted = page - 1">
+          <ChevronLeft />
+        </Button>
+        <span aria-live="polite">{{ t("Halaman", "Page") }} {{ page }} / {{ pages }}</span>
+        <Button size="icon-sm" variant="outline" :disabled="page === pages" :aria-label="t('Halaman berikutnya', 'Next page')" @click="wanted = page + 1">
+          <ChevronRight />
+        </Button>
+      </nav>
+    </div>
   </div>
 </template>

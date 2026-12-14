@@ -9,7 +9,10 @@ interface VersionInfo {
   installable: boolean;
 }
 
-// Pembaruan tetap berjalan saat pengguna berpindah tab Preferences.
+// State modul untuk tabel Settings: pembaruan berjalan saat berpindah tab Preferences.
+// Blok <script> pertama tetap tanpa setup; state grup juga disimpan di sini supaya
+// posisi lipatan bertahan saat komponen dibongkar (tab Preferences berganti).
+const FOLD_KEY = "vanta-folded-agent-groups";
 const versions = reactive(new Map<string, VersionInfo | null>());
 const checkingVersions = reactive(new Set<string>());
 const updating = ref("");
@@ -24,9 +27,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEventListener } from "@vueuse/core";
 import { toast } from "vue-sonner";
-import { ArrowUp, ChevronDown, Download, CircleUser, FolderOpen, KeyRound, LoaderCircle, LogIn, Pencil, RefreshCw, ShieldAlert, ShieldOff, Plus, Sparkles, Star, Trash2, X } from "@lucide/vue";
+import { ArrowUp, ChevronDown, ChevronRight, Download, CircleUser, Folder, FolderOpen, KeyRound, LoaderCircle, LogIn, Pencil, RefreshCw, ShieldAlert, ShieldOff, Plus, Sparkles, Star, Trash2, X } from "@lucide/vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import AgentQuota from "@/components/AgentQuota.vue";
+import GroupPicker from "@/components/GroupPicker.vue";
 import SwitchField from "@/components/SwitchField.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -34,10 +38,12 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { dbGet, dbSet } from "@/lib/db";
 import { agentProfiles as profiles, agyLoginCommand, agyNamedAccountMessage, agyNamedAccountsSupported, catalog, checkClaudeAuth, checkCommandAvailable, claudeAuthStatus, claudeLoginCommand, codexLoginCommand, isAgy, isClaude, isCodex, isVibe, readAgentEnv, vibeLoginCommand, verifyAgyAccount, writeAgentEnv, type AgentProfile } from "@/lib/agentThreads";
 import { confirm } from "@/lib/confirm";
-import { t } from "@/lib/i18n";
+import { lang, t } from "@/lib/i18n";
 
 const props = defineProps<{ target?: SearchTarget }>();
 const emit = defineEmits<{ handled: []; open: []; run: [command: string] }>();
@@ -49,6 +55,7 @@ interface Draft {
   cwd: string;
   defaultModel: string;
   account: string;
+  group: string;
   bypass: boolean;
   env: { key: string; value: string }[];
 }
@@ -59,6 +66,16 @@ const verifying = ref("");
 const verifyUrls = reactive<Record<string, string>>({});
 const refreshKey = reactive<Record<string, number>>({});
 const pendingRefresh = new Set<string>();
+// Filter grup: "all", "none" (tanpa grup), atau "g:<nama>".
+const folder = ref("all");
+// Grup yang dilipat; key "" berarti "Tanpa grup".
+const foldedGroups = ref<string[]>([]);
+try {
+  const saved: unknown = JSON.parse(dbGet(FOLD_KEY) ?? "[]");
+  if (Array.isArray(saved)) foldedGroups.value = saved.filter((g): g is string => typeof g === "string");
+} catch {
+  // Penyimpanan tidak tersedia: semua grup terbuka.
+}
 
 const versionKey = (command: string) => command.trim().replace(/\s+/g, " ");
 const commands = computed(() => [...new Set(profiles.value.map(p => versionKey(p.command)))]);
@@ -66,6 +83,52 @@ const rows = computed(() => profiles.value.map(p => {
   const command = versionKey(p.command);
   return { p, command, version: versions.get(command) };
 }));
+
+// --- Grouping tabel (bebas dan keluarga akun) ---
+const familyOf = (p: AgentProfile) =>
+  isAgy(p.command) ? "Antigravity"
+  : isCodex(p.command) ? "Codex"
+  : isVibe(p.command) ? "Vibe"
+  : undefined;
+const groupName = (value: string) => value.trim().replace(/\s+/g, " ");
+const familyCounts = computed(() => {
+  const counts = new Map<string, number>();
+  for (const p of profiles.value) {
+    const family = familyOf(p);
+    if (family) counts.set(family, (counts.get(family) ?? 0) + 1);
+  }
+  return counts;
+});
+const effectiveGroup = (p: AgentProfile) => {
+  const manual = p.group ? groupName(p.group) : "";
+  if (manual) return manual;
+  const family = familyOf(p);
+  return family && (familyCounts.value.get(family) ?? 0) > 1 ? family : "";
+};
+const groupNames = computed(() => [...new Set(profiles.value.map((p) => effectiveGroup(p)).filter(Boolean))]
+  .sort((a, b) => a.localeCompare(b, lang.value, { numeric: true })));
+const manualGroupCount = (value: string) => profiles.value.filter((p) => p.group?.trim() === value).length;
+const autoFamily = (value: string) => !manualGroupCount(value) && (value === "Antigravity" || value === "Codex" || value === "Vibe");
+const groupedRows = computed(() => rows.value
+  .filter(({ p }) => folder.value === "all" || folder.value === (effectiveGroup(p) ? "g:" + effectiveGroup(p) : "none"))
+  .map((row) => ({ ...row, grp: effectiveGroup(row.p) }))
+  .sort((a, b) => groupOrder(a.grp).localeCompare(groupOrder(b.grp)) || a.p.name.localeCompare(b.p.name, lang.value)));
+const hasGroups = computed(() => groupNames.value.length > 0);
+const groupOrder = (value: string) => (value ? "0" + value.toLocaleLowerCase(lang.value) : "1");
+const countGroup = (value: string) => groupedRows.value.filter((r) => r.grp === value).length;
+type Item = typeof groupedRows.value[number] | { grp: string; folded: true };
+const items = computed<Item[]>(() => {
+  const out: Item[] = [];
+  for (const row of groupedRows.value) {
+    if (!hasGroups.value || !foldedGroups.value.includes(row.grp)) out.push(row);
+    else if (out.at(-1)?.grp !== row.grp) out.push({ grp: row.grp, folded: true });
+  }
+  return out;
+});
+function toggleGroup(group: string) {
+  foldedGroups.value = foldedGroups.value.includes(group) ? foldedGroups.value.filter((g) => g !== group) : [...foldedGroups.value, group];
+  try { dbSet(FOLD_KEY, JSON.stringify(foldedGroups.value)); } catch { /* tetap berlaku untuk sesi ini */ }
+}
 
 async function checkVersion(command: string) {
   if (checkingVersions.has(command) || updating.value === command) return;
@@ -150,6 +213,7 @@ async function edit(p?: AgentProfile, preset?: (typeof catalog)[number], account
     cwd: p?.cwd || "",
     defaultModel: p?.defaultModel ?? "",
     account: p?.account || account,
+    group: p?.group || "",
     bypass: !!p?.bypass,
     env: p ? Object.entries(saved).map(([key, value]) => ({ key, value })) : (preset?.env || []).map((key) => ({ key, value: "" })),
   };
@@ -181,6 +245,7 @@ async function save() {
       envKeys: Object.keys(env),
       ...(defaultModel && { defaultModel }),
       ...(account && { account }),
+      ...(d.group.trim() && { group: groupName(d.group) }),
       ...(d.bypass && { bypass: true }),
     };
     const i = profiles.value.findIndex((p) => p.id === d.id);
@@ -256,15 +321,29 @@ async function remove(p: AgentProfile) {
   profiles.value = profiles.value.filter((x) => x.id !== p.id);
   await writeAgentEnv(p.id, {}).catch(() => {});
 }
+watch(folder, (value) => {
+  if (value !== "all" && value !== "none" && !groupNames.value.includes(value.slice(2))) folder.value = "all";
+});
+
 const { highlighted } = useSearchTarget(props, () => emit("handled"), target => {
   const index = profiles.value.findIndex(item => item.id === target.id);
   return index;
 });
+
+// Pencarian global melompat ke baris: buka grupnya (dan lepas filter) bila terlipat/disembunyikan.
+watch(highlighted, (id) => {
+  if (!id) return;
+  const p = profiles.value.find((x) => x.id === id);
+  if (!p) return;
+  const grp = effectiveGroup(p);
+  if (folder.value !== "all" && folder.value !== (grp ? "g:" + grp : "none")) folder.value = "all";
+  if (foldedGroups.value.includes(grp)) toggleGroup(grp);
+});
 </script>
 
 <template>
-  <section class="overflow-hidden rounded-[15px] border bg-card">
-    <div class="flex flex-wrap items-center gap-3 border-b py-2 pr-2 pl-4">
+  <section class="grid min-w-0 gap-5">
+    <div class="workspace-actions">
       <div class="mr-auto grid">
         <h2 class="text-sm font-semibold">
           {{ t("Koneksi agent", "Agent connections") }} <span class="font-normal text-muted-foreground">· {{ profiles.length }}</span>
@@ -283,6 +362,14 @@ const { highlighted } = useSearchTarget(props, () => emit("handled"), target => 
           @click="refreshVersions"
         ><RefreshCw :class="checkingVersions.size > 0 && 'animate-spin'" /></Button>
       </AppTooltip>
+      <Select v-if="groupNames.length" v-model="folder">
+        <SelectTrigger :aria-label="t('Filter grup', 'Filter group')"><Folder /><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="all">{{ t("Semua grup", "All groups") }}</SelectItem>
+          <SelectItem v-for="g in groupNames" :key="g" :value="'g:' + g">{{ g }}</SelectItem>
+          <SelectItem value="none">{{ t("Tanpa grup", "No group") }}</SelectItem>
+        </SelectContent>
+      </Select>
       <DropdownMenu>
         <DropdownMenuTrigger as-child>
           <Button variant="outline">{{ t("Dari preset", "From preset") }}<ChevronDown class="opacity-60" /></Button>
@@ -305,96 +392,117 @@ const { highlighted } = useSearchTarget(props, () => emit("handled"), target => 
       </DropdownMenu>
       <Button @click="edit()"><Plus />{{ t("Tambah agent", "Add agent") }}</Button>
     </div>
+    <div class="workspace-table">
     <Table>
       <TableHeader>
         <TableRow>
-          <TableHead class="pl-4">{{ t("Agent", "Agent") }}</TableHead>
+          <TableHead>{{ t("Agent", "Agent") }}</TableHead>
           <TableHead>{{ t("Perintah", "Command") }}</TableHead>
           <TableHead>{{ t("Versi", "Version") }}</TableHead>
           <TableHead>{{ t("Sisa kuota", "Quota left") }}</TableHead>
-          <TableHead class="pr-4 text-right">{{ t("Aksi", "Actions") }}</TableHead>
+          <TableHead class="text-right">{{ t("Aksi", "Actions") }}</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
-        <TableRow v-for="{ p, command, version } in rows" :key="p.id" :data-search-destination="highlighted === p.id || undefined" tabindex="-1" :class="highlighted === p.id && 'bg-accent/50'">
-          <TableCell class="pl-4 whitespace-normal">
+        <template v-for="(item, i) in items" :key="'p' in item ? item.p.id : 'group:' + item.grp">
+        <TableRow v-if="hasGroups && (i === 0 || items[i - 1].grp !== item.grp)" class="bg-muted/40 hover:bg-muted/40">
+          <TableCell colspan="5" class="p-0 text-xs font-semibold text-muted-foreground">
+            <button
+              type="button"
+              class="flex w-full items-center gap-2 py-2 pl-4 text-left hover:text-foreground"
+              :aria-expanded="!foldedGroups.includes(item.grp)"
+              @click="toggleGroup(item.grp)"
+            >
+              <ChevronRight class="size-3.5 transition-transform" :class="!foldedGroups.includes(item.grp) && 'rotate-90'" />
+              <Folder class="size-3.5" />{{ item.grp || t("Tanpa grup", "No group") }}
+              <span class="font-normal">· {{ countGroup(item.grp) }}</span>
+              <span v-if="autoFamily(item.grp)" class="font-normal text-muted-foreground">{{ t("grup otomatis per akun", "auto group per account") }}</span>
+            </button>
+          </TableCell>
+        </TableRow>
+        <TableRow v-if="'p' in item" :data-search-destination="highlighted === item.p.id || undefined" tabindex="-1" :class="highlighted === item.p.id && 'bg-accent/50'">
+          <TableCell class="whitespace-normal">
             <span class="flex items-center gap-3">
-              <AppTooltip :text="version && !version.installed ? t('Belum terpasang', 'Not installed') : undefined"><span class="grid size-8 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground" :class="{ 'opacity-50 grayscale': version && !version.installed }"><AgentLogo :name="p.name" :command="p.command" class="size-[18px]" /></span></AppTooltip>
+              <AppTooltip :text="item.version && !item.version.installed ? t('Belum terpasang', 'Not installed') : undefined"><span class="grid size-8 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground" :class="{ 'opacity-50 grayscale': item.version && !item.version.installed }"><AgentLogo :name="item.p.name" :command="item.p.command" class="size-[18px]" /></span></AppTooltip>
               <span class="grid min-w-0 gap-1">
-                <strong class="truncate">{{ p.name }}</strong>
-                <AppTooltip v-if="p.cwd" :text="t('Folder kerja', 'Working folder') + ': ' + p.cwd">
+                <strong class="truncate">{{ item.p.name }}</strong>
+                <AppTooltip v-if="item.p.cwd" :text="t('Folder kerja', 'Working folder') + ': ' + item.p.cwd">
                   <span class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
-                    <FolderOpen class="size-3.5 shrink-0" /><span class="truncate font-mono">{{ p.cwd }}</span>
+                    <FolderOpen class="size-3.5 shrink-0" /><span class="truncate font-mono">{{ item.p.cwd }}</span>
                   </span>
                 </AppTooltip>
-                <AppTooltip v-if="p.defaultModel" :text="t('Model default', 'Default model') + ': ' + p.defaultModel">
+                <AppTooltip v-if="item.p.defaultModel" :text="t('Model default', 'Default model') + ': ' + item.p.defaultModel">
                   <span class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
-                    <Star class="size-3.5 shrink-0" /><span class="truncate font-mono">{{ p.defaultModel }}</span>
+                    <Star class="size-3.5 shrink-0" /><span class="truncate font-mono">{{ item.p.defaultModel }}</span>
                   </span>
                 </AppTooltip>
-                <span v-if="(p.account && hasAccount(p.command)) || p.bypass || p.envKeys?.length" class="flex flex-wrap gap-1">
-                  <Badge v-if="p.account && hasAccount(p.command)" variant="outline"><CircleUser />{{ p.account }}</Badge>
-                  <AppTooltip v-if="p.envKeys?.length" :text="t('Variabel lingkungan', 'Environment variables') + ': ' + p.envKeys.join(', ')"><Badge variant="outline"><KeyRound />{{ p.envKeys.length }} env</Badge></AppTooltip>
-                  <AppTooltip v-if="p.bypass" :text="t('Semua aksi diizinkan otomatis', 'All actions auto-approved')"><Badge variant="outline" class="border-amber-500/40 text-amber-600 dark:text-amber-400"><ShieldOff />Bypass</Badge></AppTooltip>
+                <span v-if="(item.p.account && hasAccount(item.p.command)) || effectiveGroup(item.p) || item.p.bypass || item.p.envKeys?.length" class="flex flex-wrap gap-1">
+                  <Badge v-if="(item.p.account && hasAccount(item.p.command))" variant="outline"><CircleUser />{{ item.p.account }}</Badge>
+                  <Badge v-if="effectiveGroup(item.p)" variant="secondary"><Folder />{{ effectiveGroup(item.p) }}</Badge>
+                  <AppTooltip v-if="item.p.envKeys?.length" :text="t('Variabel lingkungan', 'Environment variables') + ': ' + item.p.envKeys.join(', ')"><Badge variant="outline"><KeyRound />{{ item.p.envKeys.length }} env</Badge></AppTooltip>
+                  <AppTooltip v-if="item.p.bypass" :text="t('Semua aksi diizinkan otomatis', 'All actions auto-approved')"><Badge variant="outline" class="border-amber-500/40 text-amber-600 dark:text-amber-400"><ShieldOff />Bypass</Badge></AppTooltip>
                 </span>
               </span>
             </span>
           </TableCell>
-          <AppTooltip :text="p.command"><TableCell class="max-w-64 truncate font-mono text-xs text-muted-foreground">{{ p.command }}</TableCell></AppTooltip>
+          <AppTooltip :text="item.p.command"><TableCell class="max-w-64 truncate font-mono text-xs text-muted-foreground">{{ item.p.command }}</TableCell></AppTooltip>
           <TableCell>
             <div class="grid justify-items-start gap-1 text-xs" aria-live="polite">
-              <span v-if="version?.installed" class="font-mono tabular-nums">{{ version.installed }}</span>
-              <span v-else-if="checkingVersions.has(command)" class="flex items-center gap-1.5 text-muted-foreground"><LoaderCircle class="size-3 animate-spin" />{{ t("Memeriksa…", "Checking…") }}</span>
-              <span v-else class="text-muted-foreground">{{ version ? t("Belum terpasang", "Not installed") : t("Tidak tersedia", "Unavailable") }}</span>
-              <Badge v-if="needsLogin(p)" variant="outline" class="border-amber-500/40 text-amber-600 dark:text-amber-400"><ShieldAlert />{{ t("Belum login", "Not signed in") }}</Badge>
+              <span v-if="item.version?.installed" class="font-mono tabular-nums">{{ item.version.installed }}</span>
+              <span v-else-if="checkingVersions.has(item.command)" class="flex items-center gap-1.5 text-muted-foreground"><LoaderCircle class="size-3 animate-spin" />{{ t("Memeriksa…", "Checking…") }}</span>
+              <span v-else class="text-muted-foreground">{{ item.version ? t("Belum terpasang", "Not installed") : t("Tidak tersedia", "Unavailable") }}</span>
+              <Badge v-if="needsLogin(item.p)" variant="outline" class="border-amber-500/40 text-amber-600 dark:text-amber-400"><ShieldAlert />{{ t("Belum login", "Not signed in") }}</Badge>
               <Button
-                v-if="version?.updateAvailable || updating === command"
+                v-if="item.version?.updateAvailable || updating === item.command"
                 variant="outline"
                 size="xs"
-                :disabled="!!updating || checkingVersions.has(command)"
-                :aria-label="t(`Perbarui ${p.name} ke ${version?.latest}`, `Update ${p.name} to ${version?.latest}`)"
-                @click="updateAgent(p, command)"
+                :disabled="!!updating || checkingVersions.has(item.command)"
+                :aria-label="t(`Perbarui ${item.p.name} ke ${item.version?.latest}`, `Update ${item.p.name} to ${item.version?.latest}`)"
+                @click="updateAgent(item.p, item.command)"
               >
-                <LoaderCircle v-if="updating === command" class="animate-spin" />
+                <LoaderCircle v-if="updating === item.command" class="animate-spin" />
                 <ArrowUp v-else />
-                {{ updating === command ? (version?.installed ? t("Memperbarui…", "Updating…") : t("Memasang…", "Installing…")) : t(`Perbarui ke ${version?.latest}`, `Update to ${version?.latest}`) }}
+                {{ updating === item.command ? (item.version?.installed ? t("Memperbarui…", "Updating…") : t("Memasang…", "Installing…")) : t(`Perbarui ke ${item.version?.latest}`, `Update to ${item.version?.latest}`) }}
               </Button>
               <Button
-                v-else-if="version?.installable"
+                v-else-if="item.version?.installable"
                 variant="outline"
                 size="xs"
-                :disabled="!!updating || checkingVersions.has(command)"
-                @click="updateAgent(p, command)"
+                :disabled="!!updating || checkingVersions.has(item.command)"
+                @click="updateAgent(item.p, item.command)"
               ><Download />{{ t("Pasang", "Install") }}</Button>
-              <span v-else-if="version?.checkFailed" class="text-muted-foreground">{{ t("Cek pembaruan gagal", "Update check failed") }}</span>
+              <span v-else-if="item.version?.checkFailed" class="text-muted-foreground">{{ t("Cek pembaruan gagal", "Update check failed") }}</span>
             </div>
           </TableCell>
-          <TableCell><AgentQuota :profile="p" :refresh="refreshKey[p.id]" dash @verify="(url) => setVerify(p.id, url)" /></TableCell>
-          <TableCell class="pr-4">
+          <TableCell><AgentQuota :profile="item.p" :refresh="refreshKey[item.p.id]" dash @verify="(url) => setVerify(item.p.id, url)" /></TableCell>
+          <TableCell>
             <div class="flex justify-end gap-1">
-              <AppTooltip v-if="verifyUrls[p.id]" :text="t('Buka tautan verifikasi akun Google di browser', 'Open Google account verification link in browser')">
+              <AppTooltip v-if="verifyUrls[item.p.id]" :text="t('Buka tautan verifikasi akun Google di browser', 'Open Google account verification link in browser')">
                 <Button
                   variant="outline"
                   size="sm"
                   class="border-amber-500/40 text-amber-600 hover:text-amber-700 dark:text-amber-400"
-                  :disabled="verifying === p.id"
-                  @click="verify(p)"
+                  :disabled="verifying === item.p.id"
+                  @click="verify(item.p)"
                 >
-                  <LoaderCircle v-if="verifying === p.id" class="animate-spin" />
+                  <LoaderCircle v-if="verifying === item.p.id" class="animate-spin" />
                   <ShieldAlert v-else />
                   {{ t("Verifikasi", "Verify") }}
                 </Button>
               </AppTooltip>
-              <Button v-if="isAgy(p.command) || (p.account && hasAccount(p.command)) || isVibe(p.command) || needsLogin(p)" variant="outline" size="sm"
-                :aria-label="t(`Login ${p.name}`, `Sign in to ${p.name}`)" @click="login(p)"><LogIn />Login</Button>
-              <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${p.name}`" @click="edit(p)"><Pencil /></Button>
-              <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${p.name}`, `Delete ${p.name}`)" @click="remove(p)"><Trash2 /></Button>
+              <Button v-if="isAgy(item.p.command) || (item.p.account && hasAccount(item.p.command)) || isVibe(item.p.command) || needsLogin(item.p)" variant="outline" size="sm"
+                :aria-label="t(`Login ${item.p.name}`, `Sign in to ${item.p.name}`)" @click="login(item.p)"><LogIn />Login</Button>
+              <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${item.p.name}`" @click="edit(item.p)"><Pencil /></Button>
+              <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${item.p.name}`, `Delete ${item.p.name}`)" @click="remove(item.p)"><Trash2 /></Button>
             </div>
           </TableCell>
         </TableRow>
+        </template>
         <TableEmpty v-if="!profiles.length" :colspan="5">{{ t("Belum ada agent. Tambahkan dari preset atau buat sendiri.", "No agents yet. Add one from a preset or create your own.") }}</TableEmpty>
+        <TableEmpty v-else-if="!items.length" :colspan="5">{{ t("Tidak ada agent di grup ini.", "No agents in this group.") }}</TableEmpty>
       </TableBody>
     </Table>
+    </div>
 
     <Dialog :open="!!draft" @update:open="(v) => v || (draft = null)">
       <DialogContent class="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
@@ -410,6 +518,13 @@ const { highlighted } = useSearchTarget(props, () => emit("handled"), target => 
           <Field class="gap-1.5">
             <FieldLabel for="agent-command">{{ t("Perintah", "Command") }}</FieldLabel>
             <Input id="agent-command" v-model="draft.command" required class="font-mono" spellcheck="false" placeholder="npx -y @agentclientprotocol/claude-agent-acp" />
+          </Field>
+          <Field class="gap-1.5">
+            <FieldLabel for="agent-group">{{ t("Grup", "Group") }}</FieldLabel>
+            <GroupPicker id="agent-group" v-model="draft.group" :groups="groupNames" />
+            <FieldDescription class="text-xs">
+              {{ t("Agent dengan grup yang sama dikelompokkan di tabel Settings. Kosongkan untuk mengelompokkan otomatis per keluarga akun (Antigravity, Codex, Vibe).", "Agents with the same group are grouped together in the Settings table. Leave empty to group automatically by account family (Antigravity, Codex, Vibe).") }}
+            </FieldDescription>
           </Field>
           <Field v-if="hasAccount(draft.command)" class="gap-1.5">
             <FieldLabel for="agent-account">{{ isCodex(draft.command) ? t("Akun Codex", "Codex account") : isVibe(draft.command) ? t("Akun Vibe", "Vibe account") : t("Akun Antigravity", "Antigravity account") }}</FieldLabel>

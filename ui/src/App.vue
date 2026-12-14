@@ -4,12 +4,12 @@ import AppTooltip from "@/components/AppTooltip.vue";
 import GlobalSearchTrigger from "@/components/global-search/GlobalSearchTrigger.vue";
 import { agentProfiles, isSignedOut } from "@/lib/agentThreads";
 import { useSnippets } from "@/lib/snippets";
-import type { Command, HistoryEntry, FileContext, FileItem, Operation, Resources, Scope, SearchResult, SearchTarget } from "@/lib/global-search/types";
+import type { Command, HistoryEntry, FileContext, FileItem, FileSearchBatch, FileSearchFolder, Operation, Resources, Scope, SearchResult, SearchTarget } from "@/lib/global-search/types";
 import type { AgentThread } from "@/lib/agentThreads";
 import { dbGet, dbSet, useDb } from "@/lib/db";
 import { reportActivity, type ConnectionLogLine } from "@/lib/activityIpc";
 import { useWorkspaceSidebarWidth } from "@/lib/workspaceSidebarWidth";
-import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
 import { getIdentifier, getVersion } from "@tauri-apps/api/app";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -45,6 +45,7 @@ import {
   Settings2,
   ShieldCheck,
   ShieldOff,
+  Timer,
   Sparkles,
   SquareTerminal,
   Terminal,
@@ -81,6 +82,7 @@ import { locked } from "@/lib/master";
 import { listenWorkspaceTools } from "@/lib/workspaceTools";
 import ContextActions from "@/components/ContextActions.vue";
 import ConnectionTable from "@/components/ConnectionTable.vue";
+import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
 import GroupPicker from "@/components/GroupPicker.vue";
 import { manualPlaces } from "@/lib/geo";
 import AgentWorkspace from "@/components/AgentWorkspace.vue";
@@ -95,7 +97,7 @@ import TransferForm from "@/components/TransferForm.vue";
 import WireguardForm from "@/components/WireguardForm.vue";
 import OpenvpnForm from "@/components/OpenvpnForm.vue";
 import NetbirdForm from "@/components/NetbirdForm.vue";
-import { createReusableTemplate, useDocumentVisibility, useEventListener, useTimeoutFn } from "@vueuse/core";
+import { createReusableTemplate, useDocumentVisibility, useElementSize, useEventListener, useTimeoutFn } from "@vueuse/core";
 import TerminalPasswordDialog from "@/components/TerminalPasswordDialog.vue";
 import WindowControls from "@/components/WindowControls.vue";
 import TerminalSshMenu from "@/components/TerminalSshMenu.vue";
@@ -160,22 +162,22 @@ type View = "proxy" | "vpn" | "files" | "snippets" | "vault" | "keys" | "prefere
 
 const CONNECTION_LOG_LIMIT = 500;
 const ACTIVE: Phase[] = ["connecting", "connected", "reconnecting", "disconnecting"];
-const NAV: { view: View; icon: typeof LayoutGrid }[] = [
+const workspaceTools = [
   { view: "overview", icon: LayoutGrid },
+  { view: "agent", icon: Sparkles },
+  { view: "orchestrators", icon: Workflow },
   { view: "connections", icon: Network },
   { view: "vpn", icon: ShieldCheck },
   { view: "ssh", icon: SquareTerminal },
+  { view: "proxy", icon: Route },
+  { view: "local", icon: Terminal },
   { view: "files", icon: Folder },
   { view: "snippets", icon: Braces },
   { view: "logs", icon: ScrollText },
-];
-const quickNav = [{ view: "agent", icon: Sparkles }, { view: "local", icon: Terminal }] as const;
-const preferencesNav = { view: "preferences" as View, icon: Cog };
-const workspaceTools = [
-  quickNav[0], { view: "orchestrators", icon: Workflow },
-  ...NAV.slice(0, 4), { view: "proxy", icon: Route }, quickNav[1], ...NAV.slice(4),
-  { view: "vault", icon: LockKeyhole }, { view: "keys", icon: KeyRound },
+  { view: "vault", icon: LockKeyhole },
+  { view: "keys", icon: KeyRound },
 ] as const;
+const preferencesNav = { view: "preferences" as View, icon: Cog };
 const PetChooser = defineAsyncComponent(() => import("@/components/PetChooser.vue"));
 const AgentSettings = defineAsyncComponent(() => import("@/components/AgentSettings.vue"));
 const AgentOrchestratorSettings = defineAsyncComponent(() => import("@/components/AgentOrchestratorSettings.vue"));
@@ -229,30 +231,25 @@ onMounted(async () => {
   if (typeof visible === "boolean") inTray.value = !visible;
 });
 useEventListener(window, "focus", () => { inTray.value = false; });
-const isWorkspaceTool = computed(() => workspaceTools.some(item => item.view === view.value));
-const hasWorkspaceHeaderContent = computed(() =>
-  ["connections", "ssh", "local"].includes(view.value),
-);
 const [DefineConnectionActions, ConnectionActions] = createReusableTemplate();
-const search = ref("");
-const threadSearch = ref("");
-const orchestratorSearch = ref("");
-const logSearch = ref("");
-const proxySearch = ref("");
+const connectionLogSearch = ref("");
 const searchScope = ref<Scope>("all");
+const searchFolder = shallowRef<FileSearchFolder>();
 const searchTargetRow = ref<SearchTarget>();
 const fileTarget = ref<{ file: FileItem; reveal: boolean }>();
-const filesWorkspace = ref<{ searchContext: FileContext }>();
+const filesWorkspace = ref<InstanceType<typeof WorkspaceFiles>>();
 const snippets = useSnippets();
-function openSearch(scope: Scope = "all") {
+function openSearch(scope: Scope = "all", folder?: FileSearchFolder) {
   if (locked.value || commandPaletteOpen.value || document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')) return;
   searchScope.value = scope;
+  searchFolder.value = folder;
   commandPaletteOpen.value = true;
 }
 const commandPaletteOpen = ref(false);
 watch(locked, active => {
   if (!active) return;
   commandPaletteOpen.value = false;
+  searchFolder.value = undefined;
   searchTargetRow.value = fileTarget.value = undefined;
 });
 const group = ref<"all" | "ssh" | "vpn" | "favorites">("all");
@@ -263,17 +260,6 @@ const favorites = useDb<string[]>("vanta-favorites", []);
 function toggleFavorite(id: string) {
   favorites.value = favorites.value.includes(id) ? favorites.value.filter(x => x !== id) : [...favorites.value, id];
 }
-const searchTarget = computed(() => {
-  if (view.value === "agent") return threadSearch;
-  if (view.value === "orchestrators") return orchestratorSearch;
-  if (view.value === "proxy") return proxySearch;
-  if (view.value === "logs" || connectionLogProfileId.value) return logSearch;
-  return search;
-});
-const localFilter = computed({
-  get: () => searchTarget.value.value,
-  set: (text: string) => { searchTarget.value.value = text; },
-});
 const topBarWindow = getCurrentWindow();
 const topBarControls = [
   "button", "input", "label", "textarea", "select", "a[href]", "summary",
@@ -326,7 +312,7 @@ const selectedId = ref("");
 /** Salinan profil yang sedang diedit; null saat memilih tipe koneksi baru. */
 const form = ref<Profile | null>(null);
 const connectionLogProfileId = computed(() => view.value === "detail" && form.value?.kind !== "ssh" ? form.value?.id : undefined);
-watch([() => view.value === "logs", connectionLogProfileId], () => { logSearch.value = ""; });
+watch(connectionLogProfileId, () => { connectionLogSearch.value = ""; });
 /** Menu asal halaman detail. */
 const listView = computed(() => (form.value?.kind === "ssh" ? "ssh" : "connections"));
 /** Halaman asal pengaturan terminal dan transfer file. */
@@ -438,6 +424,8 @@ const meshBusy = ref("");
 const authUrl = ref("");
 
 const logs = ref<ConnectionLogLine[]>([]);
+const resourceFooter = ref<InstanceType<typeof ResourceFooter> | null>(null);
+const { height: footerHeight } = useElementSize(resourceFooter, undefined, { box: "border-box" });
 /** Posisi setelah digeser (px dari kiri-atas); null = pojok kanan bawah. */
 const petPosition = useDb<{ x: number; y: number } | null>("vanta-pet-position", null);
 let petDrag: { id: number; startX: number; startY: number; lastX: number; offsetX: number; offsetY: number } | null = null;
@@ -630,13 +618,12 @@ function messageOf(p: Profile): string {
 }
 
 const listedConnections = computed(() => {
-  const query = search.value.trim().toLowerCase();
   return profiles.value.filter(p => {
     if (group.value === "favorites" && !favorites.value.includes(p.id)) return false;
     if (group.value === "ssh" && p.kind !== "ssh") return false;
     if (group.value === "vpn" && p.kind === "ssh") return false;
     if (folder.value !== "all" && folder.value !== (p.group ? "g:" + p.group : "none")) return false;
-    return `${p.name} ${p.group} ${endpoint(p)} ${KINDS[p.kind].label}`.toLowerCase().includes(query);
+    return true;
   });
 });
 const connectionFilters = computed(() => [
@@ -1028,12 +1015,10 @@ function runSnippet(key: number, command: string) {
   reportActivity("snippet");
 }
 function openMenu(v: View) {
-  if (v !== view.value) search.value = "";
   if (v === "local" && !pickedTerm.value) openLocal();
   else view.value = v;
 }
 
-const searchResultRevision = reactive({ logs: 0, proxy: 0 });
 watch(view, () => {
   searchTargetRow.value = undefined;
   fileTarget.value = undefined;
@@ -1090,7 +1075,13 @@ const searchData: Resources = reactive({
   phase: phaseOf, duration,
 });
 
-async function runSearchAction(item: SearchResult, operation: Operation) {
+function showFileSearchResults(batch: FileSearchBatch) {
+  if (!locked.value && !filesWorkspace.value?.showSearchResults(batch)) {
+    toast.info(t("Folder sudah berganti.", "The folder has changed."));
+  }
+}
+
+async function runSearchAction(item: SearchResult, operation: Operation, folder?: FileSearchFolder) {
   try {
     if (locked.value) return;
     const status = await invoke<{ unlocked: boolean }>("master_status");
@@ -1151,7 +1142,11 @@ async function runSearchAction(item: SearchResult, operation: Operation) {
         agentWorkspace.value?.selectThreadById(thread.id, true);
       }
     } else if (kind === "files" && item.file) {
-      if (item.file.server && searchData.files.server !== item.file.server) return;
+      if (folder && searchData.files[folder.side]?.token !== folder.token) {
+        toast.info(t("Folder sudah berganti.", "The folder has changed."));
+        return;
+      }
+      if (item.file.server && searchData.files.remote?.server !== item.file.server) return;
       if (operation === "copy") await navigator.clipboard.writeText(item.file.path);
       else {
         openMenu("files");
@@ -1161,15 +1156,10 @@ async function runSearchAction(item: SearchResult, operation: Operation) {
       const snippet = snippets.value.find(s => s.id === id);
       if (!snippet) return;
       await navigator.clipboard.writeText(snippet.command);
-    } else if (kind === "snippets" || kind === "vault" || kind === "keys") {
+    } else if (kind === "snippets" || kind === "vault" || kind === "keys" ||
+      kind === "proxy" || kind === "logs" || kind === "orchestrators") {
       openMenu(kind);
-      search.value = "";
       searchTargetRow.value = { id, operation };
-    } else if (kind === "proxy" || kind === "logs" || kind === "orchestrators") {
-      openMenu(kind);
-      if (kind !== "orchestrators") searchResultRevision[kind]++;
-      await nextTick();
-      if (!locked.value && view.value === kind) localFilter.value = item.title;
     }
     if (operation === "copy") toast.success(t("Disalin", "Copied"));
   } catch {
@@ -1310,7 +1300,6 @@ onMounted(async () => {
   ready.value = true;
 });
 
-const tinyLabel = "text-[11px] font-extrabold tracking-[1.5px] text-label uppercase";
 const termTab = "flex h-6 shrink-0 items-center rounded-md border text-xs font-medium transition-colors";
 // Di dalam kotak terminal: tanpa garis tepi, warna dari tema terminal (currentColor).
 const termAction = "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-current/80 hover:bg-current/10 hover:text-current focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-current";
@@ -1432,7 +1421,8 @@ async function installUpdate() {
   <Toaster />
   <ConfirmDialog />
   <TerminalPasswordDialog />
-  <CommandPalette v-model:open="commandPaletteOpen" :data="searchData" :initial="searchScope" @run="runSearchAction" />
+  <CommandPalette v-model:open="commandPaletteOpen" :data="searchData" :initial="searchScope" :initial-folder="searchFolder"
+    @run="runSearchAction" @show-files="showFileSearchResults" />
   <!-- Kunci sekarang: tombol pintas aplikasi di belakangnya tidak ikut menerima tombol. -->
   <LockScreen v-if="locked" @keydown.stop @unlocked="locked = false" @reset="reloadPage" />
   <!-- Bukan toast: toast yang dibuat saat jendela masih di tray salah mengukur tingginya. -->
@@ -1704,9 +1694,12 @@ async function installUpdate() {
         </div>
       </header>
 
+      <div v-if="showTerm" class="workspace-page shrink-0 px-4 pt-2 pb-3">
+        <WorkspacePagePanel :title="title('local')" :description="shownTerm && tabTitle(shownTerm)" compact />
+      </div>
       <!-- Saat terminal tampil, tab ada di dalam kotak terminal. -->
       <div
-        :class="showTerm ? 'flex min-h-0 flex-1 flex-col' : 'contents'"
+        :class="showTerm ? 'mx-4 mb-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[15px] border' : 'contents'"
         :style="showTerm ? { background: THEMES[termConfig.theme].colors.background, color: THEMES[termConfig.theme].colors.foreground } : undefined"
       >
       <!-- Tab terminal lokal, SSH, dan transfer hanya ditampilkan di Terminal. -->
@@ -1834,7 +1827,6 @@ async function installUpdate() {
         :active="view === 'agent' && uiVisible"
         :tasks-open="tasksOpen"
         :sidebar-mini="sidebarMini"
-        v-model:thread-search="threadSearch"
         @state="(running, busy, count, waiting) => Object.assign(agent, { running, busy, count, waiting })"
         @failure="reactToPetFailure"
         @activate="openMenu('agent')"
@@ -1843,35 +1835,53 @@ async function installUpdate() {
 
       <!-- Hanya isi halaman yang di-scroll; header tetap di luar. -->
       <div v-show="!showTerm && view !== 'agent'" class="min-h-0 flex-1 overflow-auto px-4">
-      <div class="flex flex-col gap-5" :class="view === 'orchestrators' ? 'min-h-full py-2' : 'pt-2 pb-8'">
-        <h1 v-if="isWorkspaceTool && view !== 'overview'" class="sr-only">{{ title(view) }}</h1>
+      <div class="workspace-page flex min-w-0 flex-col gap-5 pt-2 pb-8">
         <Button v-if="view === 'terminal' || view === 'transfer'" variant="link" class="-mb-4 self-start px-0 text-muted-foreground hover:text-foreground" @click="view = backTo">
           <ArrowLeft /> {{ t("Kembali", "Back") }}
         </Button>
 
-        <section v-if="view === 'connections'" class="workspace-banner">
-          <div class="banner-copy">
-            <p>{{ t("Kelola koneksi, VPN, dan agent dalam satu ruang kerja.", "Manage your connections, VPN, and agents in one place.") }}</p>
-          </div>
-          <dl class="banner-stats">
-            <div><Server /><dt>{{ t("Koneksi", "Connections") }}</dt><dd>{{ profiles.length }}</dd></div>
-            <div><ShieldCheck /><dt>VPN</dt><dd>{{ connectedCount }}</dd></div>
-            <div><Sparkles /><dt>Agent</dt><dd>{{ agent.count }}</dd></div>
-          </dl>
-        </section>
+        <WorkspacePagePanel v-if="view === 'connections'" :title="title('connections')"
+          :description="t('Kelola koneksi, VPN, dan agent dalam satu ruang kerja.', 'Manage your connections, VPN, and agents in one place.')">
+          <div><Server aria-hidden="true" /><dt>{{ t("Koneksi", "Connections") }}</dt><dd>{{ profiles.length }}</dd></div>
+          <div><ShieldCheck aria-hidden="true" /><dt>VPN</dt><dd>{{ connectedCount }}</dd></div>
+          <div><Sparkles aria-hidden="true" /><dt>Agent</dt><dd>{{ agent.count }}</dd></div>
+        </WorkspacePagePanel>
+        <WorkspacePagePanel v-else-if="view === 'vpn'" :title="title('vpn')"
+          :description="hero ? [
+            hero.name,
+            PHASE_TEXT[phaseOf(hero)],
+            messageOf(hero),
+            active.length > 1 ? t('Koneksi aktif lain: ', 'Other active connections: ') + active.filter(profile => profile.id !== hero?.id).map(profile => profile.name).join(', ') : '',
+          ].filter(Boolean).join(' · ') : t('Tidak ada VPN yang terhubung.', 'No VPN is connected.')">
+          <template v-if="hero">
+            <div><ShieldCheck aria-hidden="true" /><dt>{{ t("Tipe", "Type") }}</dt><dd>{{ KINDS[hero.kind].label }}</dd></div>
+            <div><Server aria-hidden="true" /><dt>{{ hero.kind === 'tailscale' || hero.kind === 'netbird' ? 'IP' : 'Server' }}</dt><dd>{{ heroAddress(hero) }}</dd></div>
+            <div><Timer aria-hidden="true" /><dt>{{ t("Lama terhubung", "Connected for") }}</dt><dd>{{ duration(hero.id) }}</dd></div>
+          </template>
+          <template v-else>
+            <div><ShieldOff aria-hidden="true" /><dt>{{ t("Profil VPN", "VPN profiles") }}</dt><dd>{{ vpns.length }}</dd></div>
+          </template>
+        </WorkspacePagePanel>
+        <WorkspacePagePanel v-else-if="view === 'ssh'" :title="title('ssh')"
+          :description="t('Buka sesi SSH ke server Anda dari Vanta.', 'Open SSH sessions to your servers from Vanta.')">
+          <div><Server aria-hidden="true" /><dt>{{ t("Server SSH", "SSH servers") }}</dt><dd>{{ sshHosts.length }}</dd></div>
+        </WorkspacePagePanel>
+        <WorkspacePagePanel v-else-if="view === 'local'" :title="title('local')"
+          :description="t('Jalankan perintah di komputer ini atau buka sesi SSH.', 'Run commands on this computer or open an SSH session.')" />
+        <WorkspacePagePanel v-else-if="view === 'preferences' || view === 'terminal' || view === 'transfer'" :title="title(view)"
+          :description="view === 'transfer' && transferHost ? transferHost.name : undefined" />
+
         <OverviewDashboard
           v-if="view === 'overview'"
           :profiles="profiles" :hero="hero" :phase-of="phaseOf" :address="heroAddress" :duration="duration"
           :terms="terms" :agent="agent" :activity="activity" :now="now"
           @go="(v) => openMenu(v as View)" @detail="openDetail" @tab="openTab"
         />
-        <div
-          v-if="view !== 'detail' && view !== 'overview' && (!isWorkspaceTool || hasWorkspaceHeaderContent)"
-          class="flex flex-wrap items-center justify-between gap-4"
-        >
-          <div v-if="view === 'connections'" class="flex flex-wrap items-center gap-3">
-            <Tabs v-model="group">
-              <AnimatedTabsList>
+
+        <div v-if="view === 'connections'" class="workspace-actions justify-between">
+          <div class="workspace-actions">
+            <Tabs v-model="group" class="min-w-0">
+              <AnimatedTabsList class="h-auto flex-wrap justify-start">
                 <TabsTrigger v-for="f in connectionFilters" :key="f.key" :value="f.key"><component :is="f.icon" />{{ f.label }}</TabsTrigger>
               </AnimatedTabsList>
             </Tabs>
@@ -1884,116 +1894,24 @@ async function installUpdate() {
               </SelectContent>
             </Select>
           </div>
-          <div v-else>
-            <h1 v-if="!isWorkspaceTool" class="text-[29px] font-bold tracking-[-1px]">
-              {{ title(view) }}
-            </h1>
-            <p
-              v-if="!['files','snippets','vault','keys','preferences'].includes(view)"
-              class="text-muted-foreground" :class="!isWorkspaceTool && 'mt-1'"
-            >
-              {{
-                view === "ssh"
-                  ? t("Buka sesi SSH ke server Anda langsung di aplikasi, dengan password atau key.", "Open SSH sessions to your servers right in the app, with a password or key.")
-                  : view === "local"
-                    ? t("Jalankan perintah di komputer ini.", "Run commands on this computer.")
-                    : view === "terminal"
-                      ? t("Atur tampilan dan perilaku terminal.", "Adjust how terminals look and behave.")
-                      : view === "transfer"
-                        ? t(`Kirim file ke ${transferHost?.name}, atau ambil file dari sana.`, `Send files to ${transferHost?.name}, or get files from it.`)
-                        : ""
-              }}
-            </p>
-          </div>
-          <div v-if="view === 'local'" class="flex gap-2">
-            <Button variant="outline" @click="openTermSettings">
-              <Settings2 class="size-4" /> {{ t("Pengaturan terminal", "Terminal settings") }}
-            </Button>
-            <TerminalSshMenu :hosts="sshHosts" @connect="openTerm" @manage="openMenu('ssh')" />
-            <Button @click="openLocal"><Terminal class="size-4" /> {{ t("Buka terminal", "Open terminal") }}</Button>
-          </div>
-          <ConnectionActions v-else-if="view === 'connections'" />
+          <ConnectionActions />
         </div>
 
-        <!-- Ringkasan: koneksi saat ini + aktivitas -->
-        <div v-if="view === 'vpn'" class="grid gap-5">
-          <section
-            :class="panel"
-            class="relative overflow-hidden p-7"
-            :style="
-              hero && phaseOf(hero) === 'connected'
-                ? 'background: radial-gradient(at 90% 15%, var(--hero-from) 0%, var(--hero-to) 65%)'
-                : ''
-            "
-          >
-            <div :class="tinyLabel">{{ t("Koneksi saat ini", "Current connection") }}</div>
-            <template v-if="hero">
-              <div class="mt-6 flex items-center gap-4">
-                <span
-                  class="grid size-14 place-items-center rounded-[14px]"
-                  :class="phaseOf(hero) === 'connected' ? 'bg-primary text-primary-foreground' : 'bg-secondary text-warning'"
-                >
-                  <ShieldCheck class="size-7" />
-                </span>
-                <div class="min-w-0">
-                  <h2 class="text-[25px] leading-8 font-bold">
-                    {{ phaseOf(hero) === "connected" ? t("Terlindungi & Terhubung", "Protected & Connected") : PHASE_TEXT[phaseOf(hero)] + "…" }}
-                  </h2>
-                  <p class="truncate text-muted-foreground">{{ hero.name }}</p>
-                </div>
-              </div>
-              <dl class="mt-7 grid max-w-md grid-cols-2 gap-x-5 gap-y-5">
-                <div>
-                  <dt class="text-[11px] text-label uppercase">{{ hero.kind === "tailscale" || hero.kind === "netbird" ? t(`IP ${KINDS[hero.kind].label}`, `${KINDS[hero.kind].label} IP`) : "Server" }}</dt>
-                  <dd class="mt-1 truncate font-semibold">{{ heroAddress(hero) }}</dd>
-                </div>
-                <div>
-                  <dt class="text-[11px] text-label uppercase">{{ t("Tipe", "Type") }}</dt>
-                  <dd class="mt-1 font-semibold">{{ KINDS[hero.kind].label }}</dd>
-                </div>
-                <div>
-                  <dt class="text-[11px] text-label uppercase">{{ t("Lama terhubung", "Connected for") }}</dt>
-                  <dd class="mt-1 font-semibold tabular-nums">{{ duration(hero.id) }}</dd>
-                </div>
-                <div>
-                  <dt class="text-[11px] text-label uppercase">Info</dt>
-                  <AppTooltip :text="messageOf(hero)"><dd class="mt-1 truncate font-semibold">{{ messageOf(hero) || "—" }}</dd></AppTooltip>
-                </div>
-              </dl>
-              <div class="mt-7 flex gap-2.5">
-                <Button variant="secondary" class="border border-input" @click="disconnect(hero)">
-                  Disconnect
-                </Button>
-                <Button variant="outline" @click="openDetail(hero)">{{ t("Lihat detail", "View details") }}</Button>
-              </div>
-              <p v-if="active.length > 1" class="mt-4 text-xs text-muted-foreground">
-                +{{ active.length - 1 }} {{ t("koneksi aktif lain", "other active") }}: {{ active.filter((p) => p.id !== hero!.id).map((p) => p.name).join(", ") }}
-              </p>
-            </template>
-            <div v-else class="mt-6 flex items-center gap-4">
-              <span class="grid size-14 place-items-center rounded-[14px] bg-secondary text-muted-foreground">
-                <ShieldOff class="size-7" />
-              </span>
-              <div>
-                <h2 class="text-[25px] leading-8 font-bold">{{ t("Tidak terhubung", "Not connected") }}</h2>
-                <p class="text-muted-foreground">{{ t("Pilih koneksi di tabel di bawah, lalu klik Connect.", "Pick a connection in the table below, then click Connect.") }}</p>
-              </div>
-            </div>
-          </section>
+        <div v-if="view === 'local'" class="workspace-actions justify-end">
+          <Button variant="outline" @click="openTermSettings">
+            <Settings2 class="size-4" /> {{ t("Pengaturan terminal", "Terminal settings") }}
+          </Button>
+          <TerminalSshMenu :hosts="sshHosts" @connect="openTerm" @manage="openMenu('ssh')" />
+          <Button @click="openLocal"><Terminal class="size-4" /> {{ t("Buka terminal", "Open terminal") }}</Button>
         </div>
 
-        <div v-if="['connections','vpn','ssh','snippets','vault','orchestrators','proxy','logs'].includes(view)" class="relative w-full max-w-xs self-start">
-          <Search class="pointer-events-none absolute top-2 left-2.5 size-4 text-muted-foreground" />
-          <Input v-model="localFilter" type="search" class="h-8 pl-8 text-xs" :aria-label="t('Filter halaman', 'Filter page')" :placeholder="t('Filter', 'Filter') + ' ' + title(view) + '…'" @keydown.esc="localFilter = ''" />
-        </div>
         <!-- Tabel koneksi -->
         <template v-if="view === 'connections' || view === 'vpn'">
           <ConnectionTable
             :profiles="view === 'connections' ? listedConnections : vpns"
             :key="view"
-            :query="view === 'vpn' ? search : ''"
             :workspace="view === 'connections'"
-            :filtered="!!search.trim() || group !== 'all' || folder !== 'all'"
+            :filtered="view === 'connections' && (group !== 'all' || folder !== 'all')"
             :favorites="favorites"
             :last-used="lastUsed"
             @favorite="toggleFavorite"
@@ -2005,19 +1923,26 @@ async function installUpdate() {
             @delete="removeProfile"
             @disconnect="disconnect"
           >
-            <template v-if="view === 'vpn'" #actions><ConnectionActions /></template>
+            <template v-if="view === 'vpn'" #actions>
+              <div class="workspace-actions justify-end">
+                <template v-if="hero">
+                  <Button variant="outline" @click="openDetail(hero)">{{ t("Lihat detail", "View details") }}</Button>
+                  <Button variant="secondary" @click="disconnect(hero)">Disconnect</Button>
+                </template>
+                <ConnectionActions />
+              </div>
+            </template>
           </ConnectionTable>
         </template>
         <div v-if="view === 'connections'" class="workspace-status">
-          <button @click="openMenu('vpn')"><ShieldCheck /><span>VPN<strong>{{ connectedCount ? t("Terhubung", "Connected") : t("Terputus", "Disconnected") }}</strong></span><ArrowUpRight /></button>
-          <button @click="openMenu('agent')"><Sparkles /><span>Agent<strong>{{ agent.running ? t("Agent aktif", "Agent running") : t("Buka agent", "Open agent") }}</strong></span><ArrowUpRight /></button>
-          <button @click="openMenu('local')"><Terminal /><span>Terminal<strong>{{ terms.length }} {{ t("sesi terbuka", "open sessions") }}</strong></span><ArrowUpRight /></button>
+          <Button variant="outline" class="h-auto whitespace-normal" @click="openMenu('vpn')"><ShieldCheck /><span>VPN<strong>{{ connectedCount ? t("Terhubung", "Connected") : t("Terputus", "Disconnected") }}</strong></span><ArrowUpRight /></Button>
+          <Button variant="outline" class="h-auto whitespace-normal" @click="openMenu('agent')"><Sparkles /><span>Agent<strong>{{ agent.running ? t("Agent aktif", "Agent running") : t("Buka agent", "Open agent") }}</strong></span><ArrowUpRight /></Button>
+          <Button variant="outline" class="h-auto whitespace-normal" @click="openMenu('local')"><Terminal /><span>Terminal<strong>{{ terms.length }} {{ t("sesi terbuka", "open sessions") }}</strong></span><ArrowUpRight /></Button>
         </div>
         <ConnectionTable
           v-if="view === 'ssh'"
           ssh
           :profiles="sshHosts"
-          :query="search"
           :phase-of="phaseOf"
           :busy="false"
           @open="openDetail"
@@ -2026,7 +1951,7 @@ async function installUpdate() {
           @delete="removeProfile"
         >
           <template #actions>
-            <div class="flex flex-wrap justify-end gap-2">
+            <div class="workspace-actions justify-end">
               <Button variant="outline" @click="openTermSettings">
                 <Settings2 class="size-4" /> {{ t("Pengaturan terminal", "Terminal settings") }}
               </Button>
@@ -2038,14 +1963,15 @@ async function installUpdate() {
         </ConnectionTable>
 
         <KeepAlive>
-          <WorkspaceProxy v-if="view === 'proxy'" v-model:query="proxySearch" :search-result-revision="searchResultRevision.proxy" @open-agent="openProxyAgent" />
+          <WorkspaceProxy v-if="view === 'proxy'" :target="searchTargetRow" @handled="searchTargetRow = undefined" @open-agent="openProxyAgent" />
         </KeepAlive>
-        <WorkspaceFiles ref="filesWorkspace" :target="fileTarget" @handled="fileTarget = undefined" v-if="view === 'files'" :hosts="sshHosts" />
+        <WorkspaceFiles ref="filesWorkspace" :target="fileTarget" @handled="fileTarget = undefined" v-if="view === 'files'" :hosts="sshHosts"
+          @search="folder => openSearch('files', folder)" />
         <WorkspaceKeys :target="searchTargetRow" @handled="searchTargetRow = undefined" v-if="view === 'keys'" :hosts="sshHosts" />
-        <WorkspaceVault :target="searchTargetRow" @handled="searchTargetRow = undefined" v-if="view === 'vault'" :hide-seconds="vaultTimeout" :query="search" />
-        <WorkspaceSnippets :target="searchTargetRow" @handled="searchTargetRow = undefined" v-if="view === 'snippets'" :tabs="terms" :query="search" @run="runSnippet" />
+        <WorkspaceVault :target="searchTargetRow" @handled="searchTargetRow = undefined" v-if="view === 'vault'" :hide-seconds="vaultTimeout" />
+        <WorkspaceSnippets :target="searchTargetRow" @handled="searchTargetRow = undefined" v-if="view === 'snippets'" :tabs="terms" @run="runSnippet" />
         <KeepAlive>
-          <AgentOrchestratorSettings v-if="view === 'orchestrators'" :query="orchestratorSearch" />
+          <AgentOrchestratorSettings v-if="view === 'orchestrators'" :target="searchTargetRow" @handled="searchTargetRow = undefined" />
         </KeepAlive>
         <section v-if="view === 'preferences'" class="grid gap-5">
           <Tabs v-model="preferenceTab">
@@ -2342,20 +2268,23 @@ async function installUpdate() {
           </template>
         </template>
 
-        <Input v-if="connectionLogProfileId" v-model="logSearch" type="search" class="h-8 max-w-xs" :aria-label="t('Filter log', 'Filter logs')" :placeholder="t('Filter log…', 'Filter logs…')" />
+        <Input v-if="connectionLogProfileId" v-model="connectionLogSearch" type="search" class="h-8 max-w-xs" :aria-label="t('Filter log', 'Filter logs')" :placeholder="t('Filter log…', 'Filter logs…')" />
         <ActivityLogPanel
           v-if="!locked && (view === 'logs' || connectionLogProfileId)"
-          :key="searchResultRevision.logs"
+          :key="connectionLogProfileId ?? 'activity-log'"
           :profile-id="connectionLogProfileId"
-          :query="logSearch"
+          :query="connectionLogSearch"
+          :target="view === 'logs' ? searchTargetRow : undefined"
           :profiles="profiles"
           :connection-logs="logs"
+          @handled="searchTargetRow = undefined"
           @clear="logs = []"
         />
       </div>
       </div>
     </main>
     <ResourceFooter
+      ref="resourceFooter"
       :agent="agentWorkspace?.footer"
       class="col-span-full row-start-2"
     >
@@ -2402,7 +2331,7 @@ async function installUpdate() {
           ...(petPosition ? {
             left: `clamp(0px, ${petPosition.x}px, calc(100vw - var(--pet-size)))`,
             top: `clamp(0px, ${petPosition.y}px, calc(100vh - var(--pet-size)))`,
-          } : { right: '1rem', bottom: '1rem' }),
+          } : { right: '1rem', bottom: `calc(${footerHeight}px + 1rem)` }),
         }"
         @pointerdown="startPetDrag"
         @pointermove="movePet"

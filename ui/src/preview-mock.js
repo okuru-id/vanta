@@ -510,7 +510,16 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true }));
     },
     mono_fonts: () => ["DejaVu Sans Mono", "Fira Code", "JetBrainsMono Nerd Font", "Ubuntu Mono"],
-    resource_usage: () => ({ cpuPercent: 2.4, memoryBytes: 342 * 1024 ** 2, memoryKind: "pss" }),
+    resource_usage: () => {
+      const vantaBytes = 96 * 1024 ** 2;
+      const webviewBytes = 246 * 1024 ** 2;
+      return {
+        cpuPercent: 2.4,
+        memoryBytes: vantaBytes + webviewBytes,
+        memoryKind: "pss",
+        memoryBreakdown: { vantaBytes, webviewBytes },
+      };
+    },
     ssh_close: ({ session }) => { const s = sessions[session]; delete sessions[session]; s?.wake?.(); },
     "plugin:app|version": () => "0.0.0",
     "plugin:app|identifier": () => "id.okuru.vanta.dev",

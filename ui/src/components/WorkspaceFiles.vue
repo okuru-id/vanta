@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { matchesShortcut, shortcutLabel, withShortcut } from "@/lib/shortcuts";
 import { computed, defineAsyncComponent, nextTick, reactive, ref, shallowRef, watch } from "vue";
@@ -13,7 +14,6 @@ import {
   CornerLeftUp,
   Eye,
   EyeOff,
-  FolderSearch,
   HardDrive,
   LoaderCircle,
   Pencil,
@@ -22,24 +22,21 @@ import {
   Search,
   Server,
   Unplug,
-  X,
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import WorkspaceFileIcon from "@/components/WorkspaceFileIcon.vue";
 import { Checkbox } from "@/components/ui/checkbox";
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { confirm } from "@/lib/confirm";
 import { lang, t } from "@/lib/i18n";
 import type { Profile } from "@/types";
 
-import type { FileContext, FileItem } from "@/lib/global-search/types";
+import type { FileContext, FileItem, FileSearchBatch, FileSearchFolder, FileSide } from "@/lib/global-search/types";
 import { fileRevision } from "@/lib/global-search/useGlobalSearch";
 import { locked } from "@/lib/master";
 const props = defineProps<{ hosts: Profile[]; target?: { file: FileItem; reveal: boolean } }>();
-const emit = defineEmits<{ handled: [] }>();
-type Side = "local" | "remote";
+const emit = defineEmits<{ handled: []; search: [folder: FileSearchFolder] }>();
 type SortKey = "name" | "size" | "modified";
 interface Item {
   path: string;
@@ -54,7 +51,7 @@ interface Listing {
   parent: string | null;
   items: Item[];
 }
-/** Keadaan satu panel. `results` terisi = sedang menampilkan hasil cari di subfolder. */
+/** Keadaan satu panel. `results` terisi saat hasil palet dibuka di panel. */
 interface Pane {
   listing: Listing | null;
   loading: boolean;
@@ -63,38 +60,35 @@ interface Pane {
   selected: string[];
   /** Jangkar untuk rentang Shift. */
   anchor: string;
-  filter: string;
   hidden: boolean;
   results: Item[] | null;
-  searching: boolean;
+  resultsLimited: boolean;
   sort: { key: SortKey; desc: boolean };
 }
-const pane = (): Pane => ({ listing: null, loading: false, error: "", selected: [], anchor: "", filter: "", hidden: false, results: null, searching: false, sort: { key: "name", desc: false } });
-const sides: Side[] = ["local", "remote"];
-const panes = reactive<Record<Side, Pane>>({ local: pane(), remote: pane() });
+const pane = (): Pane => ({ listing: null, loading: false, error: "", selected: [], anchor: "", hidden: false, results: null, resultsLimited: false, sort: { key: "name", desc: false } });
+const sides: FileSide[] = ["local", "remote"];
+const panes = reactive<Record<FileSide, Pane>>({ local: pane(), remote: pane() });
 const version = { local: 0, remote: 0 };
 const server = ref("");
 const host = computed(() => props.hosts.find((p) => p.id === server.value));
 /** Transfer yang sedang berjalan: "upload" atau "download"; kosong = tidak ada. */
 const busy = ref<"" | "upload" | "download">("");
-const dropTarget = ref<Side | "">("");
-const searchBox = reactive<Partial<Record<Side, { $el?: HTMLElement }>>>({});
+const dropTarget = ref<FileSide | "">("");
+const fileLists: Partial<Record<FileSide, HTMLElement | null>> = {};
 
 /** Kosongkan panel; permintaan yang masih berjalan diabaikan hasilnya. */
-function reset(side: Side) {
+function reset(side: FileSide) {
   ++version[side];
-  Object.assign(panes[side], { listing: null, loading: false, error: "", selected: [], anchor: "", results: null, searching: false });
+  Object.assign(panes[side], { listing: null, loading: false, error: "", selected: [], anchor: "", results: null, resultsLimited: false });
 }
-async function browse(side: Side, path = "", select: string[] = []) {
+async function browse(side: FileSide, path = "", select: string[] = []) {
   const p = panes[side];
   const request = ++version[side];
   if (side === "remote" && !server.value) return reset(side);
-  Object.assign(p, { loading: true, error: "", results: null, searching: false, filter: select.length ? "" : p.filter });
+  Object.assign(p, { loading: true, error: "", results: null, resultsLimited: false });
   try {
     const listing = await invoke<Listing>("browse_folder", { path, server: side === "remote" ? server.value : null });
     if (request !== version[side]) return;
-    // Pindah folder = filter dikosongkan; muat ulang folder yang sama = filter tetap.
-    if (listing.path !== p.listing?.path) p.filter = "";
     if (side === "local" && p.listing?.path === listing.path) fileRevision.value++;
     p.listing = listing;
     // Pilihan lama dibuang: hanya item yang masih ada di folder ini yang dipakai.
@@ -116,51 +110,54 @@ watch(
 watch(server, () => reset("remote"));
 if (!props.target) browse("local");
 
+function searchFolder(side: FileSide): FileSearchFolder | undefined {
+  const { listing, loading, error, hidden } = panes[side];
+  const id = side === "remote" ? server.value : undefined;
+  if (!listing || loading || error || (side === "remote" && !id)) return;
+  return { side, path: listing.path, server: id, hidden, token: Symbol() };
+}
+const localSearchFolder = computed(() => searchFolder("local"));
+const remoteSearchFolder = computed(() => searchFolder("remote"));
 const searchContext = computed<FileContext>(() => ({
-  local: panes.local.listing?.path,
-  remote: panes.remote.listing?.path,
-  server: server.value,
-  items: sides.flatMap(side => (panes[side].listing?.items || []).filter(i => panes[side].hidden || !i.name.startsWith(".")).map(item => ({
-    ...item, server: side === "remote" ? server.value : undefined,
-  }))),
+  local: localSearchFolder.value,
+  remote: remoteSearchFolder.value,
+  items: [localSearchFolder.value, remoteSearchFolder.value].flatMap(folder => {
+    if (!folder) return [];
+    return (panes[folder.side].listing?.items ?? [])
+      .filter(item => folder.hidden || !item.name.startsWith("."))
+      .map(item => ({ ...item, server: folder.server }));
+  }),
 }));
-defineExpose({ searchContext });
+function showSearchResults({ folder, items, limited }: FileSearchBatch) {
+  const { side } = folder;
+  if (locked.value || searchContext.value[side]?.token !== folder.token) return false;
+  const results = items.map(({ path, name, directory, size, modified }) => ({
+    path, name, directory: !!directory, size: size ?? 0, modified: modified ?? 0,
+  }));
+  Object.assign(panes[side], { results, resultsLimited: limited, selected: [], anchor: "" });
+  void nextTick(() => {
+    const list = fileLists[side];
+    if (!list || locked.value) return;
+    list.scrollTop = 0;
+    list.focus({ preventScroll: true });
+  });
+  return true;
+}
+defineExpose({ searchContext, showSearchResults });
 
-/** Cari nama di folder ini dan semua subfolder (backend, maks. 300 hasil). */
-async function deepSearch(side: Side) {
-  const p = panes[side];
-  const query = p.filter.trim();
-  if (!query || !p.listing) return;
-  const request = ++version[side];
-  Object.assign(p, { searching: true, error: "", selected: [], anchor: "" });
-  try {
-    const results = await invoke<Item[]>("search_files", { server: side === "remote" ? server.value : null, path: p.listing.path, query });
-    if (request === version[side]) p.results = results;
-  } catch (e) {
-    if (request === version[side]) p.error = String(e);
-  } finally {
-    if (request === version[side]) p.searching = false;
-  }
+function openSearch(side: FileSide) {
+  const folder = searchContext.value[side];
+  if (folder) emit("search", folder);
 }
-function clearSearch(side: Side) {
-  ++version[side];
-  Object.assign(panes[side], { filter: "", results: null, searching: false });
+function clearSearch(side: FileSide) {
+  Object.assign(panes[side], { results: null, resultsLimited: false, selected: [], anchor: "" });
 }
-/** Mengetik mengubah kata kunci, jadi hasil subfolder yang lama tidak berlaku lagi. */
-watch(
-  () => [panes.local.filter, panes.remote.filter],
-  () => {
-    for (const side of sides) if (panes[side].results && !panes[side].searching) panes[side].results = null;
-  },
-);
 
 const collator = computed(() => new Intl.Collator(lang.value, { numeric: true, sensitivity: "base" }));
-function rows(side: Side) {
+function rows(side: FileSide) {
   const p = panes[side];
-  const query = p.filter.trim().toLowerCase();
   let items = p.results ?? p.listing?.items ?? [];
   if (!p.hidden) items = items.filter((i) => !i.name.startsWith("."));
-  if (!p.results && query) items = items.filter((i) => i.name.toLowerCase().includes(query));
   const { key, desc } = p.sort;
   const dir = desc ? -1 : 1;
   return [...items].sort(
@@ -170,31 +167,31 @@ function rows(side: Side) {
   );
 }
 const view = computed(() => ({ local: rows("local"), remote: rows("remote") }));
-function sortBy(side: Side, key: SortKey) {
+function sortBy(side: FileSide, key: SortKey) {
   const s = panes[side].sort;
   panes[side].sort = { key, desc: s.key === key ? !s.desc : key !== "name" };
 }
-const selectedItems = (side: Side) => view.value[side].filter((i) => panes[side].selected.includes(i.path));
-const isSelected = (side: Side, path: string) => panes[side].selected.includes(path);
-const allSelected = (side: Side) => view.value[side].length > 0 && selectedItems(side).length === view.value[side].length;
-function toggle(side: Side, item: Item) {
+const selectedItems = (side: FileSide) => view.value[side].filter((i) => panes[side].selected.includes(i.path));
+const isSelected = (side: FileSide, path: string) => panes[side].selected.includes(path);
+const allSelected = (side: FileSide) => view.value[side].length > 0 && selectedItems(side).length === view.value[side].length;
+function toggle(side: FileSide, item: Item) {
   const p = panes[side];
   p.selected = p.selected.includes(item.path) ? p.selected.filter((x) => x !== item.path) : [...p.selected, item.path];
   p.anchor = item.path;
 }
-function toggleAll(side: Side) {
+function toggleAll(side: FileSide) {
   panes[side].selected = allSelected(side) ? [] : view.value[side].map((i) => i.path);
   panes[side].anchor = "";
 }
 /** Rentang dari jangkar sampai item; jangkar tidak ada di daftar = pilih item itu saja. */
-function rangeTo(side: Side, item: Item) {
+function rangeTo(side: FileSide, item: Item) {
   const list = view.value[side];
   const a = list.findIndex((i) => i.path === panes[side].anchor);
   const b = list.findIndex((i) => i.path === item.path);
   panes[side].selected = a < 0 || b < 0 ? [item.path] : list.slice(Math.min(a, b), Math.max(a, b) + 1).map((i) => i.path);
 }
 /** Klik = pilih satu. Ctrl/Cmd+klik = tambah atau hapus. Shift+klik = rentang. */
-function pick(side: Side, item: Item, e: MouseEvent) {
+function pick(side: FileSide, item: Item, e: MouseEvent) {
   const p = panes[side];
   if (e.shiftKey && p.anchor) rangeTo(side, item);
   else if (e.ctrlKey || e.metaKey) toggle(side, item);
@@ -204,7 +201,7 @@ function pick(side: Side, item: Item, e: MouseEvent) {
   }
 }
 /** Teks footer: nama item, atau jumlah dan ukuran total pilihan. */
-function selectionInfo(side: Side) {
+function selectionInfo(side: FileSide) {
   const items = selectedItems(side);
   if (!items.length) return "";
   if (items.length === 1) return items[0].name;
@@ -221,7 +218,7 @@ function crumbs(path = "") {
   return root ? [{ name: sep, path: sep }, ...list] : list;
 }
 /** Path relatif dari folder panel; dipakai untuk hasil cari di subfolder. */
-function relative(side: Side, item: Item) {
+function relative(side: FileSide, item: Item) {
   const base = panes[side].listing?.path ?? "";
   const rest = item.path.startsWith(base) ? item.path.slice(base.length).replace(/^[\\/]/, "") : item.path;
   const cut = Math.max(rest.lastIndexOf("/"), rest.lastIndexOf("\\"));
@@ -255,7 +252,7 @@ function fileSaved() {
   if (!p.results && p.listing) void browse("local", p.listing.path, p.selected);
 }
 
-function open(side: Side, item: Item) {
+function open(side: FileSide, item: Item) {
   if (item.directory) browse(side, item.path);
   else if (side === "local") edit(item);
   // Hasil cari SFTP: buka folder tempat file itu berada dan pilih filenya.
@@ -278,11 +275,11 @@ watch(() => props.target, async target => {
   if (side === "local" && !reveal) edit(item);
   else {
     await nextTick();
-    document.querySelector(`[data-path="${CSS.escape(file.path)}"][aria-selected="true"]`)?.scrollIntoView({ block: "nearest" });
+    fileLists[side]?.querySelector(`[data-path="${CSS.escape(file.path)}"][aria-selected="true"]`)?.scrollIntoView({ block: "nearest" });
   }
 }, { immediate: true });
 
-function onKey(side: Side, e: KeyboardEvent) {
+function onKey(side: FileSide, e: KeyboardEvent) {
   const list = view.value[side];
   const p = panes[side];
   const at = list.findIndex((i) => i.path === p.anchor);
@@ -321,17 +318,7 @@ function onKey(side: Side, e: KeyboardEvent) {
     browse(side, p.listing.parent);
   } else if (matchesShortcut("filesFind", e)) {
     e.preventDefault();
-    searchBox[side]?.$el?.querySelector("input")?.focus();
-  }
-}
-
-function searchKey(side: Side, event: KeyboardEvent) {
-  if (matchesShortcut("fileSearchSubmit", event)) {
-    event.preventDefault();
-    void deepSearch(side);
-  } else if (matchesShortcut("fileSearchClear", event)) {
-    event.preventDefault();
-    clearSearch(side);
+    if (!e.repeat) openSearch(side);
   }
 }
 
@@ -349,12 +336,12 @@ function when(secs: number) {
   const sameYear = d.getFullYear() === new Date().getFullYear();
   return d.toLocaleString(lang.value, sameYear ? { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" } : { day: "numeric", month: "short", year: "numeric" });
 }
-function summary(side: Side) {
+function summary(side: FileSide) {
   const list = view.value[side];
   const folders = list.filter((i) => i.directory).length;
   const files = list.length - folders;
   const bytes = list.reduce((sum, i) => sum + (i.directory ? 0 : i.size), 0);
-  if (panes[side].results) return t(`${list.length} hasil di subfolder`, `${list.length} result${list.length === 1 ? "" : "s"} in subfolders`) + (list.length >= 300 ? t(" (dibatasi)", " (limited)") : "");
+  if (panes[side].results) return t(`${list.length} hasil pencarian`, `${list.length} search result${list.length === 1 ? "" : "s"}`) + (panes[side].resultsLimited ? t(" (dibatasi)", " (limited)") : "");
   return `${t(`${folders} folder`, `${folders} folder${folders === 1 ? "" : "s"}`)} · ${t(`${files} file`, `${files} file${files === 1 ? "" : "s"}`)}${files ? ` · ${size(bytes)}` : ""}`;
 }
 
@@ -403,7 +390,7 @@ async function transfer(upload: boolean, items = selectedItems(upload ? "local" 
 
 /** Seret baris ke panel seberang = transfer semua item yang dipilih. */
 const DRAG = "application/x-vanta-file";
-function dragStart(side: Side, item: Item, e: DragEvent) {
+function dragStart(side: FileSide, item: Item, e: DragEvent) {
   const p = panes[side];
   // Menyeret baris yang tidak terpilih = hanya baris itu yang ikut.
   if (!p.selected.includes(item.path)) {
@@ -413,23 +400,23 @@ function dragStart(side: Side, item: Item, e: DragEvent) {
   e.dataTransfer?.setData(DRAG, JSON.stringify({ side, paths: p.selected }));
   if (e.dataTransfer) e.dataTransfer.effectAllowed = "copy";
 }
-const dragFrom = ref<Side | "">("");
-function canDrop(side: Side, e: DragEvent) {
+const dragFrom = ref<FileSide | "">("");
+function canDrop(side: FileSide, e: DragEvent) {
   return !!e.dataTransfer?.types.includes(DRAG) && !!dragFrom.value && dragFrom.value !== side && !!panes.local.listing && !!panes.remote.listing && !busy.value;
 }
-function drop(side: Side, e: DragEvent) {
+function drop(side: FileSide, e: DragEvent) {
   dropTarget.value = "";
   const data = e.dataTransfer?.getData(DRAG);
   if (!data) return;
-  const { side: from, paths } = JSON.parse(data) as { side: Side; paths: string[] };
+  const { side: from, paths } = JSON.parse(data) as { side: FileSide; paths: string[] };
   if (from === side) return;
   const items = view.value[from].filter((i) => paths.includes(i.path));
   if (items.length) transfer(side === "remote", items);
 }
-const label = (side: Side) => (side === "local" ? t("Komputer ini", "This computer") : host.value?.name ?? "SFTP");
-const ready = (side: Side) => side === "local" || !!panes.remote.listing;
+const label = (side: FileSide) => (side === "local" ? t("Komputer ini", "This computer") : host.value?.name ?? "SFTP");
+const ready = (side: FileSide) => side === "local" || !!panes.remote.listing;
 /** Judul tombol transfer: jumlah item dipilih muncul saat lebih dari satu. */
-const transferTitle = (side: Side, up: boolean) => {
+const transferTitle = (side: FileSide, up: boolean) => {
   const n = selectedItems(side).length;
   const base = up ? t("Unggah ke server", "Upload to server") : t("Unduh ke komputer", "Download to computer");
   return n > 1 ? `${base} (${n})` : base;
@@ -439,12 +426,13 @@ const downloadTitle = computed(() => transferTitle("remote", false));
 </script>
 
 <template>
-  <!-- Tanpa .workspace-tool: gaya input globalnya merusak InputGroup. -->
-  <div class="flex flex-col gap-4">
+  <div class="flex min-w-0 flex-col gap-5">
+    <WorkspacePagePanel :title="t('File', 'Files')"
+      :description="t('Kelola file lokal dan transfer ke server lewat SFTP.', 'Manage local files and transfer them to a server over SFTP.')" />
     <WorkspaceFileEditor v-if="editor" :path="editor.path" :name="editor.name" @close="closeEditor" @saved="fileSaved" />
-    <div class="flex flex-wrap items-center gap-2">
+    <div class="workspace-actions">
       <Select v-model="server" :disabled="!hosts.length">
-        <SelectTrigger class="w-72" :aria-label="t('Server tujuan', 'Server')">
+        <SelectTrigger class="w-72 max-w-full" :aria-label="t('Server tujuan', 'Server')">
           <SelectValue :placeholder="t('Pilih server SSH', 'Choose an SSH server')" />
         </SelectTrigger>
         <SelectContent>
@@ -460,10 +448,10 @@ const downloadTitle = computed(() => transferTitle("remote", false));
       {{ t("Tambahkan profil SSH untuk membuka file server.", "Add an SSH profile to browse server files.") }}
     </p>
 
-    <div class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] gap-2">
+    <div class="files-panes grid gap-2">
       <template v-for="(side, n) in sides" :key="side">
         <!-- Rel tengah: tombol transfer di antara dua panel. -->
-        <div v-if="n === 1" class="flex flex-col items-center justify-center gap-2">
+        <div v-if="n === 1" class="files-transfer flex items-center justify-center gap-2">
           <AppTooltip :text="uploadTitle">
             <Button
               size="icon"
@@ -472,7 +460,7 @@ const downloadTitle = computed(() => transferTitle("remote", false));
               :aria-label="t('Unggah ke server', 'Upload to server')"
               @click="transfer(true)"
             >
-              <LoaderCircle v-if="busy === 'upload'" class="animate-spin" /><ArrowRight v-else />
+              <LoaderCircle v-if="busy === 'upload'" class="animate-spin" /><ArrowRight v-else class="files-transfer-arrow" />
             </Button>
           </AppTooltip>
           <AppTooltip :text="downloadTitle">
@@ -484,13 +472,13 @@ const downloadTitle = computed(() => transferTitle("remote", false));
               :aria-label="t('Unduh ke komputer', 'Download to computer')"
               @click="transfer(false)"
             >
-              <LoaderCircle v-if="busy === 'download'" class="animate-spin" /><ArrowLeft v-else />
+              <LoaderCircle v-if="busy === 'download'" class="animate-spin" /><ArrowLeft v-else class="files-transfer-arrow" />
             </Button>
           </AppTooltip>
         </div>
 
         <section
-          class="files-pane flex min-w-0 flex-col overflow-hidden rounded-xl border bg-card transition-[box-shadow,border-color]"
+          class="workspace-table files-pane flex flex-col transition-[box-shadow,border-color]"
           :class="dropTarget === side && 'border-primary ring-3 ring-primary/25'"
           @dragover="canDrop(side, $event) && ($event.preventDefault(), (dropTarget = side))"
           @dragleave="dropTarget === side && !($event.currentTarget as HTMLElement).contains($event.relatedTarget as Node) && (dropTarget = '')"
@@ -558,66 +546,39 @@ const downloadTitle = computed(() => transferTitle("remote", false));
               <div class="flex min-w-0 flex-1 items-center overflow-x-auto [scrollbar-width:none]">
                 <template v-for="(c, i) in crumbs(panes[side].listing?.path)" :key="c.path">
                   <ChevronRight v-if="i > 0 && crumbs(panes[side].listing?.path)[i - 1].name !== '/'" class="size-3 shrink-0 text-muted-foreground/60" />
-                  <button
+                  <Button
                     type="button"
-                    class="shrink-0 rounded px-1 py-0.5 hover:bg-accent hover:text-foreground"
+                    variant="ghost"
+                    size="xs"
+                    class="h-auto shrink-0 rounded px-1 py-0.5 font-mono text-xs"
                     :class="i === crumbs(panes[side].listing?.path).length - 1 ? 'font-semibold text-foreground' : 'text-muted-foreground'"
                     @click="browse(side, c.path)"
                   >
                     {{ c.name }}
-                  </button>
+                  </Button>
                 </template>
               </div>
             </AppTooltip>
+            <AppTooltip :text="withShortcut(t('Cari di folder ini', 'Search this folder'), 'filesFind')">
+              <Button size="xs" variant="ghost" class="shrink-0" :disabled="!searchContext[side]"
+                :aria-label="t(`Cari file di ${label(side)}`, `Search files on ${label(side)}`)" @click="openSearch(side)">
+                <Search />{{ t("Cari", "Search") }}
+              </Button>
+            </AppTooltip>
           </nav>
 
-          <div class="border-b p-2">
-            <InputGroup :ref="(el) => (searchBox[side] = el as { $el?: HTMLElement })" class="h-8" :data-disabled="!ready(side) || undefined">
-              <InputGroupAddon><Search /></InputGroupAddon>
-              <InputGroupInput
-                v-model="panes[side].filter"
-                :disabled="!ready(side)"
-                :placeholder="t('Cari di folder ini…', 'Search this folder…')"
-                :aria-label="t('Cari file', 'Search files')"
-                @keydown="searchKey(side, $event)"
-              />
-              <InputGroupAddon align="inline-end">
-                <InputGroupButton
-                  v-if="panes[side].filter"
-                  size="icon-xs"
-                  :aria-label="t('Hapus pencarian', 'Clear search')"
-                  @click="clearSearch(side)"
-                >
-                  <X />
-                </InputGroupButton>
-                <AppTooltip :text="withShortcut(t('Cari di semua subfolder', 'Search all subfolders'), 'fileSearchSubmit')">
-                  <InputGroupButton
-                    size="xs"
-                    :variant="panes[side].results ? 'default' : 'ghost'"
-                    :disabled="!panes[side].filter.trim() || panes[side].searching"
-                    @click="deepSearch(side)"
-                  >
-                    <LoaderCircle v-if="panes[side].searching" class="animate-spin" /><FolderSearch v-else />
-                    {{ t("Subfolder", "Subfolders") }}
-                  </InputGroupButton>
-                </AppTooltip>
-              </InputGroupAddon>
-            </InputGroup>
-          </div>
-
           <div
+            :ref="el => { fileLists[side] = el as HTMLElement | null }"
             class="files-list relative min-h-0 flex-1 overflow-auto outline-none"
             tabindex="0"
             :aria-label="label(side)"
             @keydown="onKey(side, $event)"
           >
             <div v-if="panes[side].error" role="alert" class="m-3 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{{ panes[side].error }}</div>
-            <div v-else-if="(panes[side].loading && !panes[side].listing) || panes[side].searching" class="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
+            <div v-else-if="panes[side].loading && !panes[side].listing" class="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
               <LoaderCircle class="size-5 animate-spin" />
               {{
-                panes[side].searching
-                  ? t(`Mencari “${panes[side].filter.trim()}” di subfolder…`, `Searching subfolders for “${panes[side].filter.trim()}”…`)
-                  : side === "remote"
+                side === "remote"
                     ? t("Menyambung ke SFTP…", "Connecting to SFTP…")
                     : t("Memuat…", "Loading…")
               }}
@@ -627,28 +588,32 @@ const downloadTitle = computed(() => transferTitle("remote", false));
               {{ server ? t("Klik Sambungkan untuk membuka file server.", "Click Connect to browse server files.") : t("Pilih server SSH, lalu klik Sambungkan.", "Choose an SSH server, then click Connect.") }}
             </div>
             <Table v-else class="table-fixed">
-              <TableHeader class="sticky top-0 z-10 bg-card shadow-[0_1px_0_var(--border)]">
+              <TableHeader class="sticky top-0 z-10 shadow-[0_1px_0_var(--border)]">
                 <TableRow class="border-0 hover:bg-transparent">
-                  <TableHead v-for="col in (['name', 'size', 'modified'] as SortKey[])" :key="col" class="h-8 px-0" :class="col === 'name' ? 'w-auto' : col === 'size' ? 'w-20 text-right' : 'w-32'">
+                  <TableHead v-for="col in (['name', 'size', 'modified'] as SortKey[])" :key="col" scope="col"
+                    :aria-sort="panes[side].sort.key === col ? (panes[side].sort.desc ? 'descending' : 'ascending') : undefined"
+                    class="h-8 px-0" :class="col === 'name' ? 'w-auto' : col === 'size' ? 'w-20 text-right' : 'w-32 max-sm:hidden'">
                     <div class="flex h-8 items-center" :class="col === 'size' && 'justify-end'">
                       <AppTooltip v-if="col === 'name'" :text="withShortcut(t('Pilih semua', 'Select all'), 'filesSelectAll')">
                         <Checkbox
                           :model-value="allSelected(side)"
                           :disabled="!view[side].length"
-                          class="ml-3 size-3.5 shrink-0"
+                          class="ms-1 size-3.5 shrink-0"
                           :aria-label="t('Pilih semua', 'Select all')"
                           @update:model-value="toggleAll(side)"
                         />
                       </AppTooltip>
-                      <button
+                      <Button
                         type="button"
-                        class="inline-flex h-8 min-w-0 flex-1 items-center gap-1 px-3 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase hover:text-foreground"
-                        :class="[col === 'size' && 'justify-end', panes[side].sort.key === col && 'text-foreground']"
+                        variant="ghost"
+                        size="xs"
+                        class="h-8 min-w-0 flex-1 gap-1 px-2 text-[11px] font-bold tracking-[1px] uppercase hover:bg-transparent hover:text-foreground"
+                        :class="[col === 'size' ? 'justify-end' : 'justify-start', panes[side].sort.key === col ? 'text-foreground' : 'text-foreground/75']"
                         @click="sortBy(side, col)"
                       >
                         {{ col === "name" ? t("Nama", "Name") : col === "size" ? t("Ukuran", "Size") : t("Diubah", "Modified") }}
                         <component :is="panes[side].sort.desc ? ArrowDown : ArrowUp" v-if="panes[side].sort.key === col" class="size-3" />
-                      </button>
+                      </Button>
                     </div>
                   </TableHead>
                 </TableRow>
@@ -659,14 +624,14 @@ const downloadTitle = computed(() => transferTitle("remote", false));
                     :data-path="item.path"
                     :data-state="isSelected(side, item.path) ? 'selected' : undefined"
                     :aria-selected="isSelected(side, item.path)"
-                    class="files-row group cursor-default border-0 select-none data-[state=selected]:bg-primary/12 data-[state=selected]:text-foreground"
+                    class="files-row group cursor-default select-none data-[state=selected]:bg-primary/12 data-[state=selected]:text-foreground"
                     draggable="true"
                     @click="pick(side, item, $event)"
                     @dblclick="open(side, item)"
                     @dragstart="(dragFrom = side), dragStart(side, item, $event)"
                     @dragend="(dragFrom = ''), (dropTarget = '')"
                   >
-                    <TableCell class="py-1.5 pl-3">
+                    <TableCell class="py-2.5">
                       <div class="flex min-w-0 items-center gap-2">
                         <Checkbox
                           :model-value="isSelected(side, item.path)"
@@ -685,29 +650,26 @@ const downloadTitle = computed(() => transferTitle("remote", false));
                       </div>
                     </TableCell>
                     <TableCell class="py-1.5 text-right font-mono text-xs text-muted-foreground tabular-nums">{{ item.directory ? "" : size(item.size) }}</TableCell>
-                    <TableCell class="truncate py-1.5 pr-3 text-xs text-muted-foreground tabular-nums">{{ when(item.modified) }}</TableCell>
+                    <TableCell class="truncate py-1.5 text-xs text-muted-foreground tabular-nums max-sm:hidden">{{ when(item.modified) }}</TableCell>
                   </TableRow>
                 </AppTooltip>
               </TableBody>
             </Table>
             <div
-              v-if="ready(side) && panes[side].listing && !panes[side].error && !panes[side].searching && !view[side].length"
+              v-if="ready(side) && panes[side].listing && !panes[side].error && !view[side].length"
               class="absolute inset-x-0 top-20 flex flex-col items-center gap-2 text-sm text-muted-foreground"
             >
               <Search class="size-5" />
-              {{ panes[side].filter ? t("Tidak ada yang cocok.", "Nothing matches.") : t("Folder kosong.", "Empty folder.") }}
-              <Button v-if="panes[side].filter && !panes[side].results" size="sm" variant="outline" @click="deepSearch(side)">
-                <FolderSearch /> {{ t("Cari di subfolder", "Search subfolders") }}
-              </Button>
+              {{ panes[side].results ? t("Tidak ada yang cocok.", "Nothing matches.") : t("Folder kosong.", "Empty folder.") }}
             </div>
           </div>
 
           <footer class="flex items-center gap-2 border-t px-3 py-1.5 text-[11px] text-muted-foreground">
             <span class="truncate">{{ ready(side) && panes[side].listing ? summary(side) : "" }}</span>
-            <button v-if="panes[side].results" type="button" class="ml-auto shrink-0 text-primary hover:underline" @click="clearSearch(side)">
+            <span v-if="selectionInfo(side)" class="ml-auto truncate font-mono">{{ selectionInfo(side) }}</span>
+            <Button v-if="panes[side].results" size="xs" variant="link" class="ml-auto shrink-0" @click="clearSearch(side)">
               {{ t("Kembali ke folder", "Back to folder") }}
-            </button>
-            <span v-else-if="selectionInfo(side)" class="ml-auto truncate font-mono">{{ selectionInfo(side) }}</span>
+            </Button>
           </footer>
         </section>
       </template>
@@ -721,9 +683,14 @@ const downloadTitle = computed(() => transferTitle("remote", false));
 
 <style scoped>
 .files-pane { height: min(68vh, 640px); min-height: 360px; }
+.files-transfer-arrow { rotate: 90deg; }
+.files-list :deep([data-slot=table-container]) { overflow: visible; }
+@container (min-width: 52rem) {
+  .files-panes { grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); }
+  .files-transfer { flex-direction: column; }
+  .files-transfer-arrow { rotate: none; }
+}
 .files-row { transition: background-color .12s; }
-.files-row:nth-child(even):not([data-state=selected]) { background: color-mix(in oklab, var(--muted) 35%, transparent); }
-.files-row:hover:not([data-state=selected]) { background: var(--accent); }
 .files-row[data-state=selected] { box-shadow: inset 2px 0 0 var(--primary); }
 .files-list:focus-visible { box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--ring) 50%, transparent); }
 </style>

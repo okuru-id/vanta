@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, nextTick, ref, watch } from "vue";
 import { ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, Pencil, Plus, Trash2, UsersRound, X } from "@lucide/vue";
@@ -12,13 +13,17 @@ import { Combobox, ComboboxAnchor, ComboboxEmpty, ComboboxInput, ComboboxItem, C
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCaption, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { agentProfiles as profiles, filterOrchestratorRows, knownAgentModels, orchestratorRows as rows, removeAgentOrchestrator, saveAgentOrchestrator, workflowHasCycle, workflowNode, type AgentOrchestrator, type OrchestratorWorkflowNode } from "@/lib/agentThreads";
+import { agentProfiles as profiles, knownAgentModels, orchestratorRows as rows, removeAgentOrchestrator, saveAgentOrchestrator, workflowHasCycle, workflowNode, type AgentOrchestrator, type OrchestratorWorkflowNode } from "@/lib/agentThreads";
 import { confirm } from "@/lib/confirm";
+import { useSearchTarget } from "@/lib/global-search/target";
+import type { SearchTarget } from "@/lib/global-search/types";
+import { locked } from "@/lib/master";
 import { lang, t } from "@/lib/i18n";
 
-const props = defineProps<{ query: string }>();
+const props = defineProps<{ target?: SearchTarget }>();
+const emit = defineEmits<{ handled: [] }>();
 const draft = ref<AgentOrchestrator | null>(null);
 const editing = computed(() => !!draft.value?.id);
 const saving = ref(false);
@@ -165,14 +170,27 @@ function sortValue(row: TeamRow) {
   if (sortKey.value === "workers") return row.workers.map(worker => worker.name).join(", ");
   return row.orchestrator.name;
 }
-const matches = computed(() => filterOrchestratorRows(props.query).sort((a, b) => (descending.value ? -1 : 1)
+const sortedRows = computed(() => [...rows.value].sort((a, b) => (descending.value ? -1 : 1)
   * (collator.value.compare(sortValue(a), sortValue(b)) || collator.value.compare(a.orchestrator.name, b.orchestrator.name))));
-const totalPages = computed(() => Math.max(1, Math.ceil(matches.value.length / PAGE_SIZE)));
+const totalPages = computed(() => Math.max(1, Math.ceil(sortedRows.value.length / PAGE_SIZE)));
 const pageLimit = computed(() => Math.min(tablePage.value, totalPages.value));
 const firstTeam = computed(() => (pageLimit.value - 1) * PAGE_SIZE);
-const visibleRows = computed(() => matches.value.slice(firstTeam.value, firstTeam.value + PAGE_SIZE));
-watch(() => props.query, () => { tablePage.value = 1; });
+const visibleRows = computed(() => sortedRows.value.slice(firstTeam.value, firstTeam.value + PAGE_SIZE));
 watch(totalPages, count => { tablePage.value = Math.min(tablePage.value, count); });
+const { highlighted } = useSearchTarget(props, () => emit("handled"), async target => {
+  if (!rows.value.some(row => row.orchestrator.id === target.id)) return -1;
+  if (draft.value) {
+    if (saving.value) return;
+    const accepted = await confirm({
+      title: t("Beralih dari formulir?", "Leave this form?"),
+      description: t("Perubahan yang belum disimpan dapat hilang.", "Unsaved changes may be lost."),
+      action: t("Lanjutkan", "Continue"),
+    });
+    if (!accepted || props.target !== target || locked.value) return;
+    draft.value = null;
+  }
+  return sortedRows.value.findIndex(row => row.orchestrator.id === target.id);
+}, { root: () => page.value, reveal: index => { tablePage.value = Math.floor(index / PAGE_SIZE) + 1; } });
 function sortBy(key: SortKey) {
   descending.value = key === sortKey.value ? !descending.value : false;
   sortKey.value = key;
@@ -265,73 +283,68 @@ async function remove(orchestrator: AgentOrchestrator) {
 
 <template>
   <section ref="page" :aria-label="t('Tim orkestrator', 'Orchestrator teams')" class="flex min-w-0 flex-1 flex-col">
-    <template v-if="!draft">
-      <div v-if="rows.length" class="flex justify-end py-2">
-        <Button type="button" size="sm" variant="outline" :disabled="profiles.length < 2 || deleting" data-team-id="" data-team-action="add" @click="edit()"><Plus />{{ t("Tambah orkestrator", "Add orchestrator") }}</Button>
+    <div v-if="!draft" class="grid min-w-0 gap-5">
+      <WorkspacePagePanel :title="t('Orkestrator', 'Orchestrators')"
+        :description="t('Susun tim agent dan pilih tim saat memulai thread proyek.', 'Configure agent teams and select one when starting a project thread.')">
+        <div><UsersRound aria-hidden="true" /><dt>{{ t("Tim", "Teams") }}</dt><dd>{{ rows.length }}</dd></div>
+      </WorkspacePagePanel>
+      <div class="workspace-actions justify-end">
+        <Button type="button" :disabled="profiles.length < 2 || deleting" data-team-id="" data-team-action="add" @click="edit()"><Plus />{{ t("Tambah orkestrator", "Add orchestrator") }}</Button>
       </div>
 
-      <template v-if="rows.length">
-      <div class="overflow-hidden rounded-md border">
-      <Table>
-        <caption class="sr-only">{{ t("Daftar tim orkestrator", "Orchestrator teams list") }}</caption>
-        <TableHeader class="bg-muted/35">
-          <TableRow>
-            <TableHead v-for="column in sortColumns" :key="column.key" scope="col" :aria-sort="sortKey === column.key ? (descending ? 'descending' : 'ascending') : undefined">
-              <Button type="button" size="sm" variant="ghost" class="-ml-2 px-2" @click="sortBy(column.key)">
-                {{ column.label }}
-                <component :is="sortKey !== column.key ? ArrowDownUp : descending ? ArrowDown : ArrowUp" class="size-3.5 text-muted-foreground" aria-hidden="true" />
-              </Button>
-            </TableHead>
-            <TableHead class="text-right">{{ t("Aksi", "Actions") }}</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          <TableRow v-for="{ orchestrator, coordinator, workers } in visibleRows" :key="orchestrator.id">
-            <TableCell class="font-medium">{{ orchestrator.name }}</TableCell>
-            <TableCell>
-              <span v-if="coordinator" class="flex items-center gap-2"><AgentLogo :name="coordinator.name" :command="coordinator.command" class="size-4" />{{ coordinator.name }}</span>
-              <span v-else class="text-muted-foreground">{{ t("Profil tidak tersedia", "Profile unavailable") }}</span>
-            </TableCell>
-            <TableCell class="max-w-72 whitespace-normal text-muted-foreground">
-              {{ workers.map(worker => worker.name).join(", ") || t("Profil tidak tersedia", "Profiles unavailable") }}
-            </TableCell>
-            <TableCell>
-              <div class="flex justify-end gap-1">
-                <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${orchestrator.name}`" :data-team-id="orchestrator.id" data-team-action="edit" :disabled="deleting" @click="edit(orchestrator)"><Pencil /></Button>
-                <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${orchestrator.name}`, `Delete ${orchestrator.name}`)" :data-team-id="orchestrator.id" data-team-action="delete" :disabled="deleting" @click="remove(orchestrator)"><Trash2 /></Button>
-              </div>
-            </TableCell>
-          </TableRow>
-          <TableRow v-if="!visibleRows.length">
-            <TableCell :colspan="4" class="py-7 text-center text-muted-foreground">{{ t("Tidak ada tim yang cocok.", "No matching teams.") }}</TableCell>
-          </TableRow>
-        </TableBody>
-      </Table>
+      <div class="workspace-table">
+        <Table>
+          <TableCaption class="sr-only">{{ t("Daftar tim orkestrator", "Orchestrator teams list") }}</TableCaption>
+          <TableHeader>
+            <TableRow>
+              <TableHead v-for="column in sortColumns" :key="column.key" scope="col" :aria-sort="sortKey === column.key ? (descending ? 'descending' : 'ascending') : undefined">
+                <Button type="button" size="sm" variant="ghost" class="-ml-2 px-2 text-[11px] font-bold tracking-[1px] uppercase" @click="sortBy(column.key)">
+                  {{ column.label }}
+                  <component :is="sortKey !== column.key ? ArrowDownUp : descending ? ArrowDown : ArrowUp" class="size-3.5 text-muted-foreground" aria-hidden="true" />
+                </Button>
+              </TableHead>
+              <TableHead class="text-right">{{ t("Aksi", "Actions") }}</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            <TableRow v-for="{ orchestrator, coordinator, workers } in visibleRows" :key="orchestrator.id"
+              :data-search-destination="highlighted === orchestrator.id || undefined" tabindex="-1"
+              :class="highlighted === orchestrator.id && 'bg-accent/50'">
+              <TableCell class="font-medium">{{ orchestrator.name }}</TableCell>
+              <TableCell>
+                <span v-if="coordinator" class="flex items-center gap-2"><AgentLogo :name="coordinator.name" :command="coordinator.command" class="size-4" />{{ coordinator.name }}</span>
+                <span v-else class="text-muted-foreground">{{ t("Profil tidak tersedia", "Profile unavailable") }}</span>
+              </TableCell>
+              <TableCell class="max-w-72 whitespace-normal text-muted-foreground">
+                {{ workers.map(worker => worker.name).join(", ") || t("Profil tidak tersedia", "Profiles unavailable") }}
+              </TableCell>
+              <TableCell>
+                <div class="flex justify-end gap-1">
+                  <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${orchestrator.name}`" :data-team-id="orchestrator.id" data-team-action="edit" :disabled="deleting" @click="edit(orchestrator)"><Pencil /></Button>
+                  <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${orchestrator.name}`, `Delete ${orchestrator.name}`)" :data-team-id="orchestrator.id" data-team-action="delete" :disabled="deleting" @click="remove(orchestrator)"><Trash2 /></Button>
+                </div>
+              </TableCell>
+            </TableRow>
+            <TableEmpty v-if="!rows.length" :colspan="4" class="text-center whitespace-normal text-muted-foreground">
+              {{ profiles.length < 2
+                ? t("Tambahkan minimal dua profil agent untuk membuat tim.", "Add at least two agent profiles to create a team.")
+                : t("Belum ada tim. Klik Tambah orkestrator untuk mulai.", "No teams yet. Click Add orchestrator to start.") }}
+            </TableEmpty>
+          </TableBody>
+        </Table>
+        <div v-if="rows.length" class="workspace-pagination justify-between">
+          <p aria-live="polite">{{ t(
+            `${firstTeam + 1}–${firstTeam + visibleRows.length} dari ${sortedRows.length} tim`,
+            `${firstTeam + 1}–${firstTeam + visibleRows.length} of ${sortedRows.length} teams`,
+          ) }}</p>
+          <nav v-if="totalPages > 1" class="flex items-center gap-2" :aria-label="t('Halaman daftar tim', 'Teams pagination')">
+            <Button type="button" variant="outline" size="icon-xs" :aria-label="t('Halaman sebelumnya', 'Previous page')" :disabled="pageLimit <= 1" @click="tablePage = pageLimit - 1"><ChevronLeft /></Button>
+            <span>{{ t(`Halaman ${pageLimit} dari ${totalPages}`, `Page ${pageLimit} of ${totalPages}`) }}</span>
+            <Button type="button" variant="outline" size="icon-xs" :aria-label="t('Halaman berikutnya', 'Next page')" :disabled="pageLimit >= totalPages" @click="tablePage = pageLimit + 1"><ChevronRight /></Button>
+          </nav>
+        </div>
       </div>
-      <div class="flex flex-wrap items-center justify-between gap-2 py-2 text-xs text-muted-foreground">
-        <p aria-live="polite">{{ matches.length ? t(
-          `${firstTeam + 1}–${firstTeam + visibleRows.length} dari ${matches.length} tim`,
-          `${firstTeam + 1}–${firstTeam + visibleRows.length} of ${matches.length} teams`,
-        ) : t("0 tim", "0 teams") }}</p>
-        <nav v-if="totalPages > 1" class="flex items-center gap-2" :aria-label="t('Halaman daftar tim', 'Teams pagination')">
-          <Button type="button" variant="outline" size="icon-xs" :aria-label="t('Halaman sebelumnya', 'Previous page')" :disabled="pageLimit <= 1" @click="tablePage = pageLimit - 1"><ChevronLeft /></Button>
-          <span>{{ t(`Halaman ${pageLimit} dari ${totalPages}`, `Page ${pageLimit} of ${totalPages}`) }}</span>
-          <Button type="button" variant="outline" size="icon-xs" :aria-label="t('Halaman berikutnya', 'Next page')" :disabled="pageLimit >= totalPages" @click="tablePage = pageLimit + 1"><ChevronRight /></Button>
-        </nav>
-      </div>
-      </template>
-      <div v-else class="flex flex-1 flex-col items-center justify-center gap-2 py-6 text-center">
-        <UsersRound class="mb-1 size-7 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <h2 class="text-sm font-semibold">{{ t("Belum ada tim", "No teams yet") }}</h2>
-        <p class="text-xs text-muted-foreground">
-          {{ profiles.length < 2
-            ? t("Tambahkan minimal dua profil agent untuk membuat tim.", "Add at least two agent profiles to create a team.")
-            : t("Buat tim, lalu pilih saat memulai thread proyek.", "Create a team, then select it when starting a project thread.") }}
-        </p>
-        <Button size="sm" variant="outline" class="mt-2" :disabled="profiles.length < 2 || deleting" data-team-id="" data-team-action="add" @click="edit()"><Plus />{{ t("Tambah orkestrator", "Add orchestrator") }}</Button>
-      </div>
-
-    </template>
+    </div>
 
     <form v-else class="mx-auto flex w-full max-w-5xl min-w-0 flex-1 flex-col gap-4 pt-2" aria-labelledby="orchestrator-editor-title" @submit.prevent="save">
         <header class="flex flex-wrap items-start justify-between gap-3">
