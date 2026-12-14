@@ -1,3 +1,4 @@
+import { ref } from "vue";
 import { useDb } from "@/lib/db";
 
 export interface ProxyEndpoint {
@@ -13,9 +14,16 @@ export type ProxyCheck = { checkedAt: number } & (
 
 export interface ProxyRow { url: string; endpoint: ProxyEndpoint }
 
+export interface ExitStatus { endpoint: ProxyEndpoint; exitIp: string; checkedAt: number; latencyMs: number; supportsHttps?: boolean }
+export const proxyExitStatus = ref<ExitStatus | null>(null);
+export const proxyBusy = ref(false);
+export const ENDPOINTS_KEY = "vanta-proxy-endpoints";
+export const CHECKS_KEY = "vanta-proxy-check-history";
+export const MAX_ENDPOINTS = 200;
+
 export function useProxyInventory() {
-  const endpoints = useDb<ProxyRow[]>("vanta-proxy-endpoints", []);
-  const history = useDb<Record<string, ProxyCheck[]>>("vanta-proxy-check-history", {});
+  const endpoints = useDb<ProxyRow[]>(ENDPOINTS_KEY, []);
+  const history = useDb<Record<string, ProxyCheck[]>>(CHECKS_KEY, {});
   const weekMs = 7 * 24 * 60 * 60 * 1000;
 
   function recentChecks(url: string) {

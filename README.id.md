@@ -82,6 +82,17 @@ Koneksi disimpan di tabel `profiles` dalam `~/.config/vanta/vanta.db` (SQLite, m
 
 **Agent (ACP):** menu **Agent** menjalankan agent coding harness yang berbicara ACP (Agent Client Protocol) di dalam aplikasi, dengan pilihan siap pakai untuk Claude, Codex, Pi, OpenCode, dan Gemini CLI. Claude, Codex, dan Pi dijalankan lewat adapter dari [registry ACP](https://agentclientprotocol.com): `npx` mengunduh versi terbarunya saat pertama kali dipakai (bisa beberapa menit), jadi butuh Node.js 22+. Adapter Pi buatan komunitas dan butuh `pi` yang sudah terpasang. Login dulu ke agent-nya lewat terminal. Tambahkan agent di **Preferensi > Agent** (dari pilihan siap pakai atau perintah ACP sendiri, dengan folder kerja bawaan dan environment variable). Di menu **Agent**, klik **Buat thread**, pilih agent dan folder proyek (`~` bisa dipakai), isi pesan pertama bila perlu, lalu **Mulai thread** dan mengobrol. Thread dikelompokkan per proyek di daftar sebelah kiri. Di Linux dan macOS perintahnya dijalankan lewat login shell kamu, jadi program dari nvm atau Homebrew dan API key yang di-export di file rc shell ikut terbaca; `KUNCI=nilai agent` juga bisa. Pesan, pikiran, dan tool call tampil mengalir di panel; saat agent meminta izin, perintah atau perubahan file yang dikirimnya tampil di atas kotak tulis bersama pilihannya (tool mana yang butuh izin ditentukan konfigurasi agent). Model dan pengaturan lain dari agent (mis. effort atau mode) bisa diganti di bawah kotak tulis; daftarnya bisa dicari, dan isinya tergantung agent. Vanta tidak menyimpan pilihan itu untuk obrolan berikutnya. Ketik `/` di awal pesan untuk mencari perintah milik agent (daftarnya dari agent itu sendiri): pilih dengan ↑↓, lalu Enter atau Tab mengisinya ke kotak tulis tanpa mengirim. Tekan Enter sekali lagi untuk mengirimnya. Tombol kotak di kotak tulis membatalkan giliran yang sedang berjalan, **Hentikan** mematikan agent beserta proses turunannya. Agent berjalan sebagai user biasa dengan tool dan konfigurasinya sendiri; Vanta tidak memberinya filesystem maupun terminal (klien tidak mengiklankan kemampuan `fs`/`terminal`). Memuat ulang halaman atau keluar dari aplikasi mematikannya.
 
+**Mengelola VPN dari Agent**
+
+Sesi ACP baru menerima server MCP `vanta-vpn`. Misalnya, minta “Tampilkan VPN grup Kantor beserta statusnya” atau “Sambungkan VPN Pusat di grup Kantor”. Agent bekerja tanpa memindahkan menu Vanta.
+
+- `vpn_list` menampilkan ID, nama, jenis, grup, pengaturan sambung ulang, dan status. Exit SSH termasuk VPN. Terminal SSH terpisah.
+- `vpn_add` membuat profil. `vpn_edit` mengubah field yang dikirim. Masukkan kredensial langsung di Vanta agar tidak masuk riwayat chat.
+- `vpn_connect` dan `vpn_disconnect` memakai ID profil. Periksa status akhir dengan `vpn_list`. Penyedia bisa meminta login atau izin admin.
+- `vpn_delete` menghapus profil yang sudah terputus beserta rahasianya.
+
+Semua operasi ini memerlukan Vanta dalam keadaan tidak terkunci.
+
 **Jcode**
 
 1. Pasang Jcode. Pastikan `jcode` tersedia di `PATH`.

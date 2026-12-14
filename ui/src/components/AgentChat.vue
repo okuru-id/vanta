@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Textarea } from "@/components/ui/textarea";
-import { agentProfiles, knownAgentModels, launchCommand, nextRun, readAgentEnv, readDelegation, delegationInstructions, rememberAgentModels, selectableProfiles, updateClaudeQuota, validateDelegation, workflowNode, workflowTaskError, type AgentThread, type AgentEntry, type AgentProfile, type AgentQuote, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
+import { agentProfiles, knownAgentModels, launchSpec, nextRun, readAgentEnv, readDelegation, delegationInstructions, rememberAgentModels, selectableProfiles, updateClaudeQuota, validateDelegation, workflowNode, workflowTaskError, type AgentThread, type AgentEntry, type AgentProfile, type AgentQuote, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
 import { flushTokenUsage, readPromptUsage, readUsage, trackTokenSession, type RecordTurnUsage } from "@/lib/tokenUsage";
 import { createReusableTemplate, useDebouncedRefHistory, useIntersectionObserver, useResizeObserver, useSpeechRecognition } from "@vueuse/core";
 import { eventJournal, useThreadChat } from "@/lib/db";
@@ -1193,12 +1193,12 @@ async function start(approved?: ApprovedWorkerProfile) {
     if (managedPolicy.value && teamBypassFlag.test(live.value.command)) {
       throw new Error(t("Hapus opsi bypass dari perintah profil sebelum memakainya dalam orkestrator.", "Remove bypass flags from the profile command before using it in an orchestrator."));
     }
-    const command = await launchCommand(managedPolicy.value ? { ...live.value, bypass: false } : live.value);
-    const env = await readAgentEnv(live.value.id);
+    const launch = await launchSpec(managedPolicy.value ? { ...live.value, bypass: false } : live.value);
+    const env = { ...(await readAgentEnv(live.value.id)), ...launch.env };
     if (mine !== run) return false;
     const result = await invoke<AcpInfo>("acp_start", {
       run: mine,
-      command,
+      command: launch.command,
       cwd: props.thread.cwd,
       env,
       thread: String(props.thread.id),

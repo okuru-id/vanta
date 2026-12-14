@@ -227,16 +227,19 @@ pub fn disconnect(app: AppHandle, state: State<Sessions>, id: String) {
     stop_session(&app, state.inner(), &id);
 }
 
-/// Connect satu profil dari menu tray.
-pub fn connect_id(app: &AppHandle, id: &str) -> Result<(), String> {
-    let sessions = app.state::<Sessions>().inner().clone();
-    start(app, &sessions, id, None, false, 0)
-}
-
-/// Disconnect satu profil dari menu tray.
-pub fn disconnect_id(app: &AppHandle, id: &str) {
-    let sessions = app.state::<Sessions>().inner().clone();
-    stop_session(app, &sessions, id);
+/// Tray dan MCP memakai jalur yang sama, termasuk daemon mesh.
+pub fn set_connected(app: &AppHandle, p: &profile::Profile, connected: bool) -> Result<(), String> {
+    match (&p.config, connected) {
+        (Config::Tailscale(_), true) => crate::tailscale::up(app, &p.id),
+        (Config::Tailscale(_), false) => crate::tailscale::down(app),
+        (Config::Netbird(_), true) => crate::netbird::up(app, &p.id),
+        (Config::Netbird(_), false) => crate::netbird::down(app),
+        (_, true) => connect(app.clone(), app.state(), p.id.clone(), None, false),
+        (_, false) => {
+            disconnect(app.clone(), app.state(), p.id.clone());
+            Ok(())
+        }
+    }
 }
 
 /// Putus semua sesi (menu tray).

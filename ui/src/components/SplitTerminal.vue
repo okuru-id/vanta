@@ -85,6 +85,7 @@ function drag(e: PointerEvent, { split, box }: Bar) {
     >
       <SshTerminal
         :id="tab.id"
+        :background="tab.background"
         :terminal-name="multi ? tab.name + ' · #' + key : tab.name"
         @activate="tab.pane = key; emit('activate')"
         :pane="key"

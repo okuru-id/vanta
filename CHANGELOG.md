@@ -4,6 +4,22 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.1.46] - 2026-12-14
+
+### Ditambahkan
+
+- Server MCP `vanta-vpn` (`vpn_list`, `vpn_add`, `vpn_edit`, `vpn_delete`, `vpn_connect`, `vpn_disconnect`) untuk melihat, mengelola, menyambungkan, dan memutus koneksi VPN dari Agent tanpa berpindah menu.
+- Server MCP ruang kerja `vanta-ssh`, `vanta-proxy`, `vanta-snippets`, dan `vanta-logs` untuk mengelola profil dan tab SSH latar belakang, daftar serta Proxy Exit, Snippets, dan membaca riwayat Log terfilter tanpa membuka atau memindahkan menu Vanta.
+
+### Diubah
+
+- Menghapus server MCP `vanta-menu` (`open_menu`) dan menggantinya dengan tool MCP aksi langsung yang tidak mengubah tampilan aktif maupun menimpa draf formulir yang sedang diedit.
+
+### Diperbaiki
+
+- Memperbaiki perintah login multi-akun Codex, Vibe, Claude, dan Antigravity serta peluncuran sesi agent (`acp_start`) di Windows agar berjalan native di PowerShell/`cmd.exe` tanpa sintaks POSIX (`CODEX_HOME=... sh -c ...`).
+- Memperbaiki sudut membulat jendela utama di Windows dengan menonaktifkan shadow/bingkai kotak bawaan Tauri serta border/radius DWM yang bertabrakan dengan sudut membulat transparan CSS.
+
 ## [0.1.45] - 2026-12-14
 
 ### Ditambahkan
@@ -173,6 +189,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.1.46]: https://github.com/okuru-id/vanta/compare/v0.1.45...v0.1.46
 [0.1.45]: https://github.com/okuru-id/vanta/compare/v0.1.44...v0.1.45
 [0.1.44]: https://github.com/okuru-id/vanta/compare/v0.1.43...v0.1.44
 [0.1.43]: https://github.com/okuru-id/vanta/compare/v0.1.42...v0.1.43

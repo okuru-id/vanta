@@ -19,7 +19,8 @@ mod thread_git;
 mod thread_search;
 mod helper;
 mod install;
-mod mcp_menu;
+mod mcp_vpn;
+mod mcp_workspace;
 mod netbird;
 mod openvpn;
 mod orchestrator;
@@ -72,7 +73,12 @@ fn main() {
             Some("--mcp-tasks") => std::process::exit(browser::run_task_bridge(args.get(2), args.get(3), args.get(4))),
             Some("--mcp-orchestrator") => std::process::exit(browser::run_orchestrator_bridge(args.get(2), args.get(3))),
             Some("--mcp-resources") => std::process::exit(browser::run_resources_bridge(args.get(2), args.get(3))),
-            Some("--mcp-menu") => std::process::exit(browser::run_menu_bridge(args.get(2), args.get(3))),
+            Some("--mcp-vpn") => std::process::exit(browser::run_vpn_bridge(args.get(2), args.get(3))),
+            Some(flag) if mcp_workspace::Service::from_flag(flag).is_some() => {
+                std::process::exit(browser::run_workspace_bridge(flag, args.get(2), args.get(3)))
+            }
+            // Bridge dari sesi lama tidak boleh membuka jendela lewat single-instance.
+            Some(flag) if flag.starts_with("--mcp-") => std::process::exit(1),
             _ => {}
         }
     }
@@ -167,6 +173,15 @@ fn main() {
                 }) {
                     activity_log::record(app.handle(), activity_log::Level::Error, "ui", "webview_setup_failed", "", "");
                     eprintln!("Vanta: gagal menyiapkan webview utama: {err}");
+                }
+            }
+            #[cfg(target_os = "windows")]
+            if let Some(w) = app.get_webview_window("main") {
+                // Shadow undecorated bawaan Tauri di Windows mempertahankan border 1px kotak
+                // dan bayangan persegi di luar sudut membulat transparan CSS.
+                let _ = w.set_shadow(false);
+                if let Ok(hwnd) = w.hwnd() {
+                    win::disable_native_window_frame(hwnd.0);
                 }
             }
             tray::init(app.handle())?;
@@ -276,6 +291,7 @@ fn main() {
             acp::acp_set_option,
             acp::acp_stop,
             acp::agent_quota,
+            acp::prepare_agent_account,
             agent_versions::agent_version,
             agent_versions::command_available,
             agent_versions::agent_install_update,

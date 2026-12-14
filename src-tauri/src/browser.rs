@@ -380,6 +380,7 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
+use crate::mcp_workspace::Service;
 
 static MCP: OnceLock<(u16, String)> = OnceLock::new();
 static PENDING: OnceLock<Mutex<HashMap<u64, Sender<Result<Value, String>>>>> = OnceLock::new();
@@ -427,8 +428,11 @@ pub fn mcp_servers(scope: &str, thread: Option<&str>) -> Value {
         json!({ "name": "vanta-tasks", "command": exe, "args": ["--mcp-tasks", port.to_string(), secret, scope], "env": [] }),
         json!({ "name": "vanta-orchestrator", "command": exe, "args": ["--mcp-orchestrator", port.to_string(), secret], "env": [] }),
         json!({ "name": "vanta-resources", "command": exe, "args": ["--mcp-resources", port.to_string(), secret], "env": [] }),
-        json!({ "name": "vanta-menu", "command": exe, "args": ["--mcp-menu", port.to_string(), secret], "env": [] }),
+        json!({ "name": "vanta-vpn", "command": exe, "args": ["--mcp-vpn", port.to_string(), secret], "env": [] }),
     ];
+    for service in Service::ALL {
+        servers.push(json!({ "name": service.name(), "command": exe, "args": [service.flag(), port.to_string(), secret], "env": [] }));
+    }
     if let Some(thread) = thread {
         servers.push(json!({ "name": "vanta-browser", "command": exe, "args": ["--mcp-browser", port.to_string(), secret, thread], "env": [] }));
     }
@@ -440,7 +444,8 @@ enum McpTarget<'a> {
     Tasks(&'a str),
     Orchestrator,
     Resources,
-    Menu,
+    Vpn,
+    Workspace(Service),
 }
 
 pub fn run_browser_bridge(port: Option<&String>, secret: Option<&String>, thread: Option<&String>) -> i32 {
@@ -461,8 +466,13 @@ pub fn run_resources_bridge(port: Option<&String>, secret: Option<&String>) -> i
     bridge(port, secret, McpTarget::Resources)
 }
 
-pub fn run_menu_bridge(port: Option<&String>, secret: Option<&String>) -> i32 {
-    bridge(port, secret, McpTarget::Menu)
+pub fn run_vpn_bridge(port: Option<&String>, secret: Option<&String>) -> i32 {
+    bridge(port, secret, McpTarget::Vpn)
+}
+
+pub fn run_workspace_bridge(flag: &str, port: Option<&String>, secret: Option<&String>) -> i32 {
+    let Some(service) = Service::from_flag(flag) else { return 2 };
+    bridge(port, secret, McpTarget::Workspace(service))
 }
 
 fn bridge(port: Option<&String>, secret: Option<&String>, target: McpTarget<'_>) -> i32 {
@@ -476,7 +486,8 @@ fn bridge(port: Option<&String>, secret: Option<&String>, target: McpTarget<'_>)
         McpTarget::Tasks(scope) => format!("{secret}\t{scope}"),
         McpTarget::Orchestrator => format!("orchestrator\t{secret}"),
         McpTarget::Resources => format!("resources\t{secret}"),
-        McpTarget::Menu => format!("menu\t{secret}"),
+        McpTarget::Workspace(service) => format!("{}\t{secret}", service.flag()),
+        McpTarget::Vpn => format!("vpn\t{secret}"),
     };
     if writeln!(socket, "{hello}").is_err() {
         return 1;
@@ -512,7 +523,11 @@ fn mcp_session(stream: TcpStream, app: &AppHandle, secret: &str) -> std::io::Res
         }
         Some(("orchestrator", token)) => (token, McpTarget::Orchestrator),
         Some(("resources", token)) => (token, McpTarget::Resources),
-        Some(("menu", token)) => (token, McpTarget::Menu),
+        Some(("vpn", token)) => (token, McpTarget::Vpn),
+        Some((flag, token)) if flag.starts_with("--mcp-") => {
+            let Some(service) = Service::from_flag(flag) else { return Ok(()) };
+            (token, McpTarget::Workspace(service))
+        }
         Some((token, scope)) => (token, McpTarget::Tasks(scope)),
         None => return Ok(()),
     };
@@ -524,7 +539,8 @@ fn mcp_session(stream: TcpStream, app: &AppHandle, secret: &str) -> std::io::Res
         McpTarget::Tasks(_) => ("vanta-tasks", crate::task::INSTRUCTIONS, crate::task::tools()),
         McpTarget::Orchestrator => ("vanta-orchestrator", crate::orchestrator::INSTRUCTIONS, crate::orchestrator::tools()),
         McpTarget::Resources => ("vanta-resources", crate::resource_usage::INSTRUCTIONS, crate::resource_usage::tools()),
-        McpTarget::Menu => ("vanta-menu", crate::mcp_menu::INSTRUCTIONS, crate::mcp_menu::tools()),
+        McpTarget::Workspace(service) => (service.name(), service.instructions(), service.tools()),
+        McpTarget::Vpn => ("vanta-vpn", crate::mcp_vpn::INSTRUCTIONS, crate::mcp_vpn::tools()),
     };
     for line in lines {
         let Ok(msg) = serde_json::from_str::<Value>(&line?) else { continue };
@@ -546,7 +562,8 @@ fn mcp_session(stream: TcpStream, app: &AppHandle, secret: &str) -> std::io::Res
                     McpTarget::Tasks(scope) => crate::task::call_tool(app, scope, tool, &args),
                     McpTarget::Orchestrator => crate::orchestrator::call_tool(app, tool, args),
                     McpTarget::Resources => crate::resource_usage::call_tool(app, tool, args),
-                    McpTarget::Menu => crate::mcp_menu::call_tool(app, tool, &args),
+                    McpTarget::Workspace(service) => service.call(app, &tools, tool, &args),
+                    McpTarget::Vpn => crate::mcp_vpn::call_tool(app, tool, &args),
                 };
                 let known = tools.as_array().is_some_and(|items| items.iter().any(|item| item["name"].as_str() == Some(tool)));
                 let (level, detail) = if response["isError"] == true {
@@ -603,7 +620,7 @@ pub fn ask_ui(app: &AppHandle, event: &str, mut payload: Value) -> Value {
     let (tx, rx) = channel();
     pending().lock().unwrap().insert(id, tx);
     payload["id"] = json!(id);
-    let sent = app.emit(event, payload);
+    let sent = app.emit_to("main", event, payload);
     let result = match sent {
         Ok(()) => rx.recv_timeout(TOOL_TIMEOUT).unwrap_or_else(|_| Err("Vanta tidak menjawab (waktu habis).".into())),
         Err(e) => Err(e.to_string()),

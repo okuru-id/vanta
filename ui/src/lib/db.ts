@@ -111,8 +111,9 @@ function scheduleDbSave<T>(key: string, state: Ref<T>, onError?: (e: unknown) =>
         if (threadData) {
           // Pertahankan perubahan yang belum tersimpan sampai percobaan berikutnya.
           if (!pending.has(key) && writing.get(key) === write) pending.set(key, flush);
-          throw e;
         }
+        // Penulisan otomatis ditangani timer. Pemanggil flushDb(key) perlu tahu jika gagal.
+        throw e;
       })
       .finally(() => { if (writing.get(key) === write) writing.delete(key); });
     writing.set(key, write);

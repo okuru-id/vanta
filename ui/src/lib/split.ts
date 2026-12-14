@@ -34,6 +34,8 @@ export interface TermTab {
   pane: number;
   /** Snippet yang menunggu dikirim ke panel `pane` saat prompt siap. */
   snippet?: { pane: number; command: string };
+  /** Tunggu tab MCP ditampilkan sebelum meminta input interaktif. */
+  background?: boolean;
   /** App yang sedang berjalan di tiap panel. */
   apps: Record<number, string>;
   /** Tab ini menjalankan scp, bukan shell; tidak bisa dibagi. */

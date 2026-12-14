@@ -28,6 +28,7 @@ const props = defineProps<{
   terminalName: string;
   /** Tab ini sedang tampil. */
   active: boolean;
+  background?: boolean;
   /** Panel yang aktif di tab ini. */
   focused: boolean;
   /** Jalankan scp, bukan shell. */
@@ -72,7 +73,7 @@ async function start() {
   /** Kode keluar; 255 = ssh sendiri gagal, null = dihentikan paksa atau tidak jadi berjalan. */
   let code: number | null = null;
   term.reset();
-  term.focus();
+  if (props.active && props.focused) term.focus();
   try {
     const size = { cols: term.cols, rows: term.rows };
     let s: number;
@@ -221,6 +222,7 @@ watch(() => props.snippet, (request, _, cleanup) => {
   cleanup(() => clearTimeout(timer));
 }, {immediate:true, flush:"post"});
 function checkPassword() {
+  if (props.background && !props.active) return;
   const s = session;
   if (!s || disposed) return;
   const prompt = terminalPasswordPrompt(term.buffer.active);
@@ -325,6 +327,7 @@ watch(
   async (v) => {
     if (!v) return;
     await nextTick();
+    if (props.background) checkPassword();
     term.options = termOptions();
     fit.fit();
   },

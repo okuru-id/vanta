@@ -742,6 +742,13 @@ pub async fn acp_start(
     // Task dipisah per thread: thread lain di folder yang sama punya daftar sendiri.
     let scope = thread.as_deref().map_or_else(|| dir.clone(), |t| format!("{dir}#{t}"));
     let env = env.unwrap_or_default();
+    for (var, kind) in [("CODEX_HOME", "codex"), ("VIBE_HOME", "vibe")] {
+        if let Some(account_dir) = env.get(var).map(|v| v.trim()).filter(|v| !v.is_empty()) {
+            if let Ok(cfg) = default_account_config(kind) {
+                let _ = prepare_account_dir(Path::new(account_dir), cfg.as_deref());
+            }
+        }
+    }
     let agent = state.start(run, Ui { app, run }, &command, &dir, &env)?;
     let connecting = agent.clone();
     let session_dir = dir.clone();
@@ -858,6 +865,57 @@ pub async fn agent_quota(kind: String, command: Option<String>, home: Option<Str
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+fn default_account_config(kind: &str) -> Result<Option<PathBuf>, String> {
+    let sub = match kind {
+        "codex" => ".codex",
+        "vibe" => ".vibe",
+        _ => return Err(format!("unsupported agent account kind: {kind}")),
+    };
+    Ok(dirs::home_dir().map(|h| h.join(sub).join("config.toml")))
+}
+
+fn link_or_copy_config(src: &Path, dst: &Path) {
+    #[cfg(unix)]
+    {
+        if std::os::unix::fs::symlink(src, dst).is_ok() {
+            return;
+        }
+        let _ = std::fs::copy(src, dst);
+    }
+    #[cfg(windows)]
+    {
+        if std::os::windows::fs::symlink_file(src, dst).is_ok() {
+            return;
+        }
+        if std::fs::hard_link(src, dst).is_ok() {
+            return;
+        }
+        let _ = std::fs::copy(src, dst);
+    }
+}
+
+fn prepare_account_dir(dir: &Path, default_config: Option<&Path>) -> Result<(), String> {
+    if dir.as_os_str().is_empty() {
+        return Err("empty agent account directory".into());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let dst = dir.join("config.toml");
+    if std::fs::symlink_metadata(&dst).is_err() {
+        if let Some(src) = default_config.filter(|p| p.exists()) {
+            link_or_copy_config(src, &dst);
+        }
+    }
+    Ok(())
+}
+
+/// Siapkan folder akun agent (Codex/Vibe) beserta tautan/salinan `config.toml` bawaan,
+/// supaya login terminal lintas OS dan `acp_start` di Windows tidak bergantung pada shell POSIX.
+#[tauri::command]
+pub fn prepare_agent_account(kind: String, dir: String) -> Result<(), String> {
+    let default_config = default_account_config(&kind)?;
+    prepare_account_dir(Path::new(dir.trim()), default_config.as_deref())
 }
 
 /// `command` = `agy usage --json`, bisa dibungkus keyring akun agy (lihat agentThreads.ts).
@@ -1267,6 +1325,36 @@ done
         assert_eq!(skills[0].description, "Alpha skill");
         #[cfg(unix)]
         assert_eq!(skills[1].description, "Beta skill");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn prepare_account_dir_creates_folder_and_preserves_existing_config() {
+        let root = std::env::temp_dir().join(format!("vanta-acct-{}", uuid::Uuid::new_v4()));
+        let default_dir = root.join(".codex");
+        let default_cfg = default_dir.join("config.toml");
+        std::fs::create_dir_all(&default_dir).unwrap();
+        std::fs::write(&default_cfg, "model = \"gpt-5\"\n").unwrap();
+
+        let acct_dir = root.join("codex-accounts").join("akun-2");
+        prepare_account_dir(&acct_dir, Some(&default_cfg)).unwrap();
+        assert!(acct_dir.is_dir());
+        assert_eq!(std::fs::read_to_string(acct_dir.join("config.toml")).unwrap(), "model = \"gpt-5\"\n");
+
+        // Existing per-account config.toml must not be overwritten.
+        let custom_dir = root.join("codex-accounts").join("custom");
+        std::fs::create_dir_all(&custom_dir).unwrap();
+        std::fs::write(custom_dir.join("config.toml"), "model = \"custom\"\n").unwrap();
+        prepare_account_dir(&custom_dir, Some(&default_cfg)).unwrap();
+        assert_eq!(std::fs::read_to_string(custom_dir.join("config.toml")).unwrap(), "model = \"custom\"\n");
+
+        // Missing default config still creates the account folder cleanly.
+        let no_src_dir = root.join("codex-accounts").join("no-default");
+        prepare_account_dir(&no_src_dir, Some(&root.join("missing.toml"))).unwrap();
+        assert!(no_src_dir.is_dir());
+        assert!(!no_src_dir.join("config.toml").exists());
+
+        assert!(default_account_config("unknown").is_err());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

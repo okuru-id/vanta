@@ -9,7 +9,10 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandl
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows_sys::core::PWSTR;
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{LocalFree, ERROR_PIPE_CONNECTED, HANDLE, HWND, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWCP_DONOTROUND, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -243,6 +246,28 @@ impl Event {
 
     pub fn set(&self) {
         unsafe { SetEvent(self.0) };
+    }
+}
+
+/// Matikan bingkai/garis tepi DWM bawaan Windows 11 agar sudut membulat transparan CSS
+/// tidak tertutup kotak border 1px atau radius DWM yang berbeda. Di Windows 10 panggilan ini
+/// aman diabaikan oleh sistem.
+pub fn disable_native_window_frame(hwnd: HWND) {
+    let border_none = DWMWA_COLOR_NONE;
+    let corner_none = DWMWCP_DONOTROUND;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR as u32,
+            &border_none as *const _ as *const c_void,
+            std::mem::size_of_val(&border_none) as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            &corner_none as *const _ as *const c_void,
+            std::mem::size_of_val(&corner_none) as u32,
+        );
     }
 }
 

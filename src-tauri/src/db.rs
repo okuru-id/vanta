@@ -551,8 +551,15 @@ pub fn profiles_load() -> Result<Vec<String>, String> {
     rows.into_iter().map(|(id, data)| open("profiles", &id, data)).collect()
 }
 
-/// Ganti seluruh isi tabel profil; `rows` = (id, kind, json).
-pub fn profiles_store(rows: &[(String, String, String)]) -> Result<(), String> {
+#[derive(Clone, Copy)]
+pub(crate) enum SecretChange<'a> {
+    Keep,
+    Set(&'a str, &'a str),
+    Delete(&'a str),
+}
+
+/// Simpan profil dan perubahan rahasia bersama agar tujuan baru tidak memakai rahasia lama.
+pub(crate) fn profiles_store(rows: &[(String, String, String)], secret: SecretChange<'_>) -> Result<(), String> {
     let mut c = db()?.lock().unwrap();
     // Saat terkunci, tabel tidak boleh terhapus (mis. daftar kosong karena gagal dimuat).
     if is_locked_inner() {
@@ -568,6 +575,13 @@ pub fn profiles_store(rows: &[(String, String, String)]) -> Result<(), String> {
         tx.execute("INSERT INTO profiles (id, pos, kind, data) VALUES (?1, ?2, ?3, ?4)", params![id, i as i64, kind, data])
             .map_err(|e| e.to_string())?;
     }
+    match secret {
+        SecretChange::Keep => {}
+        SecretChange::Set(id, value) => write_secret(&tx, id, value)?,
+        SecretChange::Delete(id) => {
+            tx.execute("DELETE FROM secrets WHERE id = ?1", [id]).map_err(|e| e.to_string())?;
+        }
+    }
     tx.commit().map_err(|e| e.to_string())
 }
 
@@ -580,6 +594,10 @@ pub fn secret_get(id: &str) -> Option<String> {
 
 pub fn secret_set(id: &str, value: &str) -> Result<(), String> {
     let c = db()?.lock().unwrap();
+    write_secret(&c, id, value)
+}
+
+fn write_secret(c: &Connection, id: &str, value: &str) -> Result<(), String> {
     let v = seal("secrets", id, value)?;
     c.execute("INSERT INTO secrets (id, value) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET value = ?2", params![id, v])
         .map(|_| ())
@@ -686,6 +704,27 @@ mod tests {
     }
 
     #[test]
+    fn profile_and_secret_changes_are_atomic() {
+        let _s = TEST_DB_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let row = |host: &str| [("vpn1".into(), "fortigate".into(), host.to_owned())];
+        profiles_store(&row("old"), SecretChange::Set("vpn1", "first")).unwrap();
+        db().unwrap().lock().unwrap().execute_batch(
+            "CREATE TEMP TRIGGER reject_secret BEFORE UPDATE ON secrets
+             WHEN NEW.id='vpn1' BEGIN SELECT RAISE(ABORT, 'write failed'); END;",
+        ).unwrap();
+        let failed = profiles_store(&row("new"), SecretChange::Set("vpn1", "second"));
+        db().unwrap().lock().unwrap().execute_batch("DROP TRIGGER reject_secret").unwrap();
+        assert!(failed.is_err());
+        assert_eq!(profiles_load().unwrap(), ["old"]);
+        assert_eq!(secret_get("vpn1").as_deref(), Some("first"));
+        profiles_store(&row("renamed"), SecretChange::Keep).unwrap();
+        assert_eq!(secret_get("vpn1").as_deref(), Some("first"));
+        profiles_store(&[], SecretChange::Delete("vpn1")).unwrap();
+        assert!(profiles_load().unwrap().is_empty());
+        assert_eq!(secret_get("vpn1"), None);
+    }
+
+    #[test]
     fn rahasia() {
         let _s = TEST_DB_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         secret_set("t1", "a").unwrap();
@@ -707,7 +746,7 @@ mod tests {
         kv_set("vanta-m-snippets".into(), Some("[\"df -h\"]".into())).unwrap();
         kv_set("vanta-theme".into(), Some("dark".into())).unwrap();
         kv_set(BACKGROUND_KEY.into(), Some("forest".into())).unwrap();
-        profiles_store(&[("pm".into(), "ssh".into(), "{\"host\":\"srv\"}".into())]).unwrap();
+        profiles_store(&[("pm".into(), "ssh".into(), "{\"host\":\"srv\"}".into())], SecretChange::Keep).unwrap();
 
         assert!(master_enable("pendek".into()).is_err());
         master_enable("kata-sandi-panjang".into()).unwrap();
@@ -739,7 +778,7 @@ mod tests {
         assert!(kv_get("vanta-m-snippets".into()).is_err());
         assert_eq!(secret_get("m1"), None);
         assert!(profiles_load().is_err());
-        assert!(profiles_store(&[]).is_err());
+        assert!(profiles_store(&[], SecretChange::Keep).is_err());
         assert!(secret_set("m2", "x").is_err());
         let kv = kv_load_settings().unwrap();
         assert!(kv.contains_key("vanta-theme") && !kv.contains_key("vanta-m-snippets"));
@@ -787,6 +826,6 @@ mod tests {
         kv_set(TASK_NOTIFICATION_SOUND_KEY.into(), None).unwrap();
         kv_set(BACKGROUND_KEY.into(), None).unwrap();
         kv_set("vanta-m-snippets".into(), None).unwrap();
-        profiles_store(&[]).unwrap();
+        profiles_store(&[], SecretChange::Keep).unwrap();
     }
 }

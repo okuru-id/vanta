@@ -3,7 +3,18 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { appDataDir, join } from "@tauri-apps/api/path";
 import { nextTick, ref } from "vue";
-import { isLinux, isMac } from "@/lib/os";
+import { isLinux, isMac, isWindows } from "@/lib/os";
+import {
+  buildAgentLaunchSpec,
+  buildAgyDefaultLoginCommand,
+  buildClaudeLoginCommand,
+  buildCodexLoginCommand,
+  buildVibeLoginCommand,
+  inAgyAccountLinux,
+  posixQuote,
+  withMacAgyPath as macAgyPath,
+  type AgentLaunchSpec,
+} from "@/lib/agentCommands";
 import { t } from "@/lib/i18n";
 import type { AcpPlanEntry, AcpToolCall, ClaudeRateLimit, ClaudeRateLimitWindow } from "@/types";
 
@@ -300,13 +311,13 @@ export const agyNamedAccountMessage = () => t(
   "Akun Antigravity terpisah hanya tersedia di Linux. Kosongkan nama akun untuk masuk dengan akun bawaan.",
   "Separate Antigravity accounts are only supported on Linux. Clear the account name to sign in with the default account.",
 );
-// Finder-launched apps may not inherit the installer's CLI path.
-const withMacAgyPath = (command: string) => isMac
-  ? `env PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin" ${command}`
-  : command;
+const withMacAgyPath = (command: string) => macAgyPath(command, isMac);
 const slug = (s: string) => s.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "akun";
 export async function agyAccountDir(account: string) {
   return join(await appDataDir(), "agy-accounts", slug(account));
+}
+async function prepareAccountDir(kind: "codex" | "vibe", dir: string) {
+  await invoke("prepare_agent_account", { kind, dir }).catch(() => {});
 }
 // Multi akun Codex: Codex menyimpan login (auth.json) dan log sesi di CODEX_HOME (bawaan ~/.codex).
 // Tiap akun mendapat CODEX_HOME sendiri; config.toml (MCP, model, …) ditautkan ke ~/.codex agar sama.
@@ -314,16 +325,12 @@ export const isCodex = (command: string) => /\bcodex\b/.test(command);
 export async function codexAccountDir(account: string) {
   return join(await appDataDir(), "codex-accounts", slug(account));
 }
-/** Jalankan `command` dengan CODEX_HOME akun di `dir`. Diawali `CODEX_HOME=… sh -c` karena agent
- *  dijalankan dengan `exec env <perintah>` (lihat `shell` di acp.rs): perintah yang diawali `mkdir`
- *  akan menggantikan shell dan agent tidak pernah berjalan. */
-function inCodexAccount(dir: string, command: string) {
-  const inner = `mkdir -p "$CODEX_HOME" && { [ -e "$CODEX_HOME/config.toml" ] || [ ! -e "$HOME/.codex/config.toml" ] || ln -s "$HOME/.codex/config.toml" "$CODEX_HOME/config.toml"; }; exec ${command}`;
-  return `CODEX_HOME=${quote(dir)} sh -c ${quote(inner)}`;
-}
 /** Perintah terminal untuk login akun Codex (ChatGPT) di CODEX_HOME akunnya. */
 export async function codexLoginCommand(account: string) {
-  return inCodexAccount(await codexAccountDir(account), `$(command -v codex >/dev/null && echo codex || echo "npx -y @openai/codex") login`);
+  if (!account.trim()) return buildCodexLoginCommand(null, isWindows);
+  const dir = await codexAccountDir(account);
+  await prepareAccountDir("codex", dir);
+  return buildCodexLoginCommand(dir, isWindows);
 }
 // Multi akun Vibe: config dan login ada di VIBE_HOME (bawaan ~/.vibe), tetapi API key di keyring
 // sistem dipakai bersama semua VIBE_HOME. Keyring dimatikan untuk akun lain, jadi key disimpan di
@@ -332,45 +339,49 @@ export const isVibe = (command: string) => /\bvibe-acp\b/.test(command);
 export async function vibeAccountDir(account: string) {
   return join(await appDataDir(), "vibe-accounts", slug(account));
 }
-function inVibeAccount(dir: string, command: string) {
-  const inner = `mkdir -p "$VIBE_HOME" && { [ -e "$VIBE_HOME/config.toml" ] || [ ! -e "$HOME/.vibe/config.toml" ] || ln -s "$HOME/.vibe/config.toml" "$VIBE_HOME/config.toml"; }; exec ${command}`;
-  return `VIBE_HOME=${quote(dir)} VIBE_TEST_DISABLE_KEYRING=1 sh -c ${quote(inner)}`;
-}
 /** Perintah terminal untuk login akun Vibe (Mistral) di VIBE_HOME akunnya. */
 export async function vibeLoginCommand(account: string) {
-  if (!account.trim()) return "vibe --setup";
-  return inVibeAccount(await vibeAccountDir(account), "vibe --setup");
+  if (!account.trim()) return buildVibeLoginCommand(null, isWindows);
+  const dir = await vibeAccountDir(account);
+  await prepareAccountDir("vibe", dir);
+  return buildVibeLoginCommand(dir, isWindows);
 }
-const quote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
-/** Jalankan `command` dengan keyring akun agy di `dir`. Keyring berpassword kosong agar bisa dibuka
- *  tanpa interaksi; isinya hanya login agy akun itu. */
-function inAccount(dir: string, command: string, browser = false) {
-  // Login: `gio`/`xdg-open` dibungkus agar membuka browser lewat D-Bus desktop asli
-  // (VANTA_HOST_BUS); D-Bus sesi ini hanya untuk keyring akun.
-  const open = browser
-    ? `b="$XDG_DATA_HOME/bin"; mkdir -p "$b"; for c in gio xdg-open; do p=$(command -v $c) && printf '#!/bin/sh\\nDBUS_SESSION_BUS_ADDRESS="%s" exec %s "$@"\\n' "$VANTA_HOST_BUS" "$p" > "$b/$c" && chmod +x "$b/$c"; done; export PATH="$b:$PATH"; `
-    : "";
-  const inner = `mkdir -p "$XDG_DATA_HOME" && printf '' | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1; ${open}exec ${command}`;
-  return `${browser ? 'VANTA_HOST_BUS="$DBUS_SESSION_BUS_ADDRESS" ' : ""}XDG_DATA_HOME=${quote(dir)} dbus-run-session -- sh -c ${quote(inner)}`;
-}
-/** Perintah saat agent dijalankan. Akun agy dipasang di depan perintah (bukan di lingkungan
- *  shell login), jadi hanya agy yang memakai folder config akun itu. */
-export async function launchCommand(p: AgentProfile) {
+const quote = posixQuote;
+const inAccount = inAgyAccountLinux;
+/** Perintah dan variabel lingkungan saat agent dijalankan. Akun agy dipasang di depan perintah
+ *  (Unix), sedangkan Codex/Vibe di Windows memakai `env` karena `acp_start` berjalan lewat cmd.exe. */
+export async function launchSpec(p: AgentProfile): Promise<AgentLaunchSpec> {
   await syncAgentProfiles();
-  let command = p.command.trim();
-  // Adapter Claude dari npx sering tanpa binary bawaan (dependensi opsional) dan gagal dengan
-  // "Claude native binary not found"; pakai `claude` yang terpasang bila variabelnya belum diisi.
-  if (/claude-(agent|code)-acp/.test(command) && !command.includes("CLAUDE_CODE_EXECUTABLE=")) {
-    return `CLAUDE_CODE_EXECUTABLE="\${CLAUDE_CODE_EXECUTABLE:-$(command -v claude)}" ${command}`;
+  const command = p.command.trim();
+  const hasNamedAccount = !!p.account?.trim();
+  let accountDir: string | null = null;
+  if (hasNamedAccount) {
+    if (isCodex(command)) {
+      accountDir = await codexAccountDir(p.account!);
+      if (isWindows) await prepareAccountDir("codex", accountDir);
+    } else if (isVibe(command)) {
+      accountDir = await vibeAccountDir(p.account!);
+      if (isWindows) await prepareAccountDir("vibe", accountDir);
+    } else if (isAgy(command) && agyNamedAccountsSupported) {
+      accountDir = await agyAccountDir(p.account!);
+    }
   }
-  if (isCodex(command) && p.account?.trim()) return inCodexAccount(await codexAccountDir(p.account), command);
-  if (isVibe(command) && p.account?.trim()) return inVibeAccount(await vibeAccountDir(p.account), command);
-  if (!isAgy(command)) return command;
-  if (p.bypass && !command.includes("--dangerously-skip-permissions")) command += " --dangerously-skip-permissions";
-  if (!p.account?.trim()) return withMacAgyPath(command);
-  if (!agyNamedAccountsSupported) throw new Error(agyNamedAccountMessage());
-  const dir = await agyAccountDir(p.account);
-  return inAccount(dir, `${command} --gemini-dir ${quote(dir + "/.gemini")}`);
+  return buildAgentLaunchSpec(
+    {
+      command,
+      account: p.account,
+      bypass: p.bypass,
+      accountDir,
+      isCodex: isCodex(command),
+      isVibe: isVibe(command),
+      isAgy: isAgy(command),
+      agyUnsupportedMessage: agyNamedAccountMessage(),
+    },
+    { mac: isMac, windows: isWindows, linux: isLinux },
+  );
+}
+export async function launchCommand(p: AgentProfile) {
+  return (await launchSpec(p)).command;
 }
 export interface AgentQuota {
   label: string;
@@ -448,7 +459,7 @@ export const isSignedOut = (p: AgentProfile) => {
 export const selectableProfiles = (list: AgentProfile[], keep?: string) =>
   list.filter((p) => p.id === keep || !isSignedOut(p));
 /** Perintah terminal untuk login langganan Claude. */
-export const claudeLoginCommand = () => "claude auth login";
+export const claudeLoginCommand = () => buildClaudeLoginCommand(isWindows);
 
 /** Cek status login Claude. Kuota dari sesi lama dihapus bila ternyata belum login, supaya angka
  *  lama tidak ditampilkan sebagai sisa kuota. */
@@ -532,7 +543,7 @@ export async function agentQuota(p: AgentProfile): Promise<AgentQuota[]> {
 }
 /** Perintah terminal untuk login akun agy (Google) di folder akunnya. */
 export async function agyLoginCommand(account: string) {
-  if (!account.trim()) return withMacAgyPath("agy acp --login");
+  if (!account.trim()) return buildAgyDefaultLoginCommand({ mac: isMac, windows: isWindows });
   if (!agyNamedAccountsSupported) throw new Error(agyNamedAccountMessage());
   const dir = await agyAccountDir(account);
   return inAccount(dir, `agy acp --gemini-dir ${quote(dir + "/.gemini")} --login`, true);

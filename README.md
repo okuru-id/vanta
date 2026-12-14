@@ -82,6 +82,17 @@ Connections are stored in the `profiles` table of `~/.config/vanta/vanta.db` (SQ
 
 **Agent (ACP):** the **Agent** menu runs a coding agent harness that speaks ACP (Agent Client Protocol) inside the app, with presets for Claude, Codex, Pi, OpenCode and Gemini CLI. Claude, Codex and Pi run through adapters from the [ACP registry](https://agentclientprotocol.com): `npx` downloads the latest version on first use (this can take a few minutes), so Node.js 22+ is required. The Pi adapter is community-made and needs `pi` to be installed. Sign in to the agent from a terminal first. Add agents under **Preferences > Agent** (from a preset or your own ACP command, with a default working folder and environment variables). In the **Agent** menu, click **Create thread**, pick an agent and the project folder (`~` works), optionally write a first message, then **Start thread** and chat. Threads are grouped by project in the list on the left. On Linux and macOS the command runs through your login shell, so programs from nvm or Homebrew and API keys exported in your shell's rc files are picked up; `KEY=value agent` works too. Messages, reasoning and tool calls stream into the pane; when the agent asks for permission, the command or file change it sent appears above the message box along with its options (the agent's own configuration decides which tools need approval). The model and the agent's other settings (such as effort or mode) can be changed below the message box; the lists are searchable, and what they contain depends on the agent. Vanta does not save these choices for the next chat. Type `/` at the start of a message to search the agent's own commands (the agent provides the list): pick one with ↑↓, then Enter or Tab fills it into the message box without sending it. Press Enter again to send it. The square button in the message box cancels the current turn; **Stop** ends the agent and its child processes. The agent runs as your regular user with its own tools and its own configuration; Vanta hands it neither the filesystem nor a terminal (the client advertises no `fs`/`terminal` capabilities). Reloading the page or quitting the app stops it.
 
+**Manage VPNs from Agent**
+
+New ACP sessions receive the `vanta-vpn` MCP server. Try “List VPNs in the Office group with their status” or “Connect to HQ in the Office group”. The agent keeps your current Vanta view open.
+
+- `vpn_list` returns the ID, name, type, group, auto-reconnect setting, and status. It includes SSH exits and excludes SSH terminals.
+- `vpn_add` creates a profile. `vpn_edit` updates the fields you supply. Enter credentials directly in Vanta to keep them out of chat history.
+- `vpn_connect` and `vpn_disconnect` take a profile ID. Check the final status with `vpn_list`. Your provider may require sign-in or administrator approval.
+- `vpn_delete` removes a disconnected profile and its saved secret.
+
+Vanta must be unlocked for all of these operations.
+
 **Jcode**
 
 1. Install Jcode. Make sure that `jcode` is in your `PATH`.

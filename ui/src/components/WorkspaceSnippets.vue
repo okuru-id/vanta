@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import AppTooltip from "@/components/AppTooltip.vue";
 import PaginatedList from "@/components/PaginatedList.vue";
-import { useDb } from "@/lib/db";
+import { useSnippets, type Snippet } from "@/lib/snippets";
 import { computed, ref, watch } from "vue";
 import { Braces, Pencil, Play, Plus, Star, Trash2, X } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
@@ -15,14 +15,7 @@ import { confirm } from "@/lib/confirm";
 import { tabTitle, type TermTab } from "@/lib/split";
 const props = defineProps<{ tabs: TermTab[]; query: string }>();
 const emit = defineEmits<{ run: [tab: number, command: string] }>();
-interface Snippet {
-  id: string;
-  name: string;
-  tag: string;
-  command: string;
-  favorite: boolean;
-}
-const snippets = useDb<Snippet[]>("vanta-snippets", []);
+const snippets = useSnippets();
 const page = ref(1);
 const empty = () => ({ id: "", name: "", tag: "", command: "", favorite: false });
 const draft = ref(empty()),
@@ -30,6 +23,12 @@ const draft = ref(empty()),
   stars = ref(false),
   selected = ref<Snippet>(),
   target = ref(0);
+// Bila agent mengganti atau menghapus item, pertahankan draf tanpa menimpa versi baru.
+const editing = ref<Snippet>();
+const stale = computed(() => !!draft.value.id && !snippets.value.includes(editing.value!));
+watch(snippets, items => {
+  if (selected.value && !items.includes(selected.value)) selected.value = undefined;
+});
 const card = "rounded-[15px] border bg-card";
 /** Pilihan dropdown tidak boleh kosong, jadi "semua tag" diberi nilai sendiri. */
 const ALL = "\u0000all";
@@ -50,6 +49,7 @@ const rows = computed(() =>
   ),
 );
 function save() {
+  if (stale.value) return;
   const item = { ...draft.value, id: draft.value.id || crypto.randomUUID() };
   snippets.value = [item, ...snippets.value.filter((s) => s.id !== item.id)];
   page.value = 1;
@@ -66,7 +66,7 @@ async function remove(s: Snippet) {
     }))
   )
     return;
-  snippets.value = snippets.value.filter((x) => x.id !== s.id);
+  snippets.value = snippets.value.filter((x) => x !== s);
   selected.value = undefined;
   draft.value = empty();
 }
@@ -94,7 +94,8 @@ async function remove(s: Snippet) {
           <Textarea id="snippet-command" v-model="draft.command" required class="font-mono" spellcheck="false" placeholder="df -h {{path}}" />
         </Field>
         <div class="flex gap-2 sm:col-span-2">
-          <Button type="submit" :disabled="!draft.name.trim() || !draft.command.trim()">
+          <p v-if="stale" role="alert" class="text-sm text-destructive">{{ t("Snippet sudah berubah. Buka lagi dari daftar.", "Snippet changed. Reopen it from the list.") }}</p>
+          <Button type="submit" :disabled="stale || !draft.name.trim() || !draft.command.trim()">
             <Plus v-if="!draft.id" />{{ draft.id ? t("Simpan", "Save") : t("Tambah", "Add") }}
           </Button>
           <Button v-if="draft.id" type="button" variant="ghost" @click="draft = empty()">{{ t("Batal", "Cancel") }}</Button>
@@ -161,7 +162,7 @@ async function remove(s: Snippet) {
               <Button variant="ghost" size="icon-sm" :aria-label="t('Favorit', 'Favorite')" :aria-pressed="s.favorite" @click="s.favorite = !s.favorite">
                 <Star :class="s.favorite && 'fill-current text-warning'" />
               </Button>
-              <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${s.name}`" @click="draft = { ...s }"><Pencil /></Button>
+              <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${s.name}`" @click="editing = s; draft = { ...s }"><Pencil /></Button>
               <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${s.name}`, `Delete ${s.name}`)" @click="remove(s)"><Trash2 /></Button>
             </div>
           </li>

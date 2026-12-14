@@ -4,6 +4,7 @@
 //! Satu profil = satu koneksi dengan `kind`. Field khusus tipe disimpan rata di objek
 //! yang sama: `{"id":..,"name":..,"kind":"fortigate","host":..}`.
 
+use crate::db::SecretChange;
 use crate::netbird::NbConfig;
 use crate::openvpn::{self, Ovpn};
 use crate::tailscale::TsConfig;
@@ -220,18 +221,33 @@ struct Store {
 }
 
 pub fn load() -> Vec<Profile> {
-    if let Some(profiles) = load_file() {
-        if store(&profiles).is_ok() {
-            crate::tailscale::remove_legacy();
-            let _ = fs::rename(store_path(), config_dir().join("profiles.json.migrated"));
-        }
-        return profiles;
+    load_legacy().unwrap_or_else(|| {
+        crate::db::profiles_load()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|d| serde_json::from_str(d).ok())
+            .collect()
+    })
+}
+
+/// Jangan mengganti seluruh tabel dengan daftar kosong/parsial bila pembacaan gagal.
+pub(crate) fn try_load() -> Result<Vec<Profile>, String> {
+    if let Some(profiles) = load_legacy() {
+        return Ok(profiles);
     }
-    crate::db::profiles_load()
-        .unwrap_or_default()
+    crate::db::profiles_load()?
         .iter()
-        .filter_map(|d| serde_json::from_str(d).ok())
+        .map(|d| serde_json::from_str(d).map_err(|_| tr("Gagal membaca profil", "Failed to read profile").to_string()))
         .collect()
+}
+
+fn load_legacy() -> Option<Vec<Profile>> {
+    let profiles = load_file()?;
+    if store(&profiles, SecretChange::Keep).is_ok() {
+        crate::tailscale::remove_legacy();
+        let _ = fs::rename(store_path(), config_dir().join("profiles.json.migrated"));
+    }
+    Some(profiles)
 }
 
 /// Profil dari file lama (profiles.json v2, atau v1 + tailscale.json) yang belum masuk tabel.
@@ -251,7 +267,7 @@ fn load_file() -> Option<Vec<Profile>> {
     Some(migrate(v1, ts))
 }
 
-fn store(profiles: &[Profile]) -> Result<(), String> {
+fn store(profiles: &[Profile], secret: SecretChange<'_>) -> Result<(), String> {
     let rows = profiles
         .iter()
         .map(|p| {
@@ -260,7 +276,7 @@ fn store(profiles: &[Profile]) -> Result<(), String> {
             Ok((p.id.clone(), kind, v.to_string()))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    crate::db::profiles_store(&rows).map_err(|e| trf!("Gagal menyimpan profil: {e}", "Failed to save profiles: {e}"))
+    crate::db::profiles_store(&rows, secret).map_err(|e| trf!("Gagal menyimpan profil: {e}", "Failed to save profiles: {e}"))
 }
 
 pub fn find(id: &str) -> Result<Profile, String> {
@@ -370,6 +386,10 @@ pub fn set_secret(id: &str, secret: &str) -> Result<(), String> {
 
 pub fn delete_secret(id: &str) {
     crate::db::secret_delete(id);
+    delete_legacy_secret(id);
+}
+
+fn delete_legacy_secret(id: &str) {
     let service = keyring_service();
     for service in [service.as_str(), "openfortie"] {
         if let Ok(e) = keyring::Entry::new(service, id) {
@@ -391,8 +411,16 @@ pub fn saved_secret(id: String) -> Option<String> {
     get_secret(&id)
 }
 
+// UI dan beberapa sesi MCP bisa menulis bersamaan. Lindungi siklus baca-ubah-simpan.
+static PROFILE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[tauri::command]
-pub fn save_profile(app: tauri::AppHandle, mut profile: Profile, mut secret: Option<String>) -> Result<Profile, String> {
+pub fn save_profile(app: tauri::AppHandle, profile: Profile, secret: Option<String>) -> Result<Profile, String> {
+    save(&app, profile, secret, None)
+}
+
+/// Untuk edit parsial, pastikan profil belum berubah dan pertahankan rahasia yang tidak dikirim.
+pub(crate) fn save(app: &tauri::AppHandle, mut profile: Profile, mut secret: Option<String>, previous: Option<&Profile>) -> Result<Profile, String> {
     match &mut profile.config {
         Config::Fortigate(f) => {
             f.host = f.host.trim().into();
@@ -435,33 +463,74 @@ pub fn save_profile(app: tauri::AppHandle, mut profile: Profile, mut secret: Opt
         profile.id = new_id();
     }
 
-    let mut all = load();
+    let _write = PROFILE_WRITE.lock().unwrap();
+    let mut all = try_load()?;
+    check_previous(&all, previous)?;
+    let change = match secret.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => SecretChange::Set(&profile.id, s),
+        None if previous.is_some() => {
+            if previous.is_some_and(|old| credential_target_changed(&old.config, &profile.config)) && get_secret(&profile.id).is_some() {
+                return Err("Tujuan atau autentikasi berubah. Isi kredensial baru atau edit langsung di Vanta.".into());
+            }
+            SecretChange::Keep
+        }
+        // Form UI dapat menghapus rahasia opsional dengan mengosongkan field.
+        None if matches!(profile.config, Config::Tailscale(_) | Config::Netbird(_) | Config::SshExit(_) | Config::Ssh(_)) => {
+            SecretChange::Delete(&profile.id)
+        }
+        None => SecretChange::Keep,
+    };
     match all.iter_mut().find(|p| p.id == profile.id) {
         Some(p) => *p = profile.clone(),
         None => all.push(profile.clone()),
     }
-    store(&all)?;
-
-    match secret.as_deref().map(str::trim) {
-        Some(s) if !s.is_empty() => set_secret(&profile.id, s).map_err(|e| format!("Koneksi tersimpan, tetapi {e}"))?,
-        // Rahasia yang opsional boleh dihapus dengan mengosongkan field. Untuk SSH ini juga
-        // mencegah password lama terpakai sebagai passphrase (dan sebaliknya).
-        _ if matches!(profile.config, Config::Tailscale(_) | Config::Netbird(_) | Config::SshExit(_) | Config::Ssh(_)) => {
-            delete_secret(&profile.id)
-        }
-        _ => {}
+    store(&all, change)?;
+    if let SecretChange::Delete(id) = change {
+        delete_legacy_secret(id);
     }
-    crate::tray::sync_profiles(&app);
+    drop(_write);
+    crate::tray::sync_profiles(app);
     Ok(profile)
+}
+
+// Jangan meneruskan kredensial tersimpan ke tujuan baru lewat edit lalu connect.
+pub(crate) fn credential_target_changed(old: &Config, new: &Config) -> bool {
+    match (old, new) {
+        (Config::Fortigate(a), Config::Fortigate(b)) => a.host != b.host || a.port != b.port || a.trusted_certs != b.trusted_certs,
+        (Config::SshExit(a), Config::SshExit(b)) | (Config::Ssh(a), Config::Ssh(b)) => {
+            a.host != b.host || a.port != b.port || a.user != b.user || a.auth != b.auth || a.key_path != b.key_path
+        }
+        (Config::Netbird(a), Config::Netbird(b)) => a.management_url != b.management_url || a.nb_profile != b.nb_profile,
+        (Config::Tailscale(a), Config::Tailscale(b)) => a.login_server != b.login_server || a.account_id != b.account_id,
+        (Config::Openvpn(a), Config::Openvpn(b)) => a.config != b.config,
+        _ => false,
+    }
+}
+
+fn check_previous(all: &[Profile], previous: Option<&Profile>) -> Result<(), String> {
+    if let Some(old) = previous {
+        let latest = all.iter().find(|p| p.id == old.id);
+        if serde_json::to_value(latest).map_err(|e| e.to_string())? != serde_json::to_value(old).map_err(|e| e.to_string())? {
+            return Err("Profil sudah berubah atau dihapus. Baca ulang daftar koneksi.".into());
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
 pub fn delete_profile(app: tauri::AppHandle, id: String) -> Result<(), String> {
-    let mut all = load();
+    delete(&app, &id, None)
+}
+
+pub(crate) fn delete(app: &tauri::AppHandle, id: &str, previous: Option<&Profile>) -> Result<(), String> {
+    let _write = PROFILE_WRITE.lock().unwrap();
+    let mut all = try_load()?;
+    check_previous(&all, previous)?;
     all.retain(|p| p.id != id);
-    store(&all)?;
-    delete_secret(&id);
-    crate::tray::sync_profiles(&app);
+    store(&all, SecretChange::Delete(id))?;
+    delete_legacy_secret(id);
+    drop(_write);
+    crate::tray::sync_profiles(app);
     Ok(())
 }
 
@@ -634,6 +703,16 @@ mod tests {
         let back: Profile = serde_json::from_str(&json).unwrap();
         assert!(!back.auto_reconnect);
         assert!(matches!(back.config, Config::Fortigate(f) if f.host == "vpn.x" && f.port == 443));
+    }
+
+    #[test]
+    fn stale_edits_and_deletes_do_not_overwrite_newer_profiles() {
+        let old: Profile = serde_json::from_str(r#"{"id":"p1","kind":"fortigate","name":"Office"}"#).unwrap();
+        let mut latest = old.clone();
+        assert!(check_previous(std::slice::from_ref(&latest), Some(&old)).is_ok());
+        latest.group = "Team".into();
+        assert!(check_previous(&[latest], Some(&old)).is_err());
+        assert!(check_previous(&[], Some(&old)).is_err());
     }
 
     #[test]

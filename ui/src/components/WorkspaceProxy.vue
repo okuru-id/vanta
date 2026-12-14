@@ -20,7 +20,7 @@ import { Table, TableBody, TableCaption, TableCell, TableEmpty, TableHead, Table
 import { confirm } from "@/lib/confirm";
 import { placeOfIp } from "@/lib/geo";
 import { lang, t } from "@/lib/i18n";
-import { proxyAgentNames, proxyBrowserNames, proxyEndpointUrl as endpointUrl, useProxyInventory, type ProxyAgent, type ProxyAgentLaunch, type ProxyBrowser, type ProxyCheck, type ProxyEndpoint, type ProxyRow } from "@/lib/proxy-apps";
+import { proxyBusy as busy, proxyExitStatus as exitStatus, MAX_ENDPOINTS, type ExitStatus, proxyAgentNames, proxyBrowserNames, proxyEndpointUrl as endpointUrl, useProxyInventory, type ProxyAgent, type ProxyAgentLaunch, type ProxyBrowser, type ProxyCheck, type ProxyEndpoint, type ProxyRow } from "@/lib/proxy-apps";
 
 type CopyFormat = "address" | "curl" | "python" | "browser";
 const proxySources = {
@@ -29,7 +29,6 @@ const proxySources = {
   proxifly: "Proxifly",
 } as const;
 type ProxySource = keyof typeof proxySources;
-interface ExitStatus { endpoint: ProxyEndpoint; exitIp: string; checkedAt: number; latencyMs: number; supportsHttps?: boolean }
 interface ImportResult { entries: ProxyEndpoint[]; rejected: number; duplicates: number }
 interface SourceResult {
   checks: { endpoint: ProxyEndpoint; check: ProxyCheck }[];
@@ -69,8 +68,6 @@ const pageSize = ref(10);
 const page = ref(1);
 const error = ref("");
 const notice = ref("");
-const exitStatus = ref<ExitStatus | null>(null);
-const busy = ref(false);
 const fetchingSource = ref(false);
 const selectedSource = ref<ProxySource>("proxy_lister");
 const selectedCountry = ref("all");
@@ -280,7 +277,7 @@ function mergeInventory(entries: ProxyEndpoint[]) {
   for (const endpoint of entries) {
     const url = endpointUrl(endpoint);
     if (seen.has(url)) { duplicates++; continue; }
-    if (endpoints.value.length + rows.length >= 200) { full++; continue; }
+    if (endpoints.value.length + rows.length >= MAX_ENDPOINTS) { full++; continue; }
     seen.add(url);
     rows.push({ url, endpoint });
   }

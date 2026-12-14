@@ -77,6 +77,7 @@ import LockScreen from "@/components/LockScreen.vue";
 import ActivityLogPanel from "@/components/ActivityLogPanel.vue";
 import MasterPasswordSettings from "@/components/MasterPasswordSettings.vue";
 import { locked } from "@/lib/master";
+import { listenWorkspaceTools } from "@/lib/workspaceTools";
 import ContextActions from "@/components/ContextActions.vue";
 import ConnectionTable from "@/components/ConnectionTable.vue";
 import GroupPicker from "@/components/GroupPicker.vue";
@@ -316,6 +317,7 @@ const menu = computed(() => {
 const savedJson = ref("");
 const secret = ref("");
 const formKey = ref(0);
+const formOutdated = ref(false);
 const cardError = ref("");
 const info = ref("");
 
@@ -689,6 +691,7 @@ async function reload() {
 
 async function fill(p: Profile, sec?: string) {
   formKey.value++;
+  formOutdated.value = false;
   form.value = JSON.parse(JSON.stringify(p));
   placeDraft.value = savedPlace(p.id);
   savedJson.value = p.id ? JSON.stringify(p) : "";
@@ -751,6 +754,7 @@ function pickKind(kind: Kind) {
 }
 
 async function save(): Promise<Profile> {
+  if (formOutdated.value) throw new Error(t("Profil sudah berubah. Buka kembali dari daftar koneksi.", "Profile changed. Reopen it from the connection list."));
   const saved = await invoke<Profile>("save_profile", { profile: { ...form.value, group: form.value?.group?.trim() ?? "" }, secret: secret.value || null });
   selectedId.value = saved.id;
   const { [saved.id]: _, ...rest } = manualPlaces.value;
@@ -1003,17 +1007,6 @@ function openMenu(v: View) {
   else view.value = v;
 }
 
-const unlistenMenuTool = listen<{ id: number; menu: "vpn" | "ssh" | "proxy" | "snippets" | "logs" }>("menu-tool", async ({ payload: { id, menu } }) => {
-  if (locked.value) {
-    await invoke("browser_tool_result", { id, ok: false, result: t("Buka kunci Vanta terlebih dahulu.", "Unlock Vanta first.") });
-    return;
-  }
-  openMenu(menu);
-  await nextTick();
-  await invoke("browser_tool_result", { id, ok: true, result: { menu } });
-});
-onUnmounted(() => void unlistenMenuTool.then((unlisten) => unlisten()));
-
 const beforeTerminal = ref<View>("agent");
 const showAgentHeader = computed(() => view.value === "agent" || (view.value === "local" && beforeTerminal.value === "agent"));
 function activateThreadHeader(event: MouseEvent) {
@@ -1146,6 +1139,19 @@ watch(() => view.value === "vpn" || view.value === "overview", (showClock, _, on
   onCleanup(() => window.clearInterval(timer));
 }, { immediate: true });
 useEventListener(document, "visibilitychange", () => { if (!document.hidden) void meshPoll(); });
+
+// Perubahan lewat MCP tidak memindahkan tampilan atau menimpa draf dan rahasia di form.
+const unlistenWorkspace = listenWorkspaceTools(terms, closeTerm);
+onUnmounted(() => void unlistenWorkspace.then((unlisten) => unlisten()));
+
+const unlistenProfile = listen<string>("mcp-profile-changed", async ({ payload: id }) => {
+  if (form.value?.id === id) {
+    formOutdated.value = true;
+    cardError.value = t("Profil diubah atau dihapus oleh agent. Periksa daftar koneksi.", "An agent edited or deleted this profile. Check the connection list.");
+  }
+  await reload();
+});
+onUnmounted(() => void unlistenProfile.then((unlisten) => unlisten()));
 
 onMounted(async () => {
   for (const s of await invoke<Snapshot[]>("statuses")) snaps.value[s.id] = s;
@@ -2110,7 +2116,7 @@ async function installUpdate() {
               <span class="min-w-0 flex-1 text-sm text-muted-foreground">
                 {{ t("Sesi dibuka di tab terminal dalam aplikasi. Perubahan disimpan dulu.", "The session opens in a terminal tab in the app. Changes are saved first.") }}
               </span>
-              <Button @click="onConnect">{{ t("Buka terminal", "Open terminal") }}</Button>
+              <Button :disabled="formOutdated" @click="onConnect">{{ t("Buka terminal", "Open terminal") }}</Button>
             </section>
             <section v-else :class="panel" class="flex flex-wrap items-center gap-3 p-5">
               <span class="size-2.5 shrink-0 rounded-full" :class="PHASE_DOT[phase]" />
@@ -2118,11 +2124,11 @@ async function installUpdate() {
               <span class="min-w-0 flex-1 truncate text-sm text-muted-foreground">
                 {{ !supportsConnectionKind(form.kind) ? connectionUnavailableMessage() : current ? messageOf(current) : t("Belum disimpan", "Not saved yet") }}
               </span>
-              <Button :disabled="!supportsConnectionKind(form.kind) || !canConnect || !!meshBusy" @click="onConnect">Connect</Button>
+              <Button :disabled="formOutdated || !supportsConnectionKind(form.kind) || !canConnect || !!meshBusy" @click="onConnect">Connect</Button>
               <Button
                 variant="secondary"
                 class="border border-input"
-                :disabled="!canDisconnect || !!meshBusy"
+                :disabled="formOutdated || !canDisconnect || !!meshBusy"
                 @click="current && disconnect(current)"
               >
                 Disconnect
@@ -2181,8 +2187,8 @@ async function installUpdate() {
                 />
 
                 <div class="flex gap-2 border-t pt-5">
-                  <Button type="submit">{{ t("Simpan", "Save") }}</Button>
-                  <Button v-if="form.id" type="button" variant="ghost" class="ml-auto text-destructive" @click="onDelete">
+                  <Button type="submit" :disabled="formOutdated">{{ t("Simpan", "Save") }}</Button>
+                  <Button v-if="form.id" type="button" variant="ghost" class="ml-auto text-destructive" :disabled="formOutdated" @click="onDelete">
                     {{ t("Hapus koneksi", "Delete connection") }}
                   </Button>
                 </div>

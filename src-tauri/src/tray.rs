@@ -30,7 +30,7 @@ struct SessionSnaps(Mutex<Vec<Snapshot>>);
 
 /// Kondisi mesh (Tailscale/NetBird) yang berubah di luar sesi helper.
 #[derive(Default, Clone)]
-struct MeshState {
+pub(crate) struct MeshState {
     /// tailscaled Running (tersambung ke suatu tailnet).
     ts_running: bool,
     /// ID akun Tailscale yang dipilih, untuk mencocokkan profil.
@@ -111,13 +111,41 @@ fn on_menu(app: &AppHandle, id: &str) {
     }
 }
 
-/// Apakah profil sedang terhubung: mesh dibandingkan kondisi daemon, sisanya dari sesi helper.
-fn profile_connected(p: &Profile, snaps: &[Snapshot], mesh: &MeshState) -> bool {
-    match &p.config {
-        Config::Tailscale(c) => mesh.ts_running && (c.account_id.is_empty() || mesh.ts_selected == c.account_id),
-        Config::Netbird(c) => mesh.nb_connected && mesh.nb_profile == c.nb_profile,
-        _ => snaps.iter().any(|s| s.id == p.id && s.phase == Phase::Connected),
+impl MeshState {
+    /// Baca tiap daemon yang diperlukan sekali untuk seluruh daftar.
+    pub(crate) fn for_profiles(profiles: &[Profile]) -> Self {
+        Self::read(
+            profiles.iter().any(|p| matches!(p.config, Config::Tailscale(_))),
+            profiles.iter().any(|p| matches!(p.config, Config::Netbird(_))),
+        )
     }
+
+    fn read(tailscale: bool, netbird: bool) -> Self {
+        let mut mesh = Self::default();
+        if tailscale {
+            mesh.ts_running = crate::tailscale::ts_status().running();
+            if mesh.ts_running {
+                mesh.ts_selected = crate::tailscale::selected_account();
+            }
+        }
+        if netbird {
+            (mesh.nb_connected, mesh.nb_profile) = crate::netbird::mesh_state();
+        }
+        mesh
+    }
+
+    pub(crate) fn phase(&self, p: &Profile, snaps: &[Snapshot]) -> Phase {
+        let connected = match &p.config {
+            Config::Tailscale(c) => self.ts_running && (c.account_id.is_empty() || self.ts_selected == c.account_id),
+            Config::Netbird(c) => self.nb_connected && self.nb_profile == c.nb_profile,
+            _ => return snaps.iter().find(|s| s.id == p.id).map(|s| s.phase).unwrap_or_default(),
+        };
+        if connected { Phase::Connected } else { Phase::Disconnected }
+    }
+}
+
+fn profile_connected(p: &Profile, snaps: &[Snapshot], mesh: &MeshState) -> bool {
+    mesh.phase(p, snaps) == Phase::Connected
 }
 
 /// Klik item profil: connect bila terputus, disconnect bila terhubung.
@@ -136,30 +164,7 @@ fn toggle_profile(app: &AppHandle, id: &str) {
     let id = id.to_string();
     // Connect bisa menunggu autentikasi/timeout lama; jangan blok menu.
     std::thread::spawn(move || {
-        let r = match &profile.config {
-            Config::Tailscale(_) => {
-                if connected {
-                    crate::tailscale::down(&app)
-                } else {
-                    crate::tailscale::up(&app, &id)
-                }
-            }
-            Config::Netbird(_) => {
-                if connected {
-                    crate::netbird::down(&app)
-                } else {
-                    crate::netbird::up(&app, &id)
-                }
-            }
-            _ => {
-                if connected {
-                    session::disconnect_id(&app, &id);
-                    Ok(())
-                } else {
-                    session::connect_id(&app, &id)
-                }
-            }
-        };
+        let r = session::set_connected(&app, &profile, !connected);
         if let Err(e) = r {
             session::log(&app, &id, profile.config.kind(), &format!("ERROR: {e}"));
         }
@@ -312,14 +317,7 @@ pub fn sync_profiles(app: &AppHandle) {
 /// Ambil status terkini (sesi helper + mesh), perbarui menu bila daftar profil berubah.
 fn poll_once(app: &AppHandle) {
     let profiles = profile::load();
-    let ts = crate::tailscale::ts_status();
-    let (nb_connected, nb_profile) = crate::netbird::mesh_state();
-    let mesh = MeshState {
-        ts_running: ts.running(),
-        ts_selected: crate::tailscale::selected_account(),
-        nb_connected,
-        nb_profile,
-    };
+    let mesh = MeshState::read(true, true);
     if let Some(m) = app.try_state::<MeshHandle>() {
         *m.0.lock().unwrap() = mesh;
     }
@@ -432,6 +430,23 @@ mod tests {
             auto_reconnect: true,
             group: group.into(),
             config: Config::Ssh(Ssh::default()),
+        }
+    }
+
+    #[test]
+    fn mesh_phase_matches_the_active_account_or_profile() {
+        let mesh = MeshState {
+            ts_running: true, ts_selected: "office".into(),
+            nb_connected: true, nb_profile: "work".into(),
+        };
+        let mut p = vpn("1", "Office", "");
+        for (account, phase) in [("", Phase::Connected), ("office", Phase::Connected), ("other", Phase::Disconnected)] {
+            p.config = Config::Tailscale(crate::tailscale::TsConfig { account_id: account.into(), ..Default::default() });
+            assert_eq!(mesh.phase(&p, &[]), phase);
+        }
+        for (name, phase) in [("work", Phase::Connected), ("other", Phase::Disconnected)] {
+            p.config = Config::Netbird(crate::netbird::NbConfig { nb_profile: name.into(), ..Default::default() });
+            assert_eq!(mesh.phase(&p, &[]), phase);
         }
     }
 
