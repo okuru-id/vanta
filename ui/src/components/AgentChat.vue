@@ -2594,7 +2594,7 @@ onUnmounted(() => {
           @keyup="syncCaret"
           @paste="onPaste"
           rows="1"
-          class="block min-h-11 max-h-48 font-mono w-full resize-none rounded-none border-0 bg-transparent px-0.5 py-1 text-[13px] leading-relaxed shadow-none outline-none placeholder:text-muted-foreground focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent"
+          class="block min-h-11 max-h-48 w-full resize-none rounded-none border-0 bg-transparent px-0.5 py-1 font-[family-name:var(--app-mono-font,var(--font-mono))] text-[13px] leading-relaxed shadow-none outline-none placeholder:text-muted-foreground focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent"
           @keydown="onKey"
         />
         <div class="mt-1.5 flex min-w-0 items-center gap-1">

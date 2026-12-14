@@ -120,7 +120,7 @@ function onQuotaWheel(event: WheelEvent) {
         </div>
       </AppTooltip>
     </dl>
-    <div class="flex shrink-0 items-center gap-1 border-l pl-2 empty:hidden"><slot /></div>
+    <div class="flex shrink-0 items-center gap-1 border-l pl-1 empty:hidden"><slot /></div>
     </div>
   </footer>
 </template>

@@ -1,4 +1,5 @@
 import { dbGet, dbSet } from "@/lib/db";
+import { googleFonts, loadGoogleFont } from "@/lib/googleFonts";
 import { computed, ref } from "vue";
 
 export type Mode = "light" | "dark" | "system";
@@ -60,7 +61,13 @@ export const FONTS = {
   jetBrainsMono: { family: '"JetBrains Mono Variable"', label: ["JetBrains Mono", "JetBrains Mono"], mono: true },
   system: { family: "system-ui", label: ["Font sistem", "System font"] },
 } as const;
-export type Font = keyof typeof FONTS;
+function isBundledFont(value: string): value is keyof typeof FONTS {
+  return Object.prototype.hasOwnProperty.call(FONTS, value);
+}
+
+function isKnownFont(value: string) {
+  return isBundledFont(value) || googleFonts.has(value);
+}
 /** Ukuran teks = ukuran font dasar (rem), jadi seluruh tampilan ikut berskala. */
 export const FONT_SIZES = {
   sm: { px: 14, label: ["Kecil", "Small"] },
@@ -112,8 +119,9 @@ const storedRadius = read(RADIUS_KEY);
 export const windowRadius = ref<WindowRadius>(storedRadius && storedRadius in WINDOW_RADII ? (storedRadius as WindowRadius) : "md");
 export const windowBorder = ref(read(BORDER_KEY) !== "off");
 const storedFont = read(FONT_KEY);
-export const font = ref<Font>(storedFont && storedFont in FONTS ? (storedFont as Font) : "default");
-export const isMonoFont = computed(() => "mono" in FONTS[font.value]);
+export const font = ref(storedFont && isKnownFont(storedFont) ? storedFont : "default");
+const selectedGoogleFont = computed(() => googleFonts.get(font.value));
+export const isMonoFont = computed(() => isBundledFont(font.value) ? "mono" in FONTS[font.value] : selectedGoogleFont.value?.mono === true);
 export const fontLigatures = ref(read(FONT_LIGATURES_KEY) === "on");
 const storedSize = read(FONT_SIZE_KEY);
 export const fontSize = ref<FontSize>(storedSize && storedSize in FONT_SIZES ? (storedSize as FontSize) : "md");
@@ -127,15 +135,20 @@ export function applyTheme() {
   document.documentElement.style.setProperty("--window-radius", `${WINDOW_RADII[windowRadius.value].px}px`);
   document.documentElement.dataset.windowBorder = windowBorder.value ? "on" : "off";
   const root = document.documentElement.style;
-  if (font.value === "default") {
+  const remoteFont = selectedGoogleFont.value;
+  loadGoogleFont(remoteFont);
+  const family = remoteFont
+    ? `${JSON.stringify(remoteFont.name)}, ${remoteFont.mono ? "ui-monospace, monospace" : FONTS.default.family}`
+    : isBundledFont(font.value) ? FONTS[font.value].family : undefined;
+  if (!family || font.value === "default") {
     root.removeProperty("--app-font");
     root.removeProperty("--app-display");
   } else {
-    root.setProperty("--app-font", FONTS[font.value].family);
-    root.setProperty("--app-display", FONTS[font.value].family);
+    root.setProperty("--app-font", family);
+    root.setProperty("--app-display", family);
   }
-  if (isMonoFont.value) {
-    root.setProperty("--app-mono-font", FONTS[font.value].family);
+  if (family && isMonoFont.value) {
+    root.setProperty("--app-mono-font", family);
     root.setProperty("--app-font-ligatures", fontLigatures.value ? "common-ligatures contextual" : "no-common-ligatures no-contextual");
   } else {
     root.removeProperty("--app-mono-font");
@@ -170,10 +183,14 @@ export function setWindowBorder(on: boolean) {
   write(BORDER_KEY, on ? "on" : "off");
   applyTheme();
 }
-export function setFont(f: Font) {
+export function setFont(f: string) {
+  if (!isKnownFont(f)) return;
   font.value = f;
   write(FONT_KEY, f);
   applyTheme();
+}
+export function retryGoogleFont() {
+  loadGoogleFont(selectedGoogleFont.value, true);
 }
 export function setFontLigatures(enabled: boolean) {
   fontLigatures.value = enabled;

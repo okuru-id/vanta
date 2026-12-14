@@ -87,6 +87,7 @@ import WorkspaceKeys from "@/components/WorkspaceKeys.vue";
 import WorkspaceSnippets from "@/components/WorkspaceSnippets.vue";
 import AgentWorkspace from "@/components/AgentWorkspace.vue";
 import FortiForm from "@/components/FortiForm.vue";
+import FontPicker from "@/components/FontPicker.vue";
 import KindIcon from "@/components/KindIcon.vue";
 import SshForm from "@/components/SshForm.vue";
 import SplitTerminal from "@/components/SplitTerminal.vue";
@@ -114,7 +115,7 @@ const appName = computed(() => isDevBuild.value ? "Vanta Dev" : "Vanta");
 import ConnectionKindPicker from "@/components/ConnectionKindPicker.vue";
 import { closePane, newTab, restoreTab, saveLocalTabs, tabTitle, splitPane, type SavedTab, type TermTab } from "@/lib/split";
 import { proxyAgentNames, type ProxyAgentLaunch } from "@/lib/proxy-apps";
-import { ACCENTS, BACKGROUNDS, backgroundLabel, FONTS, FONT_SIZES, WINDOW_RADII, accent, background, font, fontLigatures, fontSize, setFont, setFontLigatures, setFontSize, type Font, type FontSize, isDark, isMonoFont, mode, setAccent, setBackground, setMode, setWindowBorder, setWindowRadius, windowBorder, windowRadius, type Accent, type Background, type Mode, type WindowRadius } from "@/lib/theme";
+import { ACCENTS, BACKGROUNDS, backgroundLabel, FONT_SIZES, WINDOW_RADII, accent, background, fontLigatures, fontSize, setFontLigatures, setFontSize, type FontSize, isDark, isMonoFont, mode, setAccent, setBackground, setMode, setWindowBorder, setWindowRadius, windowBorder, windowRadius, type Accent, type Background, type Mode, type WindowRadius } from "@/lib/theme";
 import { THEMES, termConfig } from "@/lib/terminal";
 import { lang, setLang, t, type Lang } from "@/lib/i18n";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -1957,19 +1958,14 @@ async function installUpdate() {
                 </SettingRow>
                 <FieldSeparator />
                 <SettingRow id="pref-font" :label="t('Font', 'Font')" :description="t('Font untuk seluruh aplikasi, kecuali terminal.', 'Font for the whole app, except the terminal.')">
-                  <Select :model-value="font" @update:model-value="(v) => setFont(v as Font)">
-                    <SelectTrigger id="pref-font" class="w-full" :style="{ fontFamily: FONTS[font].family }"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem v-for="(f, key) in FONTS" :key="key" :value="key" :style="{ fontFamily: f.family }">{{ t(f.label[0], f.label[1]) }}</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <FontPicker id="pref-font" />
                 </SettingRow>
                 <SwitchField
                   id="pref-font-ligatures"
                   :model-value="isMonoFont && fontLigatures"
                   :disabled="!isMonoFont"
                   :label="t('Aktifkan ligatur', 'Enable ligatures')"
-                  :description="t('Gabungkan simbol seperti => dan != saat memakai Fira Code atau JetBrains Mono.', 'Combine symbols like => and != when using Fira Code or JetBrains Mono.')"
+                  :description="t('Gabungkan simbol seperti => dan != pada font monospace yang mendukung ligatur.', 'Combine symbols like => and != in monospace fonts that support ligatures.')"
                   @update:model-value="setFontLigatures"
                 />
                 <SettingRow id="pref-font-size" :label="t('Ukuran teks', 'Text size')">
@@ -2224,12 +2220,10 @@ async function installUpdate() {
       <AppTooltip :text="withKey(title('local'), shortcutLabel('switchWorkspace'))">
         <Button
           type="button"
-          :variant="menu === 'local' ? 'secondary' : 'ghost'"
+          variant="ghost"
           size="icon"
-          class="size-7 shrink-0 rounded-md focus-visible:ring-2"
-          :class="menu === 'local'
-            ? 'text-primary hover:bg-secondary hover:text-primary/80'
-            : 'text-muted-foreground hover:bg-transparent hover:text-foreground dark:hover:bg-transparent'"
+          class="h-7 w-6 shrink-0 rounded-md hover:bg-transparent focus-visible:ring-2 dark:hover:bg-transparent"
+          :class="menu === 'local' ? 'text-primary hover:text-primary/80' : 'text-muted-foreground hover:text-foreground'"
           :aria-pressed="menu === 'local'"
           :aria-label="title('local')"
           @click="toggleTerminalView"

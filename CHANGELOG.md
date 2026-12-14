@@ -4,6 +4,24 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.1.44] - 2026-12-14
+
+### Ditambahkan
+
+- Pemilih font di **Pengaturan → Tampilan** menyediakan lebih dari 1.900 font Google yang bisa dicari. Katalog bisa dicari saat offline, dan font tambahan diunduh saat dipilih.
+- Filter negara IP keluar pada tabel ProxyFinder berlaku di semua halaman dan bisa dipakai bersama pencarian serta filter protokol.
+- Grup proyek di Agent Threads menampilkan ikon proyek jika tersedia, termasuk untuk Git worktree. Proyek tanpa ikon memakai ikon folder.
+
+### Diubah
+
+- Menu **Preferensi** berganti nama menjadi **Pengaturan**. Tata letak Code Editor dan ikon kontrol jendela dirapikan.
+- Ikon tray memakai logo Vanta hitam-putih dan berubah hijau saat setidaknya satu VPN tersambung.
+- Bagian Terminal di footer lebih sempit. Ikon Pengaturan dan Terminal hanya berubah warna saat diarahkan kursor, dan ikon Terminal tetap berlatar transparan saat aktif.
+
+### Diperbaiki
+
+- Pilihan ligatur untuk font monospace yang mendukungnya kini berlaku di Code Editor dan kolom pesan Agent Chat.
+
 ## [0.1.43] - 2026-12-13
 
 ### Diperbaiki
@@ -140,6 +158,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.1.44]: https://github.com/okuru-id/vanta/compare/v0.1.43...v0.1.44
 [0.1.43]: https://github.com/okuru-id/vanta/compare/v0.1.42...v0.1.43
 [0.1.42]: https://github.com/okuru-id/vanta/compare/v0.1.41...v0.1.42
 [0.1.41]: https://github.com/okuru-id/vanta/compare/v0.1.40...v0.1.41
