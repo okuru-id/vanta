@@ -112,7 +112,7 @@ impl Service {
                     ),
                     tool(
                         "proxy_connect",
-                        "Uji dan aktifkan proxy tersimpan sebagai Proxy Exit Vanta jika HTTPS lolos.",
+                        "Uji dan aktifkan Proxy Exit khusus Vanta jika HTTPS lolos. Proxy sistem tetap.",
                         url.clone(),
                         &["url"]
                     ),
@@ -135,13 +135,13 @@ impl Service {
                     ),
                     tool(
                         "snippet_add",
-                        "Simpan perintah baru tanpa menjalankannya. Variabel memakai {{nama}}.",
+                        "Simpan perintah tanpa menjalankannya. Pakai {{nama}} untuk variabel. Jangan simpan rahasia.",
                         fields.clone(),
                         &["name", "command"]
                     ),
                     tool(
                         "snippet_edit",
-                        "Ubah field yang dikirim saja tanpa menjalankan perintah.",
+                        "Ubah field yang dikirim saja tanpa menjalankan perintah. Jangan simpan rahasia.",
                         edit(fields),
                         &["id"]
                     ),

@@ -240,7 +240,7 @@ pub const INSTRUCTIONS: &str = "Resource Vanta (CPU dan RAM). resource_usage: CP
 pub fn tools() -> serde_json::Value {
     let seconds = serde_json::json!({ "seconds": { "type": "number", "description": "Lama pengukuran dalam detik (1–30, default 3)." } });
     serde_json::json!([
-        { "name": "resource_usage", "description": "CPU (%) dan memori (PSS/RSS) Vanta, WebView, dan proses turunannya selama beberapa detik, diurutkan dari CPU tertinggi. Di Linux juga thread tersibuk.", "inputSchema": { "type": "object", "properties": seconds } },
+        { "name": "resource_usage", "description": "CPU (%) dan memori (PSS/RSS) Vanta, WebView, dan proses turunannya, diurutkan dari CPU tertinggi. Di Linux juga thread tersibuk. Gunakan bersama ui_activity.", "inputSchema": { "type": "object", "properties": seconds } },
         { "name": "ui_activity", "description": "Ukur aktivitas UI Vanta selama beberapa detik: animasi CSS yang berjalan (dan elemennya), frame per detik, task panjang JavaScript, jumlah elemen DOM, dan jumlah timer yang dipasang.", "inputSchema": { "type": "object", "properties": seconds } },
     ])
 }

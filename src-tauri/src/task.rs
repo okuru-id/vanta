@@ -514,7 +514,7 @@ pub fn tools() -> Value {
     let status = json!({ "type": "string", "enum": STATUSES });
     json!([
         { "name": "task_list", "description": "Semua task di thread ini (id, title, status, note).", "inputSchema": obj(json!({}), &[]) },
-        { "name": "task_add", "description": "Tambah task atau subtugas. status default queued.",
+        { "name": "task_add", "description": "Tambah subtugas dengan parentId dari prompt bila tanpa rencana ACP. Rencana ACP otomatis disinkronkan. Status awal queued.",
           "inputSchema": obj(json!({ "title": { "type": "string" }, "status": status,
             "parentId": { "type": "integer", "description": "ID task induk aktif untuk menambahkan subtugas." } }), &["title"]) },
         { "name": "task_update", "description": "Ubah title, status, atau note (catatan hasil/progres) sebuah task.",

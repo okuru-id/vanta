@@ -541,19 +541,22 @@ fn relay(from: &mut impl Read, to: &mut impl Write) {
     }
 }
 
+// Some clients append the server instructions to every tool description.
+const SESSION_INSTRUCTIONS: &str = "Vanta: ubah data atau koneksi hanya atas permintaan pengguna. Isi kredensial di Vanta, jangan minta lewat chat. Delegasi perlu persetujuan pengguna.";
+
 fn mcp_session(stream: TcpStream, app: &AppHandle, secret: &str) -> std::io::Result<()> {
     let mut out = stream.try_clone()?;
     let mut lines = BufReader::new(stream).lines();
     let hello = lines.next().transpose()?.unwrap_or_default();
     let context;
-    let (name, targets) = if let Some(rest) = hello.strip_prefix("stdio\t") {
+    let (name, instructions, targets) = if let Some(rest) = hello.strip_prefix("stdio\t") {
         let Some((given, encoded)) = rest.split_once('\t') else { return Ok(()) };
         if given != secret {
             return Ok(());
         }
         let Ok(decoded) = serde_json::from_str::<(String, Option<String>)>(encoded) else { return Ok(()) };
         context = decoded;
-        ("vanta", session_targets(&context.0, context.1.as_deref()))
+        ("vanta", SESSION_INSTRUCTIONS, session_targets(&context.0, context.1.as_deref()))
     } else {
         let (given, target) = match hello.split_once('\t') {
             Some(("browser", rest)) => {
@@ -573,10 +576,10 @@ fn mcp_session(stream: TcpStream, app: &AppHandle, secret: &str) -> std::io::Res
         if given != secret {
             return Ok(());
         }
-        (target.catalog().0, vec![target])
+        let (name, instructions, _) = target.catalog();
+        (name, instructions, vec![target])
     };
     let catalogs: Vec<_> = targets.into_iter().map(|target| (target, target.catalog())).collect();
-    let instructions = catalogs.iter().map(|(_, (_, instructions, _))| *instructions).collect::<Vec<_>>().join("\n\n");
     let mut routes = HashMap::new();
     let mut tools = Vec::new();
     for (target, (_, _, catalog)) in &catalogs {
@@ -646,7 +649,7 @@ fn tools() -> Value {
         { "name": "browser_eval", "description": "Jalankan ekspresi JavaScript di halaman; hasilnya (boleh Promise) dikembalikan sebagai JSON.",
           "inputSchema": obj(json!({ "expression": { "type": "string" } }), &["expression"]) },
         { "name": "browser_reload", "description": "Muat ulang halaman.", "inputSchema": obj(json!({}), &[]) },
-        { "name": "browser_selected", "description": "Elemen terakhir yang ditunjuk user dengan mode pilih (selector, teks, html, style).",
+        { "name": "browser_selected", "description": "Baca elemen yang dipilih pengguna di browser thread ini (selector, teks, html, style).",
           "inputSchema": obj(json!({}), &[]) },
     ])
 }
@@ -696,6 +699,7 @@ mod tests {
         use std::collections::HashSet;
 
         let targets = session_targets("project#thread", Some("thread"));
+        assert!(super::SESSION_INSTRUCTIONS.chars().count() <= 200);
         assert!(matches!(targets[0], McpTarget::Tasks("project#thread")));
         assert!(matches!(targets.last(), Some(McpTarget::Browser("thread"))));
         let mut names = HashSet::new();

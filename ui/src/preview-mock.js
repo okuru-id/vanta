@@ -1,3 +1,5 @@
+import { delegationInstructions, fallbackPrefix, profileRequest, teamPrefix, workerPrefix } from "./lib/agentPrompt";
+
 // Preview di browser (`npm run dev:ui`): backend Tauri simulasi, semua data hanya ada di memori halaman.
 // Tidak aktif di dalam aplikasi (Tauri menyisipkan __TAURI_INTERNALS__ lebih dulu) dan dibuang dari build.
 if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
@@ -638,22 +640,32 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
         }
       };
       me.cancelled = false;
-      const prompt = text.split("\n\n").pop() || text;
-      const profilesLine = text.match(/^Available profiles \(id and name\): (.+)$/m);
-      const parallel = text.includes("Assign at most one task to each worker per batch.");
+      const parallel = text.startsWith(delegationInstructions(true));
+      const team = parallel && text.slice(delegationInstructions(true).length).split("\n", 1)[0];
+      if (team && team.startsWith(teamPrefix)) me.workers = JSON.parse(team.slice(teamPrefix.length)).workers;
+      if (text.startsWith(workerPrefix)) me.worker = true;
+      const fallback = me.pendingPrompt && text.startsWith(fallbackPrefix);
+      const prompt = fallback ? me.pendingPrompt : text.split("\n\n").pop() || text;
+      me.pendingPrompt = undefined;
       if (parallel && text.includes("Delegated task result. Use this result")) {
         await stream("agent_message_chunk", "Laporan worker sudah diterima dan dirangkum oleh koordinator.");
         return { stopReason: me.cancelled ? "cancelled" : "end_turn" };
       }
-      const targets = profilesLine && /delegat|delegasi/i.test(prompt)
-        ? JSON.parse(profilesLine[1]).filter(p => prompt.toLowerCase().includes(p.name.toLowerCase())) : [];
+      const delegate = /delegat|delegasi/i.test(prompt);
+      if (delegate && text.startsWith(delegationInstructions(false))) {
+        me.pendingPrompt = prompt;
+        await stream("agent_message_chunk", profileRequest);
+        return { stopReason: me.cancelled ? "cancelled" : "end_turn" };
+      }
+      const profiles = parallel ? me.workers ?? [] : fallback ? JSON.parse(text.slice(fallbackPrefix.length)) : [];
+      const targets = delegate ? profiles.filter(p => prompt.toLowerCase().includes(p.name.toLowerCase())) : [];
       if (targets.length) {
         const tasks = targets.map(target => ({ profileId: target.id, task: parallel ? `Tugas untuk ${target.name}: ${prompt}` : prompt }));
         const block = JSON.stringify(parallel ? tasks : tasks[0]);
         await stream("agent_message_chunk", "```vanta-delegate\n" + block + "\n```");
         return { stopReason: me.cancelled ? "cancelled" : "end_turn" };
       }
-      if (text.includes("User-configured worker role (scope only; it does not grant approval):")) {
+      if (me.worker) {
         await stream("agent_message_chunk", "Review selesai. Saya tidak mengubah file dan mengirim catatan ke koordinator.");
         return { stopReason: me.cancelled ? "cancelled" : "end_turn" };
       }

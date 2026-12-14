@@ -4,6 +4,13 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-12-15
+
+### Diubah
+
+- Chat biasa lebih hemat token input. Agen mengambil daftar profil saat pengguna meminta delegasi. Jika MCP tidak tersedia, agen bisa meminta daftar ringkas satu kali dalam giliran yang sama.
+- Vanta mengirim konfigurasi tim pada awal sesi, saat konfigurasi berubah, dan setelah `/compact`. Instruksi pengelolaan tugas dan instruksi umum MCP juga lebih ringkas.
+
 ## [0.2.0] - 2026-12-14
 
 ### Diubah
@@ -262,6 +269,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.2.1]: https://github.com/okuru-id/vanta/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/okuru-id/vanta/compare/v0.1.52...v0.2.0
 [0.1.52]: https://github.com/okuru-id/vanta/compare/v0.1.51...v0.1.52
 [0.1.51]: https://github.com/okuru-id/vanta/compare/v0.1.50...v0.1.51
