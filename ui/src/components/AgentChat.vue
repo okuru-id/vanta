@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AppTooltip from "@/components/AppTooltip.vue";
-import { matchesShortcut, shortcutAria, withShortcut } from "@/lib/shortcuts";
+import { matchesShortcut, withShortcut } from "@/lib/shortcuts";
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, toRaw, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { subscribeRun } from "@/lib/acpEvents";
@@ -13,7 +13,7 @@ import { agentProfiles, knownAgentModels, launchSpec, nextRun, readAgentEnv, rea
 import { flushTokenUsage, readPromptUsage, readUsage, trackTokenSession, type RecordTurnUsage } from "@/lib/tokenUsage";
 import { createReusableTemplate, useDebouncedRefHistory, useIntersectionObserver, useResizeObserver, useSpeechRecognition } from "@vueuse/core";
 import { eventJournal, useThreadChat } from "@/lib/db";
-import { ArrowDown, ArrowRight, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Circle, CircleCheck, Copy, FileText, Crosshair, FolderOpen, GitBranch, LoaderCircle, MessageSquareQuote, Mic, Plus, ListTodo, OctagonX, Reply, Search, ShieldAlert, Square, Workflow, X } from "@lucide/vue";
+import { ArrowDown, ArrowRight, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Circle, CircleCheck, Copy, FileText, Crosshair, FolderOpen, GitBranch, LoaderCircle, MessageSquareQuote, Mic, Plus, ListTodo, OctagonX, Reply, ShieldAlert, Square, Workflow, X } from "@lucide/vue";
 import AgentOption from "@/components/AgentOption.vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import type { BrowserPick } from "@/components/AgentBrowser.vue";
@@ -580,7 +580,6 @@ interface SearchableResponse {
 }
 const searchOpen = ref(false);
 const searchInput = ref<InstanceType<typeof Input> | null>(null);
-const searchTrigger = ref<InstanceType<typeof Button> | null>(null);
 const searchQuery = ref("");
 const searchTerm = computed(() => searchOpen.value ? searchQuery.value.trim() : "");
 const searchPosition = ref(-1);
@@ -647,7 +646,7 @@ function closeSearch(restoreFocus: boolean) {
   if (restoreFocus) {
     const target = focusBeforeSearch;
     if (target?.getClientRects().length && target !== document.body) target.focus({ preventScroll: true });
-    else searchTrigger.value?.$el.focus();
+    else composer.value?.$el.focus({ preventScroll: true });
   }
   focusBeforeSearch = undefined;
 }
@@ -2085,14 +2084,6 @@ onUnmounted(() => {
       </AppTooltip>
       <slot name="title"><strong class="truncate text-sm">{{ agentName }}</strong></slot>
       <div class="ml-auto flex shrink-0 items-center gap-1 empty:hidden">
-        <AppTooltip v-if="canFind" :text="withShortcut(t('Cari jawaban agent', 'Find agent responses'), 'chatFind')">
-          <Button ref="searchTrigger" type="button" variant="ghost" size="icon-sm" class="size-7"
-            :aria-label="t('Cari jawaban agent', 'Find agent responses')" :aria-keyshortcuts="shortcutAria('chatFind')"
-            :aria-expanded="searchOpen" :aria-controls="searchOpen ? 'agent-response-search' : undefined"
-            @click="openSearch">
-            <Search aria-hidden="true" />
-          </Button>
-        </AppTooltip>
         <slot name="actions" />
       </div>
     </div>

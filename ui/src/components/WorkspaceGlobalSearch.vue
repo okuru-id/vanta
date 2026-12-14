@@ -152,7 +152,7 @@ defineExpose({ focus });
     :disabled="locked"
     :reset-search-term-on-blur="false"
     :reset-search-term-on-select="false"
-    class="w-1/3 min-w-36 max-w-72"
+    class="min-w-0"
     ignore-filter
     open-on-focus
     open-on-click
@@ -181,7 +181,7 @@ defineExpose({ focus });
         <kbd v-else-if="shortcutLabel('sidebarSearch')" class="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 whitespace-nowrap rounded bg-secondary px-1 text-[10px]" aria-hidden="true">{{ shortcutLabel('sidebarSearch') }}</kbd>
       </div>
     </ComboboxAnchor>
-    <ComboboxList v-if="searching" align="end" class="w-[min(26rem,calc(100vw-2rem))]">
+    <ComboboxList v-if="searching" class="w-[min(26rem,calc(100vw-2rem))]">
       <ComboboxViewport class="max-h-[min(26rem,60vh)] p-1.5">
         <ComboboxItem v-for="option in options" :key="option.id" :value="option.id" class="gap-3" @select.prevent="select(option)">
           <span class="grid min-w-0 flex-1">

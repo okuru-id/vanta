@@ -162,21 +162,49 @@ fn main() {
             }));
             // Cache model bawaan WebKitGTK menyimpan banyak halaman dan resource di memori.
             // Vanta hanya memuat satu halaman lokal, jadi pakai model paling hemat.
+            // Jangan ubah HardwareAccelerationPolicy ke Never setelah halaman dimuat: di
+            // WebKitGTK 2.52+, itu memutus ThreadedCompositor sementara LayerTreeHost tetap
+            // aktif sehingga resize jendela memicu segfault WebKitWebProcess dan membuat
+            // jendela transparan tanpa bingkai menghilang.
             #[cfg(target_os = "linux")]
             if let Some(w) = app.get_webview_window("main") {
-                use webkit2gtk::{CacheModel, HardwareAccelerationPolicy, LoadEvent, SettingsExt, WebContextExt, WebViewExt};
-                if let Err(err) = w.with_webview(|v| {
+                use gtk::prelude::ObjectExt;
+                use webkit2gtk::{CacheModel, WebContextExt, WebProcessTerminationReason, WebViewExt};
+                let app_handle = app.handle().clone();
+                if let Err(err) = w.with_webview(move |v| {
                     let webview = v.inner();
                     if let Some(ctx) = webview.context() {
                         ctx.set_cache_model(CacheModel::DocumentViewer);
                     }
-                    // Terapkan sesudah navigasi awal agar WebKit tidak kehilangan
-                    // permukaan gambar saat window dibuat. Hanya untuk UI utama.
-                    webview.connect_load_changed(|view, state| {
-                        if state == LoadEvent::Finished {
-                            if let Some(settings) = view.settings() {
-                                settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
-                            }
+                    let recovery = std::cell::RefCell::new(WebProcessRecovery::new());
+                    webview.connect_web_process_terminated(move |view, reason| {
+                        let detail = match reason {
+                            WebProcessTerminationReason::Crashed => "crashed",
+                            WebProcessTerminationReason::ExceededMemoryLimit => "exceeded_memory_limit",
+                            WebProcessTerminationReason::TerminatedByApi => "terminated_by_api",
+                            _ => "unknown",
+                        };
+                        activity_log::record(
+                            &app_handle,
+                            activity_log::Level::Error,
+                            "ui",
+                            "web_process_terminated",
+                            detail,
+                            "",
+                        );
+                        eprintln!("Vanta: WebKitWebProcess berhenti ({detail})");
+                        if matches!(
+                            reason,
+                            WebProcessTerminationReason::Crashed
+                                | WebProcessTerminationReason::ExceededMemoryLimit
+                        ) && recovery.borrow_mut().allow(std::time::Instant::now())
+                        {
+                            let weak = view.downgrade();
+                            gtk::glib::idle_add_local_once(move || {
+                                if let Some(view) = weak.upgrade() {
+                                    view.reload();
+                                }
+                            });
                         }
                     });
                     window_resize::attach(&webview);
@@ -378,4 +406,45 @@ fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
     use tauri_plugin_autostart::ManagerExt;
     let al = app.autolaunch();
     if enabled { al.enable() } else { al.disable() }.map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "linux")]
+struct WebProcessRecovery {
+    recent: Vec<std::time::Instant>,
+}
+
+#[cfg(target_os = "linux")]
+impl WebProcessRecovery {
+    const WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
+    const MAX_RELOADS: usize = 3;
+
+    fn new() -> Self {
+        Self { recent: Vec::new() }
+    }
+
+    fn allow(&mut self, now: std::time::Instant) -> bool {
+        self.recent.retain(|at| now.saturating_duration_since(*at) < Self::WINDOW);
+        if self.recent.len() >= Self::MAX_RELOADS {
+            return false;
+        }
+        self.recent.push(now);
+        true
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::WebProcessRecovery;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn web_process_recovery_caps_reloads_within_window() {
+        let mut recovery = WebProcessRecovery::new();
+        let start = Instant::now();
+        assert!(recovery.allow(start));
+        assert!(recovery.allow(start + Duration::from_secs(5)));
+        assert!(recovery.allow(start + Duration::from_secs(10)));
+        assert!(!recovery.allow(start + Duration::from_secs(15)));
+        assert!(recovery.allow(start + Duration::from_secs(31)));
+    }
 }

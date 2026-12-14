@@ -4,6 +4,18 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.1.51] - 2026-12-14
+
+### Diubah
+
+- Menempatkan kolom pencarian global tepat di tengah header dengan tata letak yang tetap proporsional saat sidebar normal, diciutkan, maupun dilebarkan maksimum.
+- Menghapus ikon kaca pembesar Find dari header chat Agent; pencarian respons dalam thread tetap tersedia lewat `Ctrl+F` (`Cmd+F` di macOS).
+
+### Diperbaiki
+
+- Memperbaiki crash `WebKitWebProcess` yang membuat jendela Vanta menghilang saat ukuran jendela diubah di Linux dengan mempertahankan kebijakan akselerasi grafis bawaan WebKitGTK pada WebView utama.
+- Menambahkan pencatatan log aktivitas `web_process_terminated` serta muat ulang otomatis yang dibatasi jika proses WebView utama di Linux berhenti mendadak.
+
 ## [0.1.50] - 2026-12-14
 
 ### Ditambahkan
@@ -230,6 +242,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.1.51]: https://github.com/okuru-id/vanta/compare/v0.1.50...v0.1.51
 [0.1.50]: https://github.com/okuru-id/vanta/compare/v0.1.49...v0.1.50
 [0.1.49]: https://github.com/okuru-id/vanta/compare/v0.1.48...v0.1.49
 [0.1.48]: https://github.com/okuru-id/vanta/compare/v0.1.47...v0.1.48

@@ -1551,32 +1551,32 @@ async function installUpdate() {
       <header
         @mousedown="moveWindowFromTopBar"
         aria-label="Toolbar Vanta"
-        class="flex h-11 min-w-0 shrink-0 items-center gap-1.5"
-        :class="[isMac ? 'pr-4' : 'pr-2', isMac && sidebarMini ? 'pl-1' : 'pl-3', 'border-b']"
+        class="grid h-11 min-w-0 shrink-0 grid-cols-[minmax(0,1fr)_clamp(9rem,33.333%,18rem)_minmax(min-content,1fr)] items-center gap-1.5 border-b"
+        :class="isMac && sidebarMini ? 'px-1' : 'px-3'"
       >
-        <WindowControls v-if="isMac && sidebarMini" mac />
-        <AppTooltip :text="sidebarMini ? t('Bentangkan sidebar', 'Expand sidebar') : t('Ciutkan sidebar', 'Collapse sidebar')">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            class="shrink-0 text-muted-foreground"
-            :aria-label="sidebarMini ? t('Bentangkan sidebar', 'Expand sidebar') : t('Ciutkan sidebar', 'Collapse sidebar')"
-            :aria-expanded="!sidebarMini"
-            aria-controls="vanta-sidebar"
-            @click="sidebarMini = !sidebarMini"
-          >
-            <component :is="sidebarMini ? PanelLeftOpen : PanelLeftClose" class="size-[18px]" />
-          </Button>
-        </AppTooltip>
-        <!-- Kedua target tetap terpasang agar sesi Agent tidak perlu dibuat ulang saat pindah halaman. -->
-        <div v-show="showAgentHeader" class="flex min-w-0 flex-1 items-center gap-2">
-          <Sparkles v-if="view === 'agent'" class="pointer-events-none hidden size-3.5 shrink-0 text-accent-foreground sm:block" />
-          <h1 class="shrink-0 text-sm font-semibold">{{ title(menu) }}</h1>
-          <div id="agent-thread-header" @click="activateThreadHeader" class="flex min-w-0 flex-1 items-center empty:hidden" />
-        </div>
-        <div v-if="!showAgentHeader" class="flex min-w-0 flex-1 items-center gap-2">
-          <span v-if="view !== 'vpn'" class="min-w-0 truncate text-sm font-semibold">{{ title(menu) }}</span>
+        <div class="flex min-w-0 items-center gap-1.5">
+          <WindowControls v-if="isMac && sidebarMini" mac />
+          <AppTooltip :text="sidebarMini ? t('Bentangkan sidebar', 'Expand sidebar') : t('Ciutkan sidebar', 'Collapse sidebar')">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              class="shrink-0 text-muted-foreground"
+              :aria-label="sidebarMini ? t('Bentangkan sidebar', 'Expand sidebar') : t('Ciutkan sidebar', 'Collapse sidebar')"
+              :aria-expanded="!sidebarMini"
+              aria-controls="vanta-sidebar"
+              @click="sidebarMini = !sidebarMini"
+            >
+              <component :is="sidebarMini ? PanelLeftOpen : PanelLeftClose" class="size-[18px]" />
+            </Button>
+          </AppTooltip>
+          <!-- Target teleport tetap terpasang saat pindah halaman. -->
+          <div v-show="showAgentHeader" class="flex min-w-0 flex-1 items-center gap-2">
+            <Sparkles v-if="view === 'agent'" class="pointer-events-none hidden size-3.5 shrink-0 text-accent-foreground sm:block" />
+            <h1 class="shrink-0 text-sm font-semibold">{{ title(menu) }}</h1>
+            <div id="agent-thread-header" @click="activateThreadHeader" class="flex min-w-0 flex-1 items-center empty:hidden" />
+          </div>
+          <span v-if="!showAgentHeader && view !== 'vpn'" class="min-w-0 truncate text-sm font-semibold">{{ title(menu) }}</span>
         </div>
         <WorkspaceGlobalSearch
           ref="searchBox"
@@ -1593,25 +1593,25 @@ async function installUpdate() {
           @open-thread="openThreadSearchResult"
           @filter="openFilteredSearch"
         />
-        <div data-window-no-drag class="flex shrink-0 items-center gap-0.5">
-          <AgentTasks
-            v-model:open="tasksOpen"
-            :scope="agentWorkspace?.footer?.scope ?? ''"
-            :queued="agentWorkspace?.footer?.queued"
-            :running="agentWorkspace?.footer?.running"
-            :busy="agentWorkspace?.footer?.busy"
-            :can-send="agentWorkspace?.footer?.canSend"
-            :sending="agentWorkspace?.footer?.sendingQueued"
-            @loaded="(tasks, queued) => agentWorkspace?.footer?.syncQueue(tasks, queued)"
-            @send="id => agentWorkspace?.footer?.send(id)"
-            @rename="(id, text) => agentWorkspace?.footer?.rename(id, text)"
-            @remove="id => agentWorkspace?.footer?.remove(id)"
-            @stop="agentWorkspace?.footer?.stop()"
-          />
-          <div v-show="showAgentHeader" id="agent-toolbar-actions" class="flex shrink-0 items-center gap-0.5 empty:hidden" />
-        </div>
-        <div v-if="newVersion" class="flex shrink-0 items-center gap-0.5">
-          <AppTooltip :text="t(`Perbarui ke ${newVersion}`, `Update to ${newVersion}`)">
+        <div class="flex items-center justify-end gap-1.5">
+          <div data-window-no-drag class="flex shrink-0 items-center gap-0.5">
+            <AgentTasks
+              v-model:open="tasksOpen"
+              :scope="agentWorkspace?.footer?.scope ?? ''"
+              :queued="agentWorkspace?.footer?.queued"
+              :running="agentWorkspace?.footer?.running"
+              :busy="agentWorkspace?.footer?.busy"
+              :can-send="agentWorkspace?.footer?.canSend"
+              :sending="agentWorkspace?.footer?.sendingQueued"
+              @loaded="(tasks, queued) => agentWorkspace?.footer?.syncQueue(tasks, queued)"
+              @send="id => agentWorkspace?.footer?.send(id)"
+              @rename="(id, text) => agentWorkspace?.footer?.rename(id, text)"
+              @remove="id => agentWorkspace?.footer?.remove(id)"
+              @stop="agentWorkspace?.footer?.stop()"
+            />
+            <div v-show="showAgentHeader" id="agent-toolbar-actions" class="flex shrink-0 items-center gap-0.5 empty:hidden" />
+          </div>
+          <AppTooltip v-if="newVersion" :text="t(`Perbarui ke ${newVersion}`, `Update to ${newVersion}`)">
             <Button
               variant="secondary"
               size="xs"
@@ -1625,8 +1625,8 @@ async function installUpdate() {
               <span class="hidden xl:inline">{{ updating === null ? newVersion : updating < 100 ? `${updating}%` : t("Memasang…", "Installing…") }}</span>
             </Button>
           </AppTooltip>
+          <WindowControls v-if="!isMac" :mac="false" />
         </div>
-        <WindowControls v-if="!isMac" :mac="false" />
       </header>
 
       <!-- Saat terminal tampil, tab ada di dalam kotak terminal. -->
