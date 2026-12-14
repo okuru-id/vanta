@@ -160,7 +160,11 @@ function rowMenu(p: Profile): MenuEntry[] {
 
 <template>
   <div class="overflow-hidden rounded-[15px] border bg-card">
-    <div v-if="!workspace" class="flex flex-wrap items-center gap-3 border-b p-4">
+    <div
+      v-if="!workspace"
+      class="flex flex-wrap items-center gap-y-3 border-b p-4"
+      :class="$slots.actions ? 'gap-x-2' : 'gap-x-3'"
+    >
       <Select v-if="!ssh" v-model="kind">
         <SelectTrigger :aria-label="t('Filter tipe', 'Filter type')"><SelectValue /></SelectTrigger>
         <SelectContent>
@@ -176,7 +180,8 @@ function rowMenu(p: Profile): MenuEntry[] {
           <SelectItem value="none">{{ t("Tanpa grup", "No group") }}</SelectItem>
         </SelectContent>
       </Select>
-      <span class="ml-auto text-xs text-muted-foreground">{{ rows.length }} {{ t("koneksi", rows.length === 1 ? "connection" : "connections") }}</span>
+      <span class="text-xs text-muted-foreground" :class="!$slots.actions && 'ml-auto'">{{ rows.length }} {{ t("koneksi", rows.length === 1 ? "connection" : "connections") }}</span>
+      <div v-if="$slots.actions" class="ml-auto"><slot name="actions" /></div>
     </div>
 
     <Table>

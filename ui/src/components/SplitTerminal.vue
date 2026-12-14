@@ -93,12 +93,14 @@ function drag(e: PointerEvent, { split, box }: Bar) {
         @consumed="delete tab.snippet"
         :transfer="tab.transfer"
         :proxy-agent="tab.proxyAgent"
+        :ubuntu-upgrade="Boolean(tab.ubuntuUpgrade)"
         :active="active"
         :focused="tab.pane === key"
         @close="closePane(tab, key) || emit('close')"
         @split="(row) => splitPane(tab, row)"
         @next="nextPane(tab)"
         @app="(name) => (tab.apps[key] = name)"
+        @ubuntu-upgrade-status="(status) => (tab.ubuntuUpgrade = status)"
       />
     </div>
     <!-- Garis pembatas: geser untuk mengubah ukuran, klik dua kali untuk membagi rata. -->

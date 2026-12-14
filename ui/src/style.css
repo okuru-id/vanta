@@ -170,13 +170,6 @@ html[data-window-border="on"]:not(.maximized) body::after {
 /* Bawaan vue-sonner #3f3f3f, hampir tak terbaca di tema gelap. */
 [data-sonner-toast] [data-description] { color: var(--muted-foreground) !important; }
 
-.workspace-search {
-  display: flex; align-items: center; gap: .5rem; width: 100%;
-  min-width: 0; height: 2rem; padding: 0 .6rem; color: var(--muted-foreground);
-  background: var(--card); border: 1px solid var(--border); border-radius: .375rem;
-}
-.workspace-search:focus-within { outline: 2px solid var(--ring); }
-
 /* Sisakan ruang untuk scrollbar overlay agar tidak menutupi isi baris. */
 .overlay-scroll { padding-inline-end: 0.75rem; scrollbar-width: thin; scrollbar-color: transparent transparent; }
 .overlay-scroll:hover,
@@ -187,8 +180,6 @@ html[data-window-border="on"]:not(.maximized) body::after {
 .overlay-scroll:hover::-webkit-scrollbar-thumb,
 .overlay-scroll:focus-within::-webkit-scrollbar-thumb { background: var(--border); }
 .overlay-scroll::-webkit-scrollbar-thumb:hover { background: var(--input); }
-.workspace-search input { width: 100%; min-width: 0; outline: none; font-size: .8rem; color: var(--foreground); }
-.workspace-search kbd { white-space: nowrap; background: var(--secondary); border-radius: .25rem; padding: 0 .35rem; font-size: .68rem; }
 .workspace-banner {
   display: flex; align-items: center; justify-content: space-between; gap: 1rem;
   container-type: inline-size; min-height: 8.5rem; padding: 1.25rem;

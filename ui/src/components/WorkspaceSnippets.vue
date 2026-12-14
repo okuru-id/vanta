@@ -2,10 +2,11 @@
 import AppTooltip from "@/components/AppTooltip.vue";
 import PaginatedList from "@/components/PaginatedList.vue";
 import { useSnippets, type Snippet } from "@/lib/snippets";
-import { computed, ref, watch } from "vue";
+import { computed, ref, useTemplateRef, watch } from "vue";
 import { Braces, Pencil, Play, Plus, Star, Trash2, X } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -18,6 +19,9 @@ const emit = defineEmits<{ run: [tab: number, command: string] }>();
 const snippets = useSnippets();
 const page = ref(1);
 const empty = () => ({ id: "", name: "", tag: "", command: "", favorite: false });
+const editorOpen = ref(false);
+const newSnippetButton = useTemplateRef<InstanceType<typeof Button>>("newSnippetButton");
+let editorOpener: HTMLElement | null = null;
 const draft = ref(empty()),
   tag = ref(""),
   stars = ref(false),
@@ -25,7 +29,7 @@ const draft = ref(empty()),
   target = ref(0);
 // Bila agent mengganti atau menghapus item, pertahankan draf tanpa menimpa versi baru.
 const editing = ref<Snippet>();
-const stale = computed(() => !!draft.value.id && !snippets.value.includes(editing.value!));
+const stale = computed(() => !!editing.value && !snippets.value.includes(editing.value));
 watch(snippets, items => {
   if (selected.value && !items.includes(selected.value)) selected.value = undefined;
 });
@@ -48,12 +52,25 @@ const rows = computed(() =>
       (s.name + " " + s.command).toLowerCase().includes(props.query.trim().toLowerCase()),
   ),
 );
+function openEditor(event: MouseEvent, snippet?: Snippet) {
+  editorOpener = event.currentTarget as HTMLElement;
+  editing.value = snippet;
+  draft.value = snippet ? { ...snippet } : empty();
+  editorOpen.value = true;
+}
+function restoreEditorFocus(event: Event) {
+  const target = editorOpener?.isConnected ? editorOpener : newSnippetButton.value?.$el;
+  editorOpener = null;
+  if (!(target instanceof HTMLElement)) return;
+  event.preventDefault();
+  target.focus();
+}
 function save() {
-  if (stale.value) return;
+  if (stale.value || !draft.value.name.trim() || !draft.value.command.trim()) return;
   const item = { ...draft.value, id: draft.value.id || crypto.randomUUID() };
   snippets.value = [item, ...snippets.value.filter((s) => s.id !== item.id)];
   page.value = 1;
-  draft.value = empty();
+  editorOpen.value = false;
   selected.value = undefined;
 }
 async function remove(s: Snippet) {
@@ -68,40 +85,44 @@ async function remove(s: Snippet) {
     return;
   snippets.value = snippets.value.filter((x) => x !== s);
   selected.value = undefined;
-  draft.value = empty();
 }
 </script>
 <template>
   <div class="grid gap-4">
-    <!-- Tambah atau edit -->
-    <section :class="card" class="p-4">
-      <h2 class="text-sm font-semibold">{{ draft.id ? t("Edit snippet", "Edit snippet") : t("Tambah snippet", "New snippet") }}</h2>
-      <p class="text-xs text-muted-foreground">
-        {{ t("Tulis", "Write") }} <code v-pre class="rounded bg-muted px-1 font-mono">{{var}}</code>
-        {{ t("di perintah untuk variabel yang diisi saat dijalankan.", "in the command for a variable filled in at run time.") }}
-      </p>
-      <form class="mt-3 grid gap-3 sm:grid-cols-2" @submit.prevent="save">
-        <Field class="gap-1.5">
-          <FieldLabel for="snippet-name">{{ t("Nama", "Name") }}</FieldLabel>
-          <Input id="snippet-name" v-model="draft.name" required :placeholder="t('mis. Cek disk', 'e.g. Check disk')" />
-        </Field>
-        <Field class="gap-1.5">
-          <FieldLabel for="snippet-tag">Tag</FieldLabel>
-          <Input id="snippet-tag" v-model="draft.tag" placeholder="ops" />
-        </Field>
-        <Field class="gap-1.5 sm:col-span-2">
-          <FieldLabel for="snippet-command">{{ t("Perintah", "Command") }}</FieldLabel>
-          <Textarea id="snippet-command" v-model="draft.command" required class="font-mono" spellcheck="false" placeholder="df -h {{path}}" />
-        </Field>
-        <div class="flex gap-2 sm:col-span-2">
+    <Dialog v-model:open="editorOpen">
+      <DialogContent class="max-h-[calc(100dvh-2rem)] overflow-y-auto" @close-auto-focus="restoreEditorFocus">
+        <form class="grid gap-4" @submit.prevent="save">
+          <DialogHeader>
+            <DialogTitle>{{ draft.id ? t("Edit snippet", "Edit snippet") : t("Tambah snippet", "New snippet") }}</DialogTitle>
+            <DialogDescription>
+              {{ t("Tulis", "Write") }} <code v-pre class="rounded bg-muted px-1 font-mono">{{var}}</code>
+              {{ t("di perintah untuk variabel yang diisi saat dijalankan.", "in the command for a variable filled in at run time.") }}
+            </DialogDescription>
+          </DialogHeader>
+          <div class="grid gap-3 sm:grid-cols-2">
+            <Field class="gap-1.5">
+              <FieldLabel for="snippet-name">{{ t("Nama", "Name") }}</FieldLabel>
+              <Input id="snippet-name" v-model="draft.name" required :placeholder="t('mis. Cek disk', 'e.g. Check disk')" />
+            </Field>
+            <Field class="gap-1.5">
+              <FieldLabel for="snippet-tag">Tag</FieldLabel>
+              <Input id="snippet-tag" v-model="draft.tag" placeholder="ops" />
+            </Field>
+            <Field class="gap-1.5 sm:col-span-2">
+              <FieldLabel for="snippet-command">{{ t("Perintah", "Command") }}</FieldLabel>
+              <Textarea id="snippet-command" v-model="draft.command" required class="font-mono" spellcheck="false" placeholder="df -h {{path}}" />
+            </Field>
+          </div>
           <p v-if="stale" role="alert" class="text-sm text-destructive">{{ t("Snippet sudah berubah. Buka lagi dari daftar.", "Snippet changed. Reopen it from the list.") }}</p>
-          <Button type="submit" :disabled="stale || !draft.name.trim() || !draft.command.trim()">
-            <Plus v-if="!draft.id" />{{ draft.id ? t("Simpan", "Save") : t("Tambah", "Add") }}
-          </Button>
-          <Button v-if="draft.id" type="button" variant="ghost" @click="draft = empty()">{{ t("Batal", "Cancel") }}</Button>
-        </div>
-      </form>
-    </section>
+          <DialogFooter>
+            <Button type="button" variant="outline" @click="editorOpen = false">{{ t("Batal", "Cancel") }}</Button>
+            <Button type="submit" :disabled="stale || !draft.name.trim() || !draft.command.trim()">
+              {{ draft.id ? t("Simpan", "Save") : t("Tambah", "Add") }}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
 
     <!-- Jalankan snippet terpilih -->
     <section v-if="selected" :class="card" class="p-4">
@@ -145,6 +166,9 @@ async function remove(s: Snippet) {
         <Button variant="outline" :aria-pressed="stars" @click="stars = !stars">
           <Star :class="stars && 'fill-current text-warning'" />{{ t("Favorit", "Favorites") }}
         </Button>
+        <Button ref="newSnippetButton" type="button" @click="openEditor($event)">
+          <Plus />{{ t("Tambah snippet", "New snippet") }}
+        </Button>
       </div>
       <PaginatedList v-model="page" :items="rows" :filter-key="filterKey" :label="t('Halaman snippet', 'Snippet pages')">
         <template #default="{ items }">
@@ -162,7 +186,7 @@ async function remove(s: Snippet) {
               <Button variant="ghost" size="icon-sm" :aria-label="t('Favorit', 'Favorite')" :aria-pressed="s.favorite" @click="s.favorite = !s.favorite">
                 <Star :class="s.favorite && 'fill-current text-warning'" />
               </Button>
-              <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${s.name}`" @click="editing = s; draft = { ...s }"><Pencil /></Button>
+              <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${s.name}`" @click="openEditor($event, s)"><Pencil /></Button>
               <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${s.name}`, `Delete ${s.name}`)" @click="remove(s)"><Trash2 /></Button>
             </div>
           </li>
@@ -172,7 +196,7 @@ async function remove(s: Snippet) {
             <span class="grid size-12 place-items-center rounded-xl bg-secondary text-muted-foreground"><Braces /></span>
             <p class="font-semibold">{{ snippets.length ? t("Tidak ditemukan", "No matches") : t("Belum ada snippet", "No snippets yet") }}</p>
             <p class="text-sm text-muted-foreground">
-              {{ snippets.length ? t("Ubah pencarian atau filter.", "Change the search or filters.") : t("Simpan perintah yang sering dipakai di atas.", "Save frequently used commands above.") }}
+              {{ snippets.length ? t("Ubah pencarian atau filter.", "Change the search or filters.") : t("Simpan perintah yang sering dipakai di sini.", "Save frequently used commands here.") }}
             </p>
           </div>
         </template>

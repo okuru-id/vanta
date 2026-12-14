@@ -2,7 +2,7 @@ import { dbGet, flushDb, useDb } from "@/lib/db";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { appDataDir, join } from "@tauri-apps/api/path";
-import { nextTick, ref } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { isLinux, isMac, isWindows } from "@/lib/os";
 import {
   buildAgentLaunchSpec,
@@ -15,7 +15,7 @@ import {
   withMacAgyPath as macAgyPath,
   type AgentLaunchSpec,
 } from "@/lib/agentCommands";
-import { t } from "@/lib/i18n";
+import { lang, t } from "@/lib/i18n";
 import type { AcpPlanEntry, AcpToolCall, ClaudeRateLimit, ClaudeRateLimitWindow } from "@/types";
 
 export interface AgentProfile {
@@ -81,6 +81,10 @@ export interface AgentThread {
   title: string;
   /** Id profil agent yang pernah dipakai di thread ini, urut pemakaian (untuk tumpukan ikon). */
   agents?: string[];
+}
+
+export function threadSearchText(thread: AgentThread) {
+  return [thread.title, thread.delegatedTitle, thread.cwd, thread.profile.name, thread.orchestrator?.name].join(" ").toLowerCase();
 }
 
 export interface AgentQuoteImage {
@@ -223,6 +227,21 @@ export function orchestratorWorkers(orchestrator: AgentOrchestrator, profiles: A
   const ids = new Set(orchestrator.workerIds);
   ids.delete(orchestrator.coordinatorId);
   return profiles.filter(profile => ids.has(profile.id));
+}
+
+export const orchestratorRows = computed(() => agentOrchestrators.value.map(orchestrator => ({
+  orchestrator,
+  coordinator: agentProfiles.value.find(profile => profile.id === orchestrator.coordinatorId),
+  workers: orchestratorWorkers(orchestrator, agentProfiles.value),
+})));
+
+export function filterOrchestratorRows(query: string) {
+  const locale = lang.value;
+  const terms = query.trim().toLocaleLowerCase(locale).split(/\s+/).filter(Boolean);
+  return orchestratorRows.value.filter(({ orchestrator, coordinator, workers }) => {
+    const text = [orchestrator.name, coordinator?.name, ...workers.map(worker => worker.name)].join(" ").toLocaleLowerCase(locale);
+    return terms.every(term => text.includes(term));
+  });
 }
 
 export function workflowNode(team: AgentOrchestrator, id: string): OrchestratorWorkflowNode | undefined {

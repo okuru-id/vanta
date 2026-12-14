@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import PaginatedList from "@/components/PaginatedList.vue";
-import { useDb } from "@/lib/db";
+import { useVaultEntries, type VaultEntry } from "@/lib/vault";
 import { computed, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { Eye, EyeOff, LockKeyhole, Pencil, Plus, Trash2 } from "@lucide/vue";
@@ -14,13 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { t } from "@/lib/i18n";
 import { confirm } from "@/lib/confirm";
 const props = defineProps<{ hideSeconds: number; query: string }>();
-interface RecordInfo {
-  id: string;
-  name: string;
-  kind: string;
-  updated: number;
-}
-const entries = useDb<RecordInfo[]>("vanta-vault-index", []);
+const entries = useVaultEntries();
 const page = ref(1);
 const name = ref(""),
   kind = ref("Password"),
@@ -43,14 +37,14 @@ watch(shown, (id, _, cleanup) => {
   cleanup(() => clearTimeout(timer));
 });
 /** Buka dialog: tanpa `row` = tambah baru, dengan `row` = edit. */
-function startEdit(row?: RecordInfo) {
+function startEdit(row?: VaultEntry) {
   edit.value = row?.id || "";
   name.value = row?.name || "";
   kind.value = row?.kind || "Password";
   value.value = shown.value = revealed.value = error.value = "";
   adding.value = true;
 }
-async function action(mode: "write" | "read" | "delete", row?: RecordInfo) {
+async function action(mode: "write" | "read" | "delete", row?: VaultEntry) {
   if (busy.value) return;
   const id = row?.id || edit.value || crypto.randomUUID();
   if (

@@ -2,7 +2,7 @@
 import { computed, onActivated, ref, watch } from "vue";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Activity, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardCopy, ExternalLink, Globe, LoaderCircle, Minus, Plug, Plus, RefreshCw, Search, SlidersHorizontal, Trash2, Unplug } from "@lucide/vue";
+import { Activity, Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardCopy, ExternalLink, Globe, LoaderCircle, Minus, Plug, Plus, RefreshCw, SlidersHorizontal, Trash2, Unplug } from "@lucide/vue";
 import { countries, hasFlag } from "country-flag-icons";
 import "country-flag-icons/3x2/flags.css";
 import { toast } from "vue-sonner";
@@ -14,7 +14,6 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Combobox, ComboboxAnchor, ComboboxEmpty, ComboboxInput, ComboboxItem, ComboboxItemIndicator, ComboboxList, ComboboxTrigger, ComboboxViewport } from "@/components/ui/combobox";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
-import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCaption, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { confirm } from "@/lib/confirm";
@@ -40,6 +39,7 @@ type SourceProgress =
   | { phase: "checking"; total: number }
   | { phase: "started"; endpoint: ProxyEndpoint }
   | { phase: "finished"; endpoint: ProxyEndpoint; check: ProxyCheck };
+const props = defineProps<{ searchResultRevision: number }>();
 const emit = defineEmits<{ openAgent: [launch: ProxyAgentLaunch] }>();
 const browsers = ref<{ id: ProxyBrowser; name: string }[]>([]);
 const vantaBrowserAvailable = ref(false);
@@ -54,7 +54,7 @@ const exitNeedsHttps = computed(() => t(
   "Proxy Exit memerlukan proxy yang lolos HTTPS.",
   "Proxy Exit requires a proxy that passes HTTPS.",
 ));
-const query = ref("");
+const query = defineModel<string>("query", { required: true });
 const protocol = ref("all");
 const countryFilter = ref("all");
 const resultFilter = ref("all");
@@ -285,13 +285,17 @@ function mergeInventory(entries: ProxyEndpoint[]) {
   if (full) error.value = t("Daftar penuh (maks. 200 endpoint).", "The list is full (max 200 endpoints).");
   return { added: rows.length, duplicates };
 }
-function showAllProxies() {
+function resetProxyFilters() {
   fetchedCountry.value = null;
-  query.value = "";
   protocol.value = "all";
   countryFilter.value = "all";
   resultFilter.value = "all";
 }
+function showAllProxies() {
+  resetProxyFilters();
+  query.value = "";
+}
+watch(() => props.searchResultRevision, resetProxyFilters);
 async function add() {
   const raw = address.value.trim();
   if (!raw) return;
@@ -655,10 +659,6 @@ onActivated(async () => {
         </Button>
       </div>
       <div v-if="endpoints.length" class="flex flex-wrap items-center gap-3 border-b p-4">
-        <div class="relative min-w-40 flex-1">
-          <Search class="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
-          <Input v-model="query" class="h-9 pl-8" :placeholder="t('Cari IP atau port', 'Find IP or port')" :aria-label="t('Cari proxy', 'Find proxy')" />
-        </div>
         <Combobox v-model="countryFilter">
           <ComboboxAnchor as-child>
             <ComboboxTrigger as-child>

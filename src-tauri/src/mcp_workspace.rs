@@ -72,6 +72,8 @@ impl Service {
                     tool("ssh_delete","Hapus profil SSH dan rahasianya setelah semua tab profil ditutup.",id.clone(),&["id"]),
                     tool("ssh_sessions","Tab terminal SSH beserta id profil dan nomor tab. Tab terbuka belum memastikan login berhasil.",json!({}),&[]),
                     tool("ssh_connect","Mulai sesi SSH di tab latar belakang. Login interaktif diselesaikan di Terminal.",id.clone(),&["id"]),
+                    tool("ssh_ubuntu_upgrade","Perbarui paket pada rilis Ubuntu yang terpasang, melalui tab SSH baru dengan host key yang sudah dikenal. Gunakan hanya atas permintaan pengguna. Selesaikan prompt login atau sudo di Vanta, lalu cek hasil dan kebutuhan reboot dengan ssh_ubuntu_upgrade_status.",id.clone(),&["id"]),
+                    tool("ssh_ubuntu_upgrade_status","Cek status pembaruan Ubuntu untuk id profil dan nomor tab yang dikembalikan ssh_ubuntu_upgrade.",json!({"id":required_text,"tab":{"type":"integer","minimum":1}}),&["id","tab"]),
                     tool("ssh_disconnect","Tutup satu tab SSH beserta panelnya. Cocokkan id profil dan tab dari ssh_sessions.",json!({"id":required_text,"tab":{"type":"integer","minimum":1}}),&["id","tab"])
                 ])
             }
@@ -197,7 +199,7 @@ impl Service {
                 let _ = app.emit_to("main", "mcp-profile-changed", id);
                 result
             }
-            Self::Ssh if name == "ssh_connect" => {
+            Self::Ssh if matches!(name, "ssh_connect" | "ssh_ubuntu_upgrade") => {
                 let p = ssh_profile(args)?;
                 p.validate()?;
                 return Ok(ui(name, &json!({"id":p.id,"name":p.label()})));

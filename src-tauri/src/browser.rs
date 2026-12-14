@@ -707,7 +707,7 @@ mod tests {
                 assert!(names.insert(name), "duplicate tool name");
             }
         }
-        for name in ["task_list", "resource_usage", "vpn_list", "ssh_list", "proxy_list", "snippet_list", "logs_list", "browser_status"] {
+        for name in ["task_list", "resource_usage", "vpn_list", "ssh_list", "ssh_ubuntu_upgrade", "ssh_ubuntu_upgrade_status", "proxy_list", "snippet_list", "logs_list", "browser_status"] {
             assert!(names.contains(name), "missing {name}");
         }
         assert!(!session_targets("project", None).into_iter().any(|target| matches!(target, McpTarget::Browser(_))));

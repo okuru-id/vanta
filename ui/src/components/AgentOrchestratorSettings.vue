@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, nextTick, ref, watch } from "vue";
-import { ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, Pencil, Plus, Search, Trash2, UsersRound, X } from "@lucide/vue";
+import { ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, Pencil, Plus, Trash2, UsersRound, X } from "@lucide/vue";
 import { toast } from "vue-sonner";
 import AgentLogo from "@/components/AgentLogo.vue";
 import OrchestratorRoleBrief from "@/components/OrchestratorRoleBrief.vue";
@@ -14,10 +14,11 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { agentOrchestrators as orchestrators, agentProfiles as profiles, knownAgentModels, orchestratorWorkers, removeAgentOrchestrator, saveAgentOrchestrator, workflowHasCycle, workflowNode, type AgentOrchestrator, type OrchestratorWorkflowNode } from "@/lib/agentThreads";
+import { agentProfiles as profiles, filterOrchestratorRows, knownAgentModels, orchestratorRows as rows, removeAgentOrchestrator, saveAgentOrchestrator, workflowHasCycle, workflowNode, type AgentOrchestrator, type OrchestratorWorkflowNode } from "@/lib/agentThreads";
 import { confirm } from "@/lib/confirm";
 import { lang, t } from "@/lib/i18n";
 
+const props = defineProps<{ query: string }>();
 const draft = ref<AgentOrchestrator | null>(null);
 const editing = computed(() => !!draft.value?.id);
 const saving = ref(false);
@@ -147,18 +148,12 @@ function applyProductTeam() {
   });
   templateStatus.value = t("Templat diterapkan ke kolom kosong. Tinjau sebelum menyimpan.", "Template filled blank fields. Review before saving.");
 }
-const rows = computed(() => orchestrators.value.map(orchestrator => ({
-  orchestrator,
-  coordinator: profiles.value.find(profile => profile.id === orchestrator.coordinatorId),
-  workers: orchestratorWorkers(orchestrator, profiles.value),
-})));
 type SortKey = "name" | "coordinator" | "workers";
 const sortColumns = computed<{ key: SortKey; label: string }[]>(() => [
   { key: "name", label: t("Nama", "Name") },
   { key: "coordinator", label: t("Koordinator", "Coordinator") },
   { key: "workers", label: t("Worker", "Workers") },
 ]);
-const teamQuery = ref("");
 const sortKey = ref<SortKey>("name");
 const descending = ref(false);
 const tablePage = ref(1);
@@ -170,20 +165,13 @@ function sortValue(row: TeamRow) {
   if (sortKey.value === "workers") return row.workers.map(worker => worker.name).join(", ");
   return row.orchestrator.name;
 }
-const matches = computed(() => {
-  const terms = teamQuery.value.trim().toLocaleLowerCase(lang.value).split(/\s+/).filter(Boolean);
-  return rows.value.filter(row => {
-    const fields = [row.orchestrator.name, row.coordinator?.name ?? "", ...row.workers.map(worker => worker.name)];
-    const text = fields.join(" ").toLocaleLowerCase(lang.value);
-    return terms.every(term => text.includes(term));
-  }).sort((a, b) => (descending.value ? -1 : 1)
-    * (collator.value.compare(sortValue(a), sortValue(b)) || collator.value.compare(a.orchestrator.name, b.orchestrator.name)));
-});
+const matches = computed(() => filterOrchestratorRows(props.query).sort((a, b) => (descending.value ? -1 : 1)
+  * (collator.value.compare(sortValue(a), sortValue(b)) || collator.value.compare(a.orchestrator.name, b.orchestrator.name))));
 const totalPages = computed(() => Math.max(1, Math.ceil(matches.value.length / PAGE_SIZE)));
 const pageLimit = computed(() => Math.min(tablePage.value, totalPages.value));
 const firstTeam = computed(() => (pageLimit.value - 1) * PAGE_SIZE);
 const visibleRows = computed(() => matches.value.slice(firstTeam.value, firstTeam.value + PAGE_SIZE));
-watch(teamQuery, () => { tablePage.value = 1; });
+watch(() => props.query, () => { tablePage.value = 1; });
 watch(totalPages, count => { tablePage.value = Math.min(tablePage.value, count); });
 function sortBy(key: SortKey) {
   descending.value = key === sortKey.value ? !descending.value : false;
@@ -278,12 +266,8 @@ async function remove(orchestrator: AgentOrchestrator) {
 <template>
   <section ref="page" :aria-label="t('Tim orkestrator', 'Orchestrator teams')" class="flex min-w-0 flex-1 flex-col">
     <template v-if="!draft">
-      <div v-if="rows.length" class="flex flex-wrap items-center justify-between gap-2 py-2">
-        <label class="relative w-full min-w-0 sm:w-64">
-          <Search class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-          <Input v-model="teamQuery" type="search" class="pl-9" :aria-label="t('Cari tim', 'Search teams')" :placeholder="t('Cari nama tim atau agent…', 'Search by team or agent…')" />
-        </label>
-        <Button type="button" size="sm" variant="outline" class="ml-auto" :disabled="profiles.length < 2 || deleting" data-team-id="" data-team-action="add" @click="edit()"><Plus />{{ t("Tambah orkestrator", "Add orchestrator") }}</Button>
+      <div v-if="rows.length" class="flex justify-end py-2">
+        <Button type="button" size="sm" variant="outline" :disabled="profiles.length < 2 || deleting" data-team-id="" data-team-action="add" @click="edit()"><Plus />{{ t("Tambah orkestrator", "Add orchestrator") }}</Button>
       </div>
 
       <template v-if="rows.length">

@@ -419,10 +419,6 @@ const downloadTitle = computed(() => transferTitle("remote", false));
         <Unplug /> {{ t("Putuskan", "Disconnect") }}
       </Button>
       <Button v-else :disabled="!server" @click="browse('remote')"><Plug /> {{ t("Sambungkan", "Connect") }}</Button>
-      <span class="ml-auto hidden text-xs text-muted-foreground lg:block">
-        {{ t("Klik = pilih · Ctrl+klik = tambah · Shift+klik = rentang · Seret ke panel seberang untuk transfer", "Click = select · Ctrl+click = add · Shift+click = range · Drag to the other pane to transfer") }}
-        <template v-if="shortcutLabel('filesSelectAll')"> · {{ t('Pilih semua', 'Select all') }} ({{ shortcutLabel('filesSelectAll') }})</template>
-      </span>
     </div>
     <p v-if="!hosts.length" class="text-sm text-muted-foreground">
       {{ t("Tambahkan profil SSH untuk membuka file server.", "Add an SSH profile to browse server files.") }}
@@ -680,6 +676,10 @@ const downloadTitle = computed(() => transferTitle("remote", false));
         </section>
       </template>
     </div>
+    <p class="text-xs text-muted-foreground">
+      {{ t("Klik = pilih · Ctrl+klik = tambah · Shift+klik = rentang · Seret ke panel seberang untuk transfer", "Click = select · Ctrl+click = add · Shift+click = range · Drag to the other pane to transfer") }}
+      <template v-if="shortcutLabel('filesSelectAll')"> · {{ t('Pilih semua', 'Select all') }} ({{ shortcutLabel('filesSelectAll') }})</template>
+    </p>
   </div>
 </template>
 

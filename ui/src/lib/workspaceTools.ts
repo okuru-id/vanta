@@ -3,7 +3,9 @@ import { listen } from "@tauri-apps/api/event";
 import { nextTick, type Ref } from "vue";
 import { flushDb } from "@/lib/db";
 import { locked } from "@/lib/master";
-import { newTab, type TermTab } from "@/lib/split";
+import { newTab, paneSessions, type TermTab } from "@/lib/split";
+import { passwordRequests } from "@/lib/terminalPassword";
+import { t } from "@/lib/i18n";
 import { SNIPPETS_KEY, useSnippets, type Snippet } from "@/lib/snippets";
 import {
   CHECKS_KEY, ENDPOINTS_KEY, MAX_ENDPOINTS, proxyBusy, proxyEndpointUrl, proxyExitStatus,
@@ -12,7 +14,7 @@ import {
 
 // Rust memeriksa skema dan izin server sebelum mengirim event ke webview utama.
 type Request =
-  | { name: "ssh_connect" | "ssh_disconnect" | "ssh_sessions" | "ssh_require_closed"; args: { id: string; name: string; tab: number } }
+  | { name: "ssh_connect" | "ssh_disconnect" | "ssh_sessions" | "ssh_require_closed" | "ssh_ubuntu_upgrade" | "ssh_ubuntu_upgrade_status"; args: { id: string; name: string; tab: number } }
   | { name: "snippet_list" | "snippet_add" | "snippet_edit" | "snippet_delete"; args: Partial<Snippet> }
   | { name: "proxy_list" | "proxy_add" | "proxy_edit" | "proxy_delete" | "proxy_check" | "proxy_connect" | "proxy_disconnect"; args: { url: string; new_url: string } };
 
@@ -133,6 +135,21 @@ export function listenWorkspaceTools(terms: Ref<TermTab[]>, closeTerm: (key: num
         tab.background = true;
         terms.value.push(tab);
         return { id: args.id, tab: tab.key, state: "opening" };
+      }
+      case "ssh_ubuntu_upgrade": {
+        const existing = terms.value.find(tab => tab.id === args.id &&
+          (tab.ubuntuUpgrade?.state === "opening" || tab.ubuntuUpgrade?.state === "running"));
+        if (existing) return { id: existing.id, tab: existing.key, ...existing.ubuntuUpgrade };
+        const tab = newTab(args.id, `${args.name} · ${t("Pembaruan Ubuntu", "Ubuntu update")}`);
+        tab.ubuntuUpgrade = { state: "opening" };
+        terms.value.push(tab);
+        return { id: tab.id, tab: tab.key, ...tab.ubuntuUpgrade };
+      }
+      case "ssh_ubuntu_upgrade_status": {
+        const tab = terms.value.find(tab => tab.key === args.tab && tab.id === args.id);
+        if (!tab?.ubuntuUpgrade) throw new Error("Tab pembaruan Ubuntu tidak ditemukan.");
+        const waiting_for_password = passwordRequests.some(request => request.session === paneSessions.get(tab.pane));
+        return { id: tab.id, tab: tab.key, ...tab.ubuntuUpgrade, waiting_for_password };
       }
       case "ssh_disconnect": {
         const tab = terms.value.find(item => item.key === args.tab && item.id && item.id === args.id && !item.transfer);

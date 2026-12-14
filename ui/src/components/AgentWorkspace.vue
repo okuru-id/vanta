@@ -22,10 +22,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { agentOrchestrators, agentProfiles, checkClaudeAuth, checkCommandAvailable, commandAvailable, isSignedOut, orchestratorWorkers, selectableProfiles, validateDelegation, workflowNode, workflowTaskError, type AgentOrchestrator, type AgentProfile, type AgentThread, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
+import { agentOrchestrators, agentProfiles, checkClaudeAuth, checkCommandAvailable, commandAvailable, isSignedOut, orchestratorWorkers, selectableProfiles, threadSearchText, validateDelegation, workflowNode, workflowTaskError, type AgentOrchestrator, type AgentProfile, type AgentThread, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
 import type { MenuEntry } from "@/lib/context-menu";
 import { gitBranchName } from "@/lib/git";
 import { t } from "@/lib/i18n";
@@ -34,7 +33,7 @@ import { newThreadFileTabs, type ThreadFileTabs } from "@/lib/threadFileTabs";
 const AgentChat = defineAsyncComponent(() => import("./AgentChat.vue"));
 const AgentThreadFiles = defineAsyncComponent(() => import("./AgentThreadFiles.vue"));
 
-const props = defineProps<{ tasksOpen: boolean; active: boolean; sidebarMini?: boolean }>();
+const props = defineProps<{ tasksOpen: boolean; active: boolean; sidebarMini?: boolean; threadSearch: string }>();
 const emit = defineEmits<{
   state: [running: boolean, busy: boolean, count: number, waiting: boolean];
   failure: [];
@@ -155,13 +154,13 @@ function closeThreadList(restoreFocus = false) {
   if (restoreFocus) document.getElementById("agent-thread-list-trigger")?.focus();
 }
 
-function toggleThreadList() {
-  if (threadListMode.value === "pinned") {
-    closeThreadList();
-    return;
-  }
+function pinThreadList() {
   cancelThreadListClose();
   threadListMode.value = "pinned";
+}
+function toggleThreadList() {
+  if (threadListMode.value === "pinned") closeThreadList();
+  else pinThreadList();
 }
 
 function hoverThreadList() {
@@ -184,7 +183,7 @@ function dismissPinnedThreadList() {
 useEventListener(window, "click", (event: MouseEvent) => {
   if (threadListMode.value !== "pinned") return;
   const inside = event.composedPath().some(node => node instanceof Element &&
-    node.matches("#agent-thread-list, #agent-thread-list-trigger, .agent-thread-list-menu"));
+    node.matches("#agent-thread-list, #agent-thread-list-trigger, #agent-thread-search, .agent-thread-list-menu"));
   if (!inside) dismissPinnedThreadList();
 }, { capture: true });
 
@@ -269,7 +268,7 @@ async function closeFiles() {
   if (current.value) chats.get(current.value.id)?.focusFilePanelButton();
 }
 const gitBranches = reactive<Record<string, string>>({});
-defineExpose({ footer, compose, focusThreadSearch, threadListOpen, toggleThreadList, hoverThreadList, leaveThreadList, dismissThreadList, selectThreadById });
+defineExpose({ activeThreads, footer, compose, pinThreadList, threadListOpen, toggleThreadList, hoverThreadList, leaveThreadList, dismissThreadList, selectThreadById });
 const gitBranchSeqs = new Map<string, number>();
 let nextGitBranchSeq = 0;
 let gitBranchLoading = false;
@@ -499,24 +498,13 @@ function onChatDockSeparatorKey(e: KeyboardEvent) {
 
 const [DefineThreadButton, ThreadButton] = createReusableTemplate<{ thread: AgentThread; label?: string; compact?: boolean; delegationCount?: number }>();
 
-const projectSearch = ref("");
-const projectSearchInput = ref<InstanceType<typeof InputGroupInput>>();
-function clearProjectSearch() {
-  projectSearch.value = "";
-  projectSearchInput.value?.$el.focus();
-}
 function dismissByKey(event: KeyboardEvent, dismiss: () => void) {
   if (!matchesShortcut("threadDismiss", event)) return;
   event.preventDefault();
   event.stopPropagation();
   dismiss();
 }
-function focusThreadSearch() {
-  const input = projectSearchInput.value?.$el as HTMLInputElement | undefined;
-  input?.focus();
-  input?.select();
-}
-const projectQueries = computed(() => [projectSearch.value.trim().toLowerCase()].filter(Boolean));
+const projectQueries = computed(() => [props.threadSearch.trim().toLowerCase()].filter(Boolean));
 const filteringProjects = computed(() => projectQueries.value.length > 0);
 const collapsed = useDb<Record<string, boolean>>("vanta-agent-collapsed", {}, storageOptions.onError);
 const isOpen = (key: string) => filteringProjects.value || !collapsed.value[key];
@@ -572,9 +560,6 @@ const filteredHistory = computed(() => {
   const visible = query ? historyEntries.value.filter(thread => threadSearchText(thread).includes(query)) : historyEntries.value;
   return groupWorkerHistory(root, visible, historyEntries.value);
 });
-function threadSearchText(thread: AgentThread) {
-  return [thread.title, thread.delegatedTitle, thread.cwd, thread.profile.name, thread.orchestrator?.name].join(" ").toLowerCase();
-}
 function openDelegationHistory(root: AgentThread) {
   const trigger = Array.from(document.querySelectorAll<HTMLElement>("[data-thread-delegation-trigger]"))
     .find(node => node.dataset.threadDelegationTrigger === root.id);
@@ -582,7 +567,7 @@ function openDelegationHistory(root: AgentThread) {
   selectThread(root);
   historyTrigger = trigger instanceof HTMLElement ? trigger : null;
   historyParentId.value = root.id;
-  historyQuery.value = projectSearch.value.trim();
+  historyQuery.value = props.threadSearch.trim();
 }
 function focusHistoryAfterMenu(event: Event, id: string) {
   if (historyParentId.value !== id) return;
@@ -1462,23 +1447,6 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
                 </p>
               </DialogContent>
             </Dialog>
-          </div>
-          <div v-if="active || projectSearch" class="mb-1.5 shrink-0 pe-2">
-            <InputGroup class="h-8 bg-background">
-              <InputGroupAddon class="pl-2"><Search class="size-3.5" /></InputGroupAddon>
-              <InputGroupInput
-                ref="projectSearchInput"
-                v-model="projectSearch"
-                type="search"
-                class="h-full min-w-0 text-[13px] [&::-webkit-search-cancel-button]:appearance-none"
-                :aria-label="t('Cari thread', 'Search threads')"
-                :placeholder="t('Cari thread…', 'Search threads…')"
-                @keydown="projectSearch && dismissByKey($event, clearProjectSearch)"
-              />
-              <InputGroupAddon v-if="projectSearch" align="inline-end" class="pr-2">
-                <InputGroupButton size="icon-xs" :aria-label="t('Hapus pencarian thread', 'Clear thread search')" @click="clearProjectSearch"><X /></InputGroupButton>
-              </InputGroupAddon>
-            </InputGroup>
           </div>
           <p class="sr-only" role="status">{{ projectAnnouncement }}</p>
           <div ref="projectList" class="overlay-scroll min-h-0 flex-1 space-y-0.5 overflow-y-auto">

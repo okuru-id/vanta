@@ -24,6 +24,21 @@ use tauri::State;
 /// Berisi id profil. Bila ada, proses ini dipanggil ssh sebagai askpass.
 pub const ASKPASS_ENV: &str = "VANTA_ASKPASS";
 const DEFAULT_KEYS: [&str; 3] = ["~/.ssh/id_ed25519", "~/.ssh/id_ecdsa", "~/.ssh/id_rsa"];
+const UBUNTU_UPGRADE: &str = r#"/bin/sh -c '
+. /etc/os-release || exit 1
+if [ "$ID" != ubuntu ]; then
+    printf "%s\n" "Ubuntu is required." >&2
+    exit 1
+fi
+printf "%s\n" "$PRETTY_NAME"
+sudo -- /usr/bin/apt-get -o APT::Update::Error-Mode=any update &&
+    sudo -- /usr/bin/apt-get --assume-yes --no-remove --with-new-pkgs \
+        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade || exit 1
+if [ -f /run/reboot-required ]; then
+    printf "%s\n" "Reboot required."
+    exit 42
+fi
+'"#;
 
 fn expand_home(path: &str) -> PathBuf {
     match (path.strip_prefix("~/"), dirs::home_dir()) {
@@ -174,6 +189,7 @@ pub fn ssh_open(
     cols: u16,
     rows: u16,
     transfer: Option<Transfer>,
+    ubuntu_upgrade: Option<bool>,
 ) -> Result<u32, String> {
     let p = profile::find(&id)?;
     p.validate()?;
@@ -184,8 +200,18 @@ pub fn ssh_open(
     }
     // Tanpa rahasia tersimpan, ssh bertanya langsung di terminal.
     let askpass = profile::get_secret(&id).is_some();
+    let upgrade = ubuntu_upgrade.unwrap_or(false);
+    if upgrade && transfer.is_some() {
+        return Err("Pembaruan Ubuntu tidak dapat dijalankan di tab transfer.".into());
+    }
     let (program, args) = match &transfer {
         Some(t) => ("scp", scp_args(s, askpass, t)?),
+        None if upgrade => {
+            let mut args = vec!["-tt".into(), "-o".into(), "StrictHostKeyChecking=yes".into()];
+            args.extend(ssh_args(s, askpass));
+            args.push(UBUNTU_UPGRADE.into());
+            ("ssh", args)
+        }
         None => ("ssh", ssh_args(s, askpass)),
     };
     let mut cmd = Command::new(program);

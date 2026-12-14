@@ -54,7 +54,7 @@ const groups = computed<ShortcutGroup[]>(() => [
   { id: "navigation", title: t("Navigasi", "Navigation"), rows: [
     editable(t("Buka palet perintah", "Open command palette"), "commandPalette"),
     editable(t("Beralih antara Agent dan Terminal", "Switch between Agent and Terminal"), "switchWorkspace"),
-    editable(t("Fokus ke pencarian sidebar", "Focus the sidebar search"), "sidebarSearch"),
+    editable(t("Fokus ke pencarian", "Focus search"), "sidebarSearch"),
     editable(t("Ubah lebar sidebar saat pembatas difokuskan", "Resize the sidebar while its divider is focused"), "sidebarNarrower", "sidebarWider"),
     editable(t("Ubah lebar sidebar dengan langkah lebih besar", "Resize the sidebar in larger steps"), "sidebarNarrowerFast", "sidebarWiderFast"),
     editable(t("Atur sidebar ke lebar minimum atau maksimum", "Set the sidebar to its minimum or maximum width"), "sidebarMinimum", "sidebarMaximum"),

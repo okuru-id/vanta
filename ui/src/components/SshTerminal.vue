@@ -17,7 +17,7 @@ import { atPrompt, startedApp } from "@/lib/app-name";
 import { t } from "@/lib/i18n";
 import { useDb } from "@/lib/db";
 import { THEMES, combo, termConfig, termOptions } from "@/lib/terminal";
-import { paneDirs, paneSessions } from "@/lib/split";
+import { paneDirs, paneSessions, type UbuntuUpgradeStatus } from "@/lib/split";
 import { runsVim, showsVim } from "@/lib/vim";
 import type { Transfer } from "@/types";
 import { proxyEndpointUrl, useProxyInventory, type ProxyAgentLaunch, type ProxyCheck } from "@/lib/proxy-apps";
@@ -33,12 +33,13 @@ const props = defineProps<{
   focused: boolean;
   /** Jalankan scp, bukan shell. */
   transfer?: Transfer;
+  ubuntuUpgrade?: boolean;
   proxyAgent?: ProxyAgentLaunch;
   snippet?: {command: string};
   /** Nomor panel; shell lokal memakainya untuk mewarisi folder saat dibagi. */
   pane?: number;
 }>();
-const emit = defineEmits<{ close: []; split: [row: boolean]; next: []; app: [name: string]; consumed: []; activate: [] }>();
+const emit = defineEmits<{ close: []; split: [row: boolean]; next: []; app: [name: string]; consumed: []; activate: []; ubuntuUpgradeStatus: [status: UbuntuUpgradeStatus] }>();
 
 const el = ref<HTMLElement | null>(null);
 const ended = ref(false);
@@ -84,12 +85,13 @@ async function start() {
       const progress = new Channel<ProxyCheck>(check => recordCheck(address, check));
       s = await invoke<number>("proxy_open_agent", { ...props.proxyAgent, ...size, progress });
     } else if (props.id) {
-      s = await invoke<number>("ssh_open", { id: props.id, ...size, transfer: props.transfer });
+      s = await invoke<number>("ssh_open", { id: props.id, ...size, transfer: props.transfer, ubuntuUpgrade: props.ubuntuUpgrade });
     } else {
       s = await invoke<number>("shell_open", { ...size, cwd: props.pane ? paneDirs.get(props.pane) : undefined });
     }
     if (disposed) return void invoke("ssh_close", { session: s });
     session = s;
+    if (props.ubuntuUpgrade) emit("ubuntuUpgradeStatus", { state: "running" });
     lastPrompt = "";
     hasPassword = !!props.id && !props.transfer && (await invoke<boolean>("ssh_has_password", { id: props.id }).catch(() => false));
     if (props.pane) paneSessions.set(props.pane, s);
@@ -117,6 +119,15 @@ async function start() {
   clearPassword();
   session = 0;
   app.value = "";
+  if (props.ubuntuUpgrade) {
+    // The fixed remote command reserves 42 for a successful upgrade that requires a reboot.
+    const completed = code === 0 || code === 42;
+    emit("ubuntuUpgradeStatus", completed
+      ? { state: "completed", reboot_required: code === 42 }
+      : { state: "failed", exit_code: code });
+    ended.value = true;
+    return;
+  }
   if (props.transfer) {
     done.value = code === 0;
     ended.value = true;
@@ -354,7 +365,7 @@ watch(
       <span class="mr-auto text-sm" :style="{ color: THEMES[termConfig.theme].colors.foreground }">{{
         !transfer ? t("Sesi berakhir.", "Session ended.") : done ? t("Transfer selesai.", "Transfer finished.") : t("Transfer gagal.", "Transfer failed.")
       }}</span>
-      <Button v-if="!done" size="sm" @click="start">{{
+      <Button v-if="!done && !ubuntuUpgrade" size="sm" @click="start">{{
         transfer ? t("Coba lagi", "Try again") : id ? t("Sambungkan lagi", "Reconnect") : t("Buka lagi", "Reopen")
       }}</Button>
       <Button size="sm" variant="secondary" @click="emit('close')">{{ t("Tutup", "Close") }}</Button>

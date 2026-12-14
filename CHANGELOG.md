@@ -4,6 +4,19 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.1.50] - 2026-12-14
+
+### Ditambahkan
+
+- Tool MCP `ssh_ubuntu_upgrade` dan `ssh_ubuntu_upgrade_status` membuka pembaruan paket Ubuntu di tab SSH dan melaporkan hasil serta kebutuhan reboot.
+
+### Diubah
+
+- Pencarian global pindah ke header dan menampilkan hasil lintas menu. Hasil mencakup profil VPN dan SSH, thread Agent, tim Orkestrator, Proxy, Snippets, Vault, serta Log.
+- Kontrol impor dan tambah VPN, serta pengaturan terminal dan tambah SSH, pindah ke header tabel. Halaman VPN juga menyembunyikan judul dan deskripsi.
+- Panduan Files tampil di bawah panel berkas. Form tambah dan edit Snippets dibuka dalam dialog.
+- Saat Workspace Tools terbuka, sidebar membagi ruang sama rata dengan Agent Threads. Kedua bagian dapat digulir secara terpisah.
+
 ## [0.1.49] - 2026-12-14
 
 ### Diperbaiki
@@ -217,6 +230,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.1.50]: https://github.com/okuru-id/vanta/compare/v0.1.49...v0.1.50
 [0.1.49]: https://github.com/okuru-id/vanta/compare/v0.1.48...v0.1.49
 [0.1.48]: https://github.com/okuru-id/vanta/compare/v0.1.47...v0.1.48
 [0.1.47]: https://github.com/okuru-id/vanta/compare/v0.1.46...v0.1.47

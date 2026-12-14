@@ -24,6 +24,11 @@ export interface Box {
   h: number;
 }
 
+export type UbuntuUpgradeStatus =
+  | { state: "opening" | "running" }
+  | { state: "completed"; reboot_required: boolean }
+  | { state: "failed"; exit_code: number | null };
+
 export interface TermTab {
   key: number;
   /** ID profil SSH, atau kosong untuk shell lokal. Berlaku untuk semua panel. */
@@ -36,6 +41,7 @@ export interface TermTab {
   snippet?: { pane: number; command: string };
   /** Tunggu tab MCP ditampilkan sebelum meminta input interaktif. */
   background?: boolean;
+  ubuntuUpgrade?: UbuntuUpgradeStatus;
   /** App yang sedang berjalan di tiap panel. */
   apps: Record<number, string>;
   /** Tab ini menjalankan scp, bukan shell; tidak bisa dibagi. */
@@ -79,7 +85,7 @@ export const paneSessions = new Map<number, number>();
 export const paneDirs = new Map<number, string>();
 
 export async function splitPane(tab: TermTab, row: boolean) {
-  if (tab.transfer || tab.proxyAgent) return;
+  if (tab.transfer || tab.proxyAgent || tab.ubuntuUpgrade) return;
   const from = tab.pane;
   const session = tab.id ? 0 : paneSessions.get(from);
   const dir = session ? await invoke<string | null>("shell_cwd", { session }).catch(() => null) : null;

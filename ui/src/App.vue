@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import AppLogo from "@/components/AppLogo.vue";
 import AppTooltip from "@/components/AppTooltip.vue";
+import WorkspaceGlobalSearch, { type SearchFilterView } from "@/components/WorkspaceGlobalSearch.vue";
+import type { AgentThread } from "@/lib/agentThreads";
 import { dbGet, dbSet, useDb } from "@/lib/db";
 import { reportActivity, type ConnectionLogLine } from "@/lib/activityIpc";
 import { useWorkspaceSidebarWidth } from "@/lib/workspaceSidebarWidth";
@@ -85,12 +87,12 @@ import KindIcon from "@/components/KindIcon.vue";
 import SshForm from "@/components/SshForm.vue";
 import TabStrip from "@/components/TabStrip.vue";
 import ShortcutSettings from "@/components/ShortcutSettings.vue";
-import { isRecordingShortcut, matchesShortcut, shortcutAria, shortcutLabel } from "@/lib/shortcuts";
+import { isRecordingShortcut, matchesShortcut, shortcutLabel } from "@/lib/shortcuts";
 import TransferForm from "@/components/TransferForm.vue";
 import WireguardForm from "@/components/WireguardForm.vue";
 import OpenvpnForm from "@/components/OpenvpnForm.vue";
 import NetbirdForm from "@/components/NetbirdForm.vue";
-import { useDocumentVisibility, useEventListener, useTimeoutFn } from "@vueuse/core";
+import { createReusableTemplate, useDocumentVisibility, useEventListener, useTimeoutFn } from "@vueuse/core";
 import TerminalPasswordDialog from "@/components/TerminalPasswordDialog.vue";
 import WindowControls from "@/components/WindowControls.vue";
 import TerminalSshMenu from "@/components/TerminalSshMenu.vue";
@@ -226,10 +228,15 @@ onMounted(async () => {
 useEventListener(window, "focus", () => { inTray.value = false; });
 const isWorkspaceTool = computed(() => workspaceTools.some(item => item.view === view.value));
 const hasWorkspaceHeaderContent = computed(() =>
-  ["connections", "ssh", "local", "vpn"].includes(view.value),
+  ["connections", "ssh", "local"].includes(view.value),
 );
+const [DefineConnectionActions, ConnectionActions] = createReusableTemplate();
 const search = ref("");
-const searchBox = ref<HTMLInputElement | null>(null);
+const threadSearch = ref("");
+const orchestratorSearch = ref("");
+const logSearch = ref("");
+const proxySearch = ref("");
+const searchBox = ref<InstanceType<typeof WorkspaceGlobalSearch>>();
 const commandPaletteOpen = ref(false);
 watch(locked, (active) => { if (active) commandPaletteOpen.value = false; });
 const group = ref<"all" | "ssh" | "vpn" | "favorites">("all");
@@ -240,15 +247,17 @@ const favorites = useDb<string[]>("vanta-favorites", []);
 function toggleFavorite(id: string) {
   favorites.value = favorites.value.includes(id) ? favorites.value.filter(x => x !== id) : [...favorites.value, id];
 }
-/** Halaman yang memakai kotak cari global; di halaman lain, mengetik pindah ke Koneksi. */
-const SEARCHABLE: Partial<Record<View, [string, string]>> = {
-  connections: ["Cari koneksi…", "Search connections…"],
-  vpn: ["Cari VPN…", "Search VPN…"],
-  ssh: ["Cari server SSH…", "Search SSH servers…"],
-  vault: ["Cari rahasia…", "Search secrets…"],
-  snippets: ["Cari snippet…", "Search snippets…"],
-};
-const searchHint = computed(() => t(...(SEARCHABLE[view.value] || SEARCHABLE.connections!)));
+const searchTarget = computed(() => {
+  if (view.value === "agent") return threadSearch;
+  if (view.value === "orchestrators") return orchestratorSearch;
+  if (view.value === "proxy") return proxySearch;
+  if (view.value === "logs" || connectionLogProfileId.value) return logSearch;
+  return search;
+});
+const headerSearch = computed({
+  get: () => searchTarget.value.value,
+  set: (text: string) => { searchTarget.value.value = text; },
+});
 const topBarWindow = getCurrentWindow();
 const topBarControls = [
   "button", "input", "label", "textarea", "select", "a[href]", "summary",
@@ -271,12 +280,6 @@ function moveWindowFromTopBar(event: MouseEvent) {
   void action.catch(error => console.warn("Top bar window action failed:", error));
 }
 
-function searchPage() {
-  if (SEARCHABLE[view.value]) return;
-  view.value = "connections";
-  group.value = "all";
-  folder.value = "all";
-}
 // Menu bawaan WebKit (Back, Reload, dll) tidak dipakai, juga di luar area yang punya menu sendiri.
 useEventListener(window, "contextmenu", (e) => e.preventDefault());
 /** Capture agar pintasan global ditangani sebelum input di terminal atau editor. */
@@ -295,26 +298,38 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
   event.stopPropagation();
   openMenu(view.value === "agent" ? "local" : "agent");
 }, { capture: true });
-function focusSidebarSearch() {
-  sidebarMini.value = false;
-  void nextTick(() => {
-    if (view.value === "agent") agentWorkspace.value?.focusThreadSearch();
-    else {
-      searchBox.value?.focus();
-      searchBox.value?.select();
-    }
-  });
+function revealThreadResults() {
+  if (view.value === "agent" && sidebarMini.value) agentWorkspace.value?.pinThreadList();
+}
+function focusSearch() {
+  searchBox.value?.focus();
+}
+function clearThreadSearch() {
+  threadSearch.value = "";
+  focusSearch();
+}
+function onHeaderSearchKey(event: KeyboardEvent) {
+  if (view.value !== "agent" || !matchesShortcut("threadDismiss", event)) return;
+  if (!threadSearch.value) {
+    if (sidebarMini.value) agentWorkspace.value?.dismissThreadList(event);
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  clearThreadSearch();
 }
 useEventListener(window, "keydown", (event: KeyboardEvent) => {
   if (locked.value || commandPaletteOpen.value || isRecordingShortcut(event) || !matchesShortcut("sidebarSearch", event)) return;
   if (document.querySelector("[data-vanta-file-editor]") || (event.target instanceof HTMLElement && event.target.closest(".xterm,[data-thread-code-editor]"))) return;
   event.preventDefault();
-  focusSidebarSearch();
+  focusSearch();
 });
 const profiles = ref<Profile[]>([]);
 const selectedId = ref("");
 /** Salinan profil yang sedang diedit; null saat memilih tipe koneksi baru. */
 const form = ref<Profile | null>(null);
+const connectionLogProfileId = computed(() => view.value === "detail" && form.value?.kind !== "ssh" ? form.value?.id : undefined);
+watch([() => view.value === "logs", connectionLogProfileId], () => { logSearch.value = ""; });
 /** Menu asal halaman detail. */
 const listView = computed(() => (form.value?.kind === "ssh" ? "ssh" : "connections"));
 /** Halaman asal pengaturan terminal dan transfer file. */
@@ -344,9 +359,10 @@ const termKey = computed({
 const shownTerm = computed(() => terms.value.find((x) => x.key === termKey.value));
 const agentWorkspace = ref<{
   $el: HTMLElement;
+  activeThreads: AgentThread[];
   footer: InstanceType<typeof AgentWorkspace>["footer"];
   compose: () => void;
-  focusThreadSearch: () => void;
+  pinThreadList: () => void;
   threadListOpen: boolean;
   toggleThreadList: () => void;
   hoverThreadList: () => void;
@@ -1018,6 +1034,24 @@ function openMenu(v: View) {
   else view.value = v;
 }
 
+const searchMenus = computed(() => [...workspaceTools, preferencesNav].map(({ view }) => ({
+  id: view,
+  label: title(view),
+  open: () => view === "local" && menu.value !== "local" ? toggleTerminalView() : openMenu(view),
+})));
+const searchResultRevision = reactive({ logs: 0, proxy: 0, snippets: 0 });
+async function openFilteredSearch(destination: SearchFilterView, query: string) {
+  openMenu(destination);
+  if (destination !== "orchestrators" && destination !== "vault") searchResultRevision[destination]++;
+  await nextTick();
+  if (view.value === destination) headerSearch.value = query;
+}
+
+function openThreadSearchResult(id: string) {
+  openMenu("agent");
+  agentWorkspace.value?.selectThreadById(id, true);
+}
+
 const beforeTerminal = ref<View>("agent");
 const showAgentHeader = computed(() => view.value === "agent" || (view.value === "local" && beforeTerminal.value === "agent"));
 function activateThreadHeader(event: MouseEvent) {
@@ -1052,7 +1086,7 @@ const paletteActions = computed<PaletteAction[]>(() => [
       openMenu("preferences");
     },
   },
-  { id: "sidebar-search", label: t("Fokus ke pencarian sidebar", "Focus sidebar search"), icon: Search, shortcut: shortcutLabel("sidebarSearch"), run: focusSidebarSearch },
+  { id: "sidebar-search", label: t("Fokus ke pencarian", "Focus search"), icon: Search, shortcut: shortcutLabel("sidebarSearch"), run: focusSearch },
 ]);
 
 function openTermSettings() {
@@ -1286,6 +1320,27 @@ async function installUpdate() {
 </script>
 
 <template>
+  <DefineConnectionActions>
+    <div class="flex flex-wrap gap-2">
+      <DropdownMenu v-if="!isMac">
+        <DropdownMenuTrigger as-child>
+          <Button variant="outline">
+            <FileDown class="size-4" /> {{ t("Impor config", "Import config") }} <ChevronDown class="size-4 opacity-60" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" :side-offset="6" class="min-w-52">
+          <DropdownMenuItem v-for="k in IMPORT_KINDS" :key="k.kind" class="py-2" @select="onImport(k.kind)">
+            <KindIcon :kind="k.kind" />
+            <span class="font-medium">{{ k.label }}</span>
+            <span class="ml-auto text-xs text-muted-foreground">{{ k.hint }}</span>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Button @click="group === 'ssh' && view === 'connections' ? addSsh() : startAdd()">
+        <Plus class="size-4" /> {{ t("Tambah koneksi", "Add connection") }}
+      </Button>
+    </div>
+  </DefineConnectionActions>
   <Toaster />
   <ConfirmDialog />
   <TerminalPasswordDialog />
@@ -1346,7 +1401,7 @@ async function installUpdate() {
         </AppTooltip>
       </div>
 
-      <div class="flex flex-col pb-1.5" :class="sidebarMini ? 'w-full min-h-0 flex-1' : 'shrink-0 px-2'">
+      <div class="flex shrink-0 flex-col" :class="sidebarMini ? 'w-full' : 'px-2'">
         <AppTooltip :text="t('Thread baru', 'New thread')" side="right">
           <Button
             variant="secondary"
@@ -1359,89 +1414,80 @@ async function installUpdate() {
             <span v-if="!sidebarMini">{{ t("Thread baru", "New thread") }}</span>
           </Button>
         </AppTooltip>
-
-        <div v-if="!sidebarMini && view !== 'agent'" class="mt-2">
-          <label class="workspace-search">
-            <Search class="size-3.5 shrink-0" aria-hidden="true" />
-            <input ref="searchBox" v-model="search" type="search" :aria-label="t('Cari', 'Search')" :aria-keyshortcuts="shortcutAria('sidebarSearch')" :placeholder="searchHint" @input="searchPage" />
-            <kbd v-if="shortcutLabel('sidebarSearch')" class="shrink-0" aria-hidden="true">{{ shortcutLabel('sidebarSearch') }}</kbd>
-          </label>
-        </div>
-
-        <nav :aria-label="t('Alat ruang kerja', 'Workspace tools')" class="mt-2" :class="sidebarMini && 'w-14 min-h-0 flex-1 overflow-hidden'">
-          <Collapsible
-            :open="sidebarMini || workspaceToolsOpen"
-            :class="sidebarMini && 'flex h-full min-h-0 flex-col'"
-            @update:open="(open) => { if (!sidebarMini) workspaceToolsOpen = open }"
-          >
-            <h2 v-show="!sidebarMini" id="vanta-tools-title">
-              <CollapsibleTrigger as-child>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  class="h-8 w-full justify-start gap-2 px-2.5 text-[11px] font-semibold tracking-wide text-label uppercase"
-                  :aria-description="collapsedToolLabel ? t(`Halaman aktif: ${collapsedToolLabel}`, `Current page: ${collapsedToolLabel}`) : undefined"
-                >
-                  <span class="shrink-0">{{ t("Alat ruang kerja", "Workspace tools") }}</span>
-                  <span
-                    v-if="collapsedToolLabel"
-                    class="min-w-0 flex-1 truncate text-right font-medium tracking-normal text-muted-foreground normal-case"
-                    aria-hidden="true"
-                  >{{ collapsedToolLabel }}</span>
-                  <ChevronDown
-                    class="ml-auto size-3.5 shrink-0 transition-transform motion-reduce:transition-none"
-                    :class="!workspaceToolsOpen && '-rotate-90'"
-                    aria-hidden="true"
-                  />
-                </Button>
-              </CollapsibleTrigger>
-            </h2>
-            <CollapsibleContent :class="sidebarMini && 'min-h-0 flex-1'">
-              <ul
-                class="grid list-none overflow-y-auto overscroll-contain py-1"
-                :class="[
-                  sidebarMini
-                    ? 'max-h-full grid-cols-1 gap-1 [scrollbar-width:thin] [scrollbar-color:var(--border)_transparent]'
-                    : 'overlay-scroll gap-0.5 ps-1',
-                  !sidebarMini && (view === 'agent' ? 'max-h-[clamp(8rem,calc(100dvh_-_21rem),27rem)]' : 'max-h-[clamp(8rem,calc(100dvh_-_23.5rem),27rem)]')
-                ]"
-              >
-                <li v-for="n in workspaceTools" :key="n.view" class="flex justify-center">
-                  <AppTooltip :text="title(n.view)" side="right">
-                    <Button
-                      :id="n.view === 'agent' && sidebarMini ? 'agent-thread-list-trigger' : undefined"
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      class="min-w-0 text-[13px] leading-5"
-                      :class="[
-                        sidebarMini ? 'h-9 w-9 justify-center rounded-[9px] px-0' : 'h-8 w-full justify-start gap-2.5 px-2.5 text-left',
-                        menu === n.view
-                          ? sidebarMini
-                            ? 'relative isolate text-accent-foreground hover:bg-transparent before:pointer-events-none before:absolute before:top-1/2 before:left-0 before:h-4 before:w-1 before:-translate-y-1/2 before:rounded-r-full before:bg-primary after:pointer-events-none after:absolute after:inset-y-0 after:left-1/2 after:w-9 after:-translate-x-1/2 after:rounded-[9px] after:bg-accent after:-z-10'
-                            : 'bg-accent/65 text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]'
-                          : 'text-foreground/85 hover:text-foreground',
-                      ]"
-                      :aria-label="n.view === 'agent' && sidebarMini ? t('Thread Agent', 'Agent threads') : title(n.view)"
-                      :aria-current="menu === n.view ? 'page' : undefined"
-                      :aria-expanded="n.view === 'agent' && sidebarMini ? !!agentWorkspace?.threadListOpen : undefined"
-                      :aria-controls="n.view === 'agent' && sidebarMini && agentWorkspace?.threadListOpen ? 'agent-thread-list' : undefined"
-                      @mouseenter="n.view === 'agent' && sidebarMini && agentWorkspace?.hoverThreadList()"
-                      @mouseleave="n.view === 'agent' && sidebarMini && agentWorkspace?.leaveThreadList()"
-                      @keydown="n.view === 'agent' && sidebarMini && agentWorkspace?.dismissThreadList($event)"
-                      @click="n.view === 'agent' && sidebarMini ? agentWorkspace?.toggleThreadList() : openMenu(n.view)"
-                    >
-                      <component :is="n.icon" class="shrink-0" :class="sidebarMini ? 'size-[18px]' : 'size-4'" aria-hidden="true" />
-                      <span v-if="!sidebarMini" class="min-w-0 flex-1 truncate">{{ title(n.view) }}</span>
-                    </Button>
-                  </AppTooltip>
-                </li>
-              </ul>
-            </CollapsibleContent>
-          </Collapsible>
-        </nav>
       </div>
+
+      <nav
+        :aria-label="t('Alat ruang kerja', 'Workspace tools')"
+        class="mt-2 mb-1.5"
+        :class="[sidebarMini ? 'w-14' : 'px-2', sidebarMini || workspaceToolsOpen ? 'min-h-0 flex-1 overflow-hidden' : 'shrink-0']"
+      >
+        <Collapsible
+          :open="sidebarMini || workspaceToolsOpen"
+          class="flex h-full min-h-0 flex-col"
+          @update:open="(open) => { if (!sidebarMini) workspaceToolsOpen = open }"
+        >
+          <h2 v-show="!sidebarMini" id="vanta-tools-title" class="shrink-0">
+            <CollapsibleTrigger as-child>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                class="h-8 w-full justify-start gap-2 px-2.5 text-[11px] font-semibold tracking-wide text-label uppercase"
+                :aria-description="collapsedToolLabel ? t(`Halaman aktif: ${collapsedToolLabel}`, `Current page: ${collapsedToolLabel}`) : undefined"
+              >
+                <span class="shrink-0">{{ t("Alat ruang kerja", "Workspace tools") }}</span>
+                <span
+                  v-if="collapsedToolLabel"
+                  class="min-w-0 flex-1 truncate text-right font-medium tracking-normal text-muted-foreground normal-case"
+                  aria-hidden="true"
+                >{{ collapsedToolLabel }}</span>
+                <ChevronDown
+                  class="ml-auto size-3.5 shrink-0 transition-transform motion-reduce:transition-none"
+                  :class="!workspaceToolsOpen && '-rotate-90'"
+                  aria-hidden="true"
+                />
+              </Button>
+            </CollapsibleTrigger>
+          </h2>
+          <CollapsibleContent
+            class="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+            :class="sidebarMini ? '[scrollbar-width:thin] [scrollbar-color:var(--border)_transparent]' : 'overlay-scroll'"
+          >
+            <ul class="grid list-none py-1" :class="sidebarMini ? 'grid-cols-1 gap-1' : 'gap-0.5 ps-1'">
+              <li v-for="n in workspaceTools" :key="n.view" class="flex justify-center">
+                <AppTooltip :text="title(n.view)" side="right">
+                  <Button
+                    :id="n.view === 'agent' && sidebarMini ? 'agent-thread-list-trigger' : undefined"
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    class="min-w-0 text-[13px] leading-5"
+                    :class="[
+                      sidebarMini ? 'h-9 w-9 justify-center rounded-[9px] px-0' : 'h-8 w-full justify-start gap-2.5 px-2.5 text-left',
+                      menu === n.view
+                        ? sidebarMini
+                          ? 'relative isolate text-accent-foreground hover:bg-transparent before:pointer-events-none before:absolute before:top-1/2 before:left-0 before:h-4 before:w-1 before:-translate-y-1/2 before:rounded-r-full before:bg-primary after:pointer-events-none after:absolute after:inset-y-0 after:left-1/2 after:w-9 after:-translate-x-1/2 after:rounded-[9px] after:bg-accent after:-z-10'
+                          : 'bg-accent/65 text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]'
+                        : 'text-foreground/85 hover:text-foreground',
+                    ]"
+                    :aria-label="n.view === 'agent' && sidebarMini ? t('Thread Agent', 'Agent threads') : title(n.view)"
+                    :aria-current="menu === n.view ? 'page' : undefined"
+                    :aria-expanded="n.view === 'agent' && sidebarMini ? !!agentWorkspace?.threadListOpen : undefined"
+                    :aria-controls="n.view === 'agent' && sidebarMini && agentWorkspace?.threadListOpen ? 'agent-thread-list' : undefined"
+                    @mouseenter="n.view === 'agent' && sidebarMini && agentWorkspace?.hoverThreadList()"
+                    @mouseleave="n.view === 'agent' && sidebarMini && agentWorkspace?.leaveThreadList()"
+                    @keydown="n.view === 'agent' && sidebarMini && agentWorkspace?.dismissThreadList($event)"
+                    @click="n.view === 'agent' && sidebarMini ? agentWorkspace?.toggleThreadList() : openMenu(n.view)"
+                  >
+                    <component :is="n.icon" class="shrink-0" :class="sidebarMini ? 'size-[18px]' : 'size-4'" aria-hidden="true" />
+                    <span v-if="!sidebarMini" class="min-w-0 flex-1 truncate">{{ title(n.view) }}</span>
+                  </Button>
+                </AppTooltip>
+              </li>
+            </ul>
+          </CollapsibleContent>
+        </Collapsible>
+      </nav>
 
       <!-- AgentWorkspace owns the list and its state, including when a tool is open. -->
       <div id="app-thread-sidebar" class="flex min-h-0 flex-col" :class="sidebarMini ? 'shrink-0' : 'flex-1 overflow-hidden'" />
@@ -1530,8 +1576,23 @@ async function installUpdate() {
           <div id="agent-thread-header" @click="activateThreadHeader" class="flex min-w-0 flex-1 items-center empty:hidden" />
         </div>
         <div v-if="!showAgentHeader" class="flex min-w-0 flex-1 items-center gap-2">
-          <span class="min-w-0 truncate text-sm font-semibold">{{ title(menu) }}</span>
+          <span v-if="view !== 'vpn'" class="min-w-0 truncate text-sm font-semibold">{{ title(menu) }}</span>
         </div>
+        <WorkspaceGlobalSearch
+          ref="searchBox"
+          v-model="headerSearch"
+          :thread-mode="view === 'agent'"
+          :profiles="profiles"
+          :threads="agentWorkspace?.activeThreads ?? []"
+          :connection-logs="logs"
+          :menus="searchMenus"
+          @focus="revealThreadResults"
+          @input="revealThreadResults"
+          @keydown="onHeaderSearchKey"
+          @open-profile="openDetail"
+          @open-thread="openThreadSearchResult"
+          @filter="openFilteredSearch"
+        />
         <div data-window-no-drag class="flex shrink-0 items-center gap-0.5">
           <AgentTasks
             v-model:open="tasksOpen"
@@ -1698,6 +1759,7 @@ async function installUpdate() {
         :active="view === 'agent' && uiVisible"
         :tasks-open="tasksOpen"
         :sidebar-mini="sidebarMini"
+        :thread-search="threadSearch"
         @state="(running, busy, count, waiting) => Object.assign(agent, { running, busy, count, waiting })"
         @failure="reactToPetFailure"
         @activate="openMenu('agent')"
@@ -1764,41 +1826,18 @@ async function installUpdate() {
                       ? t("Atur tampilan dan perilaku terminal.", "Adjust how terminals look and behave.")
                       : view === "transfer"
                         ? t(`Kirim file ke ${transferHost?.name}, atau ambil file dari sana.`, `Send files to ${transferHost?.name}, or get files from it.`)
-                        : t("Kelola, pantau, dan amankan semua koneksi VPN di satu tempat.", "Manage, monitor and secure all your VPN connections in one place.")
+                        : ""
               }}
             </p>
           </div>
-          <div v-if="view === 'ssh' || view === 'local'" class="flex gap-2">
+          <div v-if="view === 'local'" class="flex gap-2">
             <Button variant="outline" @click="openTermSettings">
               <Settings2 class="size-4" /> {{ t("Pengaturan terminal", "Terminal settings") }}
             </Button>
-            <template v-if="view === 'local'">
-              <TerminalSshMenu :hosts="sshHosts" @connect="openTerm" @manage="openMenu('ssh')" />
-              <Button @click="openLocal"><Terminal class="size-4" /> {{ t("Buka terminal", "Open terminal") }}</Button>
-            </template>
-            <Button v-else @click="addSsh">
-              <Plus class="size-4" /> {{ t("Tambah SSH", "Add SSH") }}
-            </Button>
+            <TerminalSshMenu :hosts="sshHosts" @connect="openTerm" @manage="openMenu('ssh')" />
+            <Button @click="openLocal"><Terminal class="size-4" /> {{ t("Buka terminal", "Open terminal") }}</Button>
           </div>
-          <div v-else-if="view === 'connections' || view === 'vpn'" class="flex gap-2">
-            <DropdownMenu v-if="!isMac">
-              <DropdownMenuTrigger as-child>
-                <Button variant="outline">
-                  <FileDown class="size-4" /> {{ t("Impor config", "Import config") }} <ChevronDown class="size-4 opacity-60" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" :side-offset="6" class="min-w-52">
-                <DropdownMenuItem v-for="k in IMPORT_KINDS" :key="k.kind" class="py-2" @select="onImport(k.kind)">
-                  <KindIcon :kind="k.kind" />
-                  <span class="font-medium">{{ k.label }}</span>
-                  <span class="ml-auto text-xs text-muted-foreground">{{ k.hint }}</span>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <Button @click="group === 'ssh' && view === 'connections' ? addSsh() : startAdd()">
-              <Plus class="size-4" /> {{ t("Tambah koneksi", "Add connection") }}
-            </Button>
-          </div>
+          <ConnectionActions v-else-if="view === 'connections'" />
         </div>
 
         <!-- Ringkasan: koneksi saat ini + aktivitas -->
@@ -1886,7 +1925,9 @@ async function installUpdate() {
             @connect="quickConnect"
             @delete="removeProfile"
             @disconnect="disconnect"
-          />
+          >
+            <template v-if="view === 'vpn'" #actions><ConnectionActions /></template>
+          </ConnectionTable>
         </template>
         <div v-if="view === 'connections'" class="workspace-status">
           <button @click="openMenu('vpn')"><ShieldCheck /><span>VPN<strong>{{ connectedCount ? t("Terhubung", "Connected") : t("Terputus", "Disconnected") }}</strong></span><ArrowUpRight /></button>
@@ -1904,17 +1945,28 @@ async function installUpdate() {
           @connect="quickConnect"
           @transfer="openTransfer"
           @delete="removeProfile"
-        />
+        >
+          <template #actions>
+            <div class="flex flex-wrap justify-end gap-2">
+              <Button variant="outline" @click="openTermSettings">
+                <Settings2 class="size-4" /> {{ t("Pengaturan terminal", "Terminal settings") }}
+              </Button>
+              <Button @click="addSsh">
+                <Plus class="size-4" /> {{ t("Tambah SSH", "Add SSH") }}
+              </Button>
+            </div>
+          </template>
+        </ConnectionTable>
 
         <KeepAlive>
-          <WorkspaceProxy v-if="view === 'proxy'" @open-agent="openProxyAgent" />
+          <WorkspaceProxy v-if="view === 'proxy'" v-model:query="proxySearch" :search-result-revision="searchResultRevision.proxy" @open-agent="openProxyAgent" />
         </KeepAlive>
         <WorkspaceFiles v-if="view === 'files'" :hosts="sshHosts" />
         <WorkspaceKeys v-if="view === 'keys'" :hosts="sshHosts" />
         <WorkspaceVault v-if="view === 'vault'" :hide-seconds="vaultTimeout" :query="search" />
-        <WorkspaceSnippets v-if="view === 'snippets'" :tabs="terms" :query="search" @run="runSnippet" />
+        <WorkspaceSnippets v-if="view === 'snippets'" :key="searchResultRevision.snippets" :tabs="terms" :query="search" @run="runSnippet" />
         <KeepAlive>
-          <AgentOrchestratorSettings v-if="view === 'orchestrators'" />
+          <AgentOrchestratorSettings v-if="view === 'orchestrators'" :query="orchestratorSearch" />
         </KeepAlive>
         <section v-if="view === 'preferences'" class="grid gap-5">
           <Tabs v-model="preferenceTab">
@@ -2209,8 +2261,10 @@ async function installUpdate() {
         </template>
 
         <ActivityLogPanel
-          v-if="!locked && (view === 'logs' || (view === 'detail' && form?.id && form.kind !== 'ssh'))"
-          :profile-id="view === 'detail' ? selectedId : undefined"
+          v-if="!locked && (view === 'logs' || connectionLogProfileId)"
+          :key="searchResultRevision.logs"
+          :profile-id="connectionLogProfileId"
+          :query="logSearch"
           :profiles="profiles"
           :connection-logs="logs"
           @clear="logs = []"
