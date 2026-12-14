@@ -4,6 +4,12 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-14
+
+### Diubah
+
+- Rilis minor ini membawa pembaruan ruang kerja dari `v0.1.52`, termasuk palet pencarian global baru, pemisah sidebar yang bisa digeser, Explorer di kanan editor, dan tampilan Terminal yang lebih ringkas.
+
 ## [0.1.52] - 2026-12-14
 
 ### Ditambahkan
@@ -256,6 +262,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.2.0]: https://github.com/okuru-id/vanta/compare/v0.1.52...v0.2.0
 [0.1.52]: https://github.com/okuru-id/vanta/compare/v0.1.51...v0.1.52
 [0.1.51]: https://github.com/okuru-id/vanta/compare/v0.1.50...v0.1.51
 [0.1.50]: https://github.com/okuru-id/vanta/compare/v0.1.49...v0.1.50
