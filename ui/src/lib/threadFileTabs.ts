@@ -31,11 +31,31 @@ export interface ThreadFileOpenRequest {
 export interface ThreadFileTabs {
   tabs: ThreadFileTab[];
   active: string;
+  split: string;
   pendingOpen: ThreadFileOpenRequest | null;
 }
 
+export interface ThreadSearchFile {
+  path: string;
+  relativePath: string;
+  name: string;
+}
+
+export interface ThreadSearchMatch {
+  file: ThreadSearchFile;
+  line: number;
+  column: number;
+  endColumn: number;
+  preview: string;
+}
+
+export interface ThreadSearchResults<T> {
+  items: T[];
+  truncated: boolean;
+}
+
 export function newThreadFileTabs(): ThreadFileTabs {
-  return reactive({ tabs: [], active: "", pendingOpen: null });
+  return reactive({ tabs: [], active: "", split: "", pendingOpen: null });
 }
 
 export function newThreadFileTab(path: string, name: string): ThreadFileTab {

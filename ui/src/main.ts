@@ -7,6 +7,7 @@ for (const e of ["visibilitychange", "blur", "focus"]) (e === "visibilitychange"
 markIdle();
 import { initDb } from "./lib/db";
 import { masterStatus, waitForUnlock } from "./lib/master";
+import { failureCode, reportActivity } from "./lib/activityIpc";
 
 // Pengaturan dibaca dari SQLite saat modul lain dimuat, jadi muat dulu database-nya. Bila
 // terkunci, yang termuat baru pengaturan tampilan; sisanya dimuat setelah dibuka.
@@ -29,5 +30,12 @@ if (browserLanguage === "id" || browserLanguage === "en") {
   void Promise.all([import("vue"), import("./components/ProxyBrowserToolbar.vue"), import("./style.css")])
     .then(([{ createApp }, { default: Toolbar }]) => createApp(Toolbar, { language: browserLanguage }).mount("#app"));
 } else {
+  window.addEventListener("error", (event) => {
+    if (event instanceof ErrorEvent) reportActivity("exception", { detail: failureCode(event.error) });
+    else reportActivity("asset_error");
+  }, true);
+  window.addEventListener("unhandledrejection", event => {
+    reportActivity("unhandled_rejection", { detail: failureCode(event.reason) });
+  });
   start().finally(() => import("./boot"));
 }

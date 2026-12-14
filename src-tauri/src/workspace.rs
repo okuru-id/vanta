@@ -116,9 +116,8 @@ fn local_listing(folder: PathBuf) -> Result<Listing, String> {
     })
 }
 
-#[tauri::command(async)]
-pub fn browse_thread_folder(root: String, path: Option<String>) -> Result<Listing, String> {
-    let root = if root.is_empty() || root == "~" {
+pub(crate) fn thread_root(root: &str) -> Result<PathBuf, String> {
+    if root.is_empty() || root == "~" {
         dirs::home_dir().ok_or("Home unavailable")?
     } else if let Some(relative) = root.strip_prefix("~/") {
         dirs::home_dir().ok_or("Home unavailable")?.join(relative)
@@ -126,7 +125,12 @@ pub fn browse_thread_folder(root: String, path: Option<String>) -> Result<Listin
         PathBuf::from(root)
     }
     .canonicalize()
-    .map_err(err)?;
+    .map_err(err)
+}
+
+#[tauri::command(async)]
+pub fn browse_thread_folder(root: String, path: Option<String>) -> Result<Listing, String> {
+    let root = thread_root(&root)?;
     let folder = match path {
         Some(path) => PathBuf::from(path).canonicalize().map_err(err)?,
         None => root.clone(),

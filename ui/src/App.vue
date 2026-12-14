@@ -2,6 +2,7 @@
 import AppLogo from "@/components/AppLogo.vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { dbGet, dbSet, useDb } from "@/lib/db";
+import { reportActivity, type ConnectionLogLine } from "@/lib/activityIpc";
 import { useWorkspaceSidebarWidth } from "@/lib/workspaceSidebarWidth";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { getIdentifier, getVersion } from "@tauri-apps/api/app";
@@ -48,7 +49,6 @@ import {
   Upload,
   PanelLeftClose,
   PanelLeftOpen,
-  Trash2,
   X,
   EyeOff,
   RotateCcw,
@@ -69,11 +69,12 @@ import { petSheet, type CodexPose } from "@/lib/pets";
 import AgentSettings from "@/components/AgentSettings.vue";
 import AgentOrchestratorSettings from "@/components/AgentOrchestratorSettings.vue";
 import SwitchField from "@/components/SwitchField.vue";
-import { Switch } from "@/components/ui/switch";
 import { Toaster } from "@/components/ui/sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
+import CommandPalette, { type PaletteAction } from "@/components/CommandPalette.vue";
 import LockScreen from "@/components/LockScreen.vue";
+import ActivityLogPanel from "@/components/ActivityLogPanel.vue";
 import MasterPasswordSettings from "@/components/MasterPasswordSettings.vue";
 import { locked } from "@/lib/master";
 import ContextActions from "@/components/ContextActions.vue";
@@ -145,13 +146,6 @@ interface Imported {
   warnings: string[];
 }
 
-interface LogEntry {
-  time: string;
-  id: string;
-  kind: string;
-  line: string;
-}
-
 interface Activity {
   title: string;
   desc: string;
@@ -169,7 +163,7 @@ interface RequiredApp {
 
 type View = "proxy" | "vpn" | "files" | "snippets" | "vault" | "keys" | "preferences" | "overview" | "connections" | "ssh" | "local" | "agent" | "orchestrators" | "logs" | "detail" | "terminal" | "transfer";
 
-const LOG_LIMIT = 500;
+const CONNECTION_LOG_LIMIT = 500;
 const ACTIVE: Phase[] = ["connecting", "connected", "reconnecting", "disconnecting"];
 const NAV: { view: View; icon: typeof LayoutGrid }[] = [
   { view: "overview", icon: LayoutGrid },
@@ -224,6 +218,8 @@ const hasWorkspaceHeaderContent = computed(() =>
 );
 const search = ref("");
 const searchBox = ref<HTMLInputElement | null>(null);
+const commandPaletteOpen = ref(false);
+watch(locked, (active) => { if (active) commandPaletteOpen.value = false; });
 const group = ref<"all" | "ssh" | "vpn" | "favorites">("all");
 /** Filter grup buatan pengguna: "all", "none" (tanpa grup), atau "g:<nama>". */
 const folder = ref("all");
@@ -271,9 +267,17 @@ function searchPage() {
 }
 // Menu bawaan WebKit (Back, Reload, dll) tidak dipakai, juga di luar area yang punya menu sendiri.
 useEventListener(window, "contextmenu", (e) => e.preventDefault());
-/** Beralih Agent ↔ terminal terakhir; capture supaya juga jalan dari dalam terminal. */
+/** Capture agar pintasan global ditangani sebelum input di terminal atau editor. */
 useEventListener(window, "keydown", (event: KeyboardEvent) => {
-  if (locked.value || isRecordingShortcut(event) || !matchesShortcut("switchWorkspace", event)) return;
+  if (locked.value || isRecordingShortcut(event)) return;
+  if (matchesShortcut("commandPalette", event)) {
+    if (!commandPaletteOpen.value && document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) commandPaletteOpen.value = !commandPaletteOpen.value;
+    return;
+  }
+  if (commandPaletteOpen.value || !matchesShortcut("switchWorkspace", event)) return;
   if (document.querySelector("[data-vanta-file-editor]") || (event.target instanceof HTMLElement && event.target.closest("[data-thread-code-editor]"))) return;
   event.preventDefault();
   event.stopPropagation();
@@ -290,7 +294,7 @@ function focusSidebarSearch() {
   });
 }
 useEventListener(window, "keydown", (event: KeyboardEvent) => {
-  if (locked.value || isRecordingShortcut(event) || !matchesShortcut("sidebarSearch", event)) return;
+  if (locked.value || commandPaletteOpen.value || isRecordingShortcut(event) || !matchesShortcut("sidebarSearch", event)) return;
   if (document.querySelector("[data-vanta-file-editor]") || (event.target instanceof HTMLElement && event.target.closest(".xterm,[data-thread-code-editor]"))) return;
   event.preventDefault();
   focusSidebarSearch();
@@ -339,6 +343,7 @@ const agentWorkspace = ref<{
 } | null>(null);
 const tasksOpen = ref(false);
 watch(view, async (v) => {
+  reportActivity("menu", { action: v });
   if (v !== "agent") return;
   await nextTick();
   // Kotak chat thread yang tampil; thread lain tersembunyi dengan v-show.
@@ -404,7 +409,7 @@ const nbProfiles = ref<string[]>([]);
 const meshBusy = ref("");
 const authUrl = ref("");
 
-const logs = ref<LogEntry[]>([]);
+const logs = ref<ConnectionLogLine[]>([]);
 /** Posisi setelah digeser (px dari kiri-atas); null = pojok kanan bawah. */
 const petPosition = useDb<{ x: number; y: number } | null>("vanta-pet-position", null);
 let petDrag: { id: number; startX: number; startY: number; lastX: number; offsetX: number; offsetY: number } | null = null;
@@ -501,9 +506,9 @@ function reactToPetFailure() {
   petFailure.start();
 }
 
-function openPetSettings() {
-  view.value = "preferences";
+function openAppearanceSettings() {
   preferenceTab.value = "appearance";
+  openMenu("preferences");
 }
 
 function hidePet() {
@@ -525,7 +530,7 @@ function petMenu(): MenuEntry[] {
     { label: t("Animasi", "Animation"), icon: petAnimate.value ? Check : undefined, action: () => (petAnimate.value = !petAnimate.value) },
     { label: t("Kembalikan ke pojok", "Back to the corner"), icon: RotateCcw, disabled: !petPosition.value, action: () => (petPosition.value = null) },
     "-",
-    { label: t("Pengaturan pet…", "Pet settings…"), icon: Settings2, action: openPetSettings },
+    { label: t("Pengaturan pet…", "Pet settings…"), icon: Settings2, action: openAppearanceSettings },
     { label: t("Sembunyikan pet", "Hide pet"), icon: EyeOff, action: hidePet },
   ];
 }
@@ -552,8 +557,6 @@ function onPetKeydown(event: KeyboardEvent) {
   editPulse.start();
 }
 
-const logEl = ref<HTMLElement | null>(null);
-const onlyThis = ref(false);
 const activity = ref<Activity[]>([]);
 const connectedAt = ref<Record<string, number>>({});
 const now = ref(Date.now());
@@ -992,12 +995,25 @@ function runSnippet(key: number, command: string) {
   view.value = "local";
   termKey.value = tab.key;
   tab.snippet = { pane: tab.pane, command };
+  reportActivity("snippet");
 }
 function openMenu(v: View) {
   if (v !== view.value) search.value = "";
   if (v === "local" && !pickedTerm.value) openLocal();
   else view.value = v;
 }
+
+const unlistenMenuTool = listen<{ id: number; menu: "vpn" | "ssh" | "proxy" | "snippets" | "logs" }>("menu-tool", async ({ payload: { id, menu } }) => {
+  if (locked.value) {
+    await invoke("browser_tool_result", { id, ok: false, result: t("Buka kunci Vanta terlebih dahulu.", "Unlock Vanta first.") });
+    return;
+  }
+  openMenu(menu);
+  await nextTick();
+  await invoke("browser_tool_result", { id, ok: true, result: { menu } });
+});
+onUnmounted(() => void unlistenMenuTool.then((unlisten) => unlisten()));
+
 const beforeTerminal = ref<View>("agent");
 const showAgentHeader = computed(() => view.value === "agent" || (view.value === "local" && beforeTerminal.value === "agent"));
 function activateThreadHeader(event: MouseEvent) {
@@ -1011,6 +1027,29 @@ function toggleTerminalView() {
   if (view.value !== "terminal" && view.value !== "transfer") beforeTerminal.value = view.value;
   openMenu("local");
 }
+
+const paletteActions = computed<PaletteAction[]>(() => [
+  { id: "new-thread", label: t("Thread baru", "New thread"), icon: Pencil, run: () => agentWorkspace.value?.compose() },
+  { id: "new-terminal", label: t("Terminal baru", "New terminal"), icon: Plus, run: openLocal },
+  ...[...workspaceTools, preferencesNav].map(({ view, icon }) => ({
+    id: view,
+    label: t(`Buka ${title(view)}`, `Open ${title(view)}`),
+    icon,
+    keywords: view === "agent" ? "Agent Threads" : view === "preferences" ? "settings preferences pengaturan" : undefined,
+    run: () => view === "local" && menu.value !== "local" ? toggleTerminalView() : openMenu(view),
+  })),
+  { id: "appearance", label: t("Pengaturan tampilan", "Appearance settings"), icon: Sun, keywords: "tema theme font", run: openAppearanceSettings },
+  {
+    id: "shortcuts",
+    label: t("Pengaturan pintasan", "Keyboard shortcuts"),
+    icon: Settings2,
+    run: () => {
+      preferenceTab.value = "shortcuts";
+      openMenu("preferences");
+    },
+  },
+  { id: "sidebar-search", label: t("Fokus ke pencarian sidebar", "Focus sidebar search"), icon: Search, shortcut: shortcutLabel("sidebarSearch"), run: focusSidebarSearch },
+]);
 
 function openTermSettings() {
   if (view.value !== "terminal") backTo.value = view.value;
@@ -1076,28 +1115,6 @@ function closeTerm(key: number) {
   terms.value.splice(index, 1);
 }
 
-// ---------------------------------------------------------------- log
-
-const visibleLogs = computed(() =>
-  onlyThis.value && selectedId.value ? logs.value.filter((l) => l.id === selectedId.value) : logs.value,
-);
-
-function logSource(l: LogEntry) {
-  return profiles.value.find((p) => p.id === l.id)?.name ?? KINDS[l.kind as Kind]?.label ?? l.kind;
-}
-
-function logTextClass(text: string): string {
-  if (/^ERROR[ :]/i.test(text) || /fatal|permission denied|host key verification failed|connection refused|could not resolve|timed out/i.test(text)) {
-    return "text-red-400";
-  }
-  return /^WARN[ :]/i.test(text) ? "text-amber-400" : "";
-}
-
-watch([visibleLogs, view], async () => {
-  await nextTick();
-  if (logEl.value) logEl.value.scrollTop = logEl.value.scrollHeight;
-});
-
 // Putaran dilewati selama yang sebelumnya belum selesai, supaya CLI yang lambat tidak menumpuk.
 let polling = false;
 async function meshPoll() {
@@ -1138,7 +1155,7 @@ onMounted(async () => {
   });
   await listen<{ id: string; kind: string; line: string }>("conn-log", (e) => {
     logPulse.start();
-    logs.value = [...logs.value.slice(-(LOG_LIMIT - 1)), { time: new Date().toLocaleTimeString(), ...e.payload }];
+    logs.value = [...logs.value.slice(-(CONNECTION_LOG_LIMIT - 1)), { time: Date.now(), ...e.payload }];
   });
   await listen<string>("auth-url", (e) => (authUrl.value = e.payload));
   await listen<string>("notification-open-thread", (e) => {
@@ -1255,6 +1272,7 @@ async function installUpdate() {
   <Toaster />
   <ConfirmDialog />
   <TerminalPasswordDialog />
+  <CommandPalette v-model:open="commandPaletteOpen" :actions="paletteActions" @run="(action) => { if (!locked) action.run() }" />
   <!-- Kunci sekarang: tombol pintas aplikasi di belakangnya tidak ikut menerima tombol. -->
   <LockScreen v-if="locked" @keydown.stop @unlocked="locked = false" @reset="reloadPage" />
   <!-- Bukan toast: toast yang dibuat saat jendela masih di tray salah mengukur tingginya. -->
@@ -2173,28 +2191,13 @@ async function installUpdate() {
           </template>
         </template>
 
-        <!-- Log -->
-        <section v-if="view === 'logs' || (view === 'detail' && form?.id && form.kind !== 'ssh')" :class="panel" class="overflow-hidden">
-          <div class="flex items-center gap-3 border-b py-1.5 pr-2 pl-4">
-            <h3 class="text-sm font-semibold">{{ view === "logs" ? t("Semua log", "All logs") : t("Log koneksi", "Connection log") }}</h3>
-            <label v-if="view === 'logs' && selectedId" class="ml-auto flex items-center gap-2 text-sm text-muted-foreground">
-              <Switch v-model="onlyThis" /> {{ t("Hanya", "Only") }} {{ current?.name }}
-            </label>
-            <Button size="sm" variant="ghost" :class="view === 'logs' && selectedId ? '' : 'ml-auto'" @click="logs = []">
-              <Trash2 />{{ t("Bersihkan", "Clear") }}
-            </Button>
-          </div>
-          <div ref="logEl" class="h-72 overflow-auto bg-[#080d18] p-4 font-mono text-xs leading-relaxed text-zinc-200">
-            <p v-if="(view === 'logs' ? visibleLogs : logs.filter((l) => l.id === selectedId)).length === 0" class="text-zinc-500 italic">
-              {{ t("Belum ada log.", "No logs yet.") }}
-            </p>
-            <div v-for="(l, i) in view === 'logs' ? visibleLogs : logs.filter((x) => x.id === selectedId)" :key="i" class="flex gap-2">
-              <span class="shrink-0 text-zinc-500">{{ l.time }}</span>
-              <span class="shrink-0 text-[#baf47f]">[{{ logSource(l) }}]</span>
-              <span class="min-w-0 break-words whitespace-pre-wrap" :class="logTextClass(l.line)">{{ l.line }}</span>
-            </div>
-          </div>
-        </section>
+        <ActivityLogPanel
+          v-if="!locked && (view === 'logs' || (view === 'detail' && form?.id && form.kind !== 'ssh'))"
+          :profile-id="view === 'detail' ? selectedId : undefined"
+          :profiles="profiles"
+          :connection-logs="logs"
+          @clear="logs = []"
+        />
       </div>
       </div>
     </main>

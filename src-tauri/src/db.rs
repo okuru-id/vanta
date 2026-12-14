@@ -80,6 +80,7 @@ pub(crate) fn db() -> Result<&'static Mutex<Connection>, String> {
          CREATE INDEX IF NOT EXISTS tasks_scope ON tasks (scope);",
     )
     .map_err(|e| e.to_string())?;
+    conn.execute_batch(crate::activity_log::SCHEMA).map_err(|e| e.to_string())?;
     migrate_task_children(&mut conn).map_err(|e| e.to_string())?;
     ENABLED.store(read_master(&conn)?.is_some(), Ordering::SeqCst);
     Ok(DB.get_or_init(|| Mutex::new(conn)))
@@ -263,7 +264,7 @@ fn remove_legacy_files() {
 #[derive(Serialize)]
 pub struct MasterStatus {
     enabled: bool,
-    unlocked: bool,
+    pub(crate) unlocked: bool,
 }
 
 #[cfg(test)]
@@ -386,6 +387,7 @@ fn reset_db() -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
     tx.execute("DELETE FROM meta WHERE key = 'master'", []).map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM activity_log", []).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     ENABLED.store(false, Ordering::SeqCst);
     *KEY.lock().unwrap() = None;
@@ -491,7 +493,7 @@ pub fn chat_history_save(thread: String, updates: Vec<(usize, String)>) -> Resul
 }
 
 /// Seperti `is_locked`, untuk dipanggil saat koneksi sudah dipegang.
-fn is_locked_inner() -> bool {
+pub(crate) fn is_locked_inner() -> bool {
     ENABLED.load(Ordering::SeqCst) && KEY.lock().unwrap().is_none()
 }
 

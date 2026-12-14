@@ -167,7 +167,18 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     if (name === ".env") return "# Synthetic preview configuration\nAPP_NAME=Vanta\n";
     return "# " + name + "\n\nEdit this sample and save to test the Vanta editor.\n";
   };
+  let activityLog = [];
   const commands = {
+    activity_log_list: () => activityLog,
+    activity_log_clear: () => { activityLog = []; emit("activity-log-changed", null); },
+    activity_log_report: ({ event, action = "", level = "info", detail = "" }) => {
+      activityLog = [...activityLog.slice(-1999), {
+        id: next++, time: Date.now(), level, source: "app", count: 1, profileId: "",
+        action: event === "menu" ? "menu_opened" : action || event,
+        detail: event === "menu" ? action : detail,
+      }];
+      emit("activity-log-changed", null);
+    },
     master_status: () => ({ enabled: !!master(), unlocked: !master() || unlocked }),
     master_unlock: async ({ password }) => { await checkMaster(password); unlocked = true; },
     master_lock: () => { unlocked = false; },

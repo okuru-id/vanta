@@ -104,12 +104,12 @@ impl Agent {
                 }
             }
             // Sebelum `pending` dikosongkan: permintaan baru langsung gagal, tidak menunggu sia-sia.
-            reader.stop();
+            let unexpected = reader.stop();
             for (_, tx) in reader.shared.pending.lock().unwrap().drain() {
                 let _ = tx.send(Err(tr("Agent berhenti. Periksa log agent.", "The agent stopped. Check the agent log.").into()));
             }
             reader.shared.waiting.lock().unwrap().clear();
-            reader_app.notify(json!({ "kind": "exit" }));
+            reader_app.notify(json!({ "kind": "exit", "unexpected": unexpected }));
         });
 
         // stderr: log agent, tidak pernah bagian dari protokol.
@@ -154,8 +154,8 @@ impl Agent {
     /// Hentikan agent beserta proses turunannya: gemini menjalankan dirinya lagi sebagai proses
     /// anak, sedangkan server MCP dan perintah yang dijalankan agent bisa punya grup sendiri.
     /// Dilakukan sebelum `wait`, selagi PID agent pasti belum dipakai ulang.
-    fn stop(&self) {
-        let Some(mut child) = self.child.lock().unwrap().take() else { return };
+    fn stop(&self) -> bool {
+        let Some(mut child) = self.child.lock().unwrap().take() else { return false };
         #[cfg(unix)]
         {
             let pid = child.id() as libc::pid_t;
@@ -172,6 +172,7 @@ impl Agent {
         let _ = platform::command("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()]).output();
         let _ = child.kill();
         let _ = child.wait();
+        true
     }
 }
 
@@ -278,6 +279,11 @@ struct Ui {
 
 impl Notify for Ui {
     fn notify(&self, mut payload: Value) {
+        if payload["kind"] == "exit" && payload["unexpected"] == true {
+            crate::activity_log::record(
+                &self.app, crate::activity_log::Level::Anomaly, "agent", "agent_exited", "", "",
+            );
+        }
         payload["run"] = self.run.into();
         let _ = self.app.emit(EVENT, payload);
     }

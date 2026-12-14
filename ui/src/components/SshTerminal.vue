@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { reportActivity } from "@/lib/activityIpc";
 import { toast } from "vue-sonner";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
@@ -101,6 +102,13 @@ async function start() {
     }
     code = await invoke<number | null>("ssh_wait", { session: s });
     if (disposed) return;
+    if (props.transfer && code !== null) {
+      reportActivity("ipc", { action: "scp_transfer", level: code === 0 ? "info" : "error", detail: code === 0 ? "completed" : "failed", profileId: props.id });
+    } else if (props.id && code === 255) {
+      reportActivity("ipc", { action: "ssh_wait", level: "anomaly", detail: "unexpected_exit", profileId: props.id });
+    } else if (props.proxyAgent && code !== null && code !== 0) {
+      reportActivity("ipc", { action: "proxy_agent_exit", level: "error", detail: "failed" });
+    }
   } catch (err) {
     if (disposed) return;
     term.write(`\x1b[31m${String(err).replace(/\n/g, "\r\n")}\x1b[0m\r\n`);

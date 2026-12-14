@@ -2057,7 +2057,7 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div v-if="visible" class="relative flex min-h-0 flex-1 flex-col">
+    <div v-if="visible" class="@container/chat relative flex min-h-0 flex-1 flex-col">
     <TooltipProvider :delay-duration="100">
       <nav
         v-if="marks.length > 1"
@@ -2088,7 +2088,10 @@ onUnmounted(() => {
 
     <!-- Ruang scrollbar di kedua sisi: percakapan tetap sejajar dengan kotak tulis. -->
     <div ref="body" class="min-h-0 flex-1 overflow-auto" :class="compact ? '[scrollbar-gutter:stable]' : '[scrollbar-gutter:stable_both-edges]'" @scroll.passive="onScroll">
-      <div ref="content" class="mx-auto flex min-h-full w-full max-w-3xl flex-col" :class="compact ? 'gap-2.5 px-3 py-3 text-[13px]' : 'gap-4 px-3 py-6'">
+      <div ref="content" class="mx-auto flex min-h-full w-full max-w-3xl flex-col px-3" :class="[
+        compact ? 'gap-2.5 py-3 text-[13px]' : 'gap-4 py-6',
+        marks.length > 1 && '@max-[52rem]/chat:pr-10',
+      ]">
           <div v-if="!historyLoaded" class="my-auto text-center text-sm text-muted-foreground">
             <p v-if="historyFailed" role="alert">{{ historyError() }}</p>
             <p v-else role="status">{{ t("Memuat riwayat chat…", "Loading chat history…") }}</p>

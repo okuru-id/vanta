@@ -172,11 +172,27 @@ struct LogLine<'a> {
 
 /// Log untuk panel log UI. `id` kosong = bukan milik satu koneksi.
 pub fn log(app: &AppHandle, id: &str, kind: &str, line: &str) {
+    if let Some((level, detail)) = crate::activity_log::provider_issue(line) {
+        let source = if kind == "update" { "update" } else { "vpn" };
+        crate::activity_log::record(app, level, source, "provider_message", detail, id);
+    }
     let _ = app.emit("conn-log", LogLine { id, kind, line });
 }
 
 /// Ubah fase sesi `id` dan kabari UI + tray.
 fn update(app: &AppHandle, g: &mut Inner, id: &str, phase: Phase, message: impl Into<String>) {
+    use crate::activity_log::Level;
+    if g.sessions.get(id).map(|session| session.snap.phase) != Some(phase) {
+        let (level, detail) = match phase {
+            Phase::Disconnected => (Level::Info, "disconnected"),
+            Phase::Connecting => (Level::Info, "connecting"),
+            Phase::Connected => (Level::Info, "connected"),
+            Phase::Reconnecting => (Level::Anomaly, "reconnecting"),
+            Phase::Disconnecting => (Level::Info, "disconnecting"),
+            Phase::Error => (Level::Error, "connection_failed"),
+        };
+        crate::activity_log::record(app, level, "vpn", "connection_state", detail, id);
+    }
     let snap = Snapshot { id: id.to_string(), phase, message: message.into() };
     let _ = app.emit("conn-status", snap.clone());
     g.sessions.entry(id.to_string()).or_default().snap = snap;

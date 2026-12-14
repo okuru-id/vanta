@@ -10,7 +10,7 @@ use std::{
     sync::Mutex,
 };
 
-const MAX_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_BYTES: usize = 1024 * 1024;
 // Saves are explicit and bounded. Hold the lock through rename so two Vanta tabs
 // saving from one revision can't both pass validation and overwrite one another.
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
@@ -84,6 +84,14 @@ fn read_file(path: &Path) -> Result<(String, Metadata), String> {
     let text = String::from_utf8(bytes).map_err(|_| "not_text".to_owned())?;
     valid_text(&text)?;
     Ok((text, meta))
+}
+
+pub(crate) fn read_search_text(root: &Path, path: &Path) -> Result<String, String> {
+    let path = regular_path(path)?;
+    if !path.starts_with(root) {
+        return Err("outside_workspace".into());
+    }
+    read_file(&path).map(|(text, _)| text)
 }
 
 fn revision(text: &str) -> String {

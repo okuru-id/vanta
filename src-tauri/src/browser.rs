@@ -427,6 +427,7 @@ pub fn mcp_servers(scope: &str, thread: Option<&str>) -> Value {
         json!({ "name": "vanta-tasks", "command": exe, "args": ["--mcp-tasks", port.to_string(), secret, scope], "env": [] }),
         json!({ "name": "vanta-orchestrator", "command": exe, "args": ["--mcp-orchestrator", port.to_string(), secret], "env": [] }),
         json!({ "name": "vanta-resources", "command": exe, "args": ["--mcp-resources", port.to_string(), secret], "env": [] }),
+        json!({ "name": "vanta-menu", "command": exe, "args": ["--mcp-menu", port.to_string(), secret], "env": [] }),
     ];
     if let Some(thread) = thread {
         servers.push(json!({ "name": "vanta-browser", "command": exe, "args": ["--mcp-browser", port.to_string(), secret, thread], "env": [] }));
@@ -439,6 +440,7 @@ enum McpTarget<'a> {
     Tasks(&'a str),
     Orchestrator,
     Resources,
+    Menu,
 }
 
 pub fn run_browser_bridge(port: Option<&String>, secret: Option<&String>, thread: Option<&String>) -> i32 {
@@ -459,6 +461,10 @@ pub fn run_resources_bridge(port: Option<&String>, secret: Option<&String>) -> i
     bridge(port, secret, McpTarget::Resources)
 }
 
+pub fn run_menu_bridge(port: Option<&String>, secret: Option<&String>) -> i32 {
+    bridge(port, secret, McpTarget::Menu)
+}
+
 fn bridge(port: Option<&String>, secret: Option<&String>, target: McpTarget<'_>) -> i32 {
     let (Some(port), Some(secret)) = (port, secret) else { return 2 };
     let Ok(mut socket) = TcpStream::connect(format!("127.0.0.1:{port}")) else {
@@ -470,6 +476,7 @@ fn bridge(port: Option<&String>, secret: Option<&String>, target: McpTarget<'_>)
         McpTarget::Tasks(scope) => format!("{secret}\t{scope}"),
         McpTarget::Orchestrator => format!("orchestrator\t{secret}"),
         McpTarget::Resources => format!("resources\t{secret}"),
+        McpTarget::Menu => format!("menu\t{secret}"),
     };
     if writeln!(socket, "{hello}").is_err() {
         return 1;
@@ -505,6 +512,7 @@ fn mcp_session(stream: TcpStream, app: &AppHandle, secret: &str) -> std::io::Res
         }
         Some(("orchestrator", token)) => (token, McpTarget::Orchestrator),
         Some(("resources", token)) => (token, McpTarget::Resources),
+        Some(("menu", token)) => (token, McpTarget::Menu),
         Some((token, scope)) => (token, McpTarget::Tasks(scope)),
         None => return Ok(()),
     };
@@ -516,6 +524,7 @@ fn mcp_session(stream: TcpStream, app: &AppHandle, secret: &str) -> std::io::Res
         McpTarget::Tasks(_) => ("vanta-tasks", crate::task::INSTRUCTIONS, crate::task::tools()),
         McpTarget::Orchestrator => ("vanta-orchestrator", crate::orchestrator::INSTRUCTIONS, crate::orchestrator::tools()),
         McpTarget::Resources => ("vanta-resources", crate::resource_usage::INSTRUCTIONS, crate::resource_usage::tools()),
+        McpTarget::Menu => ("vanta-menu", crate::mcp_menu::INSTRUCTIONS, crate::mcp_menu::tools()),
     };
     for line in lines {
         let Ok(msg) = serde_json::from_str::<Value>(&line?) else { continue };
@@ -532,12 +541,23 @@ fn mcp_session(stream: TcpStream, app: &AppHandle, secret: &str) -> std::io::Res
             "tools/call" => {
                 let tool = msg["params"]["name"].as_str().unwrap_or("");
                 let args = msg["params"]["arguments"].clone();
-                Ok(match target {
+                let response = match target {
                     McpTarget::Browser(thread) => call_tool(app, thread, tool, args),
                     McpTarget::Tasks(scope) => crate::task::call_tool(app, scope, tool, &args),
                     McpTarget::Orchestrator => crate::orchestrator::call_tool(app, tool, args),
                     McpTarget::Resources => crate::resource_usage::call_tool(app, tool, args),
-                })
+                    McpTarget::Menu => crate::mcp_menu::call_tool(app, tool, &args),
+                };
+                let known = tools.as_array().is_some_and(|items| items.iter().any(|item| item["name"].as_str() == Some(tool)));
+                let (level, detail) = if response["isError"] == true {
+                    (crate::activity_log::Level::Error, "failed")
+                } else {
+                    (crate::activity_log::Level::Info, "completed")
+                };
+                if !matches!((tool, level), ("task_list" | "browser_status" | "browser_selected", crate::activity_log::Level::Info)) {
+                    crate::activity_log::record(app, level, "mcp", if known { tool } else { "unknown_tool" }, detail, "");
+                }
+                Ok(response)
             }
             m => Err(json!({ "code": -32601, "message": format!("Method not found: {m}") })),
         };
@@ -585,7 +605,7 @@ pub fn ask_ui(app: &AppHandle, event: &str, mut payload: Value) -> Value {
     payload["id"] = json!(id);
     let sent = app.emit(event, payload);
     let result = match sent {
-        Ok(()) => rx.recv_timeout(TOOL_TIMEOUT).unwrap_or_else(|_| Err("Browser Vanta tidak menjawab (waktu habis).".into())),
+        Ok(()) => rx.recv_timeout(TOOL_TIMEOUT).unwrap_or_else(|_| Err("Vanta tidak menjawab (waktu habis).".into())),
         Err(e) => Err(e.to_string()),
     };
     pending().lock().unwrap().remove(&id);

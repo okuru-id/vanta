@@ -38,7 +38,7 @@ function terminalKeys(except?: TerminalShortcutKey) {
 }
 
 function taken(action: ShortcutAction, index: number) {
-  return [...reservedShortcuts(action, index), ...(action === "switchWorkspace" ? terminalKeys() : [])];
+  return [...reservedShortcuts(action, index), ...(action === "switchWorkspace" || action === "commandPalette" ? terminalKeys() : [])];
 }
 
 function resetAll() {
@@ -52,6 +52,7 @@ const reference = (label: string, ...keys: string[]): ShortcutRow => ({ label, k
 type ShortcutGroup = { id: string; title: string; rows: ShortcutRow[] };
 const groups = computed<ShortcutGroup[]>(() => [
   { id: "navigation", title: t("Navigasi", "Navigation"), rows: [
+    editable(t("Buka palet perintah", "Open command palette"), "commandPalette"),
     editable(t("Beralih antara Agent dan Terminal", "Switch between Agent and Terminal"), "switchWorkspace"),
     editable(t("Fokus ke pencarian sidebar", "Focus the sidebar search"), "sidebarSearch"),
     editable(t("Ubah lebar sidebar saat pembatas difokuskan", "Resize the sidebar while its divider is focused"), "sidebarNarrower", "sidebarWider"),
@@ -97,6 +98,13 @@ const groups = computed<ShortcutGroup[]>(() => [
     editable(t("Tutup tab editor thread yang difokuskan", "Close the focused thread editor tab"), "editorTabClose"),
   ] },
   { id: "code-editor", title: t("Editor kode thread", "Thread code editor"), rows: [
+    editable(t("Buka file proyek dengan cepat", "Quickly open a project file"), "threadFileQuickOpen"),
+    editable(t("Cari isi file di proyek", "Search file contents in the project"), "threadFileSearch"),
+    editable(t("Cari atau ganti teks di editor", "Find or replace text in the editor"), "codeFind", "codeReplace"),
+    editable(t("Lompat ke baris", "Go to line"), "codeGoToLine"),
+    editable(t("Tambahkan kemunculan berikutnya ke pilihan", "Add the next occurrence to the selection"), "codeAddOccurrence"),
+    editable(t("Tampilkan saran kode", "Show code suggestions"), "codeSuggest"),
+    editable(t("Alihkan bungkus baris", "Toggle word wrap"), "codeWrap"),
     editable(t("Urungkan perubahan kode", "Undo a code edit"), "codeUndo"),
     editable(t("Ulangi perubahan kode", "Redo a code edit"), "codeRedo"),
     editable(t("Urungkan perubahan pilihan", "Undo a selection change"), "codeUndoSelection"),

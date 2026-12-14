@@ -4,6 +4,21 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.1.45] - 2026-12-14
+
+### Ditambahkan
+
+- **Threads → Files** mendukung Quick Open, pencarian isi proyek yang mengikuti `.gitignore`, dan navigasi langsung ke baris dan kolom hasil.
+- Editor file menambahkan Find & Replace dengan regex, lompat ke baris dan kolom, daftar simbol, folding, word wrap, autocomplete, beberapa kursor, dan penanda masalah sintaks.
+- Dua file dapat dibuka berdampingan. Tab dapat dipindahkan, dan semua perubahan dapat disimpan sekaligus.
+- Command Palette (`Ctrl+Shift+P`) membuka menu dan menjalankan aksi Vanta dari keyboard.
+- Agent dapat membuka menu VPN, SSH, Proxy, Snippets, dan Log lewat tool `vanta-menu.open_menu`.
+
+### Diubah
+
+- **Log** menyimpan 2.000 entri aktivitas terbaru di database lokal. Riwayat dapat dicari dan difilter berdasarkan level, sumber, atau koneksi.
+- Log menandai error operasi, error antarmuka, dan anomali seperti operasi lokal yang lambat atau sesi yang berakhir tanpa catatan penutupan. Error berulang digabung dengan penghitung.
+
 ## [0.1.44] - 2026-12-14
 
 ### Ditambahkan
@@ -158,6 +173,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.1.45]: https://github.com/okuru-id/vanta/compare/v0.1.44...v0.1.45
 [0.1.44]: https://github.com/okuru-id/vanta/compare/v0.1.43...v0.1.44
 [0.1.43]: https://github.com/okuru-id/vanta/compare/v0.1.42...v0.1.43
 [0.1.42]: https://github.com/okuru-id/vanta/compare/v0.1.41...v0.1.42

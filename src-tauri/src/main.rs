@@ -6,6 +6,7 @@
 #[macro_use]
 mod i18n;
 mod acp;
+mod activity_log;
 mod agent_versions;
 mod browser;
 #[cfg_attr(windows, path = "daemon_windows.rs")]
@@ -15,8 +16,10 @@ mod db;
 mod file_editor;
 mod thread_line_blame;
 mod thread_git;
+mod thread_search;
 mod helper;
 mod install;
+mod mcp_menu;
 mod netbird;
 mod openvpn;
 mod orchestrator;
@@ -61,7 +64,7 @@ fn main() {
     if let Ok(id) = std::env::var(ssh::ASKPASS_ENV) {
         std::process::exit(ssh::run_askpass(&id));
     }
-    // Server MCP browser untuk agent (dijalankan agent ACP, lihat browser.rs).
+    // Bridge stdio MCP untuk agent ACP (lihat browser.rs).
     {
         let args: Vec<String> = std::env::args().collect();
         match args.get(1).map(String::as_str) {
@@ -69,6 +72,7 @@ fn main() {
             Some("--mcp-tasks") => std::process::exit(browser::run_task_bridge(args.get(2), args.get(3), args.get(4))),
             Some("--mcp-orchestrator") => std::process::exit(browser::run_orchestrator_bridge(args.get(2), args.get(3))),
             Some("--mcp-resources") => std::process::exit(browser::run_resources_bridge(args.get(2), args.get(3))),
+            Some("--mcp-menu") => std::process::exit(browser::run_menu_bridge(args.get(2), args.get(3))),
             _ => {}
         }
     }
@@ -138,6 +142,7 @@ fn main() {
             }
         })
         .setup(|app| {
+            activity_log::ActivityLog::start(app.handle());
             browser::start_mcp(app.handle().clone());
             task::init_notifications(app.handle());
             // Pinch touchpad men-zoom halaman WebKitGTK dan tidak bisa dicegah dari halaman, jadi
@@ -160,6 +165,7 @@ fn main() {
                     }
                     window_resize::attach(&webview);
                 }) {
+                    activity_log::record(app.handle(), activity_log::Level::Error, "ui", "webview_setup_failed", "", "");
                     eprintln!("Vanta: gagal menyiapkan webview utama: {err}");
                 }
             }
@@ -190,12 +196,16 @@ fn main() {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
+                    activity_log::record(window.app_handle(), activity_log::Level::Info, "app", "hidden_to_tray", "", "");
                 }
             }
         })
         .invoke_handler({
             let handle: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             i18n::set_locale,
+            activity_log::activity_log_list,
+            activity_log::activity_log_clear,
+            activity_log::activity_log_report,
             resource_usage::resource_usage,
             db::kv_load_settings,
             db::kv_get,
@@ -247,6 +257,7 @@ fn main() {
             file_editor::read_thread_workbook,
             thread_line_blame::agent_line_blame,
             thread_git::thread_git_status, thread_git::thread_git_diff,
+            thread_search::thread_search_files, thread_search::thread_search_text,
             workspace::vault_value, workspace::browse_folder, workspace::browse_thread_folder, workspace::search_files, workspace::inspect_key, workspace::generate_key, workspace::deploy_key, workspace::key_text, workspace::export_key, workspace::tunnel_stats, workspace::resolve_host,
             netbird::nb_status,
             netbird::nb_profiles,
@@ -313,6 +324,7 @@ fn main() {
             if let tauri::RunEvent::Exit = event {
                 app.state::<os_password::ActivePrompt>().cancel(None);
                 acp::stop_all(app);
+                activity_log::ActivityLog::stop(app);
             }
         });
 }

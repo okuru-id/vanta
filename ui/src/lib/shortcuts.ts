@@ -17,6 +17,7 @@ const definitions = {
 
   switchWorkspace: ["global", "Ctrl+`"],
   sidebarSearch: ["global", `${mod}+K`],
+  commandPalette: ["global", "Ctrl+Shift+P", ...(isMac ? ["Super+Shift+P"] : [])],
   sidebarNarrower: ["sidebar", "ArrowLeft"],
   sidebarWider: ["sidebar", "ArrowRight"],
   sidebarNarrowerFast: ["sidebar", "Shift+ArrowLeft"],
@@ -85,6 +86,14 @@ const definitions = {
   codeLineComment: ["code", `${mod}+/`],
   codeBlockComment: ["code", `${syntaxMod}+Shift+A`],
   codeTabFocus: ["code", isMac ? "Alt+Shift+M" : "Ctrl+M"],
+  codeFind: ["code", `${mod}+F`],
+  codeReplace: ["code", isMac ? "Super+Alt+F" : "Ctrl+H"],
+  codeGoToLine: ["code", "Ctrl+G"],
+  codeAddOccurrence: ["code", `${mod}+D`],
+  codeSuggest: ["code", "Ctrl+Space"],
+  codeWrap: ["code", "Alt+Z"],
+  threadFileQuickOpen: ["code", `${mod}+P`],
+  threadFileSearch: ["code", `${mod}+Shift+F`],
   browserCancel: ["browser", "Escape"],
   panelWider: ["panel", "ArrowLeft"],
   panelNarrower: ["panel", "ArrowRight"],
@@ -164,7 +173,7 @@ export function reservedShortcuts(action?: ShortcutAction, index?: number) {
   const scope = action ? definitions[action][0] : "terminal";
   const appKeys = actions.flatMap(other => {
     if (scope === "terminal" && other === "sidebarSearch") return [];
-    if (!overlaps(scope, definitions[other][0])) return [];
+    if (action !== "commandPalette" && other !== "commandPalette" && !overlaps(scope, definitions[other][0])) return [];
     if (action !== other) return effectiveShortcutKeys(other);
     return shortcutKeys(other).filter((_, slot) => slot !== index);
   });
