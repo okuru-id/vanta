@@ -83,6 +83,7 @@ import { listenWorkspaceTools } from "@/lib/workspaceTools";
 import ContextActions from "@/components/ContextActions.vue";
 import ConnectionTable from "@/components/ConnectionTable.vue";
 import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
+import WorkspaceSidebarSections from "@/components/WorkspaceSidebarSections.vue";
 import GroupPicker from "@/components/GroupPicker.vue";
 import { manualPlaces } from "@/lib/geo";
 import AgentWorkspace from "@/components/AgentWorkspace.vue";
@@ -1320,6 +1321,7 @@ const {
   start: startSidebarResize, move: moveSidebarResize, finish: finishSidebarResize, keydown: keySidebarResize,
 } = useWorkspaceSidebarWidth();
 const workspaceToolsOpen = useDb("vanta-workspace-tools-open", true);
+const threadSectionOpen = useDb("vanta-agent-thread-section-open", true);
 const collapsedToolLabel = computed(() => !sidebarMini.value && !workspaceToolsOpen.value && menu.value !== "agent"
   && workspaceTools.some(item => item.view === menu.value) ? title(menu.value) : "");
 
@@ -1494,86 +1496,99 @@ async function installUpdate() {
         </AppTooltip>
       </div>
 
-      <nav
-        :aria-label="t('Alat ruang kerja', 'Workspace tools')"
-        class="relative mt-2 mb-1.5 flex flex-col"
-        :class="[sidebarMini ? 'w-14' : 'px-2', sidebarMini || workspaceToolsOpen ? 'min-h-0 flex-1 overflow-hidden' : 'shrink-0']"
+      <WorkspaceSidebarSections
+        :mini="sidebarMini"
+        :tools-open="workspaceToolsOpen"
+        :threads-open="threadSectionOpen"
+        :resize-label="t('Ubah tinggi Alat ruang kerja dan Thread Agent', 'Resize Workspace Tools and Agent Threads')"
       >
-        <GlobalSearchTrigger nav :class="sidebarMini ? 'self-center' : 'absolute right-2 top-0 z-10'" @click="openSearch()" />
-        <Collapsible
-          :open="sidebarMini || workspaceToolsOpen"
-          class="flex min-h-0 flex-1 flex-col"
-          @update:open="(open) => { if (!sidebarMini) workspaceToolsOpen = open }"
-        >
-          <h2 v-show="!sidebarMini" id="vanta-tools-title" class="mr-9 shrink-0">
-            <CollapsibleTrigger as-child>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                class="h-8 w-full justify-start gap-2 px-2.5 text-[11px] font-semibold tracking-wide text-label uppercase"
-                :aria-description="collapsedToolLabel ? t(`Halaman aktif: ${collapsedToolLabel}`, `Current page: ${collapsedToolLabel}`) : undefined"
-              >
-                <span class="shrink-0">{{ t("Alat ruang kerja", "Workspace tools") }}</span>
-                <span
-                  v-if="collapsedToolLabel"
-                  class="min-w-0 flex-1 truncate text-right font-medium tracking-normal text-muted-foreground normal-case"
-                  aria-hidden="true"
-                >{{ collapsedToolLabel }}</span>
-                <ChevronDown
-                  class="ml-auto size-3.5 shrink-0 transition-transform motion-reduce:transition-none"
-                  :class="!workspaceToolsOpen && '-rotate-90'"
-                  aria-hidden="true"
-                />
-              </Button>
-            </CollapsibleTrigger>
-          </h2>
-          <CollapsibleContent
-            class="min-h-0 flex-1 overflow-y-auto overscroll-contain"
-            :class="sidebarMini ? '[scrollbar-width:thin] [scrollbar-color:var(--border)_transparent]' : 'overlay-scroll'"
+        <template #tools>
+          <nav
+            :aria-label="t('Alat ruang kerja', 'Workspace tools')"
+            class="relative mb-1.5 flex flex-col"
+            :class="[
+              sidebarMini ? 'w-14' : 'px-2',
+              sidebarMini || workspaceToolsOpen ? 'min-h-0 flex-1 overflow-hidden' : 'shrink-0',
+            ]"
           >
-            <ul class="grid list-none py-1" :class="sidebarMini ? 'grid-cols-1 gap-1' : 'gap-0.5 ps-1'">
-              <li v-for="n in workspaceTools" :key="n.view" class="flex justify-center">
-                <AppTooltip :text="title(n.view)" side="right">
+            <GlobalSearchTrigger nav :class="sidebarMini ? 'self-center' : 'absolute right-2 top-0 z-10'" @click="openSearch()" />
+            <Collapsible
+              :open="sidebarMini || workspaceToolsOpen"
+              class="flex min-h-0 flex-1 flex-col"
+              @update:open="(open) => { if (!sidebarMini) workspaceToolsOpen = open }"
+            >
+              <h2 v-show="!sidebarMini" id="vanta-tools-title" class="mr-9 shrink-0">
+                <CollapsibleTrigger as-child>
                   <Button
-                    :id="n.view === 'agent' && sidebarMini ? 'agent-thread-list-trigger' : undefined"
                     type="button"
                     variant="ghost"
                     size="sm"
-                    class="min-w-0 text-[13px] leading-5"
-                    :class="[
-                      sidebarMini ? 'h-9 w-9 justify-center rounded-[9px] px-0' : 'h-8 w-full justify-start gap-2.5 px-2.5 text-left',
-                      menu === n.view
-                        ? sidebarMini
-                          ? 'relative isolate text-accent-foreground hover:bg-transparent before:pointer-events-none before:absolute before:top-1/2 before:left-0 before:h-4 before:w-1 before:-translate-y-1/2 before:rounded-r-full before:bg-primary after:pointer-events-none after:absolute after:inset-y-0 after:left-1/2 after:w-9 after:-translate-x-1/2 after:rounded-[9px] after:bg-accent after:-z-10'
-                          : 'bg-accent/65 text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]'
-                        : 'text-foreground/85 hover:text-foreground',
-                    ]"
-                    :aria-label="n.view === 'agent' && sidebarMini ? t('Thread Agent', 'Agent threads') : title(n.view)"
-                    :aria-current="menu === n.view ? 'page' : undefined"
-                    :aria-expanded="n.view === 'agent' && sidebarMini ? !!agentWorkspace?.threadListOpen : undefined"
-                    :aria-controls="n.view === 'agent' && sidebarMini && agentWorkspace?.threadListOpen ? 'agent-thread-list' : undefined"
-                    @mouseenter="n.view === 'agent' && sidebarMini && agentWorkspace?.hoverThreadList()"
-                    @mouseleave="n.view === 'agent' && sidebarMini && agentWorkspace?.leaveThreadList()"
-                    @keydown="n.view === 'agent' && sidebarMini && agentWorkspace?.dismissThreadList($event)"
-                    @click="n.view === 'agent' && sidebarMini ? agentWorkspace?.toggleThreadList() : openMenu(n.view)"
+                    class="h-8 w-full justify-start gap-2 px-2.5 text-[11px] font-semibold tracking-wide text-label uppercase"
+                    :aria-description="collapsedToolLabel ? t(`Halaman aktif: ${collapsedToolLabel}`, `Current page: ${collapsedToolLabel}`) : undefined"
                   >
-                    <component :is="n.icon" class="shrink-0" :class="sidebarMini ? 'size-[18px]' : 'size-4'" aria-hidden="true" />
-                    <span v-if="!sidebarMini" class="min-w-0 flex-1 truncate">{{ title(n.view) }}</span>
+                    <span class="shrink-0">{{ t("Alat ruang kerja", "Workspace tools") }}</span>
+                    <span
+                      v-if="collapsedToolLabel"
+                      class="min-w-0 flex-1 truncate text-right font-medium tracking-normal text-muted-foreground normal-case"
+                      aria-hidden="true"
+                    >{{ collapsedToolLabel }}</span>
+                    <ChevronDown
+                      class="ml-auto size-3.5 shrink-0 transition-transform motion-reduce:transition-none"
+                      :class="!workspaceToolsOpen && '-rotate-90'"
+                      aria-hidden="true"
+                    />
                   </Button>
-                </AppTooltip>
-              </li>
-            </ul>
-          </CollapsibleContent>
-        </Collapsible>
-      </nav>
-
-      <!-- AgentWorkspace owns the list and its state, including when a tool is open. -->
-      <div id="app-thread-sidebar" class="flex min-h-0 flex-col" :class="sidebarMini ? 'shrink-0' : 'flex-1 overflow-hidden'" />
+                </CollapsibleTrigger>
+              </h2>
+              <CollapsibleContent
+                class="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+                :class="sidebarMini ? '[scrollbar-width:thin] [scrollbar-color:var(--border)_transparent]' : 'overlay-scroll'"
+              >
+                <ul class="grid list-none py-1" :class="sidebarMini ? 'grid-cols-1 gap-1' : 'gap-0.5 ps-1'">
+                  <li v-for="n in workspaceTools" :key="n.view" class="flex justify-center">
+                    <AppTooltip :text="title(n.view)" side="right">
+                      <Button
+                        :id="n.view === 'agent' && sidebarMini ? 'agent-thread-list-trigger' : undefined"
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        class="min-w-0 text-[13px] leading-5"
+                        :class="[
+                          sidebarMini ? 'h-9 w-9 justify-center rounded-[9px] px-0' : 'h-8 w-full justify-start gap-2.5 px-2.5 text-left',
+                          menu === n.view
+                            ? sidebarMini
+                              ? 'relative isolate text-accent-foreground hover:bg-transparent before:pointer-events-none before:absolute before:top-1/2 before:left-0 before:h-4 before:w-1 before:-translate-y-1/2 before:rounded-r-full before:bg-primary after:pointer-events-none after:absolute after:inset-y-0 after:left-1/2 after:w-9 after:-translate-x-1/2 after:rounded-[9px] after:bg-accent after:-z-10'
+                              : 'bg-accent/65 text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]'
+                            : 'text-foreground/85 hover:text-foreground',
+                        ]"
+                        :aria-label="n.view === 'agent' && sidebarMini ? t('Thread Agent', 'Agent threads') : title(n.view)"
+                        :aria-current="menu === n.view ? 'page' : undefined"
+                        :aria-expanded="n.view === 'agent' && sidebarMini ? !!agentWorkspace?.threadListOpen : undefined"
+                        :aria-controls="n.view === 'agent' && sidebarMini && agentWorkspace?.threadListOpen ? 'agent-thread-list' : undefined"
+                        @mouseenter="n.view === 'agent' && sidebarMini && agentWorkspace?.hoverThreadList()"
+                        @mouseleave="n.view === 'agent' && sidebarMini && agentWorkspace?.leaveThreadList()"
+                        @keydown="n.view === 'agent' && sidebarMini && agentWorkspace?.dismissThreadList($event)"
+                        @click="n.view === 'agent' && sidebarMini ? agentWorkspace?.toggleThreadList() : openMenu(n.view)"
+                      >
+                        <component :is="n.icon" class="shrink-0" :class="sidebarMini ? 'size-[18px]' : 'size-4'" aria-hidden="true" />
+                        <span v-if="!sidebarMini" class="min-w-0 flex-1 truncate">{{ title(n.view) }}</span>
+                      </Button>
+                    </AppTooltip>
+                  </li>
+                </ul>
+              </CollapsibleContent>
+            </Collapsible>
+          </nav>
+        </template>
+        <template #threads>
+          <!-- AgentWorkspace owns the list and its state, including when a tool is open. -->
+          <div id="app-thread-sidebar" class="flex min-h-0 flex-col" :class="!sidebarMini && threadSectionOpen ? 'flex-1 overflow-hidden' : 'shrink-0'" />
+        </template>
+      </WorkspaceSidebarSections>
 
       <AppTooltip :text="sidebarMini ? (connectedCount ? t(`${connectedCount} VPN aktif`, `${connectedCount} VPN active`) : t('Tidak ada VPN aktif', 'No active VPN')) : undefined">
         <div
-          class="flex shrink-0 items-center gap-1.5 border-t px-2 py-1 text-[11px] text-muted-foreground"
+          class="mt-auto flex shrink-0 items-center gap-1.5 border-t px-2 py-1 text-[11px] text-muted-foreground"
           :class="sidebarMini && 'w-full flex-col py-2'"
         >
           <component
@@ -1694,16 +1709,13 @@ async function installUpdate() {
         </div>
       </header>
 
-      <div v-if="showTerm" class="workspace-page shrink-0 px-4 pt-2 pb-3">
-        <WorkspacePagePanel :title="title('local')" :description="shownTerm && tabTitle(shownTerm)" compact />
-      </div>
       <!-- Saat terminal tampil, tab ada di dalam kotak terminal. -->
       <div
-        :class="showTerm ? 'mx-4 mb-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[15px] border' : 'contents'"
+        :class="showTerm ? 'm-1 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[15px] border' : 'contents'"
         :style="showTerm ? { background: THEMES[termConfig.theme].colors.background, color: THEMES[termConfig.theme].colors.foreground } : undefined"
       >
       <!-- Tab terminal lokal, SSH, dan transfer hanya ditampilkan di Terminal. -->
-      <div v-if="tabs.length" class="mb-1.5 flex shrink-0 items-center gap-1 border-b border-current/10 px-2 py-1.5">
+      <div v-if="tabs.length" class="flex shrink-0 items-center gap-1 border-b border-current/10 p-1">
         <TabStrip :active="termKey">
           <ContextActions v-for="x in tabs" :key="x.key" :items="() => tabMenu(x)" :disabled="renaming === x.key">
           <div
@@ -1807,7 +1819,7 @@ async function installUpdate() {
         </div>
       </div>
       <!-- v-show, bukan v-if: terminal tetap hidup saat tidak tampil. -->
-      <div v-show="showTerm" class="min-h-0 flex-1 px-2">
+      <div v-show="showTerm" class="min-h-0 flex-1 p-(--terminal-padding) [--terminal-padding:0.25rem]">
         <SplitTerminal
           v-for="x in terms"
           v-show="termKey === x.key"
@@ -1824,6 +1836,7 @@ async function installUpdate() {
       <AgentWorkspace
         ref="agentWorkspace"
         v-show="view === 'agent'"
+        v-model:thread-section-open="threadSectionOpen"
         :active="view === 'agent' && uiVisible"
         :tasks-open="tasksOpen"
         :sidebar-mini="sidebarMini"
@@ -1866,9 +1879,7 @@ async function installUpdate() {
           :description="t('Buka sesi SSH ke server Anda dari Vanta.', 'Open SSH sessions to your servers from Vanta.')">
           <div><Server aria-hidden="true" /><dt>{{ t("Server SSH", "SSH servers") }}</dt><dd>{{ sshHosts.length }}</dd></div>
         </WorkspacePagePanel>
-        <WorkspacePagePanel v-else-if="view === 'local'" :title="title('local')"
-          :description="t('Jalankan perintah di komputer ini atau buka sesi SSH.', 'Run commands on this computer or open an SSH session.')" />
-        <WorkspacePagePanel v-else-if="view === 'preferences' || view === 'terminal' || view === 'transfer'" :title="title(view)"
+        <WorkspacePagePanel v-else-if="view === 'preferences' || view === 'transfer'" :title="title(view)"
           :description="view === 'transfer' && transferHost ? transferHost.name : undefined" />
 
         <OverviewDashboard
@@ -2164,7 +2175,10 @@ async function installUpdate() {
             </div>
           </Transition>
         </section>
-        <TerminalSettings v-if="view === 'terminal'" />
+        <template v-if="view === 'terminal'">
+          <h1 class="text-lg font-bold leading-tight">{{ title('terminal') }}</h1>
+          <TerminalSettings />
+        </template>
         <TransferForm v-if="view === 'transfer' && transferHost" @start="(x) => openTerm(transferHost!, x)" />
 
         <!-- Detail / tambah koneksi -->

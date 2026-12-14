@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { isRecordingShortcut, matchesShortcut } from "@/lib/shortcuts";
 import { dbDelete, dbGet, flushDb, useDb } from "@/lib/db";
@@ -10,7 +9,7 @@ import { listen } from "@tauri-apps/api/event";
 import { until, createReusableTemplate, useElementSize, useEventListener, useTimeoutFn } from "@vueuse/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
-import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Ellipsis, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, Globe, GripHorizontal, GripVertical, History, Layers3, Minus, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
+import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Ellipsis, ChevronDown, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, Globe, GripHorizontal, GripVertical, History, Layers3, Minus, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
 import type { LocalFileLink } from "./AgentMarkdown.vue";
 import ContextActions from "./ContextActions.vue";
 import AgentLogo from "./AgentLogo.vue";
@@ -35,6 +34,7 @@ const AgentChat = defineAsyncComponent(() => import("./AgentChat.vue"));
 const AgentThreadFiles = defineAsyncComponent(() => import("./AgentThreadFiles.vue"));
 
 const props = defineProps<{ tasksOpen: boolean; active: boolean; sidebarMini?: boolean }>();
+const threadSectionOpen = defineModel<boolean>("threadSectionOpen", { required: true });
 const emit = defineEmits<{
   state: [running: boolean, busy: boolean, count: number, waiting: boolean];
   failure: [];
@@ -1371,18 +1371,36 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
         @mouseleave="leaveThreadList"
         @keydown="dismissThreadList"
       >
-        <section
+        <Collapsible
           v-if="!sidebarMini || threadListOpen"
           id="agent-thread-list"
+          as="section"
+          :open="sidebarMini || threadSectionOpen"
           aria-labelledby="agent-thread-list-title"
           class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ps-2 pt-1"
           :class="sidebarMini && 'absolute inset-y-0 left-full z-20 w-[min(max(280px,var(--thread-panel-width)),calc(100vw-76px))] rounded-r-xl border bg-sidebar py-2 shadow-lg'"
+          @update:open="(open) => { if (!sidebarMini) threadSectionOpen = open }"
         >
-          <div class="flex shrink-0 items-center gap-1 pe-2 pl-2">
-            <h2 id="agent-thread-list-title" class="flex-1 text-xs font-semibold tracking-wide text-label uppercase">
-              {{ t("Thread Agent", "Agent threads") }}
+          <div class="flex shrink-0 items-center gap-1 pe-2" :class="sidebarMini && 'ps-2'">
+            <h2 id="agent-thread-list-title" class="min-w-0 flex-1">
+              <span v-if="sidebarMini" class="text-xs font-semibold tracking-wide text-label uppercase">{{ t("Thread Agent", "Agent threads") }}</span>
+              <CollapsibleTrigger v-else as-child>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  class="h-8 w-full justify-start gap-2 px-2.5 text-[11px] font-semibold tracking-wide text-label uppercase"
+                >
+                  <span class="min-w-0 truncate">{{ t("Thread Agent", "Agent threads") }}</span>
+                  <ChevronDown
+                    class="ml-auto size-3.5 shrink-0 transition-transform motion-reduce:transition-none"
+                    :class="!threadSectionOpen && '-rotate-90'"
+                    aria-hidden="true"
+                  />
+                </Button>
+              </CollapsibleTrigger>
             </h2>
-            <AppTooltip v-if="projects.size" :text="anyOpen ? t('Ciutkan semua', 'Collapse all') : t('Bentangkan semua', 'Expand all')">
+            <AppTooltip v-if="projects.size && (sidebarMini || threadSectionOpen)" :text="anyOpen ? t('Ciutkan semua', 'Collapse all') : t('Bentangkan semua', 'Expand all')">
               <Button
                 size="icon-xs"
                 variant="ghost"
@@ -1441,92 +1459,91 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
             </Dialog>
           </div>
           <p class="sr-only" role="status">{{ projectAnnouncement }}</p>
-          <div ref="projectList" class="overlay-scroll min-h-0 flex-1 space-y-0.5 overflow-y-auto">
-            <p v-if="!projects.size" class="px-2 py-2 text-xs text-muted-foreground">{{ t("Belum ada thread.", "No threads yet.") }}</p>
-            <Collapsible
-              v-for="([path, families], index) in projects"
-              :key="path"
-              :open="isOpen('p:' + path)"
-              :data-agent-project="path"
-              class="relative"
-              :class="{
-                'opacity-50': draggingProject === path,
-                'before:pointer-events-none before:absolute before:inset-x-0 before:z-10 before:h-0.5 before:rounded-full before:bg-primary': projectDrop?.path === path,
-                'before:top-0': projectDrop?.path === path && !projectDrop.after,
-                'before:bottom-0': projectDrop?.path === path && projectDrop.after,
-              }"
-              @update:open="toggle('p:' + path)"
-            >
-              <ContextActions :items="() => projectMenu(path)" content-class="agent-thread-list-menu">
-                <div class="flex min-w-0 items-center gap-0.5">
-                  <CollapsibleTrigger as-child>
-                    <AppTooltip :text="path || '~'">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        class="min-h-8 min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left text-xs font-semibold text-foreground/90 hover:bg-accent/50 has-[>svg]:px-2"
-                      >
-                        <img
-                          v-if="projectIcons.get(path)"
-                          :src="projectIcons.get(path) ?? undefined"
-                          alt=""
-                          class="pointer-events-none size-4 shrink-0 object-contain"
-                          @error="projectIcons.set(path, null)"
-                        />
-                        <component
-                          v-else
-                          :is="isOpen('p:' + path) ? FolderOpen : Folder"
-                          class="size-4 shrink-0 text-accent-foreground"
-                          aria-hidden="true"
-                        />
-                        <span class="min-w-0 flex-1 truncate text-[13px]">{{ projectName(path) }}</span>
-                        <span class="ml-auto shrink-0 rounded bg-secondary/80 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
-                          {{ projectCount(families) }}
-                        </span>
-                        <ChevronRight
-                          class="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150"
-                          aria-hidden="true"
-                          :class="isOpen('p:' + path) && 'rotate-90'"
-                        />
-                      </Button>
-                    </AppTooltip>
-                  </CollapsibleTrigger>
-                  <DropdownMenu v-if="projects.size > 1">
-                    <DropdownMenuTrigger as-child>
-                      <AppTooltip :text="t('Seret atau klik untuk mengatur urutan', 'Drag or click to reorder')">
+          <CollapsibleContent class="flex min-h-0 flex-1 flex-col">
+            <div ref="projectList" class="overlay-scroll min-h-0 flex-1 space-y-0.5 overflow-y-auto">
+              <p v-if="!projects.size" class="px-2 py-2 text-xs text-muted-foreground">{{ t("Belum ada thread.", "No threads yet.") }}</p>
+              <Collapsible
+                v-for="([path, families], index) in projects"
+                :key="path"
+                :open="isOpen('p:' + path)"
+                :data-agent-project="path"
+                class="relative"
+                :class="{
+                  'opacity-50': draggingProject === path,
+                  'before:pointer-events-none before:absolute before:inset-x-0 before:z-10 before:h-0.5 before:rounded-full before:bg-primary': projectDrop?.path === path,
+                  'before:top-0': projectDrop?.path === path && !projectDrop.after,
+                  'before:bottom-0': projectDrop?.path === path && projectDrop.after,
+                }"
+                @update:open="toggle('p:' + path)"
+              >
+                <ContextActions :items="() => projectMenu(path)" content-class="agent-thread-list-menu">
+                  <div class="flex min-w-0 items-center gap-0.5">
+                    <CollapsibleTrigger as-child>
+                      <AppTooltip :text="path || '~'">
                         <Button
-                          type="button"
                           variant="ghost"
-                          size="icon-xs"
-                          class="shrink-0 cursor-grab touch-none select-none text-muted-foreground active:cursor-grabbing"
-                          :aria-label="t(`Atur urutan ${projectName(path)}`, `Reorder ${projectName(path)}`)"
-                          @pointerdown="startProjectDrag($event, path)"
-                          @pointermove="trackProjectDrag"
-                          @pointerup="finishProjectDrag($event, true)"
-                          @pointercancel="finishProjectDrag"
-                          @lostpointercapture="finishProjectDrag"
-                          @click.capture="preventClickAfterDrag"
-                        ><GripVertical class="size-3.5" /></Button>
+                          size="sm"
+                          class="min-h-8 min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left text-xs font-semibold text-foreground/90 hover:bg-accent/50 has-[>svg]:px-2"
+                        >
+                          <img
+                            v-if="projectIcons.get(path)"
+                            :src="projectIcons.get(path) ?? undefined"
+                            alt=""
+                            class="pointer-events-none size-4 shrink-0 object-contain"
+                            @error="projectIcons.set(path, null)"
+                          />
+                          <component
+                            v-else
+                            :is="isOpen('p:' + path) ? FolderOpen : Folder"
+                            class="size-4 shrink-0 text-accent-foreground"
+                            aria-hidden="true"
+                          />
+                          <span class="min-w-0 flex-1 truncate text-[13px]">{{ projectName(path) }}</span>
+                          <span class="ml-auto shrink-0 rounded bg-secondary/80 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+                            {{ projectCount(families) }}
+                          </span>
+                          <ChevronRight
+                            class="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150"
+                            aria-hidden="true"
+                            :class="isOpen('p:' + path) && 'rotate-90'"
+                          />
+                        </Button>
                       </AppTooltip>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" class="agent-thread-list-menu">
-                      <DropdownMenuItem :disabled="index === 0" @select="moveProjectBy(path, -1)"><ArrowUp />{{ t("Pindah ke atas", "Move up") }}</DropdownMenuItem>
-                      <DropdownMenuItem :disabled="index === projects.size - 1" @select="moveProjectBy(path, 1)"><ArrowDown />{{ t("Pindah ke bawah", "Move down") }}</DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
-              </ContextActions>
-              <CollapsibleContent class="space-y-px">
-                <ThreadButton v-for="{ root, children } in families" :key="root.id" :thread="root" :delegation-count="children.length" />
-              </CollapsibleContent>
-            </Collapsible>
-          </div>
-        </section>
+                    </CollapsibleTrigger>
+                    <DropdownMenu v-if="projects.size > 1">
+                      <DropdownMenuTrigger as-child>
+                        <AppTooltip :text="t('Seret atau klik untuk mengatur urutan', 'Drag or click to reorder')">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            class="shrink-0 cursor-grab touch-none select-none text-muted-foreground active:cursor-grabbing"
+                            :aria-label="t(`Atur urutan ${projectName(path)}`, `Reorder ${projectName(path)}`)"
+                            @pointerdown="startProjectDrag($event, path)"
+                            @pointermove="trackProjectDrag"
+                            @pointerup="finishProjectDrag($event, true)"
+                            @pointercancel="finishProjectDrag"
+                            @lostpointercapture="finishProjectDrag"
+                            @click.capture="preventClickAfterDrag"
+                          ><GripVertical class="size-3.5" /></Button>
+                        </AppTooltip>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" class="agent-thread-list-menu">
+                        <DropdownMenuItem :disabled="index === 0" @select="moveProjectBy(path, -1)"><ArrowUp />{{ t("Pindah ke atas", "Move up") }}</DropdownMenuItem>
+                        <DropdownMenuItem :disabled="index === projects.size - 1" @select="moveProjectBy(path, 1)"><ArrowDown />{{ t("Pindah ke bawah", "Move down") }}</DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </div>
+                </ContextActions>
+                <CollapsibleContent class="space-y-px">
+                  <ThreadButton v-for="{ root, children } in families" :key="root.id" :thread="root" :delegation-count="children.length" />
+                </CollapsibleContent>
+              </Collapsible>
+            </div>
+          </CollapsibleContent>
+        </Collapsible>
       </div>
     </Teleport>
-    <div v-if="current && !historyParent && !filesShown && !fullBrowser" class="workspace-page shrink-0 px-4 pt-2">
-      <WorkspacePagePanel title="Agent" :description="current.cwd" compact />
-    </div>
     <section
       v-if="historyParent"
       id="vanta-delegation-history"
@@ -1655,11 +1672,11 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
             </div>
           </template>
         </AgentChat>
-        <div v-if="!current" class="workspace-page grid flex-1 content-start gap-5 overflow-auto px-4 pt-2 pb-8">
-          <WorkspacePagePanel title="Agent" :description="t('Pilih folder kerja dan agent untuk memulai thread proyek.', 'Choose a working folder and an agent to start a project thread.')" />
-          <div class="workspace-actions justify-end">
-            <Button @click="compose()"><Plus />{{ t("Buat thread", "Create thread") }}</Button>
-          </div>
+        <div v-if="!current" class="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-4">
+          <p class="min-w-0 flex-1 basis-64 text-sm text-muted-foreground">
+            {{ t("Pilih folder kerja dan agent untuk memulai thread proyek.", "Choose a working folder and an agent to start a project thread.") }}
+          </p>
+          <Button @click="compose()"><Plus />{{ t("Buat thread", "Create thread") }}</Button>
         </div>
       </section>
       <AppTooltip v-if="chatDocked && !fullBrowser" :text="t('Geser untuk ubah lebar · Klik 2x untuk reset', 'Drag to resize · Double-click to reset')">

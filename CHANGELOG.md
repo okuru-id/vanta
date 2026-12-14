@@ -4,6 +4,20 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.1.52] - 2026-12-14
+
+### Ditambahkan
+
+- Bagian **Agent Threads** bisa diciutkan seperti **Workspace Tools**. Saat keduanya terbuka, pemisah selebar sidebar bisa digeser atau diatur dengan tombol panah untuk membagi tinggi kedua daftar. Pilihan tinggi dan status bagian disimpan.
+- Klik indikator RAM di footer untuk melihat pemakaian memori proses Vanta, WebView, dan jumlah keduanya.
+
+### Diubah
+
+- Pencarian global memakai satu palet untuk mencari halaman, aksi, koneksi, thread, file, dan data ruang kerja. Palet menyediakan filter kategori, pratinjau, menu aksi, serta riwayat hasil terbaru. Hasil dari daftar berhalaman membuka baris yang sesuai.
+- **Overview** tampil paling atas. Halaman daftar mengikuti tata letak **Connections** dengan kartu ringkasan, baris aksi, dan tabel yang konsisten. Kartu ringkasan lebih ringkas dan memakai latar polos.
+- Explorer di editor file thread pindah ke kanan, dengan editor di tengah saat chat terbuka.
+- Kartu ringkasan dihapus dari halaman **Agent** dan **Terminal**. Tab dan padding Terminal dirapatkan agar sesi mendapat lebih banyak ruang.
+
 ## [0.1.51] - 2026-12-14
 
 ### Diubah
@@ -242,6 +256,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.1.52]: https://github.com/okuru-id/vanta/compare/v0.1.51...v0.1.52
 [0.1.51]: https://github.com/okuru-id/vanta/compare/v0.1.50...v0.1.51
 [0.1.50]: https://github.com/okuru-id/vanta/compare/v0.1.49...v0.1.50
 [0.1.49]: https://github.com/okuru-id/vanta/compare/v0.1.48...v0.1.49

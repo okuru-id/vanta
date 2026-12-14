@@ -15,12 +15,11 @@ const el = ref<HTMLElement | null>(null);
 const layout = computed(() => place(props.tab.root));
 const multi = computed(() => layout.value.panes.length > 1);
 
-/** Padding bingkai terminal (p-2): garis pembatas yang menyentuh tepi diteruskan sampai bingkai. */
-const PAD = 8;
+/** Teruskan garis pembatas melalui padding hingga ke bingkai terminal. */
 function span(start: number, size: number) {
-  const before = start <= 0 ? PAD : 0;
-  const after = start + size >= 99.9 ? PAD : 0;
-  return { start: `calc(${start}% - ${before}px)`, size: `calc(${size}% + ${before + after}px)` };
+  const before = start <= 0 ? "var(--terminal-padding)" : "0px";
+  const after = start + size >= 99.9 ? "var(--terminal-padding)" : "0px";
+  return { start: `calc(${start}% - ${before})`, size: `calc(${size}% + ${before} + ${after})` };
 }
 
 function barStyle({ split, box }: Bar) {
