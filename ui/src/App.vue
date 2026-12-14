@@ -114,7 +114,7 @@ const appName = computed(() => isDevBuild.value ? "Vanta Dev" : "Vanta");
 import ConnectionKindPicker from "@/components/ConnectionKindPicker.vue";
 import { closePane, newTab, restoreTab, saveLocalTabs, tabTitle, splitPane, type SavedTab, type TermTab } from "@/lib/split";
 import { proxyAgentNames, type ProxyAgentLaunch } from "@/lib/proxy-apps";
-import { ACCENTS, BACKGROUNDS, backgroundLabel, FONTS, FONT_SIZES, WINDOW_RADII, accent, background, font, fontSize, setFont, setFontSize, type Font, type FontSize, isDark, mode, setAccent, setBackground, setMode, setWindowBorder, setWindowRadius, windowBorder, windowRadius, type Accent, type Background, type Mode, type WindowRadius } from "@/lib/theme";
+import { ACCENTS, BACKGROUNDS, backgroundLabel, FONTS, FONT_SIZES, WINDOW_RADII, accent, background, font, fontLigatures, fontSize, setFont, setFontLigatures, setFontSize, type Font, type FontSize, isDark, isMonoFont, mode, setAccent, setBackground, setMode, setWindowBorder, setWindowRadius, windowBorder, windowRadius, type Accent, type Background, type Mode, type WindowRadius } from "@/lib/theme";
 import { THEMES, termConfig } from "@/lib/terminal";
 import { lang, setLang, t, type Lang } from "@/lib/i18n";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -203,7 +203,7 @@ const taskNotificationSound = useDb("vanta-task-notification-sound", true);
 function title(v: View) {
   if (v === "detail") v = listView.value;
   return {
-    proxy: "Proxy", vpn: "VPN", files: t("File", "Files"), snippets:"Snippets", vault:"Vault", keys:t("Kunci SSH","SSH keys"), preferences:t("Preferensi","Preferences"),
+    proxy: "Proxy", vpn: "VPN", files: t("File", "Files"), snippets:"Snippets", vault:"Vault", keys:t("Kunci SSH","SSH keys"), preferences:t("Pengaturan","Settings"),
     overview: t("Ringkasan", "Overview"),
     connections: t("Koneksi", "Connections"),
     ssh: "SSH",
@@ -347,7 +347,7 @@ watch(view, async (v) => {
 const harnessApps = new Set(["codex", "claude", "gemini", "opencode", "aider", "agy", "copilot", "cursor-agent", "pi"]);
 /** Keadaan menu Agent. */
 const agent = reactive({ running: false, busy: false, count: 0, waiting: false });
-/** Pengaturan pet (Preferensi > Tampilan). */
+/** Pengaturan pet (Pengaturan > Tampilan). */
 const PET_SIZES = { small: { rem: 4.5, label: ["Kecil", "Small"] }, medium: { rem: 6, label: ["Sedang", "Medium"] }, large: { rem: 7.5, label: ["Besar", "Large"] } } as const;
 type PetSize = keyof typeof PET_SIZES;
 /** Detik diam sebelum pet tidur; 0 = tidak pernah. */
@@ -508,7 +508,7 @@ function openPetSettings() {
 function hidePet() {
   petShown.value = false;
   toast(t("Pet disembunyikan", "Pet hidden"), {
-    description: t("Tampilkan lagi di Preferensi > Tampilan.", "Show it again in Preferences > Appearance."),
+    description: t("Tampilkan lagi di Pengaturan > Tampilan.", "Show it again in Settings > Appearance."),
     action: { label: t("Batalkan", "Undo"), onClick: () => (petShown.value = true) },
   });
 }
@@ -1964,6 +1964,14 @@ async function installUpdate() {
                     </SelectContent>
                   </Select>
                 </SettingRow>
+                <SwitchField
+                  id="pref-font-ligatures"
+                  :model-value="isMonoFont && fontLigatures"
+                  :disabled="!isMonoFont"
+                  :label="t('Aktifkan ligatur', 'Enable ligatures')"
+                  :description="t('Gabungkan simbol seperti => dan != saat memakai Fira Code atau JetBrains Mono.', 'Combine symbols like => and != when using Fira Code or JetBrains Mono.')"
+                  @update:model-value="setFontLigatures"
+                />
                 <SettingRow id="pref-font-size" :label="t('Ukuran teks', 'Text size')">
                   <Tabs :model-value="fontSize" @update:model-value="(v) => setFontSize(v as FontSize)">
                     <AnimatedTabsList id="pref-font-size" class="w-full">
@@ -2203,8 +2211,8 @@ async function installUpdate() {
           <Button
             variant="ghost"
             size="icon"
-            class="size-7 shrink-0 rounded-md hover:bg-accent/60 focus-visible:ring-2"
-            :class="menu === preferencesNav.view ? 'text-primary' : 'text-muted-foreground hover:text-foreground'"
+            class="size-7 shrink-0 rounded-md hover:bg-transparent focus-visible:ring-2 dark:hover:bg-transparent"
+            :class="menu === preferencesNav.view ? 'text-primary hover:text-primary/80' : 'text-muted-foreground hover:text-foreground'"
             :aria-pressed="menu === preferencesNav.view"
             :aria-label="title(preferencesNav.view)"
             @click="openMenu(preferencesNav.view)"
@@ -2218,8 +2226,10 @@ async function installUpdate() {
           type="button"
           :variant="menu === 'local' ? 'secondary' : 'ghost'"
           size="icon"
-          class="size-7 shrink-0 rounded-md hover:bg-accent/60 focus-visible:ring-2"
-          :class="menu === 'local' ? 'text-primary' : 'text-muted-foreground hover:text-foreground'"
+          class="size-7 shrink-0 rounded-md focus-visible:ring-2"
+          :class="menu === 'local'
+            ? 'text-primary hover:bg-secondary hover:text-primary/80'
+            : 'text-muted-foreground hover:bg-transparent hover:text-foreground dark:hover:bg-transparent'"
           :aria-pressed="menu === 'local'"
           :aria-label="title('local')"
           @click="toggleTerminalView"

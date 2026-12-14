@@ -457,6 +457,12 @@ pub async fn agent_worktree_remove(repo: String, path: String) -> Result<(), Str
     .map_err(|e| e.to_string())?
 }
 
+#[tauri::command(async)]
+pub fn agent_project_icon(cwd: String) -> Option<String> {
+    let dir = workdir(&cwd).ok()?;
+    crate::file_editor::read_project_icon(Path::new(&dir))
+}
+
 /// File di folder kerja untuk menu `@` (path relatif). Repo git: `git ls-files` (ikut .gitignore);
 /// selain itu ditelusuri tanpa folder tersembunyi dan folder build. Maksimal 20.000.
 #[tauri::command]

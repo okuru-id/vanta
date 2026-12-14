@@ -650,6 +650,16 @@ const projects = computed(() => {
 });
 
 const visibleProjectPaths = computed(() => [...projects.value.keys()]);
+const projectIcons = reactive(new Map<string, string | null>());
+watch(visibleProjectPaths, (paths) => {
+  for (const path of paths) {
+    if (!path || projectIcons.has(path)) continue;
+    projectIcons.set(path, null);
+    void invoke<string | null>("agent_project_icon", { cwd: path })
+      .then(icon => projectIcons.set(path, icon))
+      .catch(() => {});
+  }
+}, { immediate: true });
 const projectList = ref<HTMLElement>();
 const draggingProject = ref<string | null>(null);
 const projectDrop = ref<{ path: string; after: boolean } | null>(null);
@@ -1478,9 +1488,18 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
                         size="sm"
                         class="min-h-8 min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left text-xs font-semibold text-foreground/90 hover:bg-accent/50 has-[>svg]:px-2"
                       >
+                        <img
+                          v-if="projectIcons.get(path)"
+                          :src="projectIcons.get(path) ?? undefined"
+                          alt=""
+                          class="pointer-events-none size-4 shrink-0 object-contain"
+                          @error="projectIcons.set(path, null)"
+                        />
                         <component
+                          v-else
                           :is="isOpen('p:' + path) ? FolderOpen : Folder"
                           class="size-4 shrink-0 text-accent-foreground"
+                          aria-hidden="true"
                         />
                         <span class="min-w-0 flex-1 truncate text-[13px]">{{ projectName(path) }}</span>
                         <span class="ml-auto shrink-0 rounded bg-secondary/80 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">

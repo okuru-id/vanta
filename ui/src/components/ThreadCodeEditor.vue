@@ -224,7 +224,8 @@ const reconfigure = new WeakMap<ThreadFileTab, { callbacks: Compartment; languag
 }
 .thread-code .cm-editor.cm-focused { outline: none; }
 .thread-code .cm-scroller {
-  font: 13px/1.65 ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font: 13px/1.65 var(--app-mono-font, ui-monospace), SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font-variant-ligatures: var(--app-font-ligatures, normal);
   scrollbar-width: thin;
 }
 .thread-code .cm-content { padding: 12px 0; caret-color: var(--foreground); }

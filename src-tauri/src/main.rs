@@ -269,7 +269,7 @@ fn main() {
             agent_versions::command_available,
             agent_versions::agent_install_update,
             agent_versions::agent_auth_status,
-            acp::agent_files,
+            acp::agent_files, acp::agent_project_icon,
             acp::agent_skills,
             acp::agent_git,
             acp::agent_worktree,

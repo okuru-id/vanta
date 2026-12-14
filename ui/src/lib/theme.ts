@@ -1,5 +1,5 @@
 import { dbGet, dbSet } from "@/lib/db";
-import { ref } from "vue";
+import { computed, ref } from "vue";
 
 export type Mode = "light" | "dark" | "system";
 /** Warna aksen; nilainya dipakai sebagai `data-accent` di <html> (lihat style.css). */
@@ -48,6 +48,16 @@ export const FONTS = {
   plex: { family: '"IBM Plex Sans Variable"', label: ["IBM Plex Sans", "IBM Plex Sans"] },
   manrope: { family: '"Manrope Variable"', label: ["Manrope", "Manrope"] },
   nunito: { family: '"Nunito Variable"', label: ["Nunito", "Nunito"] },
+  atkinson: { family: '"Atkinson Hyperlegible Next Variable"', label: ["Atkinson Hyperlegible Next", "Atkinson Hyperlegible Next"] },
+  geist: { family: '"Geist Variable"', label: ["Geist", "Geist"] },
+  lexend: { family: '"Lexend Variable"', label: ["Lexend", "Lexend"] },
+  lora: { family: '"Lora Variable"', label: ["Lora", "Lora"] },
+  roboto: { family: '"Roboto Variable"', label: ["Roboto", "Roboto"] },
+  source: { family: '"Source Sans 3 Variable"', label: ["Source Sans 3", "Source Sans 3"] },
+  space: { family: '"Space Grotesk Variable"', label: ["Space Grotesk", "Space Grotesk"] },
+  work: { family: '"Work Sans Variable"', label: ["Work Sans", "Work Sans"] },
+  firaCode: { family: '"Fira Code Variable"', label: ["Fira Code", "Fira Code"], mono: true },
+  jetBrainsMono: { family: '"JetBrains Mono Variable"', label: ["JetBrains Mono", "JetBrains Mono"], mono: true },
   system: { family: "system-ui", label: ["Font sistem", "System font"] },
 } as const;
 export type Font = keyof typeof FONTS;
@@ -66,6 +76,7 @@ const BG_KEY = "vanta-background";
 const RADIUS_KEY = "vanta-window-radius";
 const BORDER_KEY = "vanta-window-border";
 const FONT_KEY = "vanta-font";
+const FONT_LIGATURES_KEY = "vanta-font-ligatures";
 const FONT_SIZE_KEY = "vanta-font-size";
 
 function read(key: string) {
@@ -102,6 +113,8 @@ export const windowRadius = ref<WindowRadius>(storedRadius && storedRadius in WI
 export const windowBorder = ref(read(BORDER_KEY) !== "off");
 const storedFont = read(FONT_KEY);
 export const font = ref<Font>(storedFont && storedFont in FONTS ? (storedFont as Font) : "default");
+export const isMonoFont = computed(() => "mono" in FONTS[font.value]);
+export const fontLigatures = ref(read(FONT_LIGATURES_KEY) === "on");
 const storedSize = read(FONT_SIZE_KEY);
 export const fontSize = ref<FontSize>(storedSize && storedSize in FONT_SIZES ? (storedSize as FontSize) : "md");
 export const isDark = ref(true);
@@ -120,6 +133,13 @@ export function applyTheme() {
   } else {
     root.setProperty("--app-font", FONTS[font.value].family);
     root.setProperty("--app-display", FONTS[font.value].family);
+  }
+  if (isMonoFont.value) {
+    root.setProperty("--app-mono-font", FONTS[font.value].family);
+    root.setProperty("--app-font-ligatures", fontLigatures.value ? "common-ligatures contextual" : "no-common-ligatures no-contextual");
+  } else {
+    root.removeProperty("--app-mono-font");
+    root.removeProperty("--app-font-ligatures");
   }
   root.fontSize = `${FONT_SIZES[fontSize.value].px}px`;
 }
@@ -153,6 +173,11 @@ export function setWindowBorder(on: boolean) {
 export function setFont(f: Font) {
   font.value = f;
   write(FONT_KEY, f);
+  applyTheme();
+}
+export function setFontLigatures(enabled: boolean) {
+  fontLigatures.value = enabled;
+  write(FONT_LIGATURES_KEY, enabled ? "on" : "off");
   applyTheme();
 }
 export function setFontSize(f: FontSize) {

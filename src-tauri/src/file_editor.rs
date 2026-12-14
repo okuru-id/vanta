@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
 use calamine::{Data, DataType, Reader, SheetType, SheetVisible, Xls, XlsError, XlsOptions, Xlsx};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -146,7 +147,6 @@ pub fn read_local_text(path: String) -> Result<LocalText, String> {
 }
 
 fn read_preview_bytes(root: &str, path: &str) -> Result<Vec<u8>, String> {
-    const LIMIT: u64 = 20 * 1024 * 1024;
     let root = if root.is_empty() || root == "~" {
         dirs::home_dir().ok_or("invalid_path")?
     } else if let Some(relative) = root.strip_prefix("~/") {
@@ -156,7 +156,11 @@ fn read_preview_bytes(root: &str, path: &str) -> Result<Vec<u8>, String> {
     }
     .canonicalize()
     .map_err(io_error)?;
-    let path = regular_path(Path::new(path))?;
+    read_workspace_bytes(&root, Path::new(path), 20 * 1024 * 1024)
+}
+
+fn read_workspace_bytes(root: &Path, path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    let path = regular_path(path)?;
     if !path.starts_with(root) {
         return Err("outside_workspace".into());
     }
@@ -165,14 +169,14 @@ fn read_preview_bytes(root: &str, path: &str) -> Result<Vec<u8>, String> {
     if !meta.is_file() {
         return Err("not_regular".into());
     }
-    if meta.len() > LIMIT {
+    if meta.len() > limit {
         return Err("too_large".into());
     }
     let mut bytes = Vec::new();
-    file.take(LIMIT + 1)
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(io_error)?;
-    if bytes.len() as u64 > LIMIT {
+    if bytes.len() as u64 > limit {
         return Err("too_large".into());
     }
     Ok(bytes)
@@ -181,6 +185,43 @@ fn read_preview_bytes(root: &str, path: &str) -> Result<Vec<u8>, String> {
 #[tauri::command(async)]
 pub fn read_thread_preview(root: String, path: String) -> Result<tauri::ipc::Response, String> {
     read_preview_bytes(&root, &path).map(tauri::ipc::Response::new)
+}
+
+pub(crate) fn read_project_icon(folder: &Path) -> Option<String> {
+    let folder = folder.canonicalize().ok()?;
+    project_icon_in(&folder).or_else(|| {
+        let repo = folder.ancestors().find(|path| path.join(".git").exists())?;
+        if repo == folder {
+            return None;
+        }
+        project_icon_in(repo)
+    })
+}
+
+fn project_icon_in(root: &Path) -> Option<String> {
+    const LIMIT: u64 = 256 * 1024;
+    const ICON_NAMES: &[&str] = &[
+        ".vanta/icon", "icon", "favicon", "logo", "src-tauri/icons/icon", "icons/icon",
+        "app/icon", "app/favicon", "src/app/icon", "src/app/favicon", "public/favicon",
+        "public/icon", "ui/public/favicon", "ui/public/icon", "web/favicon", "assets/icon",
+    ];
+    for name in ICON_NAMES {
+        for extension in ["svg", "png", "webp", "ico"] {
+            let path = root.join(name).with_extension(extension);
+            let Ok(bytes) = read_workspace_bytes(root, &path, LIMIT) else {
+                continue;
+            };
+            let mime = match (extension, bytes.as_slice()) {
+                ("svg", _) if std::str::from_utf8(&bytes).is_ok_and(|text| text.contains("<svg")) => "image/svg+xml",
+                ("png", [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, ..]) => "image/png",
+                ("webp", [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..]) => "image/webp",
+                ("ico", [0, 0, 1, 0, ..]) => "image/x-icon",
+                _ => continue,
+            };
+            return Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)));
+        }
+    }
+    None
 }
 
 const PREVIEW_ROWS: usize = 150;
@@ -436,6 +477,39 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn project_icon_prefers_project_file_and_falls_back_to_git_root() {
+        let fixture = Fixture::new();
+        let subfolder = fixture.0.join("packages/app");
+        fs::create_dir_all(&subfolder).unwrap();
+        fs::create_dir(fixture.file(".git")).unwrap();
+        assert!(read_project_icon(&subfolder).is_none());
+
+        let repo_icon = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"/>"#;
+        fs::create_dir(fixture.file("public")).unwrap();
+        fs::write(fixture.file("public/favicon.svg"), repo_icon).unwrap();
+        fs::write(subfolder.join("icon.svg"), "invalid icon").unwrap();
+        let expected = format!("data:image/svg+xml;base64,{}", STANDARD.encode(repo_icon));
+        assert_eq!(read_project_icon(&subfolder), Some(expected));
+
+        let local_icon = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"/>"#;
+        fs::write(subfolder.join("icon.svg"), local_icon).unwrap();
+        let expected = format!("data:image/svg+xml;base64,{}", STANDARD.encode(local_icon));
+        assert_eq!(read_project_icon(&subfolder), Some(expected));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_icon_does_not_read_through_symlinks_outside_project() {
+        let project = Fixture::new();
+        let outside = Fixture::new();
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"/>"#;
+        fs::write(outside.file("favicon.svg"), svg).unwrap();
+        std::os::unix::fs::symlink(outside.file("favicon.svg"), project.file("icon.svg")).unwrap();
+        std::os::unix::fs::symlink(&outside.0, project.file("public")).unwrap();
+        assert!(read_project_icon(&project.0).is_none());
     }
 
     #[test]

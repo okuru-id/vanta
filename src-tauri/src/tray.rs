@@ -9,8 +9,7 @@ use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem,
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, Wry};
 
-const ICON_OFF: &[u8] = include_bytes!("../icons/tray-off.png");
-const ICON_BUSY: &[u8] = include_bytes!("../icons/tray-busy.png");
+const ICON_OFF: &[u8] = include_bytes!("../icons/64x64.png");
 const ICON_ON: &[u8] = include_bytes!("../icons/tray-on.png");
 
 /// Interval poller status untuk tray (mesh berubah di luar sesi helper).
@@ -336,6 +335,20 @@ pub fn update(app: &AppHandle, snaps: Vec<Snapshot>) {
     refresh(app);
 }
 
+fn tray_status(connected: usize, busy: bool, failed: bool) -> (String, &'static [u8]) {
+    let icon = if connected > 0 { ICON_ON } else { ICON_OFF };
+    let text = if busy {
+        tr("Memproses…", "Working…").to_string()
+    } else if connected > 0 {
+        trf!("Terhubung ({connected} koneksi)", "Connected ({connected})")
+    } else if failed {
+        tr("Gagal", "Failed").to_string()
+    } else {
+        tr("Terputus", "Disconnected").to_string()
+    };
+    (text, icon)
+}
+
 fn refresh(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -349,24 +362,16 @@ fn refresh(app: &AppHandle) {
             .try_state::<MeshHandle>()
             .map(|m| m.0.lock().unwrap().clone())
             .unwrap_or_default();
-        let busy = [Phase::Connecting, Phase::Reconnecting, Phase::Disconnecting];
         let has = |ps: &[Phase]| snaps.iter().any(|s| ps.contains(&s.phase));
+        let busy = has(&[Phase::Connecting, Phase::Reconnecting, Phase::Disconnecting]);
         let mesh_count = [mesh.ts_running, mesh.nb_connected].iter().filter(|c| **c).count();
         let connected = snaps.iter().filter(|s| s.phase == Phase::Connected).count() + mesh_count;
-        let (text, icon) = if has(&busy) {
-            (tr("Memproses…", "Working…").to_string(), ICON_BUSY)
-        } else if connected > 0 {
-            (trf!("Terhubung ({connected} koneksi)", "Connected ({connected})"), ICON_ON)
-        } else if has(&[Phase::Error]) {
-            (tr("Gagal", "Failed").to_string(), ICON_OFF)
-        } else {
-            (tr("Terputus", "Disconnected").to_string(), ICON_OFF)
-        };
+        let (text, icon) = tray_status(connected, busy, has(&[Phase::Error]));
         let _ = items.status.set_text(&text);
         let _ = items.disconnect.set_text(tr("Disconnect semua", "Disconnect all"));
         let _ = items.show.set_text(tr("Tampilkan jendela", "Show window"));
         let _ = items.quit.set_text(tr("Keluar", "Quit"));
-        let _ = items.disconnect.set_enabled(connected > 0 || has(&busy));
+        let _ = items.disconnect.set_enabled(connected > 0 || busy);
         if let Some(conns) = handle.try_state::<ConnItems>() {
             let profiles = handle
                 .try_state::<ProfilesCache>()
@@ -400,6 +405,15 @@ pub fn show_window(app: &AppHandle) {
 mod tests {
     use super::*;
     use crate::profile::{Forti, Ssh};
+
+    #[test]
+    fn tray_stays_green_while_a_connection_is_active() {
+        assert_eq!(tray_status(0, false, false).1, ICON_OFF);
+        assert_eq!(tray_status(0, true, false).1, ICON_OFF);
+        assert_eq!(tray_status(0, false, true).1, ICON_OFF);
+        assert_eq!(tray_status(1, false, false).1, ICON_ON);
+        assert_eq!(tray_status(1, true, false).1, ICON_ON);
+    }
 
     fn vpn(id: &str, name: &str, group: &str) -> Profile {
         Profile {
