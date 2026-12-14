@@ -7,6 +7,7 @@ import { t } from "@/lib/i18n";
 import { validationResults, type TurnActivity } from "@/lib/acpTimeline";
 import { changedFiles, previewDiff } from "@/lib/acpDiff";
 import AgentDiffPreview from "./AgentDiffPreview.vue";
+import { useToolDetails } from "@/lib/chatDetails";
 import AgentToolDetail from "./AgentToolDetail.vue";
 
 /** End-of-turn result: files the provider reported as changed and validation commands it ran.
@@ -14,9 +15,14 @@ import AgentToolDetail from "./AgentToolDetail.vue";
 const props = defineProps<{ turn: TurnActivity }>();
 const reviewing = ref(false);
 const checking = ref(false);
-const changesByPath = computed(() => changedFiles(props.turn.tools));
+const { details, failed: loadFailed } = useToolDetails(() => reviewing.value
+  ? props.turn.tools.filter(tool => tool.diffPaths?.length) : []);
+const changesByPath = computed(() => {
+  const full = new Map(details.value.map(tool => [tool.detailIndex, tool]));
+  return changedFiles(props.turn.tools.map(tool => full.get(tool.detailIndex) ?? tool));
+});
 const files = computed(() => Array.from(changesByPath.value, ([path, changes]) => {
-  const previews = changes.map(previewDiff);
+  const previews = reviewing.value ? changes.map(previewDiff) : [];
   const known = previews.length > 0 && previews.every(p => p !== undefined);
   return { path, previews, known, added: previews.reduce((n, p) => n + (p?.added ?? 0), 0), removed: previews.reduce((n, p) => n + (p?.removed ?? 0), 0) };
 }));
@@ -39,6 +45,7 @@ const visible = computed(() => changesByPath.value.size > 0 || checks.value.leng
         </Button>
       </CollapsibleTrigger>
       <CollapsibleContent v-if="reviewing" class="ml-1.5 grid min-w-0 border-l pl-2">
+        <p v-if="loadFailed" role="alert">{{ t("Gagal memuat diff.", "Could not load diff.") }}</p>
         <Collapsible v-for="f in files" :key="f.path" class="min-w-0">
           <CollapsibleTrigger as-child>
             <Button variant="ghost" size="xs" class="h-6 w-full min-w-0 justify-start px-1.5 font-normal">

@@ -6,11 +6,10 @@ import { confirm } from "@/lib/confirm";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, shallowReactive, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { createReusableTemplate, useElementSize, useEventListener, useTimeoutFn } from "@vueuse/core";
+import { until, createReusableTemplate, useElementSize, useEventListener, useTimeoutFn } from "@vueuse/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
 import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Ellipsis, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, Globe, GripHorizontal, GripVertical, History, Layers3, Minus, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
-import AgentChat from "./AgentChat.vue";
 import type { LocalFileLink } from "./AgentMarkdown.vue";
 import ContextActions from "./ContextActions.vue";
 import AgentLogo from "./AgentLogo.vue";
@@ -32,6 +31,7 @@ import { gitBranchName } from "@/lib/git";
 import { t } from "@/lib/i18n";
 import { newThreadFileTabs, type ThreadFileTabs } from "@/lib/threadFileTabs";
 
+const AgentChat = defineAsyncComponent(() => import("./AgentChat.vue"));
 const AgentThreadFiles = defineAsyncComponent(() => import("./AgentThreadFiles.vue"));
 
 const props = defineProps<{ tasksOpen: boolean; active: boolean; sidebarMini?: boolean }>();
@@ -334,6 +334,22 @@ window.addEventListener("focus", onWindowFocus);
 /** Thread di latar yang selesai bekerja ditutup sesudah 1 menit: proses agent berhenti (±480 MiB),
  *  riwayat tetap tersimpan, dan agent dimulai lagi saat thread dibuka. */
 const idleSince = new Map<string, number>();
+const releasing = new Set<string>();
+async function releaseIdle(id: string) {
+  if (releasing.has(id)) return;
+  releasing.add(id);
+  try {
+    await nextTick();
+    await Promise.all([flushDb("vanta-agent-history-" + id), flushDb("vanta-agent-proposal-" + id)]);
+    const s = states[id];
+    if (id === selected.value || id === current.value?.parentId || inActiveBatch(id) ||
+        s?.busy || s?.connecting || s?.permission || !idleSince.has(id)) return;
+    idleSince.delete(id);
+    opened.delete(id);
+    delete states[id];
+  } catch { storageError.value = true; }
+  finally { releasing.delete(id); }
+}
 const idleTimer = setInterval(() => {
   const keep = new Set([selected.value, current.value?.parentId, ...batches.keys(), ...[...batches.values()].flat()]);
   for (const id of [...opened]) {
@@ -343,9 +359,7 @@ const idleTimer = setInterval(() => {
     } else if (!idleSince.has(id)) {
       idleSince.set(id, Date.now());
     } else if (Date.now() - idleSince.get(id)! >= 60_000) {
-      idleSince.delete(id);
-      opened.delete(id);
-      delete states[id];
+      void releaseIdle(id);
     }
   }
 }, 15_000);
@@ -956,7 +970,11 @@ async function createThread(profileKey: string, cwd: string, initialTask: string
   selectThread(thread);
   dialog.value = false;
   await nextTick();
-  await startThread(threads.value.find(item => item.id === thread.id)!);
+  // Wait for the lazy chat chunk only for this user-created thread. Never
+  // auto-submit a pending task recovered from a previous launch.
+  await until(() => chats.has(thread.id) || !opened.has(thread.id)).toBe(true);
+  const created = threads.value.find(item => item.id === thread.id);
+  if (created && opened.has(thread.id)) await startThread(created);
 }
 
 function workerReport(thread: AgentThread, result: string | undefined, limit = 6000) {

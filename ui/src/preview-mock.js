@@ -569,6 +569,13 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     kv_get: async ({ key }) => localStorage.getItem("mockdb:" + key),
     chat_history_load: async ({ thread }) => new TextEncoder()
       .encode(localStorage.getItem("mockdb:vanta-agent-history-" + thread) ?? "[]").buffer,
+    chat_history_page: async ({ thread, before }) => {
+      const all = JSON.parse(localStorage.getItem("mockdb:vanta-agent-history-" + thread) ?? "[]");
+      const start = Math.max(0, (before ?? all.length) - 128);
+      return new TextEncoder().encode(JSON.stringify({ start, entries: before == null ? all : all.slice(start, before) })).buffer;
+    },
+    chat_history_detail: async ({ thread, index }) => new TextEncoder()
+      .encode(JSON.stringify(JSON.parse(localStorage.getItem("mockdb:vanta-agent-history-" + thread) ?? "[]")[index])).buffer,
     chat_history_save: async ({ thread, updates }) => {
       const key = "mockdb:vanta-agent-history-" + thread;
       const history = JSON.parse(localStorage.getItem(key) ?? "[]");

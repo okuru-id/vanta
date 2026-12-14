@@ -3,7 +3,10 @@ import AppTooltip from "@/components/AppTooltip.vue";
 import { matchesShortcut, shortcutAria, withShortcut } from "@/lib/shortcuts";
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, toRaw, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { subscribeRun } from "@/lib/acpEvents";
+import { textStream } from "@/lib/acpStream";
+import { provideChatDetails } from "@/lib/chatDetails";
+import AgentToolImages from "./AgentToolImages.vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { agentProfiles, knownAgentModels, launchSpec, nextRun, readAgentEnv, readDelegation, delegationInstructions, rememberAgentModels, selectableProfiles, updateClaudeQuota, validateDelegation, workflowNode, workflowTaskError, type AgentThread, type AgentEntry, type AgentProfile, type AgentQuote, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
@@ -18,7 +21,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import AgentTurnActivity from "./AgentTurnActivity.vue";
 import AgentExecutionSummary from "./AgentExecutionSummary.vue";
-import { conversationRows, countVisibleRows, historyWindowStart, normalizeResponse, turnMarks, turnSegments, turnStartFor, upsertTool } from "@/lib/acpTimeline";
+import { conversationRows, historyWindowEnd, historyWindowStart, normalizeResponse, turnMarks, turnSegments, turnStartFor, upsertTool } from "@/lib/acpTimeline";
 import AgentMarkdown, { responseSearchText, type LocalFileLink } from "@/components/AgentMarkdown.vue";
 import AgentLocalImage, { localImageMime } from "@/components/AgentLocalImage.vue";
 import AgentToolDetail from "@/components/AgentToolDetail.vue";
@@ -111,8 +114,9 @@ watch(speech.error, issue => {
 // Undo/redo sendiri: isi kotak tulis sering diganti kode (riwayat, @file, /perintah), dan undo
 // bawaan WebKit tidak mengikutinya.
 const draftHistory = useDebouncedRefHistory(draft, { debounce: 400, capacity: 200 });
-const { entries, appendEntries, historyChanged, proposal, loaded: historyLoaded, load, release } =
-  useThreadChat<AgentEntry, DelegatedTask | DelegatedTask[]>(props.thread.id, () => {
+const clearDetails = provideChatDetails(props.thread.id);
+const { entries, appendEntries, historyChanged, ensureCards, compactSaved, proposal, loaded: historyLoaded, load, release } =
+  useThreadChat<DelegatedTask | DelegatedTask[]>(props.thread.id, () => {
     error.value = t("Riwayat gagal disimpan di perangkat ini.", "Could not save history on this device.");
   });
 const historyFailed = ref(false);
@@ -471,7 +475,7 @@ const sessionProfile = ref<AgentProfile>();
 const live = computed(() => sessionProfile.value ?? savedProfile.value ?? props.thread.profile);
 let restoredContext = "";
 let turnStart = 0;
-let ready: Promise<void>;
+
 const reports: string[] = [];
 
 watch([running, busy, connecting, request], () => {
@@ -505,7 +509,9 @@ function onScroll() {
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
     // Lepas dari bawah hanya bila user menggulir ke atas; isi yang bertambah cepat saat streaming
     // membuat event scroll dari toBottom() terlambat dan tampak "jauh dari bawah".
-    if (near && !searchOpen.value) stick.value = true;
+    if (!jumping && !loadingEarlier.value && pageEnd.value < entries.value.length && el.scrollHeight - el.scrollTop - el.clientHeight < LAZY_LOAD_THRESHOLD) {
+      void loadLater();
+    } else if (near && pageEnd.value === entries.value.length && !searchOpen.value && !jumping) stick.value = true;
     else if (el.scrollTop < lastTop - 1) stick.value = false;
     lastTop = el.scrollTop;
     if (!stick.value && !jumping && pageStart.value > 0 && el.scrollTop <= LAZY_LOAD_THRESHOLD) {
@@ -526,23 +532,43 @@ const marks = computed(() => turnMarks(toRaw(entries.value), segments.value, i =
   return entry.role === "user" || entry.role === "agent" ? entry.text : "";
 }));
 const activeMark = ref(-1);
+const railTop = ref(0);
+const railHeight = ref(0);
+const markHeight = ref(13);
+useResizeObserver(rail, () => {
+  const el = rail.value;
+  if (!el) return;
+  railHeight.value = el.clientHeight;
+  markHeight.value = parseFloat(getComputedStyle(document.documentElement).fontSize) * 0.5 + 5;
+});
+const firstMark = computed(() => Math.max(0, Math.floor(railTop.value / markHeight.value) - 10));
+const visibleMarks = computed(() => marks.value.slice(firstMark.value, firstMark.value + Math.ceil(railHeight.value / markHeight.value) + 21));
 /** Hanya baris percakapan terakhir yang dibuat di DOM; riwayat lama dimuat otomatis saat menggulir ke atas. */
 const HISTORY_PAGE_ROWS = 24;
 const LAZY_LOAD_THRESHOLD = 240;
-const visibleBudget = ref(HISTORY_PAGE_ROWS);
-const firstShown = computed(() => historyWindowStart(entries.value, segments.value, entries.value.length, visibleBudget.value, liveTurn.value));
+const MAX_ROWS = HISTORY_PAGE_ROWS * 3;
+const firstShown = computed(() => historyWindowStart(entries.value, segments.value, entries.value.length, HISTORY_PAGE_ROWS, liveTurn.value));
 // Keep a reader's current page mounted while a long turn streams below it.
 const pageStart = ref(firstShown.value);
+const pageEnd = computed(() => stick.value ? entries.value.length
+  : historyWindowEnd(entries.value, segments.value, pageStart.value, MAX_ROWS, liveTurn.value));
+watch(() => props.visible ? [pageStart.value, pageEnd.value] as const : undefined, range => {
+  if (!range) { clearDetails(); void ensureCards(0, 0); return; }
+  void ensureCards(...range).catch(() => { error.value = historyError(); });
+}, { immediate: true, flush: "post" });
 const loadingEarlier = ref(false);
 const historySentinel = ref<HTMLElement | null>(null);
 let loadFrame = 0;
 let jumping = false;
 let jumpTimer: ReturnType<typeof setTimeout> | undefined;
 watch(() => props.visible ? firstShown.value : undefined, start => {
-  if (start !== undefined && (stick.value || start < pageStart.value)) pageStart.value = start;
+  if (start !== undefined && stick.value) {
+    pageStart.value = start;
+    void nextTick(() => { if (stick.value && props.visible) toBottom(); });
+  }
 });
 watch(stick, follow => { if (follow && props.visible) pageStart.value = firstShown.value; });
-const rows = computed(() => conversationRows(entries.value, segments.value, { from: pageStart.value, scope: props.thread.id, liveStart: liveTurn.value }));
+const rows = computed(() => conversationRows(entries.value, segments.value, { from: pageStart.value, to: pageEnd.value, scope: props.thread.id, liveStart: liveTurn.value }));
 
 interface ResponseMatch extends TextMatch { entry: number }
 interface SearchableResponse {
@@ -559,7 +585,7 @@ const searchQuery = ref("");
 const searchTerm = computed(() => searchOpen.value ? searchQuery.value.trim() : "");
 const searchPosition = ref(-1);
 let focusBeforeSearch: HTMLElement | undefined;
-const searchableResponses = new WeakMap<AgentEntry, SearchableResponse>();
+let searchableResponses = new WeakMap<AgentEntry, SearchableResponse>();
 const searchResults = computed(() => {
   const term = searchTerm.value;
   const byEntry = new Map<number, TextMatch[]>();
@@ -646,6 +672,7 @@ function onSearchKey(event: KeyboardEvent) {
   }
 }
 
+watch(searchOpen, open => { if (!open) searchableResponses = new WeakMap(); });
 watch(() => props.canFind, canFind => { if (!canFind) closeSearch(false); });
 watch([searchTerm, searchResults], ([term, results], [previousTerm, previous]) => {
   const oldMatch = previous.all[searchPosition.value];
@@ -665,21 +692,15 @@ async function loadEarlier() {
   if (nextStart >= pageStart.value) return;
   loadingEarlier.value = true;
   const el = body.value;
-  const prevHeight = el?.scrollHeight ?? 0;
-  const prevTop = el?.scrollTop ?? 0;
-  const wasStuck = stick.value;
+  const anchor = el?.querySelector<HTMLElement>("[data-entry], [data-turn]");
+  const top = anchor?.getBoundingClientRect().top;
+  if (el && el.scrollHeight > el.clientHeight) stick.value = false;
   pageStart.value = nextStart;
-  visibleBudget.value = Math.max(
-    visibleBudget.value,
-    countVisibleRows(entries.value, segments.value, nextStart, entries.value.length, liveTurn.value),
-  );
   await nextTick();
   if (!unmounted && !jumping && el?.clientHeight) {
-    if (wasStuck) {
-      toBottom();
-    } else {
-      const delta = el.scrollHeight - prevHeight;
-      if (delta > 0) el.scrollTop = prevTop + delta;
+    if (stick.value) toBottom();
+    else if (anchor?.isConnected && top != null) {
+      el.scrollTop += anchor.getBoundingClientRect().top - top;
       lastTop = el.scrollTop;
     }
     queueMarkActive();
@@ -698,6 +719,20 @@ async function loadEarlier() {
       void loadEarlier();
     }
   }
+}
+
+async function loadLater() {
+  const el = body.value;
+  if (!el || loadingEarlier.value || jumping || pageEnd.value >= entries.value.length) return;
+  const nextStart = historyWindowStart(entries.value, segments.value, pageEnd.value, MAX_ROWS - HISTORY_PAGE_ROWS, liveTurn.value);
+  const anchor = [...el.querySelectorAll<HTMLElement>("[data-entry], [data-turn]")].at(-1);
+  const top = anchor?.getBoundingClientRect().top;
+  pageStart.value = nextStart > pageStart.value ? nextStart : pageEnd.value;
+  await nextTick();
+  if (jumping || unmounted) return;
+  if (anchor?.isConnected && top != null) el.scrollTop += anchor.getBoundingClientRect().top - top;
+  else el.scrollTop = 0;
+  lastTop = el.scrollTop;
 }
 
 function ensureScrollable() {
@@ -757,7 +792,8 @@ function markActive() {
   let found = -1;
   for (let lo = 0, hi = list.length - 1; lo <= hi;) {
     const mid = (lo + hi) >> 1;
-    const top = entryEl(list[mid].i)?.getBoundingClientRect().top ?? Number.NEGATIVE_INFINITY;
+    const top = list[mid].i >= pageEnd.value ? Number.POSITIVE_INFINITY :
+      entryEl(list[mid].i)?.getBoundingClientRect().top ?? Number.NEGATIVE_INFINITY;
     if (top <= line) {
       found = mid;
       lo = mid + 1;
@@ -767,10 +803,9 @@ function markActive() {
   activeMark.value = list[currentIndex].i;
   // Rail bisa lebih pendek dari daftarnya; gulir supaya tanda aktif tetap terlihat.
   const railEl = rail.value;
-  const markEl = railEl?.children[currentIndex] as HTMLElement | undefined;
-  if (railEl && markEl) {
-    const top = markEl.offsetTop;
-    const bottom = top + markEl.offsetHeight;
+  if (railEl) {
+    const top = currentIndex * markHeight.value;
+    const bottom = top + markHeight.value;
     if (top < railEl.scrollTop) railEl.scrollTop = top;
     else if (bottom > railEl.scrollTop + railEl.clientHeight) railEl.scrollTop = bottom - railEl.clientHeight;
   }
@@ -794,13 +829,8 @@ async function jumpTo(i: number, match?: ResponseMatch) {
   stick.value = false;
   jumping = true;
   clearTimeout(jumpTimer);
-  if (i < pageStart.value) {
-    const nextStart = turnStartFor(entries.value, segments.value, i);
-    pageStart.value = nextStart;
-    visibleBudget.value = Math.max(
-      visibleBudget.value,
-      countVisibleRows(entries.value, segments.value, nextStart, entries.value.length, liveTurn.value),
-    );
+  if (i < pageStart.value || i >= pageEnd.value) {
+    pageStart.value = turnStartFor(entries.value, segments.value, i);
   }
   jumpTimer = setTimeout(() => { jumping = false; }, 600);
   await nextTick();
@@ -831,6 +861,7 @@ watch(() => props.visible, visible => {
 const profileName = (id: string) => props.profiles.find(p => p.id === id)?.name ?? id;
 /** Note sistem yang sama berturut-turut digabung jadi satu pill dengan badge jumlah (repeat). */
 const note = (text: string, change?: [string, string]) => {
+  stream.flush();
   const last = entries.value.at(-1);
   if (last?.role === "system" && last.text === text && JSON.stringify(last.switch ?? null) === JSON.stringify(change ?? null)) {
     last.repeat = (last.repeat ?? 1) + 1;
@@ -882,9 +913,11 @@ const unfinished = (status?: string | null) => status !== "completed" && status 
 
 /** Giliran terhenti sebelum selesai: tidak ada lagi yang menunggu izin atau berjalan. */
 function interrupt() {
+  stream.flush();
   requests.value = [];
-  for (const [index, entry] of entries.value.entries()) {
-    if (entry.role === "tool" && unfinished(entry.tool.status)) {
+  for (let index = turnStart; index < entries.value.length; index++) {
+    const entry = entries.value[index];
+    if (entry.role === "tool" && !entry.tool.pendingCard && entry.tool.detailIndex == null && unfinished(entry.tool.status)) {
       entry.tool.status = "cancelled";
       historyChanged(index);
     }
@@ -893,7 +926,11 @@ function interrupt() {
 
 const earlyEvents: AcpEvent[] = [];
 function recordCompletion(status: "done" | "failed" | "cancelled") {
-  if (busy.value) appendEntries({ role: "execution", start: turnStart, duration: Date.now() - startedAt.value, status });
+  stream.flush();
+  if (!busy.value) return;
+  appendEntries({ role: "execution", start: turnStart, duration: Date.now() - startedAt.value, status });
+  const end = entries.value.length;
+  void nextTick(() => compactSaved(end)).catch(() => { /* Keep originals for retry. */ });
 }
 function handle(e: AcpEvent) {
   if (e.run !== run || !run) return;
@@ -904,7 +941,10 @@ function handle(e: AcpEvent) {
   }
   applyEvent(e);
 }
+const stream = textStream(chunk);
 function applyEvent(e: AcpEvent) {
+  const kind = e.kind === "update" ? e.params?.update?.sessionUpdate : undefined;
+  if (kind !== "agent_message_chunk" && kind !== "agent_thought_chunk") stream.flush();
   if ("params" in e && info.value?.sessionId && e.params?.sessionId && e.params.sessionId !== info.value.sessionId) return;
   switch (e.kind) {
     case "log": {
@@ -921,6 +961,7 @@ function applyEvent(e: AcpEvent) {
     case "exit":
       // Selagi menyambung, kesalahannya sudah dilaporkan `start`.
       if (!running.value) return;
+      unlisten?.();
       const exited = run;
       run = 0;
       sessionUsage = undefined;
@@ -966,7 +1007,7 @@ function applyEvent(e: AcpEvent) {
     updateTool(response.tool);
     return;
   }
-  if (response) return chunk(response.role, response.text, response.id);
+  if (response) return stream.push(response.role, response.text, response.id);
   switch (update?.sessionUpdate) {
     case "usage_update":
       return sessionUsage?.recordContext(update);
@@ -1188,7 +1229,10 @@ async function start(approved?: ApprovedWorkerProfile) {
   }).catch(() => {});
   showLogs.value = changing.value = false;
   try {
-    await ready;
+    unlisten?.();
+    const subscription = subscribeRun(mine, handle);
+    unlisten = subscription.unsubscribe;
+    await subscription.ready;
     if (mine !== run) return false;
     if (managedPolicy.value && teamBypassFlag.test(live.value.command)) {
       throw new Error(t("Hapus opsi bypass dari perintah profil sebelum memakainya dalam orkestrator.", "Remove bypass flags from the profile command before using it in an orchestrator."));
@@ -1242,7 +1286,13 @@ async function start(approved?: ApprovedWorkerProfile) {
       note(error.value);
     }
   } finally {
-    if (mine === run) connecting.value = false;
+    if (mine === run) {
+      connecting.value = false;
+      if (!running.value) {
+        unlisten?.();
+        earlyEvents.length = 0;
+      }
+    }
   }
 }
 
@@ -1250,6 +1300,9 @@ async function start(approved?: ApprovedWorkerProfile) {
 async function stop() {
   sendNext.value = undefined;
   for (const q of queue.value.splice(0)) finishTask(q.task, "cancelled");
+  stream.flush();
+  unlisten?.();
+  earlyEvents.length = 0;
   const previous = run;
   run = 0;
   sessionUsage = undefined;
@@ -1377,6 +1430,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
       files: linkedFiles,
       images: quoteInlineImages,
     });
+    stream.flush();
     const promptUsage = readPromptUsage(result);
     if (promptUsage) turn.recordUsage(promptUsage, true);
     if (mine !== run || (worker && turn.cancelled)) {
@@ -1996,13 +2050,10 @@ onMounted(() => {
   void invoke<AgentSkill[]>("agent_skills").then((list) => {
     if (!skills.value.length) skills.value = list;
   }).catch(() => {});
-  ready = listen<AcpEvent>("acp-event", (e) => handle(e.payload)).then(off => {
-    if (unmounted) off();
-    else unlisten = off;
-  });
   interrupt();
 });
 onUnmounted(() => {
+  stream.flush();
   unmounted = true;
   unlisten?.();
   if (running.value || connecting.value) void stop();
@@ -2062,10 +2113,12 @@ onUnmounted(() => {
       <nav
         v-if="marks.length > 1"
         ref="rail"
+        @scroll.passive="railTop = rail?.scrollTop ?? 0"
         :aria-label="t('Navigasi pesan', 'Message navigation')"
         class="absolute top-1/2 right-2 z-10 flex max-h-[60%] -translate-y-1/2 flex-col items-end gap-[5px] overflow-y-auto py-1 [scrollbar-width:none]"
       >
-        <AppTooltip v-for="m in marks" :key="m.i" v-memo="[m.text, m.user, activeMark === m.i, agentName, lang]" :text="m.text" side="left"
+        <div class="flex shrink-0 flex-col items-end gap-[5px]" :style="{ height: marks.length * markHeight + 'px', paddingTop: firstMark * markHeight + 'px' }">
+        <AppTooltip v-for="m in visibleMarks" :key="m.i" v-memo="[m.text, m.user, activeMark === m.i, agentName, lang]" :text="m.text" side="left"
           content-class="max-w-72 rounded-lg border bg-popover px-3 py-2 text-popover-foreground whitespace-normal shadow-md [&>svg]:hidden">
           <button
             type="button"
@@ -2083,6 +2136,7 @@ onUnmounted(() => {
             <p class="mt-0.5 line-clamp-3 text-muted-foreground">{{ m.text }}</p>
           </template>
         </AppTooltip>
+        </div>
       </nav>
     </TooltipProvider>
 
@@ -2221,11 +2275,10 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <template v-else-if="entry.role === 'tool'">
+            <AgentToolImages v-else-if="entry.role === 'tool'" :tool="entry.tool" :data-entry="i" v-slot="{ tool }">
               <div
-                v-for="(image, j) in toolImages(entry.tool)"
+                v-for="(image, j) in toolImages(tool)"
                 :key="j"
-                :data-entry="j ? undefined : i"
                 class="group/img relative w-fit max-w-full"
               >
                 <Button
@@ -2252,7 +2305,7 @@ onUnmounted(() => {
                   </Button>
                 </AppTooltip>
               </div>
-            </template>
+            </AgentToolImages>
 
             <AgentExecutionSummary v-else-if="entry.role === 'execution' && rowTurn" :turn="rowTurn" />
             <div v-else-if="entry.role === 'plan'" v-show="entry.plan.length" class="ml-3 border-l pl-3">
@@ -2359,7 +2412,7 @@ onUnmounted(() => {
           size="icon-sm"
           class="absolute -top-11 left-1/2 -translate-x-1/2 rounded-full bg-card shadow-md dark:bg-card"
           :aria-label="t('Ke pesan terbaru', 'Jump to latest')"
-          @click="toBottom"
+          @click="stick = true; nextTick(toBottom)"
         >
           <ArrowDown />
         </Button>

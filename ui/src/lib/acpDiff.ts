@@ -7,6 +7,7 @@ export function changedFiles(tools: AcpToolCall[]) {
   const files = new Map<string, FileDiff[]>();
   for (const tool of tools) {
     if (tool.status !== "completed") continue;
+    for (const path of tool.diffPaths ?? []) if (!files.has(path)) files.set(path, []);
     for (const d of tool.content ?? []) {
       if (d.type !== "diff") continue;
       const history = files.get(d.path) ?? [];

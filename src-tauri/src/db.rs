@@ -445,6 +445,153 @@ pub fn chat_history_load(thread: String) -> Result<tauri::ipc::Response, String>
     Ok(tauri::ipc::Response::new(history.into_bytes()))
 }
 
+/// The first request includes a light index for navigation, search and prompt
+/// context. Only the requested page contains activity cards. Large tool bodies
+/// stay in SQLite until an expanded row or an inline image needs them.
+fn history_card(raw: &str, index: usize, in_page: bool) -> Result<serde_json::Value, String> {
+    use serde_json::{json, Value};
+    let mut entry: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    // Keep user and answer text searchable. Attachments and long thoughts
+    // aren't needed by search, scroll markers or restored prompt context.
+    if !in_page && raw.len() > 4096 {
+        if entry["role"] == "thought" {
+            let text = entry["text"].as_str().unwrap_or_default().trim();
+            return Ok(json!({"role":"thought","text":text.chars().take(160).collect::<String>(),"pendingContent":true}));
+        }
+        if entry["role"] == "user" {
+            if let Some(fields) = entry.as_object_mut() {
+                fields.remove("picks");
+                if let Some(quotes) = fields.get_mut("quotes").and_then(Value::as_array_mut) {
+                    for quote in quotes {
+                        if let Some(image) = quote.get_mut("image").and_then(Value::as_object_mut) {
+                            image.remove("url");
+                        }
+                    }
+                }
+                fields.insert("pendingContent".into(), true.into());
+            }
+        }
+    }
+    if entry["role"] != "tool" {
+        return Ok(entry);
+    }
+    let tool = entry.get_mut("tool").filter(|v| v.is_object()).ok_or("Invalid tool history")?;
+    let image = tool["content"].as_array().is_some_and(|blocks| blocks.iter().any(|b|
+        b["type"] == "content" && b["content"]["type"] == "image"
+            && b["content"]["data"].as_str().is_some_and(|s| !s.is_empty())
+    ));
+    if !in_page {
+        return Ok(json!({"role":"tool","tool":{"toolCallId":"","hasImage":image,"pendingCard":true}}));
+    }
+    if raw.len() <= 4096 {
+        return Ok(entry);
+    }
+    let mut card = json!({"detailIndex":index, "hasImage":image});
+    for field in ["toolCallId", "kind", "name", "status", "locations"] {
+        if !tool[field].is_null() {
+            card[field] = tool[field].take();
+        }
+    }
+    if let Some(title) = tool["title"].as_str() {
+        card["title"] = title.chars().take(512).collect::<String>().into();
+    }
+    let input = &tool["rawInput"];
+    let command = input.get("command").filter(|v| !v.is_null()).or_else(|| input.get("cmd"));
+    if let Some(cmd) = command {
+        let line = match cmd.as_array() {
+            Some(parts) => parts.iter().take(12).filter_map(Value::as_str)
+                .map(|s| s.chars().take(512).collect::<String>()).collect::<Vec<_>>().join(" "),
+            None => cmd.as_str().unwrap_or_default().chars().take(512).collect(),
+        };
+        card["rawInput"] = json!({"command":line});
+    }
+    for key in ["exitCode", "exit_code"] {
+        if tool["rawOutput"][key].is_number() {
+            card["rawOutput"] = json!({"exitCode":tool["rawOutput"][key]});
+            break;
+        }
+    }
+    if let Some(blocks) = tool["content"].as_array() {
+        let paths: Vec<_> = blocks.iter().filter(|b| b["type"] == "diff")
+            .filter_map(|b| b["path"].as_str()).collect();
+        if !paths.is_empty() {
+            card["diffPaths"] = json!(paths);
+        }
+    }
+    Ok(json!({"role":"tool","tool":card}))
+}
+
+fn history_page(c: &Connection, thread: &str, before: Option<usize>) -> Result<Vec<u8>, String> {
+    let (prefix, end) = chat_history_range(thread);
+    let from = before.unwrap_or(0).saturating_sub(128);
+    let lower = format!("{prefix}{from:020}");
+    let upper = before.map(|stop| format!("{prefix}{stop:020}")).unwrap_or(end);
+    // Recent pages often consist entirely of per-entry updates. In that
+    // case don't decrypt and parse a multi-megabyte legacy row on each turn.
+    let mut st = c.prepare("SELECT key FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key")
+        .map_err(|e| e.to_string())?;
+    let mut changed = Vec::new();
+    for row in st.query_map(params![lower, upper], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())? {
+        let key = row.map_err(|e| e.to_string())?;
+        let index = key[prefix.len()..].parse::<usize>().map_err(|_| "Invalid chat history index")?;
+        changed.push(index);
+    }
+    let base = if before == Some(from + changed.len()) {
+        None
+    } else {
+        kv_read(c, &format!("vanta-agent-history-{thread}"))?
+    };
+    let legacy: Vec<&RawValue> = serde_json::from_str(base.as_deref().unwrap_or("[]")).map_err(|e| e.to_string())?;
+    let latest = changed.last().copied().map_or(0, |i| i.saturating_add(1));
+    let stop = before.unwrap_or_else(|| legacy.len().max(latest));
+    if stop - from > legacy.len().saturating_sub(from) + changed.len() {
+        return Err("Missing chat history entry".into());
+    }
+    let start = stop.saturating_sub(128);
+    let mut output = format!(r#"{{"start":{start},"entries":["#).into_bytes();
+    let mut st = c.prepare("SELECT key, value FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key")
+        .map_err(|e| e.to_string())?;
+    let mut rows = st.query(params![lower, upper]).map_err(|e| e.to_string())?;
+    let mut changes = changed.into_iter().peekable();
+    for i in from..stop {
+        let owned;
+        let raw = if changes.next_if_eq(&i).is_some() {
+            let row = rows.next().map_err(|e| e.to_string())?.ok_or("Missing chat history entry")?;
+            let key: String = row.get(0).map_err(|e| e.to_string())?;
+            owned = open("kv", &key, row.get(1).map_err(|e| e.to_string())?)?;
+            owned.as_str()
+        } else {
+            legacy.get(i).ok_or("Missing chat history entry")?.get()
+        };
+        if i > from { output.push(b','); }
+        serde_json::to_writer(&mut output, &history_card(raw, i, i >= start)?).map_err(|e| e.to_string())?;
+    }
+    output.extend_from_slice(b"]}");
+    Ok(output)
+}
+
+#[tauri::command(async)]
+pub fn chat_history_page(thread: String, before: Option<usize>) -> Result<tauri::ipc::Response, String> {
+    let c = db()?.lock().unwrap();
+    history_page(&c, &thread, before).map(tauri::ipc::Response::new)
+}
+
+fn history_detail(c: &Connection, thread: &str, index: usize) -> Result<Vec<u8>, String> {
+    let (prefix, _) = chat_history_range(thread);
+    if let Some(entry) = kv_read(c, &format!("{prefix}{index:020}"))? {
+        return Ok(entry.into_bytes());
+    }
+    let base = kv_read(c, &format!("vanta-agent-history-{thread}"))?.ok_or("Missing chat history")?;
+    let entries: Vec<&RawValue> = serde_json::from_str(&base).map_err(|e| e.to_string())?;
+    Ok(entries.get(index).ok_or("Missing chat history entry")?.get().as_bytes().to_vec())
+}
+
+#[tauri::command(async)]
+pub fn chat_history_detail(thread: String, index: usize) -> Result<tauri::ipc::Response, String> {
+    let c = db()?.lock().unwrap();
+    history_detail(&c, &thread, index).map(tauri::ipc::Response::new)
+}
+
 fn chat_history_range(thread: &str) -> (String, String) {
     // '/' and '0' are adjacent in SQLite's binary collation.
     (format!("agent-history/{thread}/"), format!("agent-history/{thread}0"))
@@ -661,6 +808,54 @@ mod tests {
         for (key, _) in rows {
             kv_set(key.into(), None).unwrap();
         }
+    }
+
+    #[test]
+    fn paged_history_preserves_absolute_indexes_and_full_tool_details() {
+        use serde_json::{json, Value};
+        let _serial = TEST_DB_SERIAL.lock().unwrap_or_else(|guard| guard.into_inner());
+        let thread = "history-pages";
+        let key = format!("vanta-agent-history-{thread}");
+        let mut base = vec![json!({"role":"agent","text":"old reply"}); 130];
+        let tool = json!({"role":"tool","tool":{
+            "toolCallId":"abc","title":"run","status":"completed","kind":"execute",
+            "rawInput":{"command":["cargo","test"],"body":"z".repeat(20000)},
+            "rawOutput":{"exit_code":1,"text":"x".repeat(100000)},
+            "content":[{"type":"diff","path":"app.rs","newText":"new"},
+                       {"type":"content","content":{"type":"image","data":"abc"}}]
+        }});
+        base[0] = tool.clone();
+        base[2] = json!({"role":"user","text":"ask","picks":["x".repeat(10000)]});
+        kv_set(key.clone(), Some(json!(base).to_string())).unwrap();
+        chat_history_save(thread.into(), vec![(129, tool.to_string()), (130, tool.to_string())]).unwrap();
+        {
+            let c = db().unwrap().lock().unwrap();
+            let bytes = history_page(&c, thread, None).unwrap();
+            assert!(bytes.len() < 10000);
+            let page: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(page["start"], 3);
+            assert_eq!(page["entries"][0]["tool"]["pendingCard"], true);
+            assert_eq!(page["entries"][1]["text"], "old reply");
+            assert_eq!(page["entries"][2]["pendingContent"], true);
+            assert!(page["entries"][2].get("picks").is_none());
+            let card = &page["entries"][129]["tool"];
+            assert_eq!(card["detailIndex"], 129);
+            assert_eq!(card["rawInput"]["command"], "cargo test");
+            assert_eq!(card["rawOutput"]["exitCode"], 1);
+            assert_eq!(card["diffPaths"][0], "app.rs");
+            assert_eq!(card["hasImage"], true);
+            let older: Value = serde_json::from_slice(&history_page(&c, thread, Some(3)).unwrap()).unwrap();
+            assert_eq!(older["entries"].as_array().unwrap().len(), 3);
+            assert_eq!(older["entries"][0]["tool"]["detailIndex"], 0);
+            assert_eq!(older["entries"][2], base[2]);
+            for i in [0, 129, 130] {
+                assert_eq!(serde_json::from_slice::<Value>(&history_detail(&c, thread, i).unwrap()).unwrap(), tool);
+            }
+            assert!(history_page(&c, thread, Some(132)).is_err());
+            assert!(history_detail(&c, thread, 131).is_err());
+        }
+        kv_set(key, None).unwrap();
+        assert!(history_detail(&db().unwrap().lock().unwrap(), thread, 129).is_err());
     }
 
     #[test]

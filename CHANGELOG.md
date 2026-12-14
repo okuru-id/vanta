@@ -4,6 +4,15 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.1.47] - 2026-12-14
+
+### Diubah
+
+- Mengurangi pemakaian RAM WebView saat membuka percakapan Agent yang panjang. Vanta merender pesan di sekitar posisi gulir dan memuat detail keluaran tool saat diperlukan. Pesan lama tetap bisa dicari.
+- Membatasi cache gambar dan detail tool hingga sekitar 32 MiB serta menggabungkan pembaruan teks selama Agent menjawab.
+- Memuat terminal, pengaturan, dan panel ruang kerja saat dibutuhkan serta mengurangi aktivitas antarmuka ketika jendela disembunyikan ke tray.
+- Menonaktifkan akselerasi grafis WebView utama di Linux untuk mengurangi pemakaian RAM.
+
 ## [0.1.46] - 2026-12-14
 
 ### Ditambahkan
@@ -189,6 +198,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.1.47]: https://github.com/okuru-id/vanta/compare/v0.1.46...v0.1.47
 [0.1.46]: https://github.com/okuru-id/vanta/compare/v0.1.45...v0.1.46
 [0.1.45]: https://github.com/okuru-id/vanta/compare/v0.1.44...v0.1.45
 [0.1.44]: https://github.com/okuru-id/vanta/compare/v0.1.43...v0.1.44

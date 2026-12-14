@@ -163,12 +163,21 @@ fn main() {
             // Vanta hanya memuat satu halaman lokal, jadi pakai model paling hemat.
             #[cfg(target_os = "linux")]
             if let Some(w) = app.get_webview_window("main") {
-                use webkit2gtk::{CacheModel, WebContextExt, WebViewExt};
+                use webkit2gtk::{CacheModel, HardwareAccelerationPolicy, LoadEvent, SettingsExt, WebContextExt, WebViewExt};
                 if let Err(err) = w.with_webview(|v| {
                     let webview = v.inner();
                     if let Some(ctx) = webview.context() {
                         ctx.set_cache_model(CacheModel::DocumentViewer);
                     }
+                    // Terapkan sesudah navigasi awal agar WebKit tidak kehilangan
+                    // permukaan gambar saat window dibuat. Hanya untuk UI utama.
+                    webview.connect_load_changed(|view, state| {
+                        if state == LoadEvent::Finished {
+                            if let Some(settings) = view.settings() {
+                                settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
+                            }
+                        }
+                    });
                     window_resize::attach(&webview);
                 }) {
                     activity_log::record(app.handle(), activity_log::Level::Error, "ui", "webview_setup_failed", "", "");
@@ -210,7 +219,9 @@ fn main() {
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
-                    let _ = window.hide();
+                    if window.hide().is_ok() {
+                        let _ = tauri::Emitter::emit(window, "main-in-tray", true);
+                    }
                     activity_log::record(window.app_handle(), activity_log::Level::Info, "app", "hidden_to_tray", "", "");
                 }
             }
@@ -225,6 +236,8 @@ fn main() {
             db::kv_load_settings,
             db::kv_get,
             db::chat_history_load,
+            db::chat_history_page,
+            db::chat_history_detail,
             db::chat_history_save,
             pets::pets_list,
             pets::pet_sheet,

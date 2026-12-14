@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import LockScreen from "@/components/LockScreen.vue";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { flushDb } from "./db";
+import { chatCache } from "./byteCache";
 
 export interface MasterStatus { enabled: boolean; unlocked: boolean }
 
@@ -38,5 +39,6 @@ export function waitForUnlock(): Promise<void> {
 export async function lockNow() {
   await flushDb();
   await invoke("master_lock");
+  chatCache.clear();
   locked.value = true;
 }

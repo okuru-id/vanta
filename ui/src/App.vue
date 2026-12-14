@@ -62,46 +62,35 @@ import { Tabs, TabsTrigger } from "@/components/ui/tabs";
 import AnimatedTabsList from "@/components/AnimatedTabsList.vue";
 import SettingRow from "@/components/SettingRow.vue";
 import CodexPetSprite from "@/components/CodexPetSprite.vue";
-import PetChooser from "@/components/PetChooser.vue";
 import vantaCatSheet from "@/assets/vanta-cat.webp";
 import vantaRobotCatSheet from "@/assets/vanta-robot-cat.webp";
 import { petSheet, type CodexPose } from "@/lib/pets";
-import AgentSettings from "@/components/AgentSettings.vue";
-import AgentOrchestratorSettings from "@/components/AgentOrchestratorSettings.vue";
 import SwitchField from "@/components/SwitchField.vue";
 import { Toaster } from "@/components/ui/sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
 import CommandPalette, { type PaletteAction } from "@/components/CommandPalette.vue";
 import LockScreen from "@/components/LockScreen.vue";
-import ActivityLogPanel from "@/components/ActivityLogPanel.vue";
 import MasterPasswordSettings from "@/components/MasterPasswordSettings.vue";
 import { locked } from "@/lib/master";
 import { listenWorkspaceTools } from "@/lib/workspaceTools";
 import ContextActions from "@/components/ContextActions.vue";
 import ConnectionTable from "@/components/ConnectionTable.vue";
 import GroupPicker from "@/components/GroupPicker.vue";
-import OverviewDashboard from "@/components/OverviewDashboard.vue";
 import { manualPlaces } from "@/lib/geo";
-import WorkspaceFiles from "@/components/WorkspaceFiles.vue";
-import WorkspaceVault from "@/components/WorkspaceVault.vue";
-import WorkspaceKeys from "@/components/WorkspaceKeys.vue";
-import WorkspaceSnippets from "@/components/WorkspaceSnippets.vue";
 import AgentWorkspace from "@/components/AgentWorkspace.vue";
 import FortiForm from "@/components/FortiForm.vue";
 import FontPicker from "@/components/FontPicker.vue";
 import KindIcon from "@/components/KindIcon.vue";
 import SshForm from "@/components/SshForm.vue";
-import SplitTerminal from "@/components/SplitTerminal.vue";
 import TabStrip from "@/components/TabStrip.vue";
-import TerminalSettings from "@/components/TerminalSettings.vue";
 import ShortcutSettings from "@/components/ShortcutSettings.vue";
 import { isRecordingShortcut, matchesShortcut, shortcutAria, shortcutLabel } from "@/lib/shortcuts";
 import TransferForm from "@/components/TransferForm.vue";
 import WireguardForm from "@/components/WireguardForm.vue";
 import OpenvpnForm from "@/components/OpenvpnForm.vue";
 import NetbirdForm from "@/components/NetbirdForm.vue";
-import { useEventListener, useTimeoutFn } from "@vueuse/core";
+import { useDocumentVisibility, useEventListener, useTimeoutFn } from "@vueuse/core";
 import TerminalPasswordDialog from "@/components/TerminalPasswordDialog.vue";
 import WindowControls from "@/components/WindowControls.vue";
 import TerminalSshMenu from "@/components/TerminalSshMenu.vue";
@@ -182,6 +171,17 @@ const workspaceTools = [
   ...NAV.slice(0, 4), { view: "proxy", icon: Route }, quickNav[1], ...NAV.slice(4),
   { view: "vault", icon: LockKeyhole }, { view: "keys", icon: KeyRound },
 ] as const;
+const PetChooser = defineAsyncComponent(() => import("@/components/PetChooser.vue"));
+const AgentSettings = defineAsyncComponent(() => import("@/components/AgentSettings.vue"));
+const AgentOrchestratorSettings = defineAsyncComponent(() => import("@/components/AgentOrchestratorSettings.vue"));
+const ActivityLogPanel = defineAsyncComponent(() => import("@/components/ActivityLogPanel.vue"));
+const OverviewDashboard = defineAsyncComponent(() => import("@/components/OverviewDashboard.vue"));
+const WorkspaceFiles = defineAsyncComponent(() => import("@/components/WorkspaceFiles.vue"));
+const WorkspaceVault = defineAsyncComponent(() => import("@/components/WorkspaceVault.vue"));
+const WorkspaceKeys = defineAsyncComponent(() => import("@/components/WorkspaceKeys.vue"));
+const WorkspaceSnippets = defineAsyncComponent(() => import("@/components/WorkspaceSnippets.vue"));
+const SplitTerminal = defineAsyncComponent(() => import("@/components/SplitTerminal.vue"));
+const TerminalSettings = defineAsyncComponent(() => import("@/components/TerminalSettings.vue"));
 const WorkspaceProxy = defineAsyncComponent(() => import("@/components/WorkspaceProxy.vue"));
 const preferenceTab = ref("general");
 /** Data terenkripsi dihapus dari layar kunci: muat ulang supaya daftar di memori ikut kosong. */
@@ -213,6 +213,17 @@ function title(v: View) {
 }
 
 const view = ref<View>(startPage.value);
+const documentVisibility = useDocumentVisibility();
+const inTray = ref(false);
+const uiVisible = computed(() => !inTray.value && documentVisibility.value !== "hidden");
+const trayListener = listen<boolean>("main-in-tray", e => { inTray.value = e.payload; });
+onUnmounted(() => void trayListener.then(off => off()));
+onMounted(async () => {
+  await trayListener;
+  const visible = await getCurrentWindow().isVisible().catch(() => undefined);
+  if (typeof visible === "boolean") inTray.value = !visible;
+});
+useEventListener(window, "focus", () => { inTray.value = false; });
 const isWorkspaceTool = computed(() => workspaceTools.some(item => item.view === view.value));
 const hasWorkspaceHeaderContent = computed(() =>
   ["connections", "ssh", "local", "vpn"].includes(view.value),
@@ -1131,9 +1142,9 @@ watch(needsMeshStatus, (needed, _, onCleanup) => {
 watch(() => view.value === "detail" ? form.value?.kind : undefined, kind => {
   if (kind === "tailscale" || kind === "netbird") void meshPoll();
 });
-watch(() => view.value === "vpn" || view.value === "overview", (showClock, _, onCleanup) => {
+watch(() => uiVisible.value && (view.value === "vpn" || view.value === "overview"), (showClock, _, onCleanup) => {
   if (!showClock) return;
-  const tick = () => { if (!document.hidden) now.value = Date.now(); };
+  const tick = () => { now.value = Date.now(); };
   tick();
   const timer = window.setInterval(tick, 1000);
   onCleanup(() => window.clearInterval(timer));
@@ -1684,7 +1695,7 @@ async function installUpdate() {
       <AgentWorkspace
         ref="agentWorkspace"
         v-show="view === 'agent'"
-        :active="view === 'agent'"
+        :active="view === 'agent' && uiVisible"
         :tasks-open="tasksOpen"
         :sidebar-mini="sidebarMini"
         @state="(running, busy, count, waiting) => Object.assign(agent, { running, busy, count, waiting })"
@@ -2247,7 +2258,7 @@ async function installUpdate() {
       <button
         type="button"
         class="pet-button fixed z-40 flex touch-none select-none items-center justify-center rounded-lg bg-transparent"
-        :class="{ 'pet-still': !petAnimate }"
+        :class="{ 'pet-still': !petAnimate || !uiVisible }"
         :style="{
           '--pet-size': `${PET_SIZES[petSize]?.rem ?? 6}rem`,
           '--pet-speed': petRate,
@@ -2265,7 +2276,7 @@ async function installUpdate() {
         tabindex="-1"
       >
         <span v-if="builtInPetSleeping" aria-hidden="true" class="pet-nap size-full" :class="{ 'robot-nap': robotPet }" />
-        <CodexPetSprite v-else :sheet="displayedPetSheet" :pose="codexPose" :animate="petAnimate" :speed="petRate" />
+        <CodexPetSprite v-else :sheet="displayedPetSheet" :pose="codexPose" :animate="petAnimate && uiVisible" :speed="petRate" />
       </button>
     </AppTooltip>
     </ContextActions>

@@ -6,6 +6,7 @@ import { Collapsible, CollapsibleTrigger, CollapsibleContent } from "@/component
 import { t } from "@/lib/i18n";
 import { finished, type ActivityItem } from "@/lib/acpTimeline";
 import AgentMarkdown from "./AgentMarkdown.vue";
+import { useToolDetails } from "@/lib/chatDetails";
 import AgentToolDetail from "./AgentToolDetail.vue";
 
 /** One 24px activity row; details mount only while expanded. */
@@ -28,7 +29,8 @@ const state = computed(() => {
   if (!finished(status)) return { icon: LoaderCircle, text: status === "pending" ? t("Menunggu", "Pending") : t("Berjalan", "Running"), class: "text-muted-foreground", spin: true };
   return undefined;
 });
-const rawEvent = computed(() => JSON.stringify(tool.value, null, 2));
+const { details, failed } = useToolDetails(() => open.value && tool.value ? [tool.value] : []);
+const rawEvent = computed(() => raw.value && open.value ? JSON.stringify(details.value[0], null, 2) : "");
 </script>
 
 <template>
@@ -45,8 +47,9 @@ const rawEvent = computed(() => JSON.stringify(tool.value, null, 2));
     </CollapsibleTrigger>
     <CollapsibleContent class="ml-2.5 grid min-w-0 gap-1 border-l py-1 pl-3">
       <AgentMarkdown v-if="item.thought !== undefined" class="text-[12.5px] text-muted-foreground" :text="item.thought" :streaming="streaming" :cwd="cwd" />
-      <template v-else-if="tool">
-        <AgentToolDetail :tool="tool" class="min-w-0" />
+      <p v-else-if="failed" role="alert">{{ t("Gagal memuat detail.", "Could not load details.") }}</p>
+      <template v-else-if="details[0]">
+        <AgentToolDetail :tool="details[0]" class="min-w-0" />
         <Collapsible v-model:open="raw">
           <CollapsibleTrigger as-child>
             <Button variant="ghost" size="xs" class="h-6 px-1.5 text-[11px] text-muted-foreground">{{ raw ? t("Sembunyikan event ACP", "Hide ACP event") : t("Event ACP mentah", "Raw ACP event") }}</Button>

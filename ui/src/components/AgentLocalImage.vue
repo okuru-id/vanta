@@ -1,4 +1,5 @@
 <script lang="ts">
+import { chatCache } from "@/lib/byteCache";
 import { invoke } from "@tauri-apps/api/core";
 
 const LOCAL_IMAGE_MIME: Record<string, string> = {
@@ -16,6 +17,7 @@ interface CacheEntry {
   url?: string;
   promise?: Promise<string>;
   refs: number;
+  bytes?: number;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -86,6 +88,7 @@ function acquireImage(path: string): Promise<string> {
     clearTimeout(entry.timer);
     entry.timer = undefined;
   }
+  chatCache.remove(entry);
   entry.refs++;
   if (entry.url) return Promise.resolve(entry.url);
   if (!entry.promise) {
@@ -99,6 +102,8 @@ function acquireImage(path: string): Promise<string> {
           return "";
         }
         current.url = url;
+        current.bytes = bytes.byteLength;
+        if (!current.refs) cacheIdle(path, current);
         return url;
       })
       .catch((err) => {
@@ -109,19 +114,24 @@ function acquireImage(path: string): Promise<string> {
   return entry.promise;
 }
 
+function cacheIdle(path: string, entry: CacheEntry) {
+  function dispose() {
+    clearTimeout(entry.timer);
+    chatCache.remove(entry);
+    if (cache.get(path) !== entry || entry.refs) return;
+    if (entry.url) URL.revokeObjectURL(entry.url);
+    cache.delete(path);
+  }
+  clearTimeout(entry.timer);
+  entry.timer = setTimeout(dispose, 5000);
+  chatCache.keep(entry, entry.bytes ?? 0, dispose);
+}
+
 function releaseImage(path: string) {
   const entry = cache.get(path);
   if (!entry) return;
   entry.refs = Math.max(0, entry.refs - 1);
-  if (entry.refs === 0 && !entry.timer) {
-    entry.timer = setTimeout(() => {
-      const current = cache.get(path);
-      if (current && current.refs === 0) {
-        if (current.url) URL.revokeObjectURL(current.url);
-        cache.delete(path);
-      }
-    }, 5000);
-  }
+  if (entry.refs === 0) cacheIdle(path, entry);
 }
 </script>
 
@@ -159,6 +169,7 @@ function detach() {
 watch(
   () => props.path,
   async (nextPath) => {
+    const id = ++requestId;
     detach();
     url.value = "";
     failed.value = false;
@@ -170,7 +181,6 @@ watch(
       url.value = nextPath;
       return;
     }
-    const id = ++requestId;
     activePath = nextPath;
     try {
       const resolved = await acquireImage(nextPath);

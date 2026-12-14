@@ -1,6 +1,8 @@
 // Pengaturan UI dimuat dari SQLite sebelum app di-mount. Riwayat dibaca saat thread dibuka.
 import { invoke } from "@tauri-apps/api/core";
-import { effectScope, nextTick, ref, toRaw, watch, type EffectScope, type Ref } from "vue";
+import { flushStreams } from "./acpStream";
+import type { AgentEntry } from "./agentThreads";
+import { markRaw, effectScope, nextTick, ref, toRaw, watch, type EffectScope, type Ref } from "vue";
 
 const PREFIX = "vanta-";
 const HISTORY_PREFIX = "vanta-agent-history-";
@@ -42,7 +44,7 @@ export function dbSet(key: string, value: string | null) {
   invoke("kv_set", { key, value }).catch(() => {});
 }
 
-addEventListener("beforeunload", () => [...pending.values()].forEach((flush) => void flush().catch(() => {})));
+addEventListener("beforeunload", () => void flushDb());
 
 /** Hapus key dari database dan dari memori (ref, watcher, cache), contoh riwayat thread yang dihapus. */
 export async function dbDelete(key: string) {
@@ -67,6 +69,7 @@ export async function flushDb(key?: string) {
     await (pending.get(key)?.() ?? writing.get(key));
     return;
   }
+  flushStreams();
   const writes = [...pending.values()].map(flush => flush());
   await Promise.allSettled([...writes, ...writing.values()]);
 }
@@ -128,11 +131,11 @@ function scheduleDbSave<T>(key: string, state: Ref<T>, onError?: (e: unknown) =>
 
 /** Chat memiliki riwayatnya selama masih terpasang. Hanya penulisan yang tertunda
  *  boleh menahan referensi setelah chat dilepas. */
-export function useThreadChat<Entry, Proposal>(id: string, onSaveError: (e: unknown) => void) {
+export function useThreadChat<Proposal>(id: string, onSaveError: (e: unknown) => void) {
   const historyKey = HISTORY_PREFIX + id;
   const proposalKey = PROPOSAL_PREFIX + id;
   const keys = [historyKey, proposalKey];
-  const entries = ref<Entry[]>([]) as Ref<Entry[]>;
+  const entries = ref<AgentEntry[]>([]) as Ref<AgentEntry[]>;
   const proposal = ref<Proposal | null>(null) as Ref<Proposal | null>;
   const loaded = ref(false);
   const scope = effectScope(true);
@@ -153,7 +156,14 @@ export function useThreadChat<Entry, Proposal>(id: string, onSaveError: (e: unkn
     const indexes = [...dirtyEntries];
     if (!indexes.length) return;
     const history = toRaw(entries.value);
-    const updates = indexes.map(index => [index, JSON.stringify(toRaw(history[index]))]);
+    const updates = indexes.map(index => {
+      const entry = toRaw(history[index]);
+      // A collapsed card must never overwrite its full tool output.
+      if (isPreview(entry) || (entry.role === "tool" && entry.tool.detailIndex != null)) {
+        throw new Error("Cannot persist a history preview");
+      }
+      return [index, JSON.stringify(entry)];
+    });
     dirtyEntries.clear();
     pending.delete(historyKey);
     const write = invoke<void>("chat_history_save", { thread: id, updates })
@@ -177,10 +187,79 @@ export function useThreadChat<Entry, Proposal>(id: string, onSaveError: (e: unkn
     saveTimer = setTimeout(() => void saveHistory().catch(() => {}), 300);
   }
 
-  function appendEntries(...items: Entry[]) {
+  function appendEntries(...items: AgentEntry[]) {
     const start = entries.value.length;
     entries.value.push(...items);
     historyChanged(start, items.length);
+  }
+
+  async function page(before?: number) {
+    const data = await invoke<ArrayBuffer>("chat_history_page", { thread: id, before });
+    const result: { start: number; entries: AgentEntry[] } = JSON.parse(new TextDecoder().decode(data));
+    if (!Array.isArray(result.entries) || !Number.isSafeInteger(result.start) || result.start < 0 ||
+        (before && !result.entries.length) ||
+        (before != null && result.start + result.entries.length !== before)) throw new Error("Invalid history page");
+    for (const entry of result.entries) {
+      if (entry.role !== "system") markRaw(entry);
+    }
+    return result;
+  }
+
+  // Keep absolute indexes stable for quotes, execution records and concurrent saves.
+  const loads = new Map<number, Promise<number>>();
+  const previews = new Map<number, AgentEntry>();
+  let savedEnd = 0;
+  let visibleStart = 0, visibleEnd = 0;
+  function isPreview(entry: AgentEntry) {
+    return entry.role === "tool" ? entry.tool.pendingCard : "pendingContent" in entry && entry.pendingContent;
+  }
+
+  async function ensureCards(from: number, to: number) {
+    visibleStart = from;
+    visibleEnd = to;
+    for (const [i, preview] of previews) {
+      if (i >= from && i < to) continue;
+      entries.value[i] = preview;
+      previews.delete(i);
+    }
+    for (let i = Math.min(savedEnd, to) - 1; i >= from && !closed; i--) {
+      if (i < visibleStart || i >= visibleEnd || !isPreview(entries.value[i])) continue;
+      const before = i + 1;
+      let loadingPage = loads.get(before);
+      if (!loadingPage) {
+        loadingPage = page(before).then(({ start, entries: cards }) => {
+          if (closed) return start;
+          cards.forEach((card, offset) => {
+            const index = start + offset;
+            if (index < visibleStart || index >= visibleEnd || !isPreview(entries.value[index])) return;
+            previews.set(index, entries.value[index]);
+            entries.value[index] = card;
+          });
+          return start;
+        }).finally(() => loads.delete(before));
+        loads.set(before, loadingPage);
+      }
+      i = await loadingPage;
+    }
+  }
+
+  // Only replace immutable tools after their final version was committed.
+  async function compactSaved(end: number) {
+    if (end <= savedEnd || closed) return;
+    await flushDb(historyKey);
+    if (closed || dirtyEntries.size || writing.has(historyKey)) return;
+    for (let i = end - 1; i >= savedEnd; i--) {
+      const entry = entries.value[i];
+      if (entry?.role !== "tool" || entry.tool.detailIndex != null || entry.tool.pendingCard) continue;
+      const { start, entries: cards } = await page(i + 1);
+      if (closed || dirtyEntries.size || writing.has(historyKey)) return;
+      for (let j = Math.max(start, savedEnd); j <= i; j++) {
+        const card = cards[j - start];
+        if (card.role === "tool" && entries.value[j].role === "tool") entries.value[j] = card;
+      }
+      i = start;
+    }
+    savedEnd = Math.max(savedEnd, end);
   }
 
   async function read() {
@@ -189,12 +268,12 @@ export function useThreadChat<Entry, Proposal>(id: string, onSaveError: (e: unkn
     await Promise.all(keys.map(flushDb));
     if (closed) return false;
     const [history, proposed] = await Promise.all([
-      invoke<ArrayBuffer>("chat_history_load", { thread: id }),
+      page(),
       invoke<string | null>("kv_get", { key: proposalKey }),
     ]);
     if (closed) return false;
-    const parsed = JSON.parse(new TextDecoder().decode(history));
-    if (!Array.isArray(parsed)) throw new Error("Invalid thread history");
+    const parsed = history.entries;
+    savedEnd = parsed.length;
     const parsedProposal = proposed == null ? null : JSON.parse(proposed);
     entries.value = parsed;
     proposal.value = parsedProposal;
@@ -216,7 +295,7 @@ export function useThreadChat<Entry, Proposal>(id: string, onSaveError: (e: unkn
     await Promise.allSettled(keys.map(flushDb));
   }
 
-  return { entries, appendEntries, historyChanged, proposal, loaded, load, release };
+  return { entries, appendEntries, historyChanged, ensureCards, compactSaved, proposal, loaded, load, release };
 }
 
 /** Store immutable batches outside the startup prefix so opening the app doesn't load

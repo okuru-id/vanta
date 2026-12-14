@@ -393,7 +393,9 @@ fn refresh(app: &AppHandle) {
 
 pub fn show_window(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
+        if w.show().is_ok() {
+            let _ = tauri::Emitter::emit(&w, "main-in-tray", false);
+        }
         let _ = w.unminimize();
         let _ = w.set_focus();
     }

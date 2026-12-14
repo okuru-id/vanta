@@ -62,7 +62,9 @@ export function normalizeResponse(update?: AcpUpdate, protocolVersion = 1) {
 /** Merge a tool_call or tool_call_update into the current turn. Empty fields mean "unchanged";
  *  an update that arrives before its tool_call creates the entry, and the later tool_call fills it. */
 export function upsertTool(entries: AgentEntry[], from: number, change: AcpToolCall) {
-  const fields = Object.fromEntries(Object.entries(change).filter(([k, v]) => v != null && k !== "sessionUpdate"));
+  const fields = Object.fromEntries(Object.entries(change).filter(([k, v]) =>
+    v != null && !["sessionUpdate", "pendingCard", "detailIndex", "hasImage", "diffPaths"].includes(k),
+  ));
   for (let i = entries.length - 1; i >= from; i--) {
     const e = entries[i];
     if (e.role === "tool" && e.tool.toolCallId === change.toolCallId) {
@@ -77,7 +79,7 @@ export function upsertTool(entries: AgentEntry[], from: number, change: AcpToolC
 export const finished = (status?: string | null) => status === "completed" || status === "failed" || status === "cancelled";
 
 export function toolHasImage(tool: AcpToolCall) {
-  return (tool.content ?? []).some(b => b.type === "content" && b.content?.type === "image" && !!b.content.data);
+  return tool.hasImage || (tool.content ?? []).some(b => b.type === "content" && b.content?.type === "image" && !!b.content.data);
 }
 
 type Execution = Extract<AgentEntry, { role: "execution" }>;
@@ -186,8 +188,8 @@ export type ConversationRow =
 /** Rows to render from `from`: a live summary follows the turn's content once a reply starts.
  *  Other summaries appear at the turn start. Thoughts and tool calls are grouped in the
  *  summary, with tool images left inline. A turn cut by pagination is aggregated whole. */
-export function conversationRows(entries: AgentEntry[], segments: TurnSegment[], options: { from?: number; scope?: string; liveStart?: number } = {}) {
-  const { from = 0, scope = "", liveStart = -1 } = options;
+export function conversationRows(entries: AgentEntry[], segments: TurnSegment[], options: { from?: number; to?: number; scope?: string; liveStart?: number } = {}) {
+  const { from = 0, to = entries.length, scope = "", liveStart = -1 } = options;
   const rows: ConversationRow[] = [];
   const byStart = new Map(segments.map(s => [s.start, s]));
   let turn: TurnActivity | undefined;
@@ -206,7 +208,7 @@ export function conversationRows(entries: AgentEntry[], segments: TurnSegment[],
   };
   const cut = segments.find(s => s.start < from && s.end > from);
   if (cut) open(cut);
-  for (let i = from; i < entries.length; i++) {
+  for (let i = from; i < to; i++) {
     if (turn && i >= turn.end) close();
     const segment = byStart.get(i);
     if (segment) open(segment);
@@ -217,7 +219,7 @@ export function conversationRows(entries: AgentEntry[], segments: TurnSegment[],
   }
   close();
   const pending = byStart.get(entries.length);
-  if (pending) open(pending);
+  if (pending && to === entries.length) open(pending);
   return rows;
 }
 
@@ -346,4 +348,27 @@ export function validationResults(tools: AcpToolCall[]) {
     const passed = exit !== undefined ? exit === 0 : tool.status === "failed" ? false : undefined;
     return { tool, exit, passed };
   });
+}
+
+/** Mirror historyWindowStart without splitting a turn or leaving its user prompt alone. */
+export function historyWindowEnd(entries: AgentEntry[], segments: TurnSegment[], from: number, targetRows: number, liveStart = -1) {
+  let cursor = from;
+  let count = 0;
+  let s = 0;
+  while (cursor < entries.length && count < targetRows) {
+    while (s < segments.length && segments[s].end <= cursor) s++;
+    const seg = segments[s];
+    if (entries[cursor].role === "user") { count++; cursor++; }
+    if (seg && seg.start <= cursor && cursor < seg.end) {
+      if (segmentHasTurnHeader(entries, seg, liveStart)) count++;
+      while (cursor < seg.end) {
+        if (isVisibleEntry(entries[cursor])) count++;
+        cursor++;
+      }
+    } else if (cursor < entries.length && entries[cursor].role !== "user") {
+      if (isVisibleEntry(entries[cursor])) count++;
+      cursor++;
+    }
+  }
+  return cursor;
 }

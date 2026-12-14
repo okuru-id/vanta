@@ -370,6 +370,11 @@ export type AcpToolContent =
 
 /** Di `tool_call_update` hanya field yang berubah yang dikirim. */
 export interface AcpToolCall {
+  /** Read-only projections of persisted history. */
+  detailIndex?: number;
+  hasImage?: boolean;
+  pendingCard?: boolean;
+  diffPaths?: string[];
   toolCallId: string;
   title?: string | null;
   name?: string | null;
