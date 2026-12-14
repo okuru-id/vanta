@@ -4,6 +4,13 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.1.49] - 2026-12-14
+
+### Diperbaiki
+
+- Memperbaiki tes proxy metadata yang menghentikan pembuatan paket macOS. Soket tes sekarang menunggu permintaan masuk dengan batas waktu.
+- Mencegah tes orkestrator gagal saat berjalan bersamaan dengan tes master password.
+
 ## [0.1.48] - 2026-12-14
 
 ### Diubah
@@ -210,6 +217,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.1.49]: https://github.com/okuru-id/vanta/compare/v0.1.48...v0.1.49
 [0.1.48]: https://github.com/okuru-id/vanta/compare/v0.1.47...v0.1.48
 [0.1.47]: https://github.com/okuru-id/vanta/compare/v0.1.46...v0.1.47
 [0.1.46]: https://github.com/okuru-id/vanta/compare/v0.1.45...v0.1.46

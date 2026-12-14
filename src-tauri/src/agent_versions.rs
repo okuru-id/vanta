@@ -861,6 +861,8 @@ mod tests {
             while start.elapsed() < Duration::from_secs(3) {
                 match proxy.accept() {
                     Ok((mut request, _)) => {
+                        // macOS inherits nonblocking mode from the listener.
+                        request.set_nonblocking(false).unwrap();
                         request.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
                         let mut bytes = [0; 2048];
                         assert!(request.read(&mut bytes).unwrap() > 0);

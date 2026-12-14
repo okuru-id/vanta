@@ -435,6 +435,7 @@ mod tests {
 
     #[test]
     fn workflow_validates_dag_and_keeps_permission_overrides_private() {
+        let _guard = crate::db::TEST_DB_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);").unwrap();
         kv_write(&conn, PROFILES_KEY, Some(r#"[{"id":"A","name":"Lead"},{"id":"B","name":"PM"},{"id":"C","name":"QA"}]"#)).unwrap();
@@ -471,6 +472,7 @@ mod tests {
 
     #[test]
     fn workflow_stores_worker_model_and_validates_quota_failover() {
+        let _guard = crate::db::TEST_DB_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);").unwrap();
         kv_write(&conn, PROFILES_KEY, Some(r#"[{"id":"A","name":"Lead"},{"id":"B","name":"UI"},{"id":"C","name":"QA"},{"id":"D","name":"Backup"}]"#)).unwrap();
