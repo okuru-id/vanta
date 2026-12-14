@@ -369,11 +369,7 @@ fn serve_remote(mut client: TcpStream, origin: &str) -> std::io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// MCP "vanta-browser": agent bisa membuka dan memakai browser ini lewat tool MCP. Setiap sesi ACP
-// yang memiliki thread mendapat server stdio `vanta --mcp-browser <port> <token> <thread>`; proses itu
-// hanya meneruskan baris JSON-RPC ke socket lokal di aplikasi utama, yang menjalankan tool-nya
-// di UI (event `browser-tool`, dijawab lewat `browser_tool_result`).
-
+// MCP stdio: satu bridge per sesi ACP meneruskan JSON-RPC ke aplikasi utama.
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
 use std::sync::mpsc::{channel, Sender};
@@ -420,25 +416,17 @@ pub fn start_mcp(app: AppHandle) {
 }
 
 /// Daftar `mcpServers` untuk `session/new` ACP; kosong bila socket gagal dibuka.
-/// `scope` = scope task manager untuk server `vanta-tasks`.
 pub fn mcp_servers(scope: &str, thread: Option<&str>) -> Value {
     let (Some((port, secret)), Ok(exe)) = (MCP.get(), std::env::current_exe()) else { return json!([]) };
-    let exe = exe.to_string_lossy();
-    let mut servers = vec![
-        json!({ "name": "vanta-tasks", "command": exe, "args": ["--mcp-tasks", port.to_string(), secret, scope], "env": [] }),
-        json!({ "name": "vanta-orchestrator", "command": exe, "args": ["--mcp-orchestrator", port.to_string(), secret], "env": [] }),
-        json!({ "name": "vanta-resources", "command": exe, "args": ["--mcp-resources", port.to_string(), secret], "env": [] }),
-        json!({ "name": "vanta-vpn", "command": exe, "args": ["--mcp-vpn", port.to_string(), secret], "env": [] }),
-    ];
-    for service in Service::ALL {
-        servers.push(json!({ "name": service.name(), "command": exe, "args": [service.flag(), port.to_string(), secret], "env": [] }));
-    }
-    if let Some(thread) = thread {
-        servers.push(json!({ "name": "vanta-browser", "command": exe, "args": ["--mcp-browser", port.to_string(), secret, thread], "env": [] }));
-    }
-    json!(servers)
+    json!([{
+        "name": "vanta",
+        "command": exe.to_string_lossy(),
+        "args": ["--mcp-stdio", &port.to_string(), secret, &json!([scope, thread]).to_string()],
+        "env": []
+    }])
 }
 
+#[derive(Clone, Copy)]
 enum McpTarget<'a> {
     Browser(&'a str),
     Tasks(&'a str),
@@ -446,6 +434,42 @@ enum McpTarget<'a> {
     Resources,
     Vpn,
     Workspace(Service),
+}
+
+impl McpTarget<'_> {
+    fn catalog(self) -> (&'static str, &'static str, Value) {
+        match self {
+            Self::Browser(_) => ("vanta-browser", INSTRUCTIONS, tools()),
+            Self::Tasks(_) => ("vanta-tasks", crate::task::INSTRUCTIONS, crate::task::tools()),
+            Self::Orchestrator => ("vanta-orchestrator", crate::orchestrator::INSTRUCTIONS, crate::orchestrator::tools()),
+            Self::Resources => ("vanta-resources", crate::resource_usage::INSTRUCTIONS, crate::resource_usage::tools()),
+            Self::Vpn => ("vanta-vpn", crate::mcp_vpn::INSTRUCTIONS, crate::mcp_vpn::tools()),
+            Self::Workspace(service) => (service.name(), service.instructions(), service.tools()),
+        }
+    }
+
+    fn call(self, app: &AppHandle, tools: &Value, tool: &str, args: Value) -> Value {
+        match self {
+            Self::Browser(thread) => call_tool(app, thread, tool, args),
+            Self::Tasks(scope) => crate::task::call_tool(app, scope, tool, &args),
+            Self::Orchestrator => crate::orchestrator::call_tool(app, tool, args),
+            Self::Resources => crate::resource_usage::call_tool(app, tool, args),
+            Self::Vpn => crate::mcp_vpn::call_tool(app, tool, &args),
+            Self::Workspace(service) => service.call(app, tools, tool, &args),
+        }
+    }
+}
+
+fn session_targets<'a>(scope: &'a str, thread: Option<&'a str>) -> Vec<McpTarget<'a>> {
+    let mut targets = vec![McpTarget::Tasks(scope), McpTarget::Orchestrator, McpTarget::Resources, McpTarget::Vpn];
+    targets.extend(Service::ALL.map(McpTarget::Workspace));
+    targets.extend(thread.map(McpTarget::Browser));
+    targets
+}
+
+pub fn run_mcp_bridge(port: Option<&String>, secret: Option<&String>, context: Option<&String>) -> i32 {
+    let (Some(secret), Some(context)) = (secret, context) else { return 2 };
+    relay_stdio(port, &format!("stdio\t{secret}\t{context}"))
 }
 
 pub fn run_browser_bridge(port: Option<&String>, secret: Option<&String>, thread: Option<&String>) -> i32 {
@@ -477,10 +501,6 @@ pub fn run_workspace_bridge(flag: &str, port: Option<&String>, secret: Option<&S
 
 fn bridge(port: Option<&String>, secret: Option<&String>, target: McpTarget<'_>) -> i32 {
     let (Some(port), Some(secret)) = (port, secret) else { return 2 };
-    let Ok(mut socket) = TcpStream::connect(format!("127.0.0.1:{port}")) else {
-        eprintln!("Vanta tidak berjalan.");
-        return 1;
-    };
     let hello = match target {
         McpTarget::Browser(thread) => format!("browser\t{secret}\t{thread}"),
         McpTarget::Tasks(scope) => format!("{secret}\t{scope}"),
@@ -488,6 +508,15 @@ fn bridge(port: Option<&String>, secret: Option<&String>, target: McpTarget<'_>)
         McpTarget::Resources => format!("resources\t{secret}"),
         McpTarget::Workspace(service) => format!("{}\t{secret}", service.flag()),
         McpTarget::Vpn => format!("vpn\t{secret}"),
+    };
+    relay_stdio(Some(port), &hello)
+}
+
+fn relay_stdio(port: Option<&String>, hello: &str) -> i32 {
+    let Some(port) = port else { return 2 };
+    let Ok(mut socket) = TcpStream::connect(format!("127.0.0.1:{port}")) else {
+        eprintln!("Vanta tidak berjalan.");
+        return 1;
     };
     if writeln!(socket, "{hello}").is_err() {
         return 1;
@@ -516,32 +545,48 @@ fn mcp_session(stream: TcpStream, app: &AppHandle, secret: &str) -> std::io::Res
     let mut out = stream.try_clone()?;
     let mut lines = BufReader::new(stream).lines();
     let hello = lines.next().transpose()?.unwrap_or_default();
-    let (given, target) = match hello.split_once('\t') {
-        Some(("browser", rest)) => {
-            let Some((token, thread)) = rest.split_once('\t') else { return Ok(()) };
-            (token, McpTarget::Browser(thread))
+    let context;
+    let (name, targets) = if let Some(rest) = hello.strip_prefix("stdio\t") {
+        let Some((given, encoded)) = rest.split_once('\t') else { return Ok(()) };
+        if given != secret {
+            return Ok(());
         }
-        Some(("orchestrator", token)) => (token, McpTarget::Orchestrator),
-        Some(("resources", token)) => (token, McpTarget::Resources),
-        Some(("vpn", token)) => (token, McpTarget::Vpn),
-        Some((flag, token)) if flag.starts_with("--mcp-") => {
-            let Some(service) = Service::from_flag(flag) else { return Ok(()) };
-            (token, McpTarget::Workspace(service))
+        let Ok(decoded) = serde_json::from_str::<(String, Option<String>)>(encoded) else { return Ok(()) };
+        context = decoded;
+        ("vanta", session_targets(&context.0, context.1.as_deref()))
+    } else {
+        let (given, target) = match hello.split_once('\t') {
+            Some(("browser", rest)) => {
+                let Some((token, thread)) = rest.split_once('\t') else { return Ok(()) };
+                (token, McpTarget::Browser(thread))
+            }
+            Some(("orchestrator", token)) => (token, McpTarget::Orchestrator),
+            Some(("resources", token)) => (token, McpTarget::Resources),
+            Some(("vpn", token)) => (token, McpTarget::Vpn),
+            Some((flag, token)) if flag.starts_with("--mcp-") => {
+                let Some(service) = Service::from_flag(flag) else { return Ok(()) };
+                (token, McpTarget::Workspace(service))
+            }
+            Some((token, scope)) => (token, McpTarget::Tasks(scope)),
+            None => return Ok(()),
+        };
+        if given != secret {
+            return Ok(());
         }
-        Some((token, scope)) => (token, McpTarget::Tasks(scope)),
-        None => return Ok(()),
+        (target.catalog().0, vec![target])
     };
-    if given != secret {
-        return Ok(());
+    let catalogs: Vec<_> = targets.into_iter().map(|target| (target, target.catalog())).collect();
+    let instructions = catalogs.iter().map(|(_, (_, instructions, _))| *instructions).collect::<Vec<_>>().join("\n\n");
+    let mut routes = HashMap::new();
+    let mut tools = Vec::new();
+    for (target, (_, _, catalog)) in &catalogs {
+        for tool in catalog.as_array().into_iter().flatten() {
+            if let Some(name) = tool["name"].as_str() {
+                routes.insert(name, (*target, catalog));
+                tools.push(tool);
+            }
+        }
     }
-    let (name, instructions, tools) = match target {
-        McpTarget::Browser(_) => ("vanta-browser", INSTRUCTIONS, tools()),
-        McpTarget::Tasks(_) => ("vanta-tasks", crate::task::INSTRUCTIONS, crate::task::tools()),
-        McpTarget::Orchestrator => ("vanta-orchestrator", crate::orchestrator::INSTRUCTIONS, crate::orchestrator::tools()),
-        McpTarget::Resources => ("vanta-resources", crate::resource_usage::INSTRUCTIONS, crate::resource_usage::tools()),
-        McpTarget::Workspace(service) => (service.name(), service.instructions(), service.tools()),
-        McpTarget::Vpn => ("vanta-vpn", crate::mcp_vpn::INSTRUCTIONS, crate::mcp_vpn::tools()),
-    };
     for line in lines {
         let Ok(msg) = serde_json::from_str::<Value>(&line?) else { continue };
         let Some(id) = msg.get("id").cloned() else { continue }; // notifikasi: tidak dijawab
@@ -557,22 +602,18 @@ fn mcp_session(stream: TcpStream, app: &AppHandle, secret: &str) -> std::io::Res
             "tools/call" => {
                 let tool = msg["params"]["name"].as_str().unwrap_or("");
                 let args = msg["params"]["arguments"].clone();
-                let response = match target {
-                    McpTarget::Browser(thread) => call_tool(app, thread, tool, args),
-                    McpTarget::Tasks(scope) => crate::task::call_tool(app, scope, tool, &args),
-                    McpTarget::Orchestrator => crate::orchestrator::call_tool(app, tool, args),
-                    McpTarget::Resources => crate::resource_usage::call_tool(app, tool, args),
-                    McpTarget::Workspace(service) => service.call(app, &tools, tool, &args),
-                    McpTarget::Vpn => crate::mcp_vpn::call_tool(app, tool, &args),
+                let route = routes.get(tool);
+                let response = match route {
+                    Some((target, catalog)) => target.call(app, catalog, tool, args),
+                    None => json!({ "content": [{ "type": "text", "text": "Tool MCP tidak dikenal." }], "isError": true }),
                 };
-                let known = tools.as_array().is_some_and(|items| items.iter().any(|item| item["name"].as_str() == Some(tool)));
                 let (level, detail) = if response["isError"] == true {
                     (crate::activity_log::Level::Error, "failed")
                 } else {
                     (crate::activity_log::Level::Info, "completed")
                 };
                 if !matches!((tool, level), ("task_list" | "browser_status" | "browser_selected", crate::activity_log::Level::Info)) {
-                    crate::activity_log::record(app, level, "mcp", if known { tool } else { "unknown_tool" }, detail, "");
+                    crate::activity_log::record(app, level, "mcp", if route.is_some() { tool } else { "unknown_tool" }, detail, "");
                 }
                 Ok(response)
             }
@@ -648,6 +689,29 @@ mod tests {
     use super::{browser_proxy, local_cookie, local_path, same_site_path};
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn consolidated_mcp_keeps_unique_tools_and_thread_scoping() {
+        use super::{session_targets, McpTarget};
+        use std::collections::HashSet;
+
+        let targets = session_targets("project#thread", Some("thread"));
+        assert!(matches!(targets[0], McpTarget::Tasks("project#thread")));
+        assert!(matches!(targets.last(), Some(McpTarget::Browser("thread"))));
+        let mut names = HashSet::new();
+        for target in targets {
+            let (_, instructions, tools) = target.catalog();
+            assert!(!instructions.is_empty());
+            for tool in tools.as_array().unwrap() {
+                let name = tool["name"].as_str().unwrap().to_string();
+                assert!(names.insert(name), "duplicate tool name");
+            }
+        }
+        for name in ["task_list", "resource_usage", "vpn_list", "ssh_list", "proxy_list", "snippet_list", "logs_list", "browser_status"] {
+            assert!(names.contains(name), "missing {name}");
+        }
+        assert!(!session_targets("project", None).into_iter().any(|target| matches!(target, McpTarget::Browser(_))));
+    }
 
     #[test]
     fn local_path_only_for_local_urls() {

@@ -103,15 +103,9 @@ export function buildAgentLaunchSpec(
   platform: PlatformFlags,
 ): AgentLaunchSpec {
   let command = opts.command.trim();
-  // Adapter Claude dari npx sering tanpa binary bawaan (dependensi opsional) dan gagal dengan
-  // "Claude native binary not found"; pakai `claude` yang terpasang bila variabelnya belum diisi.
-  if (!platform.windows && /claude-(agent|code)-acp/.test(command) && !command.includes("CLAUDE_CODE_EXECUTABLE=")) {
-    return { command: `CLAUDE_CODE_EXECUTABLE="\${CLAUDE_CODE_EXECUTABLE:-$(command -v claude)}" ${command}`, env: {} };
-  }
   const hasNamedAccount = !!opts.account?.trim();
   if (opts.isCodex && hasNamedAccount && opts.accountDir) {
-    if (platform.windows) return { command, env: { CODEX_HOME: opts.accountDir } };
-    return { command: inCodexAccountPosix(opts.accountDir, command), env: {} };
+    return { command, env: { CODEX_HOME: opts.accountDir } };
   }
   if (opts.isVibe && hasNamedAccount && opts.accountDir) {
     if (platform.windows) return { command, env: { VIBE_HOME: opts.accountDir, VIBE_TEST_DISABLE_KEYRING: "1" } };

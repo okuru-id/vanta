@@ -1338,7 +1338,7 @@ type WorkerOutcome = { status: "succeeded" | "failed" | "cancelled"; text: strin
 type PrerequisiteOutput = { worker: string; output: string };
 type WorkerInput = { prerequisites: PrerequisiteOutput[]; finish: (outcome: WorkerOutcome) => void };
 
-async function send(text = draft.value.trim(), report = false, files: Attachment[] = [], task?: TaskRef, worker?: WorkerInput, referenced: AgentQuote[] = []): Promise<string> {
+async function send(text = draft.value.trim(), report = false, files: Attachment[] = [], task?: TaskRef, worker?: WorkerInput, referenced: AgentQuote[] = [], shots: string[] = []): Promise<string> {
   if (!text || busy.value || !running.value || !sessionUsage) return "";
   // Sesi thread lama masih kosong (riwayat ikut pesan pertama dalam bentuk ringkas), jadi /compact agent pasti gagal.
   if (!report && restoredContext && /^\/compact\b/.test(text)) {
@@ -1360,8 +1360,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
   let workerOutcome: WorkerOutcome | undefined;
   if (!report) {
     if (!entries.value.some(e => e.role === "user")) emit("title", text.split("\n")[0].slice(0, 72));
-    const shots = splitPicks(text).chips.map((c) => c.image ?? "");
-    appendEntries({ role: "user", text, ...(files.length && { files: files.map(f => f.path) }), ...(shots.some(Boolean) && { picks: shots }), ...(referenced.length && { quotes: referenced }) });
+    appendEntries({ role: "user", text, ...(files.length && { files: files.map(f => f.path) }), ...(shots.some(Boolean) && { picks: shots, pickIndex: "raw" }), ...(referenced.length && { quotes: referenced }) });
     setDraft("");
   }
   turnStart = entries.value.length;
@@ -1401,7 +1400,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
       return "";
     }
     const steps = parent && !slashCommand && !report
-      ? `Vanta task manager: parent task ID ${parent.id} for this request. For work with several meaningful steps, create and maintain a plan as the work changes. Vanta mirrors ACP plan updates as subtasks. If you use the vanta-tasks tools instead, pass parentId ${parent.id} to task_add and keep each subtask's status up to date. Use one method for the same steps. Answer simple requests directly.\n\n`
+      ? `Vanta task manager: parent task ID ${parent.id} for this request. For work with several meaningful steps, create and maintain a plan as the work changes. Vanta mirrors ACP plan updates as subtasks. If you use the Vanta task tools instead, pass parentId ${parent.id} to task_add and keep each subtask's status up to date. Use one method for the same steps. Answer simple requests directly.\n\n`
       : "";
     turn.submitted = true;
     // Lampiran gambar dan gambar ber-path hanya dikirim sebagai teks lokasi file, bukan blok base64.
@@ -1537,13 +1536,13 @@ function flushReports() {
     if (i >= 0) {
       paused = false;
       const [next] = queue.value.splice(i, 1);
-      void send(next.text, false, next.files, next.task, undefined, next.quotes);
+      void send(next.text, false, next.files, next.task, undefined, next.quotes, next.shots);
       return;
     }
   }
   // Antrean pesan jalan setelah laporan delegasi; berhenti bila giliran tadi dibatalkan.
   const next = queue.value.length && !paused && queue.value.shift();
-  if (next) void send(next.text, false, next.files, next.task, undefined, next.quotes);
+  if (next) void send(next.text, false, next.files, next.task, undefined, next.quotes, next.shots);
 }
 
 /** Task di task manager (lihat AgentTasks.vue); scope = folder kerja sesi. */
@@ -1574,7 +1573,7 @@ async function finishTask(task: TaskRef | undefined, status: AgentTaskStatus | n
 
 
 /** Pesan yang ditulis selagi agent bekerja; dikirim satu per satu setelah giliran selesai. */
-type QueuedItem = { text: string; files: Attachment[]; quotes?: AgentQuote[]; task?: TaskRef; id?: number };
+type QueuedItem = { text: string; files: Attachment[]; quotes?: AgentQuote[]; shots?: string[]; task?: TaskRef; id?: number };
 const queue = ref<QueuedItem[]>([]);
 /** Pesan antrean yang dipilih untuk dikirim langsung setelah giliran saat ini dibatalkan. */
 const sendNext = ref<QueuedItem>();
@@ -1619,16 +1618,18 @@ async function submit() {
   if (!draft.value.trim() && !picks.value.length && !attachments.value.length && !quotes.value.length) return;
   if (!running.value && !(await start())) return;
   const itemQuotes = quotes.value.splice(0);
+  const { text, shots } = withPicks(draft.value.trim());
   const item = {
-    text: withPicks(draft.value.trim()) || (itemQuotes.length
+    text: text || (itemQuotes.length
       ? (itemQuotes.every((q) => !!q.image)
         ? t("Lihat gambar yang di-mention.", "See the referenced image.")
         : t("Tindak lanjuti respons yang di-mention.", "Follow up on the referenced response."))
       : t("Lihat lampiran.", "See the attachments.")),
     files: attachments.value.splice(0),
     quotes: itemQuotes,
+    shots,
   };
-  if (!queueing.value) return void send(item.text, false, item.files, undefined, undefined, item.quotes);
+  if (!queueing.value) return void send(item.text, false, item.files, undefined, undefined, item.quotes, item.shots);
   const task = addTask(item.text, "queued");
   queue.value.push({ ...item, task });
   const pushed = queue.value.at(-1)!;
@@ -1644,7 +1645,7 @@ function sendQueued(i: number) {
     queue.value.splice(i, 1);
     paused = false;
     sendNext.value = undefined;
-    void send(item.text, false, item.files, item.task, undefined, item.quotes);
+    void send(item.text, false, item.files, item.task, undefined, item.quotes, item.shots);
     return;
   }
   if (sendNext.value === item) return;
@@ -1779,8 +1780,6 @@ async function onPaste(e: ClipboardEvent) {
 /** Elemen yang ditunjuk di browser: tampil sebagai chip; detailnya ditempel ke pesan saat dikirim. */
 const PICKS = "\n\n<browser-elements>";
 const picks = ref<BrowserPick[]>([]);
-/** Pratinjau elemen yang akan dikirim, per baris `label @ url`; `send` menyimpannya di riwayat (`picks`). */
-const pickImages = new Map<string, string>();
 /** Batas ukuran satu pratinjau di riwayat, supaya riwayat thread tidak terlalu besar. */
 const PICK_IMAGE_MAX = 1_000_000;
 const pickLabel = (p: BrowserPick) => p.kind === "region"
@@ -1807,8 +1806,8 @@ function removePicks(indexes: number[]) {
 }
 const pickKindLabel = (p: BrowserPick) => p.kind === "region" ? t("wilayah (kotak digambar user)", "region (box drawn by user)") : p.kind === "draw" ? t("coretan bebas user di atas halaman", "freehand drawing by user on the page") : t("elemen", "element");
 function withPicks(text: string) {
-  if (!picks.value.length) return text;
-  for (const p of picks.value) if (p.image && p.image.length <= PICK_IMAGE_MAX) pickImages.set(`${pickLabel(p)} @ ${p.url}`, p.image);
+  if (!picks.value.length) return { text, shots: [] };
+  const shots = picks.value.map(p => p.image && p.image.length <= PICK_IMAGE_MAX ? p.image : "");
   const block = picks.value.map((p) => [
     `- ${pickLabel(p)} @ ${p.url}`,
     `  kind: ${pickKindLabel(p)}`,
@@ -1819,15 +1818,15 @@ function withPicks(text: string) {
     p.styles && `  style: ${p.styles}`,
   ].filter(Boolean).join("\n")).join("\n");
   picks.value = [];
-  return `${text || t("Lihat elemen ini.", "Look at this element.")}${PICKS}\n${block}\n</browser-elements>`;
+  return { text: `${text || t("Lihat elemen ini.", "Look at this element.")}${PICKS}\n${block}\n</browser-elements>`, shots };
 }
 /** Pisahkan teks pesan dari blok elemen.
  *  Chip hasil parsing digabung per label+url+kind+teks yang sama (count = jumlah kemunculan,
  *  indexes = posisi chip asli untuk memetakan shots/picks di riwayat). */
 function splitPicks(text: string) {
   const at = text.indexOf(PICKS);
-  if (at < 0) return { text, chips: [] as { label: string; image?: string; count: number; indexes: number[]; kind?: string; url?: string }[] };
-  const raw: { label: string; url: string; kind: string; text: string; image?: string }[] = [];
+  if (at < 0) return { text, chips: [] as { label: string; count: number; indexes: number[]; kind?: string; url?: string }[] };
+  const raw: { label: string; url: string; kind: string; text: string }[] = [];
   let cur: (typeof raw)[number] | null = null;
   for (const line of text.slice(at).split("\n")) {
     if (line.startsWith("- ")) {
@@ -1841,15 +1840,22 @@ function splitPicks(text: string) {
       cur.text = line.slice(7).trim();
     }
   }
-  for (const c of raw) c.image = pickImages.get(`${c.label} @ ${c.url}`);
-  const groups = new Map<string, { label: string; url: string; kind: string; text: string; image?: string; count: number; indexes: number[] }>();
+  const groups = new Map<string, { label: string; url: string; kind: string; text: string; count: number; indexes: number[] }>();
   raw.forEach((c, i) => {
     const key = pickGroupKey({ label: c.label, url: c.url, kind: c.kind, text: c.text });
     const g = groups.get(key);
-    if (g) { g.count++; g.indexes.push(i); if (!g.image && c.image) g.image = c.image; }
+    if (g) { g.count++; g.indexes.push(i); }
     else groups.set(key, { ...c, count: 1, indexes: [i] });
   });
   return { text: text.slice(0, at), chips: [...groups.values()] };
+}
+function historyPickChips(entry: Extract<AgentEntry, { text: string }>) {
+  return splitPicks(entry.text).chips.map((chip, index) => ({
+    ...chip,
+    image: entry.pickIndex === "raw"
+      ? chip.indexes.map(i => entry.picks?.[i]).find(Boolean)
+      : entry.picks?.[index],
+  }));
 }
 function attach(pick: BrowserPick) {
   const key = pick.kind === "region" || pick.kind === "draw"
@@ -2228,7 +2234,7 @@ onUnmounted(() => {
                   </span>
                   <span v-else class="inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 text-[11px]"><FileText class="size-3 shrink-0 text-muted-foreground" /><span class="truncate">{{ baseName(f) }}</span></span>
                 </AppTooltip>
-                <template v-for="(c, j) in splitPicks(entry.text).chips.map((c) => ({ ...c, image: c.image || c.indexes.map((idx) => entry.picks?.[idx]).find(Boolean) }))" :key="j">
+                <template v-for="(c, j) in historyPickChips(entry)" :key="j">
                   <span v-if="c.image" class="relative inline-flex max-w-full">
                     <Button
                       type="button"

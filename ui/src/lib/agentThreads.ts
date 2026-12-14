@@ -101,7 +101,7 @@ export interface AgentQuote {
 
 export type AgentEntry =
   | { role: "execution"; start: number; duration: number; status: "done" | "failed" | "cancelled" }
-  | { role: "user" | "agent" | "thought" | "system" | "report"; text: string; pendingContent?: boolean; id?: string; /** Path lampiran pesan user. */ files?: string[]; /** Pratinjau elemen browser per chip pesan user ("" = tanpa gambar). */ picks?: string[]; /** Respons AI yang di-mention oleh user pada pesan ini. */ quotes?: AgentQuote[]; /** Id profil asal dan tujuan saat ganti agent. */ switch?: [string, string]; /** Jumlah kemunculan note sistem sama yang digabung. */ repeat?: number }
+  | { role: "user" | "agent" | "thought" | "system" | "report"; text: string; pendingContent?: boolean; id?: string; /** Path lampiran pesan user. */ files?: string[]; /** Pratinjau elemen browser per chip pesan user ("" = tanpa gambar). */ picks?: string[]; pickIndex?: "raw"; /** Respons AI yang di-mention oleh user pada pesan ini. */ quotes?: AgentQuote[]; /** Id profil asal dan tujuan saat ganti agent. */ switch?: [string, string]; /** Jumlah kemunculan note sistem sama yang digabung. */ repeat?: number }
   | { role: "tool"; tool: AcpToolCall }
   | { role: "plan"; plan: AcpPlanEntry[] };
 
@@ -348,8 +348,8 @@ export async function vibeLoginCommand(account: string) {
 }
 const quote = posixQuote;
 const inAccount = inAgyAccountLinux;
-/** Perintah dan variabel lingkungan saat agent dijalankan. Akun agy dipasang di depan perintah
- *  (Unix), sedangkan Codex/Vibe di Windows memakai `env` karena `acp_start` berjalan lewat cmd.exe. */
+/** Perintah dan variabel lingkungan saat agent dijalankan. Backend menyiapkan folder akun
+ *  Codex dari CODEX_HOME, sehingga perintah adapter tetap bisa dijalankan langsung. */
 export async function launchSpec(p: AgentProfile): Promise<AgentLaunchSpec> {
   await syncAgentProfiles();
   const command = p.command.trim();

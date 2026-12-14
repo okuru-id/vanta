@@ -68,8 +68,7 @@ impl Agent {
         if command.is_empty() {
             return Err(tr("Perintah agent masih kosong.", "The agent command is empty.").into());
         }
-        let direct = npx_cached(command);
-        let mut child = shell(direct.as_deref().unwrap_or(command))
+        let mut child = agent_shell(command, env)
             .current_dir(cwd)
             .envs(env)
             .stdin(Stdio::piped())
@@ -196,11 +195,10 @@ fn descendants(root: libc::pid_t) -> Vec<libc::pid_t> {
     found
 }
 
-/// `npx -y <paket> [arg…]` yang paketnya sudah ada di cache npx → jalankan binary-nya langsung.
-/// `npm exec` tetap hidup sebagai induk selama agent berjalan dan memakai ±200 MiB.
-/// Pembaruan adapter memakai slot cache yang sama (lihat `agent_versions`).
+/// Run cached npm adapters directly. On a cache miss for a built-in profile,
+/// npm resolves the adapter and exits before it takes over the ACP pipes.
 #[cfg(unix)]
-fn npx_cached(command: &str) -> Option<String> {
+fn npx_adapter_command(command: &str, env: &HashMap<String, String>) -> Option<String> {
     let mut words = command.split_ascii_whitespace();
     if words.next()? != "npx" || words.next()? != "-y" {
         return None;
@@ -210,20 +208,49 @@ fn npx_cached(command: &str) -> Option<String> {
     if package.starts_with('-') || name.contains('@') {
         return None;
     }
-    let cache = std::env::var_os("npm_config_cache")
-        .map(std::path::PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|h| h.join(".npm")))?;
-    let bin = cache.join("_npx").join(crate::agent_versions::npx_slot(package)).join("node_modules/.bin").join(name);
-    if !bin.exists() {
+    let args: Vec<_> = words.collect();
+    let cache = ["npm_config_cache", "NPM_CONFIG_CACHE"].into_iter()
+        .find_map(|key| env.get(key).map(PathBuf::from).or_else(|| std::env::var_os(key).map(PathBuf::from)))
+        .or_else(|| dirs::home_dir().map(|h| h.join(".npm")));
+    if let Some(cache) = cache {
+        let bin = cache.join("_npx").join(crate::agent_versions::npx_slot(package)).join("node_modules/.bin").join(name);
+        if let Some(path) = bin.to_str().filter(|_| bin.is_absolute() && bin.is_file()) {
+            return Some(format!("{} {}", quote_shell_word(path), args.join(" ")).trim_end().to_string());
+        }
+    }
+    if !args.is_empty() || !matches!(package, "@agentclientprotocol/codex-acp" | "@agentclientprotocol/claude-agent-acp" | "pi-acp") {
         return None;
     }
-    let rest: Vec<&str> = words.collect();
-    Some(format!("'{}' {}", bin.display(), rest.join(" ")).trim_end().to_string())
+    let script = format!(
+        r#"adapter=$(npx -y --package={package} -c 'command -v {name}' </dev/null) && exec "$adapter""#
+    );
+    Some(format!("sh -c {}", quote_shell_word(&script)))
 }
 
 #[cfg(windows)]
-fn npx_cached(_: &str) -> Option<String> {
+fn npx_adapter_command(_: &str, _: &HashMap<String, String>) -> Option<String> {
     None
+}
+
+#[cfg(unix)]
+fn quote_shell_word(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+fn agent_shell(command: &str, env: &HashMap<String, String>) -> Command {
+    let adapter = npx_adapter_command(command, env);
+    let launch = adapter.as_deref().unwrap_or(command);
+    // Keep Claude's CLI fallback after resolving the npm adapter so the
+    // environment assignment does not hide the npx command from the resolver.
+    #[cfg(unix)]
+    if (command.contains("claude-agent-acp") || command.contains("claude-code-acp"))
+        && !command.contains("CLAUDE_CODE_EXECUTABLE=")
+    {
+        return shell(&format!(
+            r#"CLAUDE_CODE_EXECUTABLE="${{CLAUDE_CODE_EXECUTABLE:-$(command -v claude)}}" {launch}"#
+        ));
+    }
+    shell(launch)
 }
 
 /// Perintah agent lewat shell user. Aplikasi yang dibuka dari menu desktop tidak membaca
@@ -1068,6 +1095,35 @@ mod tests {
         assert_eq!(env.get(std::ffi::OsStr::new("CONDA_AUTO_ACTIVATE")), Some(&Some(std::ffi::OsStr::new("false"))));
         assert_eq!(env.get(std::ffi::OsStr::new("CONDA_AUTO_ACTIVATE_BASE")), Some(&Some(std::ffi::OsStr::new("false"))));
         assert_eq!(command.get_args().collect::<Vec<_>>(), ["-ilc", "exec env agent --acp"]);
+    }
+
+    #[test]
+    fn cached_claude_and_pi_adapters_launch_directly() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let cache = std::env::temp_dir().join(format!("vanta npm '{}'", uuid::Uuid::new_v4()));
+        let env = HashMap::from([
+            ("npm_config_cache".into(), cache.to_str().unwrap().into()),
+            ("CLAUDE_CODE_EXECUTABLE".into(), "/custom path/claude".into()),
+        ]);
+        let cases = [
+            ("@agentclientprotocol/claude-agent-acp", "claude-agent-acp"),
+            ("pi-acp", "pi-acp"),
+        ];
+        for (package, name) in cases {
+            let bin = cache.join("_npx").join(crate::agent_versions::npx_slot(package)).join("node_modules/.bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let adapter = bin.join(name);
+            std::fs::write(&adapter, "#!/bin/sh\nprintf '%s' \"$CLAUDE_CODE_EXECUTABLE\"\n").unwrap();
+            std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let command = agent_shell(&format!("npx -y {package}"), &env);
+            let script = command.get_args().last().unwrap();
+            assert!(!script.to_str().unwrap().contains("npx -y"));
+            let output = Command::new("sh").arg("-c").arg(script).envs(&env).output().unwrap();
+            assert!(output.status.success());
+            assert_eq!(output.stdout, b"/custom path/claude");
+        }
+        std::fs::remove_dir_all(cache).unwrap();
     }
 
     #[test]

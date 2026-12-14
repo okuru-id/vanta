@@ -64,13 +64,13 @@ test("Windows Vibe, Claude, and Agy default login commands use PowerShell-safe l
   assert.equal(buildAgyDefaultLoginCommand({ mac: false, windows: false }), "agy acp --login");
 });
 
-test("launchSpec passes CODEX_HOME/VIBE_HOME via env on Windows and avoids POSIX prefixes for cmd.exe", () => {
+test("launchSpec preserves npm adapter commands and passes named account settings", () => {
   const win = { mac: false, windows: true, linux: false };
   const linux = { mac: false, windows: false, linux: true };
 
   const codexWin = buildAgentLaunchSpec(
     {
-      command: "npx -y @zed-industries/codex-acp",
+      command: "npx -y @agentclientprotocol/codex-acp",
       account: "akun-2",
       accountDir: String.raw`C:\Users\VMUser\AppData\Roaming\id.okuru.vanta\codex-accounts\akun-2`,
       isCodex: true,
@@ -81,13 +81,13 @@ test("launchSpec passes CODEX_HOME/VIBE_HOME via env on Windows and avoids POSIX
     win,
   );
   assert.deepEqual(codexWin, {
-    command: "npx -y @zed-industries/codex-acp",
+    command: "npx -y @agentclientprotocol/codex-acp",
     env: { CODEX_HOME: String.raw`C:\Users\VMUser\AppData\Roaming\id.okuru.vanta\codex-accounts\akun-2` },
   });
 
   const codexLinux = buildAgentLaunchSpec(
     {
-      command: "npx -y @zed-industries/codex-acp",
+      command: "npx -y @agentclientprotocol/codex-acp",
       account: "akun-2",
       accountDir: "/home/u/.local/share/vanta/codex-accounts/akun-2",
       isCodex: true,
@@ -97,8 +97,10 @@ test("launchSpec passes CODEX_HOME/VIBE_HOME via env on Windows and avoids POSIX
     },
     linux,
   );
-  assert.ok(codexLinux.command.startsWith("CODEX_HOME='/home/u/.local/share/vanta/codex-accounts/akun-2' sh -c '"));
-  assert.deepEqual(codexLinux.env, {});
+  assert.deepEqual(codexLinux, {
+    command: "npx -y @agentclientprotocol/codex-acp",
+    env: { CODEX_HOME: "/home/u/.local/share/vanta/codex-accounts/akun-2" },
+  });
 
   const vibeWin = buildAgentLaunchSpec(
     {
@@ -142,7 +144,7 @@ test("launchSpec passes CODEX_HOME/VIBE_HOME via env on Windows and avoids POSIX
     },
     linux,
   );
-  assert.ok(claudeLinux.command.startsWith('CLAUDE_CODE_EXECUTABLE="${CLAUDE_CODE_EXECUTABLE:-$(command -v claude)}" '));
+  assert.deepEqual(claudeLinux, { command: "npx -y @agentclientprotocol/claude-agent-acp", env: {} });
 
   assert.throws(
     () =>

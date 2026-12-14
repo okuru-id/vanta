@@ -445,8 +445,8 @@ pub fn chat_history_load(thread: String) -> Result<tauri::ipc::Response, String>
     Ok(tauri::ipc::Response::new(history.into_bytes()))
 }
 
-/// The first request includes a light index for navigation, search and prompt
-/// context. Only the requested page contains activity cards. Large tool bodies
+/// The first request returns a light index for navigation, search and prompt
+/// context. Only subsequent pages contain activity cards. Large tool bodies
 /// stay in SQLite until an expanded row or an inline image needs them.
 fn history_card(raw: &str, index: usize, in_page: bool) -> Result<serde_json::Value, String> {
     use serde_json::{json, Value};
@@ -521,9 +521,9 @@ fn history_card(raw: &str, index: usize, in_page: bool) -> Result<serde_json::Va
     Ok(json!({"role":"tool","tool":card}))
 }
 
-fn history_page(c: &Connection, thread: &str, before: Option<usize>) -> Result<Vec<u8>, String> {
+fn history_page(c: &Connection, thread: &str, before: Option<usize>, visible_from: Option<usize>) -> Result<Vec<u8>, String> {
     let (prefix, end) = chat_history_range(thread);
-    let from = before.unwrap_or(0).saturating_sub(128);
+    let from = before.map_or(0, |stop| stop.saturating_sub(128).max(visible_from.unwrap_or(0).min(stop)));
     let lower = format!("{prefix}{from:020}");
     let upper = before.map(|stop| format!("{prefix}{stop:020}")).unwrap_or(end);
     // Recent pages often consist entirely of per-entry updates. In that
@@ -547,8 +547,7 @@ fn history_page(c: &Connection, thread: &str, before: Option<usize>) -> Result<V
     if stop - from > legacy.len().saturating_sub(from) + changed.len() {
         return Err("Missing chat history entry".into());
     }
-    let start = stop.saturating_sub(128);
-    let mut output = format!(r#"{{"start":{start},"entries":["#).into_bytes();
+    let mut output = format!(r#"{{"start":{from},"entries":["#).into_bytes();
     let mut st = c.prepare("SELECT key, value FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key")
         .map_err(|e| e.to_string())?;
     let mut rows = st.query(params![lower, upper]).map_err(|e| e.to_string())?;
@@ -564,16 +563,17 @@ fn history_page(c: &Connection, thread: &str, before: Option<usize>) -> Result<V
             legacy.get(i).ok_or("Missing chat history entry")?.get()
         };
         if i > from { output.push(b','); }
-        serde_json::to_writer(&mut output, &history_card(raw, i, i >= start)?).map_err(|e| e.to_string())?;
+        let in_page = before.is_some();
+        serde_json::to_writer(&mut output, &history_card(raw, i, in_page)?).map_err(|e| e.to_string())?;
     }
     output.extend_from_slice(b"]}");
     Ok(output)
 }
 
 #[tauri::command(async)]
-pub fn chat_history_page(thread: String, before: Option<usize>) -> Result<tauri::ipc::Response, String> {
+pub fn chat_history_page(thread: String, before: Option<usize>, visible_from: Option<usize>) -> Result<tauri::ipc::Response, String> {
     let c = db()?.lock().unwrap();
-    history_page(&c, &thread, before).map(tauri::ipc::Response::new)
+    history_page(&c, &thread, before, visible_from).map(tauri::ipc::Response::new)
 }
 
 fn history_detail(c: &Connection, thread: &str, index: usize) -> Result<Vec<u8>, String> {
@@ -830,28 +830,32 @@ mod tests {
         chat_history_save(thread.into(), vec![(129, tool.to_string()), (130, tool.to_string())]).unwrap();
         {
             let c = db().unwrap().lock().unwrap();
-            let bytes = history_page(&c, thread, None).unwrap();
+            let bytes = history_page(&c, thread, None, None).unwrap();
             assert!(bytes.len() < 10000);
             let page: Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(page["start"], 3);
+            assert_eq!(page["start"], 0);
             assert_eq!(page["entries"][0]["tool"]["pendingCard"], true);
             assert_eq!(page["entries"][1]["text"], "old reply");
             assert_eq!(page["entries"][2]["pendingContent"], true);
             assert!(page["entries"][2].get("picks").is_none());
-            let card = &page["entries"][129]["tool"];
+            assert_eq!(page["entries"][129]["tool"]["pendingCard"], true);
+            let recent: Value = serde_json::from_slice(&history_page(&c, thread, Some(131), Some(129)).unwrap()).unwrap();
+            assert_eq!(recent["start"], 129);
+            assert_eq!(recent["entries"].as_array().unwrap().len(), 2);
+            let card = &recent["entries"][0]["tool"];
             assert_eq!(card["detailIndex"], 129);
             assert_eq!(card["rawInput"]["command"], "cargo test");
             assert_eq!(card["rawOutput"]["exitCode"], 1);
             assert_eq!(card["diffPaths"][0], "app.rs");
             assert_eq!(card["hasImage"], true);
-            let older: Value = serde_json::from_slice(&history_page(&c, thread, Some(3)).unwrap()).unwrap();
+            let older: Value = serde_json::from_slice(&history_page(&c, thread, Some(3), None).unwrap()).unwrap();
             assert_eq!(older["entries"].as_array().unwrap().len(), 3);
             assert_eq!(older["entries"][0]["tool"]["detailIndex"], 0);
             assert_eq!(older["entries"][2], base[2]);
             for i in [0, 129, 130] {
                 assert_eq!(serde_json::from_slice::<Value>(&history_detail(&c, thread, i).unwrap()).unwrap(), tool);
             }
-            assert!(history_page(&c, thread, Some(132)).is_err());
+            assert!(history_page(&c, thread, Some(132), None).is_err());
             assert!(history_detail(&c, thread, 131).is_err());
         }
         kv_set(key, None).unwrap();

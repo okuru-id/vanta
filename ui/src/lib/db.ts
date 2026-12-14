@@ -193,8 +193,8 @@ export function useThreadChat<Proposal>(id: string, onSaveError: (e: unknown) =>
     historyChanged(start, items.length);
   }
 
-  async function page(before?: number) {
-    const data = await invoke<ArrayBuffer>("chat_history_page", { thread: id, before });
+  async function page(before?: number, visibleFrom?: number) {
+    const data = await invoke<ArrayBuffer>("chat_history_page", { thread: id, before, visibleFrom });
     const result: { start: number; entries: AgentEntry[] } = JSON.parse(new TextDecoder().decode(data));
     if (!Array.isArray(result.entries) || !Number.isSafeInteger(result.start) || result.start < 0 ||
         (before && !result.entries.length) ||
@@ -227,7 +227,7 @@ export function useThreadChat<Proposal>(id: string, onSaveError: (e: unknown) =>
       const before = i + 1;
       let loadingPage = loads.get(before);
       if (!loadingPage) {
-        loadingPage = page(before).then(({ start, entries: cards }) => {
+        loadingPage = page(before, visibleStart).then(({ start, entries: cards }) => {
           if (closed) return start;
           cards.forEach((card, offset) => {
             const index = start + offset;
@@ -243,7 +243,7 @@ export function useThreadChat<Proposal>(id: string, onSaveError: (e: unknown) =>
     }
   }
 
-  // Only replace immutable tools after their final version was committed.
+  // Replace immutable entries only after their final version was committed.
   async function compactSaved(end: number) {
     if (end <= savedEnd || closed) return;
     await flushDb(historyKey);
@@ -259,7 +259,25 @@ export function useThreadChat<Proposal>(id: string, onSaveError: (e: unknown) =>
       }
       i = start;
     }
+    for (let i = savedEnd; i < end; i++) {
+      const entry = entries.value[i];
+      let preview: AgentEntry | undefined;
+      if (entry.role === "user" && (entry.picks?.some(Boolean) || entry.quotes?.some(q => q.image?.url))) {
+        preview = markRaw({
+          ...toRaw(entry),
+          picks: undefined,
+          quotes: entry.quotes?.map(q => q.image ? { ...q, image: { ...q.image, url: undefined } } : q),
+          pendingContent: true,
+        });
+      } else if (entry.role === "thought" && entry.text.length > 4096) {
+        preview = markRaw<AgentEntry>({ role: "thought", text: entry.text.trim().slice(0, 160), pendingContent: true });
+      }
+      if (!preview) continue;
+      if (i >= visibleStart && i < visibleEnd) previews.set(i, preview);
+      else entries.value[i] = preview;
+    }
     savedEnd = Math.max(savedEnd, end);
+    await ensureCards(visibleStart, visibleEnd);
   }
 
   async function read() {

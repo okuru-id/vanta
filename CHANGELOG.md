@@ -4,6 +4,18 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.1.48] - 2026-12-14
+
+### Diubah
+
+- Menggabungkan tool MCP bawaan ke server `vanta`. Sesi ACP kini memakai satu proses penghubung sambil mempertahankan nama tool dan cakupan tiap thread.
+- Membuka riwayat chat dengan indeks ringan dan memuat lampiran hanya untuk halaman yang terlihat. Pratinjau pilihan browser disimpan pada pesan yang memilikinya dan dilepas dari memori saat halaman berganti.
+- Menjalankan adapter npm Codex, Claude, dan Pi secara langsung di Linux dan macOS. Jika npm perlu mencari atau memasang adapter, prosesnya berhenti sebelum adapter mulai melayani sesi ACP.
+
+### Diperbaiki
+
+- Meneruskan `CODEX_HOME` lewat lingkungan proses agar profil Codex dengan akun bernama juga memakai peluncuran langsung. Claude tetap bisa memakai CLI yang terpasang sebagai cadangan.
+
 ## [0.1.47] - 2026-12-14
 
 ### Diubah
@@ -198,6 +210,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.1.48]: https://github.com/okuru-id/vanta/compare/v0.1.47...v0.1.48
 [0.1.47]: https://github.com/okuru-id/vanta/compare/v0.1.46...v0.1.47
 [0.1.46]: https://github.com/okuru-id/vanta/compare/v0.1.45...v0.1.46
 [0.1.45]: https://github.com/okuru-id/vanta/compare/v0.1.44...v0.1.45
