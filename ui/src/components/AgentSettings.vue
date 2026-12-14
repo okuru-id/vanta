@@ -16,6 +16,8 @@ const updating = ref("");
 </script>
 
 <script setup lang="ts">
+import type { SearchTarget } from "@/lib/global-search/types";
+import { useSearchTarget } from "@/lib/global-search/target";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
@@ -37,7 +39,8 @@ import { agentProfiles as profiles, agyLoginCommand, agyNamedAccountMessage, agy
 import { confirm } from "@/lib/confirm";
 import { t } from "@/lib/i18n";
 
-const emit = defineEmits<{ open: []; run: [command: string] }>();
+const props = defineProps<{ target?: SearchTarget }>();
+const emit = defineEmits<{ handled: []; open: []; run: [command: string] }>();
 
 interface Draft {
   id: string;
@@ -253,6 +256,10 @@ async function remove(p: AgentProfile) {
   profiles.value = profiles.value.filter((x) => x.id !== p.id);
   await writeAgentEnv(p.id, {}).catch(() => {});
 }
+const { highlighted } = useSearchTarget(props, () => emit("handled"), target => {
+  const index = profiles.value.findIndex(item => item.id === target.id);
+  return index;
+});
 </script>
 
 <template>
@@ -309,7 +316,7 @@ async function remove(p: AgentProfile) {
         </TableRow>
       </TableHeader>
       <TableBody>
-        <TableRow v-for="{ p, command, version } in rows" :key="p.id">
+        <TableRow v-for="{ p, command, version } in rows" :key="p.id" :data-search-destination="highlighted === p.id || undefined" tabindex="-1" :class="highlighted === p.id && 'bg-accent/50'">
           <TableCell class="pl-4 whitespace-normal">
             <span class="flex items-center gap-3">
               <AppTooltip :text="version && !version.installed ? t('Belum terpasang', 'Not installed') : undefined"><span class="grid size-8 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground" :class="{ 'opacity-50 grayscale': version && !version.installed }"><AgentLogo :name="p.name" :command="p.command" class="size-[18px]" /></span></AppTooltip>

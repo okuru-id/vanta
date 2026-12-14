@@ -138,6 +138,49 @@ pub fn thread_search_files(
     })
 }
 
+// Snapshot for the palette. Only names and filesystem metadata cross IPC.
+#[tauri::command(async)]
+pub fn global_file_index(
+    root: String,
+) -> Result<SearchResults<crate::workspace::FileItem>, String> {
+    crate::db::require_unlocked()?;
+    let root = thread_root(&root)?;
+    let home = dirs::home_dir().and_then(|dir| dir.canonicalize().ok());
+    // The default Files pane starts at home. Never recursively index that by default.
+    if root.parent().is_none() || home.as_ref() == Some(&root) {
+        return Ok(SearchResults {
+            items: Vec::new(),
+            truncated: false,
+        });
+    }
+    let result = file_index(&root, MAX_ENTRIES)?;
+    crate::db::require_unlocked()?;
+    Ok(result)
+}
+
+fn file_index(
+    root: &Path,
+    limit: usize,
+) -> Result<SearchResults<crate::workspace::FileItem>, String> {
+    std::fs::read_dir(root).map_err(|_| "invalid_path")?;
+    let mut items = Vec::new();
+    let mut truncated = false;
+    for (index, entry) in entries(root, false).enumerate() {
+        if index >= limit {
+            truncated = true;
+            break;
+        }
+        if index % 256 == 0 && crate::db::is_locked_inner() {
+            return Err("locked".into());
+        }
+        let Ok(entry) = entry else { continue };
+        if entry.file_type().is_some_and(|kind| kind.is_file()) && entry.path().to_str().is_some() {
+            items.push(crate::workspace::local_item(entry.path()));
+        }
+    }
+    Ok(SearchResults { items, truncated })
+}
+
 fn preview(line: &str, start: usize) -> String {
     let before = &line[..start];
     let from = before
@@ -235,6 +278,28 @@ pub fn thread_search_text(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn palette_index_is_bounded_and_skips_hidden_ignored_and_linked_files() {
+        let _guard = crate::db::TEST_DB_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("vanta-index-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join("node_modules")).unwrap();
+        fs::write(root.join(".gitignore"), "ignored.txt").unwrap();
+        fs::write(root.join("ignored.txt"), "hidden").unwrap();
+        fs::write(root.join("node_modules/pkg.js"), "dependency").unwrap();
+        fs::write(root.join(".env"), "secret").unwrap();
+        fs::write(root.join("notes.txt"), "text").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join(".env"), root.join("alias")).unwrap();
+        let index = file_index(&root, 100).unwrap();
+        assert_eq!(index.items.len(), 1);
+        assert_eq!(index.items[0].name, "notes.txt");
+        assert_eq!(index.items[0].size, 4);
+        assert!(file_index(&root, 1).unwrap().truncated);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn searches_nested_files_and_preserves_editor_coordinates() {

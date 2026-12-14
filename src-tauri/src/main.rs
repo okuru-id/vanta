@@ -314,7 +314,7 @@ fn main() {
             file_editor::read_thread_workbook,
             thread_line_blame::agent_line_blame,
             thread_git::thread_git_status, thread_git::thread_git_diff,
-            thread_search::thread_search_files, thread_search::thread_search_text,
+            thread_search::thread_search_files, thread_search::thread_search_text, thread_search::global_file_index,
             workspace::vault_value, workspace::browse_folder, workspace::browse_thread_folder, workspace::search_files, workspace::inspect_key, workspace::generate_key, workspace::deploy_key, workspace::key_text, workspace::export_key, workspace::tunnel_stats, workspace::resolve_host,
             netbird::nb_status,
             netbird::nb_profiles,

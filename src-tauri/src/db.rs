@@ -280,6 +280,14 @@ pub fn master_status() -> Result<MasterStatus, String> {
     Ok(MasterStatus { enabled, unlocked: !enabled || KEY.lock().unwrap().is_some() })
 }
 
+pub(crate) fn require_unlocked() -> Result<(), String> {
+    if master_status()?.unlocked {
+        Ok(())
+    } else {
+        Err(locked())
+    }
+}
+
 fn unlock_with(password: &str) -> Result<(), String> {
     let c = db()?.lock().unwrap();
     let master = read_master(&c)?.ok_or_else(|| tr("Master password belum diatur", "No master password is set"))?;
@@ -974,6 +982,9 @@ mod tests {
         // Terkunci: rahasia tidak terbaca, tabel profil tidak boleh tertimpa.
         lock_db();
         assert!(is_locked());
+        assert!(require_unlocked().is_err());
+        assert!(crate::thread_search::global_file_index("~".into()).is_err());
+        assert!(crate::workspace::search_files(None, ".".into(), "x".into()).is_err());
         assert!(kv_get("vanta-m-snippets".into()).is_err());
         assert_eq!(secret_get("m1"), None);
         assert!(profiles_load().is_err());

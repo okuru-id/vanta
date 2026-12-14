@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type { SearchTarget } from "@/lib/global-search/types";
+import { useSearchTarget } from "@/lib/global-search/target";
 import AppTooltip from "@/components/AppTooltip.vue";
 import PaginatedList from "@/components/PaginatedList.vue";
 import { useSnippets, type Snippet } from "@/lib/snippets";
@@ -12,10 +14,11 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { t } from "@/lib/i18n";
+import { locked } from "@/lib/master";
 import { confirm } from "@/lib/confirm";
 import { tabTitle, type TermTab } from "@/lib/split";
-const props = defineProps<{ tabs: TermTab[]; query: string }>();
-const emit = defineEmits<{ run: [tab: number, command: string] }>();
+const props = defineProps<{ target?: SearchTarget; tabs: TermTab[]; query: string }>();
+const emit = defineEmits<{ handled: []; run: [tab: number, command: string] }>();
 const snippets = useSnippets();
 const page = ref(1);
 const empty = () => ({ id: "", name: "", tag: "", command: "", favorite: false });
@@ -52,8 +55,8 @@ const rows = computed(() =>
       (s.name + " " + s.command).toLowerCase().includes(props.query.trim().toLowerCase()),
   ),
 );
-function openEditor(event: MouseEvent, snippet?: Snippet) {
-  editorOpener = event.currentTarget as HTMLElement;
+function openEditor(event: MouseEvent | undefined, snippet?: Snippet) {
+  editorOpener = event?.currentTarget as HTMLElement || null;
   editing.value = snippet;
   draft.value = snippet ? { ...snippet } : empty();
   editorOpen.value = true;
@@ -86,6 +89,23 @@ async function remove(s: Snippet) {
   snippets.value = snippets.value.filter((x) => x !== s);
   selected.value = undefined;
 }
+async function confirmRun() {
+  const snippet = selected.value, text = command.value, key = target.value;
+  if (!snippet || !text || !(await confirm({
+    title: t("Jalankan snippet?", "Run snippet?"), description: snippet.name,
+    action: t("Jalankan", "Run"),
+  }))) return;
+  if (!locked.value && selected.value === snippet && text === command.value && key === target.value) emit("run", key, text);
+}
+const { list, highlighted } = useSearchTarget(props, () => emit("handled"), target => {
+  const index = snippets.value.findIndex(item => item.id === target.id);
+  const row = snippets.value[index];
+  tag.value = "";
+  stars.value = false;
+  selected.value = target.operation === "run" ? row : undefined;
+  if (row && target.operation === "edit") openEditor(undefined, row);
+  return index;
+});
 </script>
 <template>
   <div class="grid gap-4">
@@ -130,7 +150,7 @@ async function remove(s: Snippet) {
         <h2 class="mr-auto text-sm font-semibold">{{ t("Jalankan", "Run") }} · {{ selected.name }}</h2>
         <Button variant="ghost" size="icon-sm" :aria-label="t('Tutup', 'Close')" @click="selected = undefined"><X /></Button>
       </div>
-      <form class="mt-3 grid gap-3 sm:grid-cols-2" @submit.prevent="emit('run', target, command)">
+      <form class="mt-3 grid gap-3 sm:grid-cols-2" @submit.prevent="confirmRun">
         <Field v-for="v in variables" :key="v" class="gap-1.5">
           <FieldLabel :for="'var-' + v">{{ v }}</FieldLabel>
           <Input :id="'var-' + v" v-model="values[v]" required />
@@ -170,9 +190,9 @@ async function remove(s: Snippet) {
           <Plus />{{ t("Tambah snippet", "New snippet") }}
         </Button>
       </div>
-      <PaginatedList v-model="page" :items="rows" :filter-key="filterKey" :label="t('Halaman snippet', 'Snippet pages')">
+      <PaginatedList ref="list" v-model="page" :items="rows" :filter-key="filterKey" :label="t('Halaman snippet', 'Snippet pages')">
         <template #default="{ items }">
-          <li v-for="s in items" :key="s.id" class="flex flex-wrap items-center gap-3 border-b px-4 py-2.5 last:border-0">
+          <li v-for="s in items" :key="s.id" :data-search-destination="highlighted === s.id || undefined" tabindex="-1" :class="highlighted === s.id && 'bg-accent/50'" class="flex flex-wrap items-center gap-3 border-b px-4 py-2.5 last:border-0">
             <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><Braces class="size-4" /></span>
             <div class="grid min-w-0 flex-1 gap-0.5">
               <span class="flex items-center gap-2">

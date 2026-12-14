@@ -148,6 +148,34 @@ trait Provider {
 11. Tailscale: default "Terima subnet routes" menyala; tampilkan subnet yang tersedia; perubahan langsung diterapkan dengan `tailscale set` saat sudah terhubung.
 12. **Komponen UI selalu dari shadcn-vue** (`ui/src/components/ui/`): Select, Combobox, DropdownMenu, Switch, dll. Tidak memakai elemen bawaan browser seperti `<select>`, `<datalist>`, atau checkbox HTML. Komponen yang belum ada ditambahkan dengan `npx shadcn-vue@latest add <nama>`; perilaku khusus dibungkus di komponen sendiri (mis. `GroupPicker.vue`).
 
+### Pencarian global
+
+Tombol pada header dan sidebar membuka palet yang sama. `Ctrl/Cmd+K` membuka semua kategori. `Ctrl/Cmd+Shift+P` membuka kategori aksi. Pengguna dapat mengganti kedua pintasan di Pengaturan → Pintasan. Terminal dan editor tetap menerima `Ctrl/Cmd+K` saat fokus ada di sana.
+
+| Awalan | Kategori |
+|---|---|
+| `>` | Aksi, halaman, dan pengaturan |
+| `@` | Profil dan sesi agent aktif, termasuk thread yang sedang tidak berjalan |
+| `#` | VPN |
+| `/` | File dan folder |
+| `:` | Snippet |
+| `?` | Bantuan pencarian |
+
+Gunakan `\` sebelum awalan untuk mencari karakter literal. Panah memilih hasil, Enter membuka pilihan, dan `Ctrl/Cmd+Enter` membuka menu aksi. Esc menutup lapisan teratas. Pilihan biasa untuk SSH dan VPN membuka detail. Aksi cepat **Sambungkan VPN** mengubah Enter menjadi Sambungkan sampai pengguna membatalkan atau beralih kategori. Preview bersifat opsional.
+
+**Aliran data**
+
+- `App.vue` menyediakan navigasi, status koneksi, tab terminal, sesi agent, serta tujuan aksi. Komponen di `ui/src/components/global-search/` menampilkan hasil. Modul tujuan menerima ID untuk menemukan baris yang tepat setelah dimuat, termasuk saat daftar memakai pagination.
+- `ui/src/lib/global-search/` memisahkan provider, pengindeksan, ranking, dan riwayat. Provider menyiapkan metadata tampilan. Jangan mengirim objek kredensial, command snippet, isi file, percakapan atau teks log mentah ke indeks. Filter lokal tetap tersedia di daftar masing-masing.
+- Ranking mengutamakan kecocokan persis, awalan, substring, lalu fuzzy. Frekuensi, waktu akses, konteks, judul dan ID menentukan urutan berikutnya. Kategori menampilkan lima hasil awal. Daftar virtual mempertahankan fokus saat hasil tambahan muncul.
+- `vanta-search-history` menyimpan maksimal 50 ID hasil, kategori, waktu, frekuensi, dan penanda penggunaan kueri di database lokal. Pencarian terakhir dibangun ulang dari label saat ini. Teks kueri, path file, Vault, SSH key, proxy, log, dan tab terminal tidak disimpan dalam riwayat ini. Hapus riwayat melalui palet atau Pengaturan → Keamanan. Waktu pemakaian koneksi milik modul koneksi tetap terpisah.
+
+**Batas pencarian file**
+
+- IPC `global_file_index` membaca metadata workspace thread terpilih dan folder lokal aktif. Batasnya 30.000 entri per root, mengikuti aturan ignore, tanpa menelusuri symlink, folder tersembunyi, atau seluruh direktori home dan root filesystem. Daftar folder yang sudah dibuka di File tetap dapat dicari.
+- Snapshot di memori dibuang saat root berubah, file disimpan, folder dimuat ulang, indeks di-refresh, atau Vanta dikunci. Perubahan dari luar Vanta dapat memerlukan refresh manual pada tab File.
+- Pencarian rekursif SFTP hanya berjalan melalui aksi eksplisit di tab File setelah server dibuka di modul File. Pencarian ini memakai batas server yang sama dengan modul File. Membuka hasil remote memilih item di folder server. Editor File menangani file teks lokal. Respons IPC yang terlambat tidak mengganti hasil baru, meski operasi native yang sudah berjalan dapat berlanjut hingga selesai.
+
 ## 6. Keamanan
 
 - Daemon adalah satu-satunya kode yang berjalan sebagai root/SYSTEM. Permukaannya kecil: perintah `connect`, `disconnect`, `status`, `subscribe`.

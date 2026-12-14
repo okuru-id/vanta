@@ -86,16 +86,16 @@ function rawLevel(line: string): LogLevel {
   return /^(warn|warning)[ :]/i.test(line) ? "warning" : "info";
 }
 
-export function activityLogEntries(events: ActivityLogRow[], logs: ConnectionLogLine[], profiles: Profile[]) {
+export function activityLogEntries(events: ActivityLogRow[], logs: ConnectionLogLine[], profiles: Profile[], safe = false) {
   const profilesById = new Map(profiles.map(profile => [profile.id, profile.name]));
   return [
     ...events.map(row => ({
       key: `event-${row.id}`,
       ...row,
-      label: profilesById.get(row.profileId) ?? sourceName(row.source),
-      text: [actionName(row.action), detailName(row.detail)].filter(Boolean).join(" · "),
+      label: profilesById.get(row.profileId) ?? (safe ? sourceNames.value[row.source] || "Vanta" : sourceName(row.source)),
+      text: (safe ? [actionNames.value[row.action], detailNames.value[row.detail]] : [actionName(row.action), detailName(row.detail)]).filter(Boolean).join(" · "),
     })),
-    ...logs.map((row, i) => ({
+    ...(safe ? [] : logs).map((row, i) => ({
       key: `connection-${row.time}-${i}`,
       time: row.time,
       level: rawLevel(row.line),

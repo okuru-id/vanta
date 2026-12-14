@@ -35,6 +35,7 @@ const AgentThreadFiles = defineAsyncComponent(() => import("./AgentThreadFiles.v
 
 const props = defineProps<{ tasksOpen: boolean; active: boolean; sidebarMini?: boolean; threadSearch: string }>();
 const emit = defineEmits<{
+  "update:threadSearch": [text: string];
   state: [running: boolean, busy: boolean, count: number, waiting: boolean];
   failure: [];
   activate: [];
@@ -268,7 +269,8 @@ async function closeFiles() {
   if (current.value) chats.get(current.value.id)?.focusFilePanelButton();
 }
 const gitBranches = reactive<Record<string, string>>({});
-defineExpose({ activeThreads, footer, compose, pinThreadList, threadListOpen, toggleThreadList, hoverThreadList, leaveThreadList, dismissThreadList, selectThreadById });
+const runningIds = computed(() => activeThreads.value.filter(th => states[th.id]?.running).map(th => th.id));
+defineExpose({ current, runningIds, activeThreads, footer, compose, pinThreadList, threadListOpen, toggleThreadList, hoverThreadList, leaveThreadList, dismissThreadList, selectThreadById });
 const gitBranchSeqs = new Map<string, number>();
 let nextGitBranchSeq = 0;
 let gitBranchLoading = false;
@@ -768,11 +770,11 @@ const busy = computed(() => activeStates.value.some(state => state.busy));
 watch([activeCount, busy, chatStatus],
   ([count, working, status]) => emit("state", count > 0, working, count, status === "ask"), { immediate: true });
 
-function compose(dir?: string, separate?: boolean) {
+function compose(dir?: string, separate?: boolean, agent?: string) {
   emit("activate");
   if (separate !== undefined) worktree.value = separate;
   const currentTeam = teamOptions.value.find(option => option.orchestrator.id === current.value?.orchestrator?.id);
-  profileId.value = currentTeam && !isSignedOut(currentTeam.coordinator) ? currentTeam.value : "";
+  profileId.value = agent || (currentTeam && !isSignedOut(currentTeam.coordinator) ? currentTeam.value : "");
   folder.value = dir || current.value?.cwd || "";
   task.value = "";
   dialog.value = true;
@@ -1447,6 +1449,12 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
                 </p>
               </DialogContent>
             </Dialog>
+          </div>
+          <div class="py-1 pe-2">
+            <Input id="agent-thread-search" type="search" class="h-8 text-xs" :model-value="threadSearch"
+              :aria-label="t('Filter thread', 'Filter threads')" :placeholder="t('Filter thread…', 'Filter threads…')"
+              @update:model-value="emit('update:threadSearch', String($event))"
+              @keydown="threadSearch && dismissByKey($event, () => emit('update:threadSearch', ''))" />
           </div>
           <p class="sr-only" role="status">{{ projectAnnouncement }}</p>
           <div ref="projectList" class="overlay-scroll min-h-0 flex-1 space-y-0.5 overflow-y-auto">

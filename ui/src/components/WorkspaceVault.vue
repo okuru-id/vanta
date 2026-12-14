@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type { SearchTarget } from "@/lib/global-search/types";
+import { useSearchTarget } from "@/lib/global-search/target";
 import PaginatedList from "@/components/PaginatedList.vue";
 import { useVaultEntries, type VaultEntry } from "@/lib/vault";
 import { computed, ref, watch } from "vue";
@@ -13,7 +15,8 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { t } from "@/lib/i18n";
 import { confirm } from "@/lib/confirm";
-const props = defineProps<{ hideSeconds: number; query: string }>();
+const emit = defineEmits<{ handled: [] }>();
+const props = defineProps<{ target?: SearchTarget; hideSeconds: number; query: string }>();
 const entries = useVaultEntries();
 const page = ref(1);
 const name = ref(""),
@@ -61,6 +64,12 @@ async function action(mode: "write" | "read" | "delete", row?: VaultEntry) {
   error.value = "";
   shown.value = revealed.value = "";
   try {
+    if (mode === "write" && edit.value && !value.value) {
+      const existing = entries.value.find(entry => entry.id === id);
+      if (existing) Object.assign(existing, { name: name.value.trim(), kind: kind.value, updated: Date.now() });
+      adding.value = false;
+      return;
+    }
     const result = await invoke<string>("vault_value", { id, action: mode, value: mode === "write" ? value.value : null });
     if (mode === "read") {
       shown.value = id;
@@ -79,6 +88,12 @@ async function action(mode: "write" | "read" | "delete", row?: VaultEntry) {
     busy.value = false;
   }
 }
+const { list, highlighted } = useSearchTarget(props, () => emit("handled"), target => {
+  const index = entries.value.findIndex(item => item.id === target.id);
+  const row = entries.value[index];
+  if (row && target.operation === "edit") startEdit(row);
+  return index;
+});
 </script>
 <template>
   <div class="grid gap-4">
@@ -91,7 +106,7 @@ async function action(mode: "write" | "read" | "delete", row?: VaultEntry) {
             <DialogDescription>
               {{
                 edit
-                  ? t("Isi nilai baru untuk menggantikan nilai lama.", "Enter a new value to replace the old one.")
+                  ? t("Kosongkan nilai untuk hanya mengubah metadata.", "Leave the value blank to edit metadata only.")
                   : t("Nilai disimpan di database aplikasi (vanta.db, hanya bisa dibaca akun Anda).", "Values are stored in the app database (vanta.db, readable only by your account).")
               }}
             </DialogDescription>
@@ -112,13 +127,13 @@ async function action(mode: "write" | "read" | "delete", row?: VaultEntry) {
             </Field>
             <Field class="gap-1.5 sm:col-span-2">
               <FieldLabel for="vault-value">{{ t("Nilai rahasia", "Secret value") }}</FieldLabel>
-              <Input id="vault-value" v-model="value" type="password" required autocomplete="new-password" />
+              <Input id="vault-value" v-model="value" type="password" :required="!edit" autocomplete="new-password" />
             </Field>
           </div>
           <Alert v-if="error" variant="destructive"><AlertDescription>{{ error }}</AlertDescription></Alert>
           <DialogFooter>
             <Button type="button" variant="outline" @click="adding = false">{{ t("Batal", "Cancel") }}</Button>
-            <Button type="submit" :disabled="busy || !name.trim() || !value">
+            <Button type="submit" :disabled="busy || !name.trim() || (!edit && !value)">
               <Plus v-if="!edit" />{{ edit ? t("Perbarui", "Update") : t("Tambah", "Add") }}
             </Button>
           </DialogFooter>
@@ -135,9 +150,9 @@ async function action(mode: "write" | "read" | "delete", row?: VaultEntry) {
         <Button @click="startEdit()"><Plus />{{ t("Tambah rahasia", "Add secret") }}</Button>
       </div>
       <Alert v-if="error && !adding" variant="destructive" class="m-4 w-auto"><AlertDescription>{{ error }}</AlertDescription></Alert>
-      <PaginatedList v-model="page" :items="rows" :filter-key="query" :label="t('Halaman Vault', 'Vault pages')">
+      <PaginatedList ref="list" v-model="page" :items="rows" :filter-key="query" :label="t('Halaman Vault', 'Vault pages')">
         <template #default="{ items }">
-          <li v-for="row in items" :key="row.id" class="flex flex-wrap items-center gap-3 border-b px-4 py-2.5 last:border-0">
+          <li v-for="row in items" :key="row.id" :data-search-destination="highlighted === row.id || undefined" tabindex="-1" :class="highlighted === row.id && 'bg-accent/50'" class="flex flex-wrap items-center gap-3 border-b px-4 py-2.5 last:border-0">
             <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><LockKeyhole class="size-4" /></span>
             <div class="grid min-w-0 flex-1 gap-0.5">
               <span class="flex items-center gap-2">

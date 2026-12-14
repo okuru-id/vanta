@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type { SearchTarget } from "@/lib/global-search/types";
+import { useSearchTarget } from "@/lib/global-search/target";
 import AppTooltip from "@/components/AppTooltip.vue";
 import PaginatedList from "@/components/PaginatedList.vue";
 import { useDb } from "@/lib/db";
@@ -19,8 +21,10 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { Profile } from "@/types";
-defineProps<{ hosts: Profile[] }>();
+const emit = defineEmits<{ handled: [] }>();
+const props = defineProps<{ target?: SearchTarget; hosts: Profile[] }>();
 interface PublicKey {
+  label?: string;
   path: string;
   fingerprint: string;
   public: string;
@@ -97,6 +101,21 @@ async function manage(mode: "generate" | "import" | "deploy", key?: PublicKey) {
     busy.value = false;
   }
 }
+const editingLabel = ref<PublicKey>();
+const keyLabel = ref("");
+function saveLabel() {
+  if (editingLabel.value && keys.value.includes(editingLabel.value)) editingLabel.value.label = keyLabel.value.trim();
+  editingLabel.value = undefined;
+}
+const { list, highlighted } = useSearchTarget(props, () => emit("handled"), target => {
+  const index = keys.value.findIndex(item => item.path === target.id);
+  const row = keys.value[index];
+  if (row && target.operation === "edit") {
+    editingLabel.value = row;
+    keyLabel.value = row.label || "";
+  }
+  return index;
+});
 </script>
 <template>
   <div class="grid gap-4">
@@ -128,6 +147,16 @@ async function manage(mode: "generate" | "import" | "deploy", key?: PublicKey) {
       </DialogContent>
     </Dialog>
 
+    <Dialog :open="!!editingLabel" @update:open="(value) => { if (!value) editingLabel = undefined }">
+      <DialogContent>
+        <DialogTitle>{{ t("Label kunci SSH", "SSH key label") }}</DialogTitle>
+        <DialogDescription>{{ editingLabel?.fingerprint }}</DialogDescription>
+        <form class="grid gap-3" @submit.prevent="saveLabel">
+          <Input v-model="keyLabel" :aria-label="t('Nama', 'Name')" />
+          <DialogFooter><Button type="submit">{{ t("Simpan", "Save") }}</Button></DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
     <!-- Daftar key -->
     <section :class="card" class="overflow-hidden">
       <div class="flex flex-wrap items-center gap-3 border-b py-2 pr-2 pl-4">
@@ -145,13 +174,13 @@ async function manage(mode: "generate" | "import" | "deploy", key?: PublicKey) {
         <Button @click="(message = ''), (adding = true)"><Plus />{{ t("Tambah key", "Add key") }}</Button>
       </div>
       <Alert v-if="message && !adding" class="m-4 w-auto"><AlertDescription>{{ message }}</AlertDescription></Alert>
-      <PaginatedList v-model="page" :items="keys" :label="t('Halaman SSH Keys', 'SSH key pages')">
+      <PaginatedList ref="list" v-model="page" :items="keys" :label="t('Halaman SSH Keys', 'SSH key pages')">
         <template #default="{ items }">
-          <li v-for="k in items" :key="k.path" class="flex flex-wrap items-center gap-3 border-b px-4 py-2.5 last:border-0">
+          <li v-for="k in items" :key="k.path" :data-search-destination="highlighted === k.path || undefined" tabindex="-1" :class="highlighted === k.path && 'bg-accent/50'" class="flex flex-wrap items-center gap-3 border-b px-4 py-2.5 last:border-0">
             <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><KeyRound class="size-4" /></span>
             <div class="grid min-w-0 flex-1 gap-0.5">
               <span class="flex items-center gap-2">
-                <strong class="truncate">{{ k.path.split(/[\\/]/).pop() }}</strong>
+                <strong class="truncate">{{ k.label || k.path.split(/[\\/]/).pop() }}</strong>
                 <Badge v-if="preferred === k.path" variant="outline" class="bg-success/10 text-success">Default</Badge>
               </span>
               <AppTooltip :text="k.fingerprint"><code class="truncate text-xs text-muted-foreground">{{ k.fingerprint }}</code></AppTooltip>

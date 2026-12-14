@@ -34,7 +34,11 @@ import { confirm } from "@/lib/confirm";
 import { lang, t } from "@/lib/i18n";
 import type { Profile } from "@/types";
 
-const props = defineProps<{ hosts: Profile[] }>();
+import type { FileContext, FileItem } from "@/lib/global-search/types";
+import { fileRevision } from "@/lib/global-search/useGlobalSearch";
+import { locked } from "@/lib/master";
+const props = defineProps<{ hosts: Profile[]; target?: { file: FileItem; reveal: boolean } }>();
+const emit = defineEmits<{ handled: [] }>();
 type Side = "local" | "remote";
 type SortKey = "name" | "size" | "modified";
 interface Item {
@@ -91,6 +95,7 @@ async function browse(side: Side, path = "", select: string[] = []) {
     if (request !== version[side]) return;
     // Pindah folder = filter dikosongkan; muat ulang folder yang sama = filter tetap.
     if (listing.path !== p.listing?.path) p.filter = "";
+    if (side === "local" && p.listing?.path === listing.path) fileRevision.value++;
     p.listing = listing;
     // Pilihan lama dibuang: hanya item yang masih ada di folder ini yang dipakai.
     p.selected = select.filter((path) => listing.items.some((i) => i.path === path));
@@ -109,7 +114,17 @@ watch(
   },
 );
 watch(server, () => reset("remote"));
-browse("local");
+if (!props.target) browse("local");
+
+const searchContext = computed<FileContext>(() => ({
+  local: panes.local.listing?.path,
+  remote: panes.remote.listing?.path,
+  server: server.value,
+  items: sides.flatMap(side => (panes[side].listing?.items || []).filter(i => panes[side].hidden || !i.name.startsWith(".")).map(item => ({
+    ...item, server: side === "remote" ? server.value : undefined,
+  }))),
+}));
+defineExpose({ searchContext });
 
 /** Cari nama di folder ini dan semua subfolder (backend, maks. 300 hasil). */
 async function deepSearch(side: Side) {
@@ -212,7 +227,10 @@ function relative(side: Side, item: Item) {
   const cut = Math.max(rest.lastIndexOf("/"), rest.lastIndexOf("\\"));
   return cut > 0 ? rest.slice(0, cut) : "";
 }
-const parentOf = (path: string) => path.slice(0, Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"))) || "/";
+function parentOf(path: string) {
+  const at = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return path.slice(0, at === 2 && path[1] === ":" ? 3 : at) || "/";
+}
 
 const WorkspaceFileEditor = defineAsyncComponent(() => import("@/components/WorkspaceFileEditor.vue"));
 const editor = shallowRef<Item | null>(null);
@@ -231,6 +249,7 @@ function closeEditor() {
   void nextTick(() => returnFocus?.focus());
 }
 function fileSaved() {
+  fileRevision.value++;
   // Keep recursive search results and selection; otherwise refresh size and modified time.
   const p = panes.local;
   if (!p.results && p.listing) void browse("local", p.listing.path, p.selected);
@@ -246,6 +265,23 @@ function open(side: Side, item: Item) {
     panes[side].anchor = item.path;
   }
 }
+watch(() => props.target, async target => {
+  if (!target || locked.value) return;
+  emit("handled");
+  const { file, reveal } = target;
+  const side = file.server ? "remote" : "local";
+  if (file.server && server.value !== file.server) return;
+  if (file.directory && !reveal) return browse(side, file.path);
+  await browse(side, parentOf(file.path), [file.path]);
+  const item = panes[side].listing?.items.find(entry => entry.path === file.path);
+  if (locked.value || !item || !panes[side].selected.includes(file.path)) return;
+  if (side === "local" && !reveal) edit(item);
+  else {
+    await nextTick();
+    document.querySelector(`[data-path="${CSS.escape(file.path)}"][aria-selected="true"]`)?.scrollIntoView({ block: "nearest" });
+  }
+}, { immediate: true });
+
 function onKey(side: Side, e: KeyboardEvent) {
   const list = view.value[side];
   const p = panes[side];

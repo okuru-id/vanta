@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import AppLogo from "@/components/AppLogo.vue";
 import AppTooltip from "@/components/AppTooltip.vue";
-import WorkspaceGlobalSearch, { type SearchFilterView } from "@/components/WorkspaceGlobalSearch.vue";
+import GlobalSearchTrigger from "@/components/global-search/GlobalSearchTrigger.vue";
+import { agentProfiles, isSignedOut } from "@/lib/agentThreads";
+import { useSnippets } from "@/lib/snippets";
+import type { Command, HistoryEntry, FileContext, FileItem, Operation, Resources, Scope, SearchResult, SearchTarget } from "@/lib/global-search/types";
 import type { AgentThread } from "@/lib/agentThreads";
 import { dbGet, dbSet, useDb } from "@/lib/db";
 import { reportActivity, type ConnectionLogLine } from "@/lib/activityIpc";
@@ -71,7 +74,7 @@ import SwitchField from "@/components/SwitchField.vue";
 import { Toaster } from "@/components/ui/sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
-import CommandPalette, { type PaletteAction } from "@/components/CommandPalette.vue";
+import CommandPalette from "@/components/global-search/CommandPalette.vue";
 import LockScreen from "@/components/LockScreen.vue";
 import MasterPasswordSettings from "@/components/MasterPasswordSettings.vue";
 import { locked } from "@/lib/master";
@@ -236,9 +239,22 @@ const threadSearch = ref("");
 const orchestratorSearch = ref("");
 const logSearch = ref("");
 const proxySearch = ref("");
-const searchBox = ref<InstanceType<typeof WorkspaceGlobalSearch>>();
+const searchScope = ref<Scope>("all");
+const searchTargetRow = ref<SearchTarget>();
+const fileTarget = ref<{ file: FileItem; reveal: boolean }>();
+const filesWorkspace = ref<{ searchContext: FileContext }>();
+const snippets = useSnippets();
+function openSearch(scope: Scope = "all") {
+  if (locked.value || commandPaletteOpen.value || document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')) return;
+  searchScope.value = scope;
+  commandPaletteOpen.value = true;
+}
 const commandPaletteOpen = ref(false);
-watch(locked, (active) => { if (active) commandPaletteOpen.value = false; });
+watch(locked, active => {
+  if (!active) return;
+  commandPaletteOpen.value = false;
+  searchTargetRow.value = fileTarget.value = undefined;
+});
 const group = ref<"all" | "ssh" | "vpn" | "favorites">("all");
 /** Filter grup buatan pengguna: "all", "none" (tanpa grup), atau "g:<nama>". */
 const folder = ref("all");
@@ -254,7 +270,7 @@ const searchTarget = computed(() => {
   if (view.value === "logs" || connectionLogProfileId.value) return logSearch;
   return search;
 });
-const headerSearch = computed({
+const localFilter = computed({
   get: () => searchTarget.value.value,
   set: (text: string) => { searchTarget.value.value = text; },
 });
@@ -284,12 +300,12 @@ function moveWindowFromTopBar(event: MouseEvent) {
 useEventListener(window, "contextmenu", (e) => e.preventDefault());
 /** Capture agar pintasan global ditangani sebelum input di terminal atau editor. */
 useEventListener(window, "keydown", (event: KeyboardEvent) => {
-  if (locked.value || isRecordingShortcut(event)) return;
+  if (locked.value || event.keyCode === 229 || isRecordingShortcut(event)) return;
   if (matchesShortcut("commandPalette", event)) {
     if (!commandPaletteOpen.value && document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')) return;
     event.preventDefault();
     event.stopPropagation();
-    if (!event.repeat) commandPaletteOpen.value = !commandPaletteOpen.value;
+    if (!event.repeat) openSearch("actions");
     return;
   }
   if (commandPaletteOpen.value || !matchesShortcut("switchWorkspace", event)) return;
@@ -298,31 +314,12 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
   event.stopPropagation();
   openMenu(view.value === "agent" ? "local" : "agent");
 }, { capture: true });
-function revealThreadResults() {
-  if (view.value === "agent" && sidebarMini.value) agentWorkspace.value?.pinThreadList();
-}
-function focusSearch() {
-  searchBox.value?.focus();
-}
-function clearThreadSearch() {
-  threadSearch.value = "";
-  focusSearch();
-}
-function onHeaderSearchKey(event: KeyboardEvent) {
-  if (view.value !== "agent" || !matchesShortcut("threadDismiss", event)) return;
-  if (!threadSearch.value) {
-    if (sidebarMini.value) agentWorkspace.value?.dismissThreadList(event);
-    return;
-  }
-  event.preventDefault();
-  event.stopPropagation();
-  clearThreadSearch();
-}
 useEventListener(window, "keydown", (event: KeyboardEvent) => {
-  if (locked.value || commandPaletteOpen.value || isRecordingShortcut(event) || !matchesShortcut("sidebarSearch", event)) return;
+  if (locked.value || commandPaletteOpen.value || event.keyCode === 229 || isRecordingShortcut(event) || !matchesShortcut("sidebarSearch", event)) return;
+  if (document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')) return;
   if (document.querySelector("[data-vanta-file-editor]") || (event.target instanceof HTMLElement && event.target.closest(".xterm,[data-thread-code-editor]"))) return;
   event.preventDefault();
-  focusSearch();
+  if (!event.repeat) openSearch();
 });
 const profiles = ref<Profile[]>([]);
 const selectedId = ref("");
@@ -361,7 +358,9 @@ const agentWorkspace = ref<{
   $el: HTMLElement;
   activeThreads: AgentThread[];
   footer: InstanceType<typeof AgentWorkspace>["footer"];
-  compose: () => void;
+  compose: (dir?: string, separate?: boolean, agent?: string) => void;
+  current?: AgentThread;
+  runningIds: string[];
   pinThreadList: () => void;
   threadListOpen: boolean;
   toggleThreadList: () => void;
@@ -903,7 +902,7 @@ async function quickConnect(p: Profile) {
     toast.error(connectionUnavailableMessage());
     return;
   }
-  if (!(await confirmConflict(p))) return;
+  if (!(await confirmConflict(p)) || locked.value || !profiles.value.some(item => item.id === p.id)) return;
   try {
     await connectSaved(p, "");
   } catch (err) {
@@ -1034,23 +1033,11 @@ function openMenu(v: View) {
   else view.value = v;
 }
 
-const searchMenus = computed(() => [...workspaceTools, preferencesNav].map(({ view }) => ({
-  id: view,
-  label: title(view),
-  open: () => view === "local" && menu.value !== "local" ? toggleTerminalView() : openMenu(view),
-})));
-const searchResultRevision = reactive({ logs: 0, proxy: 0, snippets: 0 });
-async function openFilteredSearch(destination: SearchFilterView, query: string) {
-  openMenu(destination);
-  if (destination !== "orchestrators" && destination !== "vault") searchResultRevision[destination]++;
-  await nextTick();
-  if (view.value === destination) headerSearch.value = query;
-}
-
-function openThreadSearchResult(id: string) {
-  openMenu("agent");
-  agentWorkspace.value?.selectThreadById(id, true);
-}
+const searchResultRevision = reactive({ logs: 0, proxy: 0 });
+watch(view, () => {
+  searchTargetRow.value = undefined;
+  fileTarget.value = undefined;
+}, { flush: "sync" });
 
 const beforeTerminal = ref<View>("agent");
 const showAgentHeader = computed(() => view.value === "agent" || (view.value === "local" && beforeTerminal.value === "agent"));
@@ -1066,28 +1053,129 @@ function toggleTerminalView() {
   openMenu("local");
 }
 
-const paletteActions = computed<PaletteAction[]>(() => [
-  { id: "new-thread", label: t("Thread baru", "New thread"), icon: Pencil, run: () => agentWorkspace.value?.compose() },
-  { id: "new-terminal", label: t("Terminal baru", "New terminal"), icon: Plus, run: openLocal },
+const paletteActions = computed<Command[]>(() => [
+  { id: "new-thread", label: t("Sesi agent baru", "Create agent session"), keywords: "new thread", icon: Pencil, run: () => agentWorkspace.value?.compose() },
+  { id: "new-terminal", label: t("Sesi terminal baru", "New terminal session"), icon: Plus, run: openLocal },
+  { id: "connect-vpn", label: t("Sambungkan VPN", "Connect VPN"), icon: ShieldCheck, scope: "vpn" },
+  { id: "help", label: t("Bantuan pencarian", "Search help"), icon: Search, scope: "help" },
+  { id: "clear-history", label: t("Hapus riwayat pencarian", "Clear search history"), icon: RotateCcw, disabled: !searchHistory.value.length, run: clearSearchHistory },
   ...[...workspaceTools, preferencesNav].map(({ view, icon }) => ({
-    id: view,
-    label: t(`Buka ${title(view)}`, `Open ${title(view)}`),
-    icon,
-    keywords: view === "agent" ? "Agent Threads" : view === "preferences" ? "settings preferences pengaturan" : undefined,
+    id: view, page: true, label: title(view), icon,
+    keywords: [t("Buka", "Open") + " " + title(view), view === "agent" ? "Agent Threads" : view === "preferences" ? "settings preferences pengaturan" : ""].join(" "),
     run: () => view === "local" && menu.value !== "local" ? toggleTerminalView() : openMenu(view),
   })),
-  { id: "appearance", label: t("Pengaturan tampilan", "Appearance settings"), icon: Sun, keywords: "tema theme font", run: openAppearanceSettings },
-  {
-    id: "shortcuts",
-    label: t("Pengaturan pintasan", "Keyboard shortcuts"),
-    icon: Settings2,
-    run: () => {
-      preferenceTab.value = "shortcuts";
-      openMenu("preferences");
-    },
-  },
-  { id: "sidebar-search", label: t("Fokus ke pencarian", "Focus search"), icon: Search, shortcut: shortcutLabel("sidebarSearch"), run: focusSearch },
 ]);
+const searchHistory = useDb<HistoryEntry[]>("vanta-search-history", []);
+async function clearSearchHistory() {
+  if (locked.value || !searchHistory.value.length) return;
+  const accepted = await confirm({
+    title: t("Hapus riwayat pencarian?", "Clear search history?"),
+    description: t("Pilihan dan frekuensi pencarian lokal akan dihapus.", "This clears your local search selections and usage counts."),
+    action: t("Hapus", "Clear"), destructive: true,
+  });
+  if (accepted && !locked.value) searchHistory.value = [];
+}
+const noFiles: FileContext = { items: [] };
+const searchData: Resources = reactive({
+  get commands() { return paletteActions.value; },
+  get profiles() { return profiles.value; },
+  get terms() { return terms.value; },
+  get threads() { return agentWorkspace.value?.activeThreads ?? []; },
+  get currentThread() { return agentWorkspace.value?.current; },
+  get running() { return agentWorkspace.value?.runningIds ?? []; },
+  get preferences() { return preferencePages.value; },
+  get lastUsed() { return lastUsed.value; },
+  get files() { return filesWorkspace.value?.searchContext ?? noFiles; },
+  get context() { return menu.value; },
+  phase: phaseOf, duration,
+});
+
+async function runSearchAction(item: SearchResult, operation: Operation) {
+  try {
+    if (locked.value) return;
+    const status = await invoke<{ unlocked: boolean }>("master_status");
+    if (!status.unlocked || locked.value) return;
+    const { id, kind } = item;
+    if (operation === "clear") return clearSearchHistory();
+    if (view.value === "detail" && dirty.value && operation !== "copy" &&
+      !await confirm({ title: t("Beralih dari formulir?", "Leave this form?"),
+        description: t("Perubahan yang belum disimpan dapat hilang.", "Unsaved changes may be lost."),
+        action: t("Lanjutkan", "Continue") })) return;
+    if (locked.value) return;
+    if (kind === "actions" || kind === "pages") {
+      paletteActions.value.find(c => c.id === id)?.run?.();
+    } else if (kind === "preferences") {
+      preferenceTab.value = id;
+      openMenu("preferences");
+    } else if (kind === "ssh" || kind === "vpn") {
+      const p = profiles.value.find(p => p.id === id);
+      if (!p) return;
+      if (operation === "copy" && p.kind === "ssh") await navigator.clipboard.writeText(p.host);
+      else if (operation === "connect") {
+        if (p.kind !== "ssh" && ACTIVE.includes(phaseOf(p))) return;
+        await quickConnect(p);
+      } else if (operation === "disconnect") {
+        if (await confirm({ title: t("Putuskan koneksi?", "Disconnect?"), description: p.name,
+          action: t("Putuskan", "Disconnect"), destructive: true }) && !locked.value &&
+          profiles.value.includes(p) && ACTIVE.includes(phaseOf(p))) disconnect(p);
+      } else await openDetail(p);
+    } else if (kind === "local") {
+      const tab = terms.value.find(x => x.key === Number(id));
+      if (!tab) return;
+      if (operation !== "new") openTab(tab.key);
+      else if (!tab.id) openLocal();
+      else {
+        const host = sshHosts.value.find(p => p.id === tab.id);
+        if (host) await quickConnect(host);
+      }
+    } else if (kind === "agent" || kind === "threads") {
+      const agent = agentProfiles.value.find(p => p.id === id);
+      const thread = kind === "threads" ? searchData.threads.find(th => th.id === id) :
+        searchData.threads.find(th => th.profile.id === id && searchData.running.includes(th.id)) ??
+        searchData.threads.find(th => th.profile.id === id);
+      if (kind === "agent" && (!agent || (operation === "new" && isSignedOut(agent)))) return;
+      if (operation === "workspace") {
+        const path = thread?.cwd || agent?.cwd;
+        if (path) {
+          openMenu("files");
+          fileTarget.value = { file: { path, name: path, directory: true }, reveal: false };
+        }
+      } else if (operation === "new" && agent) {
+        agentWorkspace.value?.compose(agent.cwd, false, agent.id);
+      } else if (kind === "agent" && operation === "open") {
+        preferenceTab.value = "agent";
+        openMenu("preferences");
+        searchTargetRow.value = { id, operation };
+      } else if (thread) {
+        openMenu("agent");
+        agentWorkspace.value?.selectThreadById(thread.id, true);
+      }
+    } else if (kind === "files" && item.file) {
+      if (item.file.server && searchData.files.server !== item.file.server) return;
+      if (operation === "copy") await navigator.clipboard.writeText(item.file.path);
+      else {
+        openMenu("files");
+        fileTarget.value = { file: item.file, reveal: operation === "reveal" };
+      }
+    } else if (kind === "snippets" && operation === "copy") {
+      const snippet = snippets.value.find(s => s.id === id);
+      if (!snippet) return;
+      await navigator.clipboard.writeText(snippet.command);
+    } else if (kind === "snippets" || kind === "vault" || kind === "keys") {
+      openMenu(kind);
+      search.value = "";
+      searchTargetRow.value = { id, operation };
+    } else if (kind === "proxy" || kind === "logs" || kind === "orchestrators") {
+      openMenu(kind);
+      if (kind !== "orchestrators") searchResultRevision[kind]++;
+      await nextTick();
+      if (!locked.value && view.value === kind) localFilter.value = item.title;
+    }
+    if (operation === "copy") toast.success(t("Disalin", "Copied"));
+  } catch {
+    toast.error(t("Tindakan tidak dapat dijalankan.", "Could not complete this action."));
+  }
+}
 
 function openTermSettings() {
   if (view.value !== "terminal") backTo.value = view.value;
@@ -1344,7 +1432,7 @@ async function installUpdate() {
   <Toaster />
   <ConfirmDialog />
   <TerminalPasswordDialog />
-  <CommandPalette v-model:open="commandPaletteOpen" :actions="paletteActions" @run="(action) => { if (!locked) action.run() }" />
+  <CommandPalette v-model:open="commandPaletteOpen" :data="searchData" :initial="searchScope" @run="runSearchAction" />
   <!-- Kunci sekarang: tombol pintas aplikasi di belakangnya tidak ikut menerima tombol. -->
   <LockScreen v-if="locked" @keydown.stop @unlocked="locked = false" @reset="reloadPage" />
   <!-- Bukan toast: toast yang dibuat saat jendela masih di tray salah mengukur tingginya. -->
@@ -1418,15 +1506,16 @@ async function installUpdate() {
 
       <nav
         :aria-label="t('Alat ruang kerja', 'Workspace tools')"
-        class="mt-2 mb-1.5"
+        class="relative mt-2 mb-1.5 flex flex-col"
         :class="[sidebarMini ? 'w-14' : 'px-2', sidebarMini || workspaceToolsOpen ? 'min-h-0 flex-1 overflow-hidden' : 'shrink-0']"
       >
+        <GlobalSearchTrigger nav :class="sidebarMini ? 'self-center' : 'absolute right-2 top-0 z-10'" @click="openSearch()" />
         <Collapsible
           :open="sidebarMini || workspaceToolsOpen"
-          class="flex h-full min-h-0 flex-col"
+          class="flex min-h-0 flex-1 flex-col"
           @update:open="(open) => { if (!sidebarMini) workspaceToolsOpen = open }"
         >
-          <h2 v-show="!sidebarMini" id="vanta-tools-title" class="shrink-0">
+          <h2 v-show="!sidebarMini" id="vanta-tools-title" class="mr-9 shrink-0">
             <CollapsibleTrigger as-child>
               <Button
                 type="button"
@@ -1578,21 +1667,7 @@ async function installUpdate() {
           </div>
           <span v-if="!showAgentHeader && view !== 'vpn'" class="min-w-0 truncate text-sm font-semibold">{{ title(menu) }}</span>
         </div>
-        <WorkspaceGlobalSearch
-          ref="searchBox"
-          v-model="headerSearch"
-          :thread-mode="view === 'agent'"
-          :profiles="profiles"
-          :threads="agentWorkspace?.activeThreads ?? []"
-          :connection-logs="logs"
-          :menus="searchMenus"
-          @focus="revealThreadResults"
-          @input="revealThreadResults"
-          @keydown="onHeaderSearchKey"
-          @open-profile="openDetail"
-          @open-thread="openThreadSearchResult"
-          @filter="openFilteredSearch"
-        />
+        <GlobalSearchTrigger @click="openSearch()" />
         <div class="flex items-center justify-end gap-1.5">
           <div data-window-no-drag class="flex shrink-0 items-center gap-0.5">
             <AgentTasks
@@ -1759,7 +1834,7 @@ async function installUpdate() {
         :active="view === 'agent' && uiVisible"
         :tasks-open="tasksOpen"
         :sidebar-mini="sidebarMini"
-        :thread-search="threadSearch"
+        v-model:thread-search="threadSearch"
         @state="(running, busy, count, waiting) => Object.assign(agent, { running, busy, count, waiting })"
         @failure="reactToPetFailure"
         @activate="openMenu('agent')"
@@ -1907,6 +1982,10 @@ async function installUpdate() {
           </section>
         </div>
 
+        <div v-if="['connections','vpn','ssh','snippets','vault','orchestrators','proxy','logs'].includes(view)" class="relative w-full max-w-xs self-start">
+          <Search class="pointer-events-none absolute top-2 left-2.5 size-4 text-muted-foreground" />
+          <Input v-model="localFilter" type="search" class="h-8 pl-8 text-xs" :aria-label="t('Filter halaman', 'Filter page')" :placeholder="t('Filter', 'Filter') + ' ' + title(view) + '…'" @keydown.esc="localFilter = ''" />
+        </div>
         <!-- Tabel koneksi -->
         <template v-if="view === 'connections' || view === 'vpn'">
           <ConnectionTable
@@ -1961,10 +2040,10 @@ async function installUpdate() {
         <KeepAlive>
           <WorkspaceProxy v-if="view === 'proxy'" v-model:query="proxySearch" :search-result-revision="searchResultRevision.proxy" @open-agent="openProxyAgent" />
         </KeepAlive>
-        <WorkspaceFiles v-if="view === 'files'" :hosts="sshHosts" />
-        <WorkspaceKeys v-if="view === 'keys'" :hosts="sshHosts" />
-        <WorkspaceVault v-if="view === 'vault'" :hide-seconds="vaultTimeout" :query="search" />
-        <WorkspaceSnippets v-if="view === 'snippets'" :key="searchResultRevision.snippets" :tabs="terms" :query="search" @run="runSnippet" />
+        <WorkspaceFiles ref="filesWorkspace" :target="fileTarget" @handled="fileTarget = undefined" v-if="view === 'files'" :hosts="sshHosts" />
+        <WorkspaceKeys :target="searchTargetRow" @handled="searchTargetRow = undefined" v-if="view === 'keys'" :hosts="sshHosts" />
+        <WorkspaceVault :target="searchTargetRow" @handled="searchTargetRow = undefined" v-if="view === 'vault'" :hide-seconds="vaultTimeout" :query="search" />
+        <WorkspaceSnippets :target="searchTargetRow" @handled="searchTargetRow = undefined" v-if="view === 'snippets'" :tabs="terms" :query="search" @run="runSnippet" />
         <KeepAlive>
           <AgentOrchestratorSettings v-if="view === 'orchestrators'" :query="orchestratorSearch" />
         </KeepAlive>
@@ -1980,7 +2059,7 @@ async function installUpdate() {
               <TerminalSettings />
             </div>
             <ShortcutSettings v-else-if="preferenceTab === 'shortcuts'" key="shortcuts" />
-            <AgentSettings v-else-if="preferenceTab === 'agent'" key="agent" @open="openMenu('agent')" @run="(command) => runSnippet(0, command)" />
+            <AgentSettings :target="searchTargetRow" @handled="searchTargetRow = undefined" v-else-if="preferenceTab === 'agent'" key="agent" @open="openMenu('agent')" @run="(command) => runSnippet(0, command)" />
             <div v-else :key="preferenceTab" class="rounded-[15px] border bg-card p-6">
             <FieldGroup class="gap-6">
               <template v-if="preferenceTab === 'general'">
@@ -2140,6 +2219,9 @@ async function installUpdate() {
               </template>
               <template v-else-if="preferenceTab === 'security'">
                 <MasterPasswordSettings />
+                <SettingRow id="pref-search-history" :label="t('Riwayat pencarian', 'Search history')">
+                  <Button id="pref-search-history" variant="outline" size="sm" :disabled="!searchHistory.length" @click="clearSearchHistory">{{ t("Hapus riwayat pencarian", "Clear search history") }}</Button>
+                </SettingRow>
                 <SettingRow id="pref-vault" :label="t('Sembunyikan isi Vault setelah', 'Hide revealed secrets after')">
                   <Select v-model="vaultTimeout">
                     <SelectTrigger id="pref-vault" class="w-full"><SelectValue /></SelectTrigger>
@@ -2260,6 +2342,7 @@ async function installUpdate() {
           </template>
         </template>
 
+        <Input v-if="connectionLogProfileId" v-model="logSearch" type="search" class="h-8 max-w-xs" :aria-label="t('Filter log', 'Filter logs')" :placeholder="t('Filter log…', 'Filter logs…')" />
         <ActivityLogPanel
           v-if="!locked && (view === 'logs' || connectionLogProfileId)"
           :key="searchResultRevision.logs"

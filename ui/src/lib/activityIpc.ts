@@ -28,7 +28,7 @@ const background = new Set([
   "resource_usage", "statuses", "ts_status", "ts_accounts", "nb_status", "nb_profiles",
   "shell_cwd", "ssh_has_password", "ssh_read", "ssh_write", "ssh_resize", "ssh_wait",
   "list_profiles", "saved_secret", "kv_get", "kv_load_settings", "chat_history_load", "chat_history_page", "chat_history_detail", "chat_history_save",
-  "master_status", "task_list", "task_list_all", "task_footer", "orchestrator_list", "agent_quota",
+  "master_status", "global_file_index", "task_list", "task_list_all", "task_footer", "orchestrator_list", "agent_quota",
   "agent_version", "command_available", "agent_auth_status", "agent_git", "agent_skills", "agent_project_icon",
   "pet_sheet", "pets_list", "mono_fonts", "tunnel_stats", "resolve_host", "check_update",
   "required_apps", "proxy_exit_status", "proxy_browser_available", "proxy_browsers", "autostart_enabled",
@@ -65,6 +65,7 @@ export function failureCode(error: unknown) {
 function outcomeAction(command: string, args?: InvokeArgs) {
   if (command !== "kv_set") return command;
   const key = args && "key" in args ? args.key : undefined;
+  if (key === "vanta-search-history") return "";
   if (key === "vanta-snippets") return "snippets_changed";
   if (key === "vanta-vault-index") return "vault_changed";
   if (typeof key !== "string" || !key.startsWith("vanta-")) return "";

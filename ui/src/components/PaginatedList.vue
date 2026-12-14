@@ -21,6 +21,7 @@ const pages = computed(() => Math.max(1, Math.ceil(props.items.length / pageSize
 const start = computed(() => (page.value - 1) * pageSize.value);
 const pageItems = computed(() => props.items.slice(start.value, start.value + pageSize.value));
 
+defineExpose({ reveal(index: number) { page.value = Math.floor(index / pageSize.value) + 1; } });
 watch([pageSize, () => props.filterKey], () => { page.value = 1; });
 watch(pages, (lastPage) => { page.value = Math.min(page.value, lastPage); });
 </script>

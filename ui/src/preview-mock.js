@@ -202,6 +202,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       const item = (name, directory, size = 0, age = 0) => ({ name, directory, size, modified: now - age, path: base.replace(/\/$/,"") + "/" + name });
       return {path:base,parent,items:[item("docs",true,0,3600),item("src",true,0,86400),item(".config",true,0,9e5),item("sample.txt",false,1830,120),item("photo.jpg",false,2480000,7200),item("backup.tar.gz",false,734003200,4e7),item("main.rs",false,15400,600),item("AgentChat.vue",false,8490,900),item("workspace.ts",false,4250,1800),item("package.json",false,1720,6000),item("Dockerfile",false,820,17000),item(".env",false,210,8e4)]};
     },
+    global_file_index: ({root}) => ({ items: commands.browse_folder({path: root}).items.filter(f => !f.directory && !f.name.startsWith(".")), truncated: false }),
     browse_thread_folder: ({root,path}) => {
       const project = root || "/home/demo";
       const folder = path || project;

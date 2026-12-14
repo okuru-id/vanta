@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { fileRevision } from "@/lib/global-search/useGlobalSearch";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { matchesShortcut, shortcutLabel, withShortcut } from "@/lib/shortcuts";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
@@ -493,6 +494,7 @@ async function saveFile(file: ThreadFileTab, update = true) {
   file.saving = true;
   try {
     file.revision = await invoke<string>("write_local_text", { path: file.path, text, expectedRevision: file.revision });
+    fileRevision.value++;
     file.baseline = content;
     file.dirty = !file.editorState.doc.eq(content);
     file.notice = t("Tersimpan", "Saved");

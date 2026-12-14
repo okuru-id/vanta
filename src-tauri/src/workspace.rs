@@ -15,6 +15,7 @@ fn err(e: impl std::fmt::Display) -> String {
 /// sistem dipindah ke tabel saat pertama dibaca.
 #[tauri::command(async)]
 pub fn vault_value(id: String, action: String, value: Option<String>) -> Result<String, String> {
+    crate::db::require_unlocked()?;
     if id.is_empty() || id.len() > 80 {
         return Err("Invalid vault entry".into());
     }
@@ -84,6 +85,7 @@ pub struct Listing {
 
 #[tauri::command(async)]
 pub fn browse_folder(server: Option<String>, path: String) -> Result<Listing, String> {
+    crate::db::require_unlocked()?;
     let mut listing = if let Some(id) = server {
         crate::sftp::browse(crate::ssh::profile_client(&id, true)?, &path)?
     } else {
@@ -189,7 +191,7 @@ mod thread_folder_tests {
     }
 }
 
-fn local_item(path: &std::path::Path) -> FileItem {
+pub(crate) fn local_item(path: &std::path::Path) -> FileItem {
     let meta = fs::metadata(path).ok();
     FileItem {
         name: path
@@ -250,6 +252,7 @@ pub fn search_files(
     path: String,
     query: String,
 ) -> Result<Vec<FileItem>, String> {
+    crate::db::require_unlocked()?;
     let query = query.trim();
     if query.is_empty() {
         return Ok(Vec::new());
