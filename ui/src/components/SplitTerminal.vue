@@ -15,20 +15,11 @@ const el = ref<HTMLElement | null>(null);
 const layout = computed(() => place(props.tab.root));
 const multi = computed(() => layout.value.panes.length > 1);
 
-/** Teruskan garis pembatas melalui padding hingga ke bingkai terminal. */
-function span(start: number, size: number) {
-  const before = start <= 0 ? "var(--terminal-padding)" : "0px";
-  const after = start + size >= 99.9 ? "var(--terminal-padding)" : "0px";
-  return { start: `calc(${start}% - ${before})`, size: `calc(${size}% + ${before} + ${after})` };
-}
-
 function barStyle({ split, box }: Bar) {
   if (split.row) {
-    const y = span(box.y, box.h);
-    return { left: `calc(${box.x + box.w * split.ratio}% - 4px)`, top: y.start, width: "8px", height: y.size };
+    return { left: `calc(${box.x + box.w * split.ratio}% - 4px)`, top: `${box.y}%`, width: "8px", height: `${box.h}%` };
   }
-  const x = span(box.x, box.w);
-  return { left: x.start, top: `calc(${box.y + box.h * split.ratio}% - 4px)`, width: x.size, height: "8px" };
+  return { left: `${box.x}%`, top: `calc(${box.y + box.h * split.ratio}% - 4px)`, width: `${box.w}%`, height: "8px" };
 }
 
 /** Tombol tutup panel masih ditahan setelah menutup panel. */
@@ -78,7 +69,7 @@ function drag(e: PointerEvent, { split, box }: Bar) {
       v-for="{ key, box } in layout.panes"
       :key="key"
       class="absolute transition-opacity"
-      :class="multi && ['p-1', tab.pane !== key && 'opacity-60']"
+      :class="multi && tab.pane !== key && 'opacity-60'"
       :style="{ left: `${box.x}%`, top: `${box.y}%`, width: `${box.w}%`, height: `${box.h}%` }"
       @focusin="tab.pane = key"
     >

@@ -361,7 +361,7 @@ watch(
       <div ref="el" class="min-h-0 flex-1 overflow-hidden" @contextmenu="onContextMenu" />
     </ContextActions>
     <VimHelp v-if="vim && !ended && termConfig.vimHelp" />
-    <div v-if="ended" class="flex flex-wrap items-center gap-2 pt-3">
+    <div v-if="ended" class="flex flex-wrap items-center gap-2 border-t border-current/10 px-3 py-2">
       <span class="mr-auto text-sm" :style="{ color: THEMES[termConfig.theme].colors.foreground }">{{
         !transfer ? t("Sesi berakhir.", "Session ended.") : done ? t("Transfer selesai.", "Transfer finished.") : t("Transfer gagal.", "Transfer failed.")
       }}</span>

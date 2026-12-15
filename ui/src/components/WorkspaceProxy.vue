@@ -546,63 +546,6 @@ onActivated(async () => {
     <p v-if="error" role="alert" class="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">{{ error }}</p>
     <p role="status" aria-live="polite" :class="notice ? 'text-xs text-muted-foreground' : 'sr-only'">{{ notice }}</p>
 
-    <Collapsible v-model:open="manualImportOpen" class="grid min-w-0 gap-3">
-      <div class="workspace-actions">
-        <CollapsibleTrigger as-child>
-          <Button size="sm" variant="outline" :disabled="busy">
-            <Minus v-if="manualImportOpen" class="size-4" />
-            <Plus v-else class="size-4" />
-            {{ t("Impor manual", "Manual import") }}
-          </Button>
-        </CollapsibleTrigger>
-        <div class="flex flex-wrap items-center gap-2">
-          <Select v-model="selectedSource" :disabled="busy">
-            <SelectTrigger size="sm" :aria-label="t('Sumber proxy', 'Proxy source')">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="(name, id) in proxySources" :key="id" :value="id">{{ name }}</SelectItem>
-            </SelectContent>
-          </Select>
-          <Combobox v-model="selectedCountry" :disabled="busy">
-            <ComboboxAnchor as-child>
-              <ComboboxTrigger as-child>
-                <Button size="sm" variant="outline" class="max-w-48" :aria-label="t('Negara IP keluar untuk pengambilan', 'Fetch exit IP country')">
-                  <span class="truncate">{{ selectedCountry === "all" ? allCountries : countryLabel(selectedCountry) }}</span>
-                  <ChevronDown class="size-4 opacity-50" aria-hidden="true" />
-                </Button>
-              </ComboboxTrigger>
-            </ComboboxAnchor>
-            <ComboboxList align="start" class="min-w-56">
-              <ComboboxInput auto-focus :display-value="() => ''" :placeholder="t('Cari negara…', 'Search countries…')" :aria-label="t('Cari negara', 'Search countries')" />
-              <ComboboxViewport class="max-h-64">
-                <ComboboxEmpty>{{ t("Negara tidak ditemukan.", "No matching countries.") }}</ComboboxEmpty>
-                <ComboboxItem value="all" :text-value="allCountries">
-                  <span class="flex-1">{{ allCountries }}</span>
-                  <ComboboxItemIndicator><Check /></ComboboxItemIndicator>
-                </ComboboxItem>
-                <ComboboxItem v-for="{ code, name } in countryOptions" :key="code" :value="code" :text-value="`${name} ${code}`">
-                  <span class="flex-1">{{ name }}</span>
-                  <ComboboxItemIndicator><Check /></ComboboxItemIndicator>
-                </ComboboxItem>
-              </ComboboxViewport>
-            </ComboboxList>
-          </Combobox>
-          <Button variant="outline" size="sm" :disabled="busy" @click="fetchSource">
-            <LoaderCircle v-if="fetchingSource" aria-hidden="true" class="size-4 motion-safe:animate-spin" />
-            <RefreshCw v-else aria-hidden="true" class="size-4" />
-            {{ fetchingSource ? t("Sedang diproses…", "In progress…") : t("Ambil daftar", "Fetch list") }}
-          </Button>
-        </div>
-      </div>
-      <CollapsibleContent class="rounded-[15px] border bg-card p-4">
-        <p class="mb-2 text-xs text-muted-foreground">{{ t("Impor proxy yang Anda diizinkan gunakan, satu IP publik dan port per baris, tanpa kredensial.", "Import proxies you are authorized to use, one public IP and port per line, without credentials.") }}</p>
-        <form class="grid grid-cols-[minmax(0,1fr)_auto] gap-2" @submit.prevent="add">
-          <Textarea v-model="address" rows="2" maxlength="16000" class="min-h-16 resize-y font-mono text-xs" placeholder="http://IP-publik:8080" :aria-label="t('Alamat proxy, satu per baris', 'Proxy addresses, one per line')" />
-          <Button type="submit" size="sm" class="h-9" :disabled="busy || !address.trim()"><Plus class="size-4" /> {{ t("Impor", "Import") }}</Button>
-        </form>
-      </CollapsibleContent>
-    </Collapsible>
     <div v-if="exitStatus || sourceStatus || sourceError" class="grid min-w-0 gap-3">
       <div v-if="activeExitMeasurement" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-xs">
         <div class="grid min-w-0 gap-1">
@@ -654,84 +597,144 @@ onActivated(async () => {
       </div>
     </div>
 
-    <template v-if="endpoints.length || !fetchingSource">
-      <div v-if="fetchedCountry" class="workspace-actions justify-between text-xs">
-        <span>{{ t(`Hasil pengambilan · ${countryLabel(fetchedCountry.code)}`, `Fetch results · ${countryLabel(fetchedCountry.code)}`) }}</span>
-        <Button size="sm" variant="ghost" :disabled="busy" @click="showAllProxies">
-          {{ t("Tampilkan semua proxy", "Show all proxies") }}
-        </Button>
-      </div>
-      <div v-if="endpoints.length" class="workspace-actions">
-        <Combobox v-model="countryFilter">
-          <ComboboxAnchor as-child>
-            <ComboboxTrigger as-child>
-              <Button variant="outline" class="max-w-48" :aria-label="t('Filter negara IP keluar', 'Filter exit IP country')">
-                <Globe v-if="countryFilter === 'all'" aria-hidden="true" class="size-4" />
-                <span v-else :class="`flag:${countryFilter}`" aria-hidden="true" class="shrink-0 rounded-xs ring-1 ring-border" />
-                <span class="truncate">{{ countryFilter === "all" ? allCountries : countryLabel(countryFilter) }}</span>
-                <ChevronDown aria-hidden="true" class="size-4 shrink-0 opacity-50" />
+    <div v-if="fetchedCountry && (endpoints.length || !fetchingSource)" class="workspace-actions justify-between text-xs">
+      <span>{{ t(`Hasil pengambilan · ${countryLabel(fetchedCountry.code)}`, `Fetch results · ${countryLabel(fetchedCountry.code)}`) }}</span>
+      <Button size="sm" variant="ghost" :disabled="busy" @click="showAllProxies">
+        {{ t("Tampilkan semua proxy", "Show all proxies") }}
+      </Button>
+    </div>
+
+    <Collapsible v-model:open="manualImportOpen" class="grid min-w-0 gap-3">
+      <div class="workspace-actions">
+        <template v-if="endpoints.length">
+          <Combobox v-model="countryFilter">
+            <ComboboxAnchor as-child>
+              <ComboboxTrigger as-child>
+                <Button variant="outline" class="max-w-48" :aria-label="t('Filter negara IP keluar', 'Filter exit IP country')">
+                  <Globe v-if="countryFilter === 'all'" aria-hidden="true" class="size-4" />
+                  <span v-else :class="`flag:${countryFilter}`" aria-hidden="true" class="shrink-0 rounded-xs ring-1 ring-border" />
+                  <span class="truncate">{{ countryFilter === "all" ? allCountries : countryLabel(countryFilter) }}</span>
+                  <ChevronDown aria-hidden="true" class="size-4 shrink-0 opacity-50" />
+                </Button>
+              </ComboboxTrigger>
+            </ComboboxAnchor>
+            <ComboboxList inline align="start" class="min-w-56">
+              <ComboboxInput
+                :display-value="() => ''"
+                :placeholder="t('Cari negara…', 'Search countries…')"
+                :aria-label="t('Cari negara', 'Search countries')"
+              />
+              <ComboboxViewport class="max-h-64">
+                <ComboboxEmpty>{{ t("Negara tidak ditemukan.", "No countries found.") }}</ComboboxEmpty>
+                <ComboboxItem value="all" :text-value="allCountries">
+                  <span class="flex-1">{{ allCountries }}</span>
+                  <ComboboxItemIndicator><Check /></ComboboxItemIndicator>
+                </ComboboxItem>
+                <ComboboxItem v-for="{ code, name } in countryOptions" :key="code" :value="code" :text-value="`${name} ${code}`">
+                  <span :class="`flag:${code}`" class="shrink-0 rounded-xs ring-1 ring-border" aria-hidden="true" />
+                  <span class="flex-1">{{ name }}</span>
+                  <ComboboxItemIndicator><Check /></ComboboxItemIndicator>
+                </ComboboxItem>
+              </ComboboxViewport>
+            </ComboboxList>
+          </Combobox>
+          <DropdownMenu :modal="false">
+            <DropdownMenuTrigger as-child>
+              <Button variant="outline">
+                <SlidersHorizontal aria-hidden="true" class="size-4" />
+                {{ t("Filter", "Filters") }}<span v-if="activeFilterCount" class="text-muted-foreground">({{ activeFilterCount }})</span>
               </Button>
-            </ComboboxTrigger>
-          </ComboboxAnchor>
-          <ComboboxList inline align="start" class="min-w-56">
-            <ComboboxInput
-              :display-value="() => ''"
-              :placeholder="t('Cari negara…', 'Search countries…')"
-              :aria-label="t('Cari negara', 'Search countries')"
-            />
-            <ComboboxViewport class="max-h-64">
-              <ComboboxEmpty>{{ t("Negara tidak ditemukan.", "No countries found.") }}</ComboboxEmpty>
-              <ComboboxItem value="all" :text-value="allCountries">
-                <span class="flex-1">{{ allCountries }}</span>
-                <ComboboxItemIndicator><Check /></ComboboxItemIndicator>
-              </ComboboxItem>
-              <ComboboxItem v-for="{ code, name } in countryOptions" :key="code" :value="code" :text-value="`${name} ${code}`">
-                <span :class="`flag:${code}`" class="shrink-0 rounded-xs ring-1 ring-border" aria-hidden="true" />
-                <span class="flex-1">{{ name }}</span>
-                <ComboboxItemIndicator><Check /></ComboboxItemIndicator>
-              </ComboboxItem>
-            </ComboboxViewport>
-          </ComboboxList>
-        </Combobox>
-        <DropdownMenu :modal="false">
-          <DropdownMenuTrigger as-child>
-            <Button variant="outline">
-              <SlidersHorizontal aria-hidden="true" class="size-4" />
-              {{ t("Filter", "Filters") }}<span v-if="activeFilterCount" class="text-muted-foreground">({{ activeFilterCount }})</span>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" class="w-48">
+              <DropdownMenuRadioGroup v-model="protocol" aria-labelledby="proxy-filter-protocol">
+                <DropdownMenuLabel id="proxy-filter-protocol">{{ t("Protokol", "Protocol") }}</DropdownMenuLabel>
+                <DropdownMenuRadioItem value="all" @select.prevent>{{ t("Semua protokol", "All protocols") }}</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="http" @select.prevent>HTTP</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="https" @select.prevent>HTTPS</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="socks5" @select.prevent>SOCKS5</DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuRadioGroup v-model="resultFilter" aria-labelledby="proxy-filter-result">
+                <DropdownMenuLabel id="proxy-filter-result">{{ t("Hasil uji", "Check result") }}</DropdownMenuLabel>
+                <DropdownMenuRadioItem value="all" @select.prevent>{{ t("Semua hasil", "All results") }}</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="https" @select.prevent>{{ t("Lolos HTTPS", "HTTPS passed") }}</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="reachable" @select.prevent>{{ t("Lolos tes terakhir", "Last check passed") }}</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="failed" @select.prevent>{{ t("Gagal", "Failed") }}</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="untested" @select.prevent>{{ t("Belum diuji", "Not tested") }}</DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+              <DropdownMenuSeparator />
+              <DropdownMenuRadioGroup v-model="latencySort" aria-labelledby="proxy-filter-sort">
+                <DropdownMenuLabel id="proxy-filter-sort">{{ t("Urutkan", "Sort by") }}</DropdownMenuLabel>
+                <DropdownMenuRadioItem value="import" @select.prevent>{{ t("Urutan impor", "Import order") }}</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="quality" @select.prevent>{{ t("Kualitas terbaik", "Best quality") }}</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="asc" @select.prevent>{{ t("Latensi tercepat", "Fastest latency") }}</DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <span v-if="loadingFilterCountries" role="status" class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            <LoaderCircle aria-hidden="true" class="size-3.5 motion-safe:animate-spin" />
+            {{ t("Memeriksa negara…", "Checking countries…") }}
+          </span>
+          <span v-else class="text-xs tabular-nums text-muted-foreground">{{ filtered.length }} / {{ endpoints.length }}</span>
+        </template>
+
+        <div class="ms-auto flex flex-wrap items-center gap-2">
+          <CollapsibleTrigger as-child>
+            <Button variant="outline" :disabled="busy">
+              <Minus v-if="manualImportOpen" class="size-4" />
+              <Plus v-else class="size-4" />
+              {{ t("Impor manual", "Manual import") }}
             </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" class="w-48">
-            <DropdownMenuRadioGroup v-model="protocol" aria-labelledby="proxy-filter-protocol">
-              <DropdownMenuLabel id="proxy-filter-protocol">{{ t("Protokol", "Protocol") }}</DropdownMenuLabel>
-              <DropdownMenuRadioItem value="all" @select.prevent>{{ t("Semua protokol", "All protocols") }}</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="http" @select.prevent>HTTP</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="https" @select.prevent>HTTPS</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="socks5" @select.prevent>SOCKS5</DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
-            <DropdownMenuSeparator />
-            <DropdownMenuRadioGroup v-model="resultFilter" aria-labelledby="proxy-filter-result">
-              <DropdownMenuLabel id="proxy-filter-result">{{ t("Hasil uji", "Check result") }}</DropdownMenuLabel>
-              <DropdownMenuRadioItem value="all" @select.prevent>{{ t("Semua hasil", "All results") }}</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="https" @select.prevent>{{ t("Lolos HTTPS", "HTTPS passed") }}</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="reachable" @select.prevent>{{ t("Lolos tes terakhir", "Last check passed") }}</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="failed" @select.prevent>{{ t("Gagal", "Failed") }}</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="untested" @select.prevent>{{ t("Belum diuji", "Not tested") }}</DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
-            <DropdownMenuSeparator />
-            <DropdownMenuRadioGroup v-model="latencySort" aria-labelledby="proxy-filter-sort">
-              <DropdownMenuLabel id="proxy-filter-sort">{{ t("Urutkan", "Sort by") }}</DropdownMenuLabel>
-              <DropdownMenuRadioItem value="import" @select.prevent>{{ t("Urutan impor", "Import order") }}</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="quality" @select.prevent>{{ t("Kualitas terbaik", "Best quality") }}</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="asc" @select.prevent>{{ t("Latensi tercepat", "Fastest latency") }}</DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <span v-if="loadingFilterCountries" role="status" class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-          <LoaderCircle aria-hidden="true" class="size-3.5 motion-safe:animate-spin" />
-          {{ t("Memeriksa negara…", "Checking countries…") }}
-        </span>
-        <span v-else class="text-xs tabular-nums text-muted-foreground">{{ filtered.length }} / {{ endpoints.length }}</span>
+          </CollapsibleTrigger>
+          <Select v-model="selectedSource" :disabled="busy">
+            <SelectTrigger :aria-label="t('Sumber proxy', 'Proxy source')">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem v-for="(name, id) in proxySources" :key="id" :value="id">{{ name }}</SelectItem>
+            </SelectContent>
+          </Select>
+          <Combobox v-model="selectedCountry" :disabled="busy">
+            <ComboboxAnchor as-child>
+              <ComboboxTrigger as-child>
+                <Button variant="outline" class="max-w-48" :aria-label="t('Negara IP keluar untuk pengambilan', 'Fetch exit IP country')">
+                  <span class="truncate">{{ selectedCountry === "all" ? allCountries : countryLabel(selectedCountry) }}</span>
+                  <ChevronDown class="size-4 opacity-50" aria-hidden="true" />
+                </Button>
+              </ComboboxTrigger>
+            </ComboboxAnchor>
+            <ComboboxList align="start" class="min-w-56">
+              <ComboboxInput auto-focus :display-value="() => ''" :placeholder="t('Cari negara…', 'Search countries…')" :aria-label="t('Cari negara', 'Search countries')" />
+              <ComboboxViewport class="max-h-64">
+                <ComboboxEmpty>{{ t("Negara tidak ditemukan.", "No matching countries.") }}</ComboboxEmpty>
+                <ComboboxItem value="all" :text-value="allCountries">
+                  <span class="flex-1">{{ allCountries }}</span>
+                  <ComboboxItemIndicator><Check /></ComboboxItemIndicator>
+                </ComboboxItem>
+                <ComboboxItem v-for="{ code, name } in countryOptions" :key="code" :value="code" :text-value="`${name} ${code}`">
+                  <span class="flex-1">{{ name }}</span>
+                  <ComboboxItemIndicator><Check /></ComboboxItemIndicator>
+                </ComboboxItem>
+              </ComboboxViewport>
+            </ComboboxList>
+          </Combobox>
+          <Button variant="outline" :disabled="busy" @click="fetchSource">
+            <LoaderCircle v-if="fetchingSource" aria-hidden="true" class="size-4 motion-safe:animate-spin" />
+            <RefreshCw v-else aria-hidden="true" class="size-4" />
+            {{ fetchingSource ? t("Sedang diproses…", "In progress…") : t("Ambil daftar", "Fetch list") }}
+          </Button>
+        </div>
       </div>
+      <CollapsibleContent class="rounded-[15px] border bg-card p-4">
+        <p class="mb-2 text-xs text-muted-foreground">{{ t("Impor proxy yang Anda diizinkan gunakan, satu IP publik dan port per baris, tanpa kredensial.", "Import proxies you are authorized to use, one public IP and port per line, without credentials.") }}</p>
+        <form class="grid grid-cols-[minmax(0,1fr)_auto] gap-2" @submit.prevent="add">
+          <Textarea v-model="address" rows="2" maxlength="16000" class="min-h-16 resize-y font-mono text-xs" placeholder="http://IP-publik:8080" :aria-label="t('Alamat proxy, satu per baris', 'Proxy addresses, one per line')" />
+          <Button type="submit" size="sm" class="h-9" :disabled="busy || !address.trim()"><Plus class="size-4" /> {{ t("Impor", "Import") }}</Button>
+        </form>
+      </CollapsibleContent>
+    </Collapsible>
+
+    <template v-if="endpoints.length || !fetchingSource">
 
       <div v-if="selectedForRemoval.length" class="workspace-actions justify-between">
         <span class="text-xs text-muted-foreground">{{ t(`${selectedForRemoval.length} terpilih`, `${selectedForRemoval.length} selected`) }}</span>

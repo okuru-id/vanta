@@ -150,7 +150,7 @@ trait Provider {
 
 ### Pencarian global
 
-Tombol pada header dan sidebar membuka palet yang sama. `Ctrl/Cmd+K` membuka semua kategori. `Ctrl/Cmd+Shift+P` membuka kategori aksi. Pengguna dapat mengganti kedua pintasan di Pengaturan → Pintasan. Terminal dan editor tetap menerima `Ctrl/Cmd+K` saat fokus ada di sana.
+Tombol pencarian pada header membuka palet pencarian global. `Ctrl/Cmd+K` membuka semua kategori. `Ctrl/Cmd+Shift+P` membuka kategori aksi. Pengguna dapat mengganti kedua pintasan di Pengaturan → Pintasan. Terminal dan editor tetap menerima `Ctrl/Cmd+K` saat fokus ada di sana.
 
 | Awalan | Kategori |
 |---|---|

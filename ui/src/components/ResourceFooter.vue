@@ -83,24 +83,26 @@ function onQuotaWheel(event: WheelEvent) {
 </script>
 
 <template>
-  <footer class="grid min-h-6 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 border-t bg-background px-3 py-0.5 text-xs leading-none md:grid-cols-[minmax(14rem,1fr)_minmax(0,max-content)_minmax(14rem,1fr)] md:py-0">
-    <div class="col-start-1 row-start-1 flex min-w-0 items-center gap-1 justify-self-start empty:hidden">
-      <slot name="left" />
-    </div>
-    <div
-      class="col-span-2 row-start-2 flex w-full min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:col-span-1 md:col-start-2 md:row-start-1"
-      @wheel="onQuotaWheel"
-    >
+  <footer class="flex min-h-6 items-center justify-between gap-2 border-t bg-background px-3 py-0.5 text-xs leading-none md:py-0">
+    <div class="flex min-w-0 items-center gap-1">
+      <div class="flex shrink-0 items-center gap-1 empty:hidden">
+        <slot name="left" />
+      </div>
       <div
-        role="group"
-        :aria-label="t('Kuota dan pemakaian token agent', 'Agent quota and token usage')"
-        class="mx-auto flex shrink-0 items-center gap-1 rounded-md bg-secondary px-0.5 py-0.5 whitespace-nowrap"
+        class="flex min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        @wheel="onQuotaWheel"
       >
-        <AgentQuota v-if="agent" :profile="agent.profile" :busy="agent.busy" embedded />
-        <AgentTokenUsage />
+        <div
+          role="group"
+          :aria-label="t('Kuota dan pemakaian token agent', 'Agent quota and token usage')"
+          class="flex shrink-0 items-center gap-1 rounded-md bg-secondary px-0.5 py-0.5 whitespace-nowrap"
+        >
+          <AgentQuota v-if="agent" :profile="agent.profile" :busy="agent.busy" embedded />
+          <AgentTokenUsage />
+        </div>
       </div>
     </div>
-    <div class="col-start-2 row-start-1 flex shrink-0 items-center justify-end gap-x-2 justify-self-end md:col-start-3">
+    <div class="flex shrink-0 items-center gap-x-2">
     <dl
       :aria-label="t('Pemakaian CPU dan RAM Vanta', 'Vanta CPU and RAM usage')"
       class="flex shrink-0 items-center justify-end gap-x-2 whitespace-nowrap tabular-nums xl:gap-x-2.5"

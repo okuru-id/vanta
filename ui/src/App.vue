@@ -233,7 +233,6 @@ onMounted(async () => {
 });
 useEventListener(window, "focus", () => { inTray.value = false; });
 const [DefineConnectionActions, ConnectionActions] = createReusableTemplate();
-const connectionLogSearch = ref("");
 const searchScope = ref<Scope>("all");
 const searchFolder = shallowRef<FileSearchFolder>();
 const searchTargetRow = ref<SearchTarget>();
@@ -313,7 +312,6 @@ const selectedId = ref("");
 /** Salinan profil yang sedang diedit; null saat memilih tipe koneksi baru. */
 const form = ref<Profile | null>(null);
 const connectionLogProfileId = computed(() => view.value === "detail" && form.value?.kind !== "ssh" ? form.value?.id : undefined);
-watch(connectionLogProfileId, () => { connectionLogSearch.value = ""; });
 /** Menu asal halaman detail. */
 const listView = computed(() => (form.value?.kind === "ssh" ? "ssh" : "connections"));
 /** Halaman asal pengaturan terminal dan transfer file. */
@@ -1516,19 +1514,18 @@ async function installUpdate() {
         <template #tools>
           <nav
             :aria-label="t('Alat ruang kerja', 'Workspace tools')"
-            class="relative mb-1.5 flex flex-col"
+            class="mb-1.5 flex flex-col"
             :class="[
               sidebarMini ? 'w-14' : 'px-2',
               sidebarMini || workspaceToolsOpen ? 'min-h-0 flex-1 overflow-hidden' : 'shrink-0',
             ]"
           >
-            <GlobalSearchTrigger nav :class="sidebarMini ? 'self-center' : 'absolute right-2 top-0 z-10'" @click="openSearch()" />
             <Collapsible
               :open="sidebarMini || workspaceToolsOpen"
               class="flex min-h-0 flex-1 flex-col"
               @update:open="(open) => { if (!sidebarMini) workspaceToolsOpen = open }"
             >
-              <h2 v-show="!sidebarMini" id="vanta-tools-title" class="mr-9 shrink-0">
+              <h2 v-show="!sidebarMini" id="vanta-tools-title" class="shrink-0">
                 <CollapsibleTrigger as-child>
                   <Button
                     type="button"
@@ -1720,9 +1717,9 @@ async function installUpdate() {
         </div>
       </header>
 
-      <!-- Saat terminal tampil, tab ada di dalam kotak terminal. -->
+      <!-- Saat terminal tampil, tab dan area sesi memenuhi ruang konten tanpa bingkai. -->
       <div
-        :class="showTerm ? 'm-1 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[15px] border' : 'contents'"
+        :class="showTerm ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'contents'"
         :style="showTerm ? { background: THEMES[termConfig.theme].colors.background, color: THEMES[termConfig.theme].colors.foreground } : undefined"
       >
       <!-- Tab terminal lokal, SSH, dan transfer hanya ditampilkan di Terminal. -->
@@ -1830,7 +1827,7 @@ async function installUpdate() {
         </div>
       </div>
       <!-- v-show, bukan v-if: terminal tetap hidup saat tidak tampil. -->
-      <div v-show="showTerm" class="min-h-0 flex-1 p-(--terminal-padding) [--terminal-padding:0.25rem]">
+      <div v-show="showTerm" class="min-h-0 flex-1">
         <SplitTerminal
           v-for="x in terms"
           v-show="termKey === x.key"
@@ -1891,7 +1888,9 @@ async function installUpdate() {
           <div><Server aria-hidden="true" /><dt>{{ t("Server SSH", "SSH servers") }}</dt><dd>{{ sshHosts.length }}</dd></div>
         </WorkspacePagePanel>
         <WorkspacePagePanel v-else-if="view === 'preferences' || view === 'transfer'" :title="title(view)"
-          :description="view === 'transfer' && transferHost ? transferHost.name : undefined" />
+          :description="view === 'preferences'
+            ? t('Sesuaikan tampilan, perilaku, keamanan, dan pintasan Vanta.', 'Customize Vanta appearance, behavior, security, and shortcuts.')
+            : transferHost ? transferHost.name : undefined" />
 
         <OverviewDashboard
           v-if="view === 'overview'"
@@ -2293,12 +2292,10 @@ async function installUpdate() {
           </template>
         </template>
 
-        <Input v-if="connectionLogProfileId" v-model="connectionLogSearch" type="search" class="h-8 max-w-xs" :aria-label="t('Filter log', 'Filter logs')" :placeholder="t('Filter log…', 'Filter logs…')" />
         <ActivityLogPanel
           v-if="!locked && (view === 'logs' || connectionLogProfileId)"
           :key="connectionLogProfileId ?? 'activity-log'"
           :profile-id="connectionLogProfileId"
-          :query="connectionLogSearch"
           :target="view === 'logs' ? searchTargetRow : undefined"
           :profiles="profiles"
           :connection-logs="logs"
