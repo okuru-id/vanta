@@ -222,7 +222,9 @@ function warnUnsavedFiles(event: BeforeUnloadEvent) {
 onMounted(() => window.addEventListener("beforeunload", warnUnsavedFiles));
 onUnmounted(() => window.removeEventListener("beforeunload", warnUnsavedFiles));
 
-const filesShown = computed(() => props.active && filesOpen.value && !!current.value);
+const hasFilePanel = computed(() => filesOpen.value && !!current.value);
+const filesShown = computed(() => props.active && hasFilePanel.value);
+const editorOpen = computed(() => hasFilePanel.value && !historyParent.value);
 /** Cukup lebar untuk menaruh chat dan panel Thread files berdampingan (bukan bertumpuk). */
 const wideQuery = window.matchMedia("(min-width: 768px)");
 const wideLayout = ref(wideQuery.matches);
@@ -270,7 +272,7 @@ async function closeFiles() {
 }
 const gitBranches = reactive<Record<string, string>>({});
 const runningIds = computed(() => activeThreads.value.filter(th => states[th.id]?.running).map(th => th.id));
-defineExpose({ current, runningIds, activeThreads, footer, compose, pinThreadList, threadListOpen, toggleThreadList, hoverThreadList, leaveThreadList, dismissThreadList, selectThreadById });
+defineExpose({ current, editorOpen, runningIds, activeThreads, footer, compose, pinThreadList, threadListOpen, toggleThreadList, hoverThreadList, leaveThreadList, dismissThreadList, selectThreadById });
 const gitBranchSeqs = new Map<string, number>();
 let nextGitBranchSeq = 0;
 let gitBranchLoading = false;

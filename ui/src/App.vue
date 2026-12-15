@@ -347,6 +347,7 @@ const agentWorkspace = ref<{
   footer: InstanceType<typeof AgentWorkspace>["footer"];
   compose: (dir?: string, separate?: boolean, agent?: string) => void;
   current?: AgentThread;
+  editorOpen: boolean;
   runningIds: string[];
   pinThreadList: () => void;
   threadListOpen: boolean;
@@ -1314,8 +1315,18 @@ function withKey(label: string, key: string) {
   return key ? `${label} (${key})` : label;
 }
 
-// Satu sidebar untuk navigasi aplikasi dan riwayat Agent; pilihan tetap diingat.
-const sidebarMini = ref(dbGet("vanta-workspace-sidebar-hidden") === "hidden");
+// Mode sidebar selama mengedit terpisah dari preferensi utama.
+const preferredSidebarMini = ref(dbGet("vanta-workspace-sidebar-hidden") === "hidden");
+const editorActive = computed(() => view.value === "agent" && !!agentWorkspace.value?.editorOpen);
+const editorSidebarMini = ref(true);
+watch(editorActive, (active) => {
+  if (!active) editorSidebarMini.value = true;
+});
+const sidebarMini = computed(() => editorActive.value ? editorSidebarMini.value : preferredSidebarMini.value);
+function toggleSidebar() {
+  const mode = editorActive.value ? editorSidebarMini : preferredSidebarMini;
+  mode.value = !mode.value;
+}
 const {
   minWidth: minSidebarWidth, maxWidth: maxSidebarWidth, width: sidebarWidth, dragging: resizingSidebar,
   start: startSidebarResize, move: moveSidebarResize, finish: finishSidebarResize, keydown: keySidebarResize,
@@ -1325,7 +1336,7 @@ const threadSectionOpen = useDb("vanta-agent-thread-section-open", true);
 const collapsedToolLabel = computed(() => !sidebarMini.value && !workspaceToolsOpen.value && menu.value !== "agent"
   && workspaceTools.some(item => item.view === menu.value) ? title(menu.value) : "");
 
-watch(sidebarMini, (mini) => dbSet("vanta-workspace-sidebar-hidden", mini ? "hidden" : "open"));
+watch(preferredSidebarMini, (mini) => dbSet("vanta-workspace-sidebar-hidden", mini ? "hidden" : "open"));
 
 // Jalankan otomatis saat login (masuk ke tray, tanpa jendela).
 const autostart = ref(false);
@@ -1659,7 +1670,7 @@ async function installUpdate() {
               :aria-label="sidebarMini ? t('Bentangkan sidebar', 'Expand sidebar') : t('Ciutkan sidebar', 'Collapse sidebar')"
               :aria-expanded="!sidebarMini"
               aria-controls="vanta-sidebar"
-              @click="sidebarMini = !sidebarMini"
+              @click="toggleSidebar"
             >
               <component :is="sidebarMini ? PanelLeftOpen : PanelLeftClose" class="size-[18px]" />
             </Button>
