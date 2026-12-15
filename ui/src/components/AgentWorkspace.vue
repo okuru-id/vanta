@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { remoteSharedIds, remoteWrites, telegramSharedIds, telegramWrites, type RemoteAction } from "@/lib/remoteAccess";
+import { locked } from "@/lib/master";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { isRecordingShortcut, matchesShortcut } from "@/lib/shortcuts";
 import { dbDelete, dbGet, flushDb, useDb } from "@/lib/db";
@@ -131,7 +133,13 @@ const mountedBrowsers = computed(() => mountedThreads.value.flatMap(({ id }) => 
   const session = browserSessions.value?.[id];
   return session?.open ? [{ id, session }] : [];
 }));
+// Panel di belakang browser tetap terpasang agar posisi editor dan draf tidak hilang.
+type FileSide = "files" | "git";
+const filePanels = reactive(new Map<string, { side: FileSide; behindBrowser: boolean }>());
+const filePanel = computed(() => current.value && filePanels.get(current.value.id));
 function setBrowserOpen(id: string, open: boolean) {
+  const panel = filePanels.get(id);
+  if (!open && panel) panel.behindBrowser = false;
   const sessions = (browserSessions.value ??= {});
   const session = sessions[id];
   if (session) session.open = open;
@@ -141,8 +149,6 @@ const browserOpen = computed({
   get: () => !!current.value && !!browserSessions.value?.[current.value.id]?.open,
   set: (open: boolean) => { if (current.value) setBrowserOpen(current.value.id, open); },
 });
-const filesOpen = ref(false);
-const filesSide = ref<"files" | "git">("files");
 const threadListMode = ref<"hover" | "pinned" | null>(null);
 const threadListOpen = computed(() => threadListMode.value !== null);
 const { start: scheduleThreadListClose, stop: cancelThreadListClose } = useTimeoutFn(() => {
@@ -222,9 +228,8 @@ function warnUnsavedFiles(event: BeforeUnloadEvent) {
 onMounted(() => window.addEventListener("beforeunload", warnUnsavedFiles));
 onUnmounted(() => window.removeEventListener("beforeunload", warnUnsavedFiles));
 
-const hasFilePanel = computed(() => filesOpen.value && !!current.value);
-const filesShown = computed(() => props.active && hasFilePanel.value);
-const editorOpen = computed(() => hasFilePanel.value && !historyParent.value);
+const filesShown = computed(() => props.active && !!filePanel.value && !filePanel.value.behindBrowser);
+const editorOpen = computed(() => !!filePanel.value && !historyParent.value);
 /** Cukup lebar untuk menaruh chat dan panel Thread files berdampingan (bukan bertumpuk). */
 const wideQuery = window.matchMedia("(min-width: 768px)");
 const wideLayout = ref(wideQuery.matches);
@@ -238,35 +243,27 @@ const fileWorkspace = computed(() => {
   const thread = current.value;
   return thread ? chats.get(thread.id)?.getWorkspaceDir() || thread.cwd : "";
 });
-/** Buka tab Git lewat nama cabang di chatbox, atau tutup bila sudah terbuka. */
-function toggleGit() {
+function togglePanel(side: FileSide) {
   const fromHistory = dismissHistory();
-  if (!fromHistory && filesShown.value && filesSide.value === "git") return void closeFiles();
-  filesSide.value = "git";
-  filesOpen.value = true;
+  if (!fromHistory && filesShown.value && filePanel.value?.side === side) return void closeFiles();
+  if (current.value) filePanels.set(current.value.id, { side, behindBrowser: false });
 }
 function toggleBrowser() {
   const fromHistory = dismissHistory();
   const visible = props.active && !fromHistory && browserShown.value;
   if (!props.active) emit("activate");
-  filesOpen.value = false;
+  if (!visible && filePanel.value) filePanel.value.behindBrowser = true;
   browserOpen.value = !visible;
 }
 let fileOpenSeq = 0;
 function openChatFile(thread: AgentThread, target: LocalFileLink) {
   dismissHistory();
   if (selected.value !== thread.id) selected.value = thread.id;
-  filesSide.value = "files";
-  filesOpen.value = true;
+  filePanels.set(thread.id, { side: "files", behindBrowser: false });
   editorTabs(thread.id).pendingOpen = { ...target, seq: ++fileOpenSeq };
 }
-function toggleFiles() {
-  if (filesShown.value && filesSide.value === "files") return void closeFiles();
-  filesSide.value = "files";
-  filesOpen.value = true;
-}
 async function closeFiles() {
-  filesOpen.value = false;
+  filePanels.delete(selected.value);
   await nextTick();
   if (current.value) chats.get(current.value.id)?.focusFilePanelButton();
 }
@@ -606,7 +603,7 @@ function selectThreadById(id: string, revealChat = false) {
   selectThread(thread);
   if (revealChat) {
     chatHidden.value = false;
-    if (filesShown.value && !chatDocked.value) filesOpen.value = false;
+    if (filesShown.value && !chatDocked.value) filePanels.delete(id);
   }
 }
 if (current.value) selectThread(current.value);
@@ -815,6 +812,7 @@ async function archiveThread(thread: AgentThread) {
   thread.archivedAt = Date.now();
   // Idle ACP processes stop when their chat unmounts; session files and worktrees remain.
   for (const id of family) {
+    filePanels.delete(id);
     threadEditors.delete(id);
     opened.delete(id);
     delete states[id];
@@ -881,6 +879,7 @@ async function deleteThread(thread: AgentThread, withWorktree = false) {
   }
   threads.value = threads.value.filter(x => !ids.has(x.id));
   for (const id of ids) {
+    filePanels.delete(id);
     threadEditors.delete(id);
     opened.delete(id);
     delete states[id];
@@ -1236,6 +1235,79 @@ function stopWorkers(thread: AgentThread) {
     }
   } else for (const id of ids) void chats.get(id)?.stop();
 }
+
+// A remote ticket is explicitly claimed once; no generic invoke forwarding.
+const remoteChannels = {
+  browser: { ids: remoteSharedIds, writes: remoteWrites, event: "remote-access-request", prefix: "remote" },
+  telegram: { ids: telegramSharedIds, writes: telegramWrites, event: "telegram-remote-request", prefix: "telegram" },
+};
+type RemoteChannel = typeof remoteChannels[keyof typeof remoteChannels];
+watch(locked, (isLocked) => {
+  if (!isLocked) return;
+  for (const { ids, writes } of Object.values(remoteChannels)) {
+    ids.value = [];
+    writes.value = false;
+  }
+}, { flush: "sync" });
+watch([archivedIds, threadById], () => {
+  for (const { ids } of Object.values(remoteChannels)) {
+    const valid = ids.value.filter(id => !archivedIds.value.has(id) && threadById.value.has(id));
+    if (valid.length !== ids.value.length) ids.value = valid;
+  }
+});
+const remoteEnabled = (channel: RemoteChannel, id: string) => channel.ids.value.includes(id) &&
+  !archivedIds.value.has(id) && !threadById.value.get(id)?.parentId && threadById.value.has(id);
+const remoteBatchIds = new WeakMap<string[], string>();
+function remoteBatchId(id: string) {
+  const batch = batches.get(id);
+  if (!batch) return null;
+  let key = remoteBatchIds.get(batch);
+  if (!key) { key = crypto.randomUUID(); remoteBatchIds.set(batch, key); }
+  return key;
+}
+type RemoteTicket = { id: string; request: RemoteAction };
+async function remoteAction(channel: RemoteChannel, req: RemoteAction) {
+  if (locked.value) return { error: "Vanta terkunci." };
+  if (req.action === "list") return { threads: activeThreads.value.filter(({ id }) => remoteEnabled(channel, id)).slice(0, 30)
+    .map(({ id, title }) => ({ id, title: title.slice(0, 160), status: stateText(id) })) };
+  if (!remoteEnabled(channel, req.thread)) return { error: "Thread tidak dibagikan atau sudah diarsipkan." };
+  const chat = chats.get(req.thread);
+  if (req.action === "read") {
+    const detail = chat?.remoteSnapshot();
+    let messages = detail?.messages;
+    if (!detail || !detail.loaded) {
+      messages = await invoke<{ role: string; text: string }[]>("remote_chat_tail", { thread: req.thread });
+      if (!remoteEnabled(channel, req.thread)) return { error: "Thread tidak lagi dibagikan." };
+    }
+    const parent = threadById.value.get(req.thread);
+    if (!parent) return { error: "Thread tidak tersedia." };
+    return { title: parent.title.slice(0, 160), status: stateText(req.thread), messages,
+      canReply: channel.writes.value && !!detail?.canReply,
+      proposal: channel.writes.value ? detail?.proposal : null,
+      cancelId: channel.writes.value ? remoteBatchId(req.thread) ?? detail?.cancelId : null,
+      workers: (batches.get(req.thread) ?? []).slice(0, 16).map(id => ({
+        name: threadById.value.get(id)?.profile.name.slice(0, 120) || "Worker", status: stateText(id),
+      })) };
+  }
+  if (!channel.writes.value) return { error: "Aksi dari HP dinonaktifkan di Vanta." };
+  if (req.action === "reply") return chat?.remoteReply(req.text.trim()) ? { ok: true } :
+    { error: "Agent belum siap. Mulai thread di desktop dan pastikan tidak ada tugas atau izin tertunda." };
+  if (req.action === "approve" || req.action === "reject") return chat?.remoteDecide(req.proposal, req.action === "approve") ?
+    { ok: true } : { error: "Usulan sudah berubah. Tinjau ulang sebelum mengambil keputusan." };
+  if (req.action === "cancel") {
+    const thread = threadById.value.get(req.thread);
+    if (thread && remoteBatchId(thread.id) === req.operation) { stopWorkers(thread); return { ok: true }; }
+    if (!batches.has(req.thread) && chat?.remoteCancel(req.operation)) return { ok: true };
+  }
+  return { error: "Tidak ada tugas aktif." };
+}
+const unlistenRemote = Object.values(remoteChannels).map(channel =>
+  listen<RemoteTicket>(channel.event, async ({ payload: { id, request } }) => {
+    if (!await invoke<boolean>(channel.prefix + "_claim", { id }).catch(() => false)) return;
+    const result = await remoteAction(channel, request).catch(() => ({ error: "Data thread tidak dapat dimuat." }));
+    await invoke(channel.prefix + "_complete", { id, result }).catch(() => {});
+  }));
+onUnmounted(() => unlistenRemote.forEach(handle => void handle.then(unlisten => unlisten()).catch(() => {})));
 
 /** Agent yang sedang bekerja: koordinator, atau worker selama batch delegasi berjalan. */
 function workingAgents(thread: AgentThread) {
@@ -1645,12 +1717,12 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
         <AgentChat v-for="item in mountedThreads" v-show="selected === item.id" :key="item.id"
           :ref="el => { if (el) chats.set(item.id, el as InstanceType<typeof AgentChat>); else chats.delete(item.id); }"
           :thread="item" :profiles="profiles" :branch="gitBranches[item.cwd]" :visible="active && selected === item.id && !historyParent && (!filesShown || chatDocked)" :can-find="searchableThread === item.id" :compact="fullBrowser" :tasks-open="tasksOpen"
-          :file-panel="filesShown && !historyParent ? filesSide : undefined"
+          :file-panel="filesShown && !historyParent ? filePanel?.side : undefined"
           :workers="teamWorkers(item.orchestrator)" :teams="teamChoices" :delegating="batches.has(item.id)" :workflow-worker="flowStates.has(item.id) && inActiveBatch(item.id)" :waiting-for-prerequisites="flowStates.get(item.id) === 'waiting'"
           @start-session="startThread(item)" @title="item.title = $event" @state="states[item.id] = $event" @failure="emit('failure')"
           @delegate="(tasks, cwd) => delegate(item, tasks, cwd)"
           @open-file="(target) => openChatFile(item, target)"
-          @toggle-files="toggleFiles" @toggle-git="toggleGit"
+          @toggle-files="togglePanel('files')" @toggle-git="togglePanel('git')"
           @switch-mode="async (id, modelId) => { if (await switchMode(item, id, modelId)) startThread(item); }">
           <template #title>
             <AppTooltip v-if="item.parentId" :text="t('Ke thread induk', 'Go to parent thread')"><Button size="icon-xs" variant="ghost" :aria-label="t('Ke thread induk', 'Go to parent thread')" @click="selectThreadById(item.parentId)"><CornerDownRight /></Button></AppTooltip>
@@ -1700,12 +1772,13 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
         />
       </AppTooltip>
       <AgentThreadFiles
-        v-if="filesShown && current"
+        v-if="active && current && filePanel"
         :key="current.id"
+        :visible="filesShown && !historyParent"
         :cwd="fileWorkspace"
         :workspace="editorTabs(current.id)"
         :focus-on-mount="!chatDocked"
-        v-model:side="filesSide"
+        v-model:side="filePanel.side"
         @close="closeFiles"
         @saved="refreshGitBranch()"
       />

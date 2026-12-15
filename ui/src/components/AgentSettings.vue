@@ -41,7 +41,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { dbGet, dbSet } from "@/lib/db";
-import { agentProfiles as profiles, agyLoginCommand, agyNamedAccountMessage, agyNamedAccountsSupported, catalog, checkClaudeAuth, checkCommandAvailable, claudeAuthStatus, claudeLoginCommand, codexLoginCommand, isAgy, isClaude, isCodex, isVibe, readAgentEnv, vibeLoginCommand, verifyAgyAccount, writeAgentEnv, type AgentProfile } from "@/lib/agentThreads";
+import { agentProfiles as profiles, agyLoginCommand, agyNamedAccountMessage, agyNamedAccountsSupported, catalog, checkClaudeAuth, checkCommandAvailable, claudeAuthStatus, claudeLoginCommand, codexLoginCommand, isAgy, isClaude, isCodex, isDefaultMcode, isVibe, mcodeLoginCommand, readAgentEnv, vibeLoginCommand, verifyAgyAccount, writeAgentEnv, type AgentProfile } from "@/lib/agentThreads";
 import { confirm } from "@/lib/confirm";
 import { lang, t } from "@/lib/i18n";
 
@@ -269,6 +269,11 @@ async function addAccount(name: string, is: (command: string) => boolean) {
   if (draft.value) draft.value.name = `${name} (akun-${n})`;
 }
 async function login(p: AgentProfile) {
+  if (isDefaultMcode(p.command)) {
+    emit("run", mcodeLoginCommand());
+    toast.info(t("Ikuti petunjuk di terminal untuk login MiniMax Code melalui browser.", "Follow the terminal instructions to sign in to MiniMax Code in your browser."));
+    return;
+  }
   if (isAgy(p.command) && p.account?.trim() && !agyNamedAccountsSupported) {
     toast.error(agyNamedAccountMessage());
     return;
@@ -490,7 +495,8 @@ watch(highlighted, (id) => {
                   {{ t("Verifikasi", "Verify") }}
                 </Button>
               </AppTooltip>
-              <Button v-if="isAgy(item.p.command) || (item.p.account && hasAccount(item.p.command)) || isVibe(item.p.command) || needsLogin(item.p)" variant="outline" size="sm"
+              <Button v-if="isAgy(item.p.command) || (item.p.account && hasAccount(item.p.command)) || isVibe(item.p.command) || isDefaultMcode(item.command) || needsLogin(item.p)" variant="outline" size="sm"
+                :disabled="isDefaultMcode(item.command) && (!item.version?.installed || updating === item.command)"
                 :aria-label="t(`Login ${item.p.name}`, `Sign in to ${item.p.name}`)" @click="login(item.p)"><LogIn />Login</Button>
               <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${item.p.name}`" @click="edit(item.p)"><Pencil /></Button>
               <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${item.p.name}`, `Delete ${item.p.name}`)" @click="remove(item.p)"><Trash2 /></Button>

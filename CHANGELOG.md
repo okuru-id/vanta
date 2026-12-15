@@ -4,6 +4,24 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.2.2] - 2026-12-15
+
+### Ditambahkan
+
+- **Preferensi → Akses HP** memungkinkan Anda membaca thread Agent yang dipilih dari browser HP lewat Tailscale atau chat pribadi dengan bot Telegram. Anda bisa memberi izin untuk membalas, meninjau delegasi, dan menghentikan tugas. Vanta desktop harus tetap berjalan.
+- Ikon pesawat kertas di sebelah ikon pengaturan pada footer langsung membuka pengaturan Telegram.
+- Tombol **Login** untuk MiniMax Code di **Preferensi → Agent** menjalankan `mcode login` di terminal lokal untuk akun bawaan.
+
+### Diubah
+
+- Sidebar otomatis mengecil saat panel File, editor kode, atau Git dibuka di Agent dan kembali ke ukuran sebelumnya saat panel ditutup.
+- Tampilan log aktivitas, proxy, terminal, pencarian global, indikator token, dan ikon Manajer Task diperbarui.
+
+### Diperbaiki
+
+- Menutup browser di Agent mengembalikan tampilan sebelumnya di setiap thread. Tab file dan posisi editor tetap terjaga. Pemeriksaan berkala Git dijeda saat panel tersembunyi.
+- Vanta memuat ulang ligatur font setelah kunci dibuka dan membaca preferensi bahasa saat memulai aplikasi.
+
 ## [0.2.1] - 2026-12-15
 
 ### Diubah
@@ -269,6 +287,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.2.2]: https://github.com/okuru-id/vanta/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/okuru-id/vanta/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/okuru-id/vanta/compare/v0.1.52...v0.2.0
 [0.1.52]: https://github.com/okuru-id/vanta/compare/v0.1.51...v0.1.52

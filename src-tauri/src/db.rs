@@ -332,7 +332,10 @@ fn lock_db() {
 
 #[tauri::command]
 pub fn master_lock(app: tauri::AppHandle) {
+    use tauri::Manager;
     lock_db();
+    crate::remote_access::disable(&app.state::<crate::remote_access::RemoteAccess>());
+    app.state::<crate::telegram_remote::TelegramRemote>().disable();
     crate::tray::sync_profiles(&app);
 }
 
@@ -405,6 +408,9 @@ fn reset_db() -> Result<(), String> {
 
 #[tauri::command(async)]
 pub fn master_reset(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+    crate::remote_access::disable(&app.state::<crate::remote_access::RemoteAccess>());
+    app.state::<crate::telegram_remote::TelegramRemote>().disable();
     reset_db()?;
     crate::tray::sync_profiles(&app);
     Ok(())
@@ -603,6 +609,47 @@ pub fn chat_history_detail(thread: String, index: usize) -> Result<tauri::ipc::R
 fn chat_history_range(thread: &str) -> (String, String) {
     // '/' and '0' are adjacent in SQLite's binary collation.
     (format!("agent-history/{thread}/"), format!("agent-history/{thread}0"))
+}
+
+/// Bounded plain-text projection for phone access; never return attachment or tool records.
+#[tauri::command(async)]
+pub fn remote_chat_tail(thread: String) -> Result<Vec<serde_json::Value>, String> {
+    require_unlocked()?;
+    if thread.is_empty() || thread.len() > 80 || !thread.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
+        return Err("Invalid thread ID".into());
+    }
+    let c = db()?.lock().unwrap();
+    let (start, end) = chat_history_range(&thread);
+    let mut statement = c.prepare("SELECT key, value FROM kv WHERE key >= ?1 AND key < ?2 ORDER BY key DESC LIMIT 250")
+        .map_err(|e| e.to_string())?;
+    let rows = statement.query_map(params![start, end], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| e.to_string())?;
+    let mut patches = std::collections::BTreeMap::new();
+    for row in rows {
+        let (key, value) = row.map_err(|e| e.to_string())?;
+        let index = key[start.len()..].parse::<usize>().map_err(|_| "Invalid history index")?;
+        patches.insert(index, open("kv", &key, value)?);
+    }
+    // If we already have 250 recent indexed records no legacy data is read.
+    let base = if patches.len() < 250 { kv_read(&c, &format!("vanta-agent-history-{thread}"))? } else { None };
+    let base: Vec<&RawValue> = serde_json::from_str(base.as_deref().unwrap_or("[]")).map_err(|e| e.to_string())?;
+    let mut records = std::collections::BTreeMap::new();
+    for index in base.len().saturating_sub(250)..base.len() { records.insert(index, base[index].get()); }
+    for (index, value) in &patches { records.insert(*index, value); }
+
+    #[derive(serde::Deserialize)]
+    struct Text<'a> { role: &'a str, text: Option<std::borrow::Cow<'a, str>> }
+    let mut messages = Vec::new();
+    for record in records.values().rev().take(250) {
+        let Ok(Text { role, text: Some(text) }) = serde_json::from_str(record) else { continue; };
+        if !matches!(role, "user" | "agent") { continue; }
+        let mut bounded: String = text.chars().take(1800).collect();
+        if text.len() > bounded.len() { bounded.push_str("\n[…]"); }
+        messages.push(serde_json::json!({ "role": role, "text": bounded }));
+        if messages.len() == 25 { break; }
+    }
+    messages.reverse();
+    Ok(messages)
 }
 
 fn read_chat_history(c: &Connection, thread: &str, base: Option<String>) -> Result<Option<String>, String> {

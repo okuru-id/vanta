@@ -5,6 +5,7 @@ import {
   buildAgyDefaultLoginCommand,
   buildClaudeLoginCommand,
   buildCodexLoginCommand,
+  buildMcodeLoginCommand,
   buildVibeLoginCommand,
   psQuote,
 } from "../src/lib/agentCommands.ts";
@@ -42,6 +43,15 @@ test("Unix Codex login keeps POSIX sh wrapper for named accounts and avoids crea
   const def = buildCodexLoginCommand(null, false);
   assert.ok(!def.includes("CODEX_HOME"), def);
   assert.ok(def.startsWith("sh -c 'exec "), def);
+});
+
+test("MiniMax Code signs in with the default CLI account on Unix and Windows", () => {
+  assert.equal(buildMcodeLoginCommand(false), "mcode login");
+  const windows = buildMcodeLoginCommand(true);
+  assert.ok(windows.includes("Get-Command mcode.exe,mcode.cmd,mcode"));
+  assert.ok(windows.includes("& $c login"));
+  assert.ok(windows.includes("else { mcode login }"));
+  assert.ok(!windows.includes("--profile"));
 });
 
 test("Windows Vibe, Claude, and Agy default login commands use PowerShell-safe lookup", () => {

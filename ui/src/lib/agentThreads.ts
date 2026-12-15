@@ -10,6 +10,7 @@ import {
   buildAgyDefaultLoginCommand,
   buildClaudeLoginCommand,
   buildCodexLoginCommand,
+  buildMcodeLoginCommand,
   buildVibeLoginCommand,
   inAgyAccountLinux,
   posixQuote,
@@ -328,6 +329,11 @@ export async function codexLoginCommand(account: string) {
   await prepareAccountDir("codex", dir);
   return buildCodexLoginCommand(dir, isWindows);
 }
+
+// Login bawaan hanya untuk preset tanpa --profile agar akun login dan sesi ACP sama.
+export const isDefaultMcode = (command: string) => /^mcode\s+acp$/.test(command.trim());
+export const mcodeLoginCommand = () => buildMcodeLoginCommand(isWindows);
+
 // Multi akun Vibe: config dan login ada di VIBE_HOME (bawaan ~/.vibe), tetapi API key di keyring
 // sistem dipakai bersama semua VIBE_HOME. Keyring dimatikan untuk akun lain, jadi key disimpan di
 // `.env` folder akun; config.toml ditautkan ke ~/.vibe agar model dan MCP sama.

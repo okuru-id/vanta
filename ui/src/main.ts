@@ -21,7 +21,7 @@ async function start() {
     await waitForUnlock();
     await masterStatus();
     await initDb();
-    theme.restoreBackground();
+    theme.restoreThemeAfterUnlock();
   }
 }
 const browserLanguage = new URLSearchParams(location.search).get("proxy-browser");

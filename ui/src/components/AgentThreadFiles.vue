@@ -20,7 +20,7 @@ import { t } from "@/lib/i18n";
 import { fileEditorError } from "@/lib/fileEditorErrors";
 import { newThreadFileTab, type ThreadFileTab, type ThreadFileTabs, type ThreadSearchFile, type ThreadSearchMatch } from "@/lib/threadFileTabs";
 
-const props = defineProps<{ cwd: string; workspace: ThreadFileTabs; focusOnMount?: boolean }>();
+const props = defineProps<{ cwd: string; workspace: ThreadFileTabs; visible: boolean; focusOnMount?: boolean }>();
 // Keep one root for the lifetime of this panel, even if ACP reports a new cwd while editing.
 const root = props.cwd;
 const emit = defineEmits<{ close: []; saved: [] }>();
@@ -615,7 +615,7 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
 </script>
 
 <template>
-  <div id="agent-thread-files" ref="filePanel" class="flex min-h-0 min-w-0 flex-1 overflow-hidden" @keydown="keyboard">
+  <div v-show="visible" id="agent-thread-files" ref="filePanel" class="flex min-h-0 min-w-0 flex-1 overflow-hidden" @keydown="keyboard">
     <Dialog v-model:open="quickOpen">
       <DialogContent class="top-[15%] translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-xl" :show-close-button="false"
         @open-auto-focus.prevent="quickSearch?.focus()" @close-auto-focus.prevent="afterQuickClose">
@@ -827,7 +827,7 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
           <TabsTrigger value="git" class="min-w-0 px-1 text-xs" aria-label="Git"><GitCompareArrows /><span class="hidden @xs:inline">Git</span></TabsTrigger>
         </TabsList>
       </Tabs>
-      <AgentGit v-if="side === 'git'" :cwd="root" class="min-h-0 flex-1" @open="openChanged" />
+      <AgentGit v-if="side === 'git'" :cwd="root" :visible="visible" class="min-h-0 flex-1" @open="openChanged" />
       <ThreadWorkspaceSearch v-else-if="searching" ref="projectSearch" :root="root" :include-hidden="showHidden"
         :refresh="searchRefresh" mode="text" @open="openTextMatch" />
       <template v-else>

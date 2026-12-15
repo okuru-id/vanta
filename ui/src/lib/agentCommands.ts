@@ -84,6 +84,10 @@ export function buildClaudeLoginCommand(windows: boolean) {
   return windows ? `& { ${psRunBody("claude", ["auth", "login"])} }` : "claude auth login";
 }
 
+export function buildMcodeLoginCommand(windows: boolean) {
+  return windows ? `& { ${psRunBody("mcode", ["login"])} }` : "mcode login";
+}
+
 export function buildAgyDefaultLoginCommand(platform: Pick<PlatformFlags, "mac" | "windows">) {
   if (platform.windows) return `& { ${psRunBody("agy", ["acp", "--login"])} }`;
   return withMacAgyPath("agy acp --login", platform.mac);

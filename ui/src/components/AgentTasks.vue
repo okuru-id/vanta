@@ -4,7 +4,7 @@ import { matchesShortcut, shortcutLabel } from "@/lib/shortcuts";
 import { computed, onUnmounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowUp, Circle, CircleCheck, CirclePlay, CircleSlash, CircleX, Folder, History, ListChecks, LoaderCircle, Pencil, Square, X } from "@lucide/vue";
+import { ArrowUp, Circle, CircleCheck, CirclePlay, CircleSlash, CircleX, ClipboardCheck, Folder, History, LoaderCircle, Pencil, Square, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Textarea } from "@/components/ui/textarea";
@@ -174,11 +174,11 @@ function clearFinished() {
           :disabled="locked"
           :aria-label="triggerLabel"
         >
-          <ListChecks aria-hidden="true" />
+          <ClipboardCheck aria-hidden="true" />
           <span
             v-if="activeCount > 0"
             aria-hidden="true"
-            class="pointer-events-none absolute top-0 right-0 flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-1 text-[9px] font-semibold leading-none tabular-nums"
+            class="pointer-events-none absolute -top-1 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-1 text-[9px] font-semibold leading-none tabular-nums"
             :class="active ? 'bg-primary text-primary-foreground' : 'bg-muted-foreground/85 text-background'"
           >{{ activeCount > 99 ? "99+" : activeCount }}</span>
         </Button>

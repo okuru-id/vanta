@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AppTooltip from "@/components/AppTooltip.vue";
-import { computed, onUnmounted, ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen, GitBranch, RotateCw } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -8,7 +8,7 @@ import { t } from "@/lib/i18n";
 import { gitBranchHeader } from "@/lib/git";
 
 /** Perubahan git di folder thread: branch dan file berubah. Klik file untuk membukanya di editor Thread files. */
-const props = defineProps<{ cwd: string }>();
+const props = defineProps<{ cwd: string; visible: boolean }>();
 const emit = defineEmits<{ open: [path: string] }>();
 
 const status = ref("");
@@ -86,10 +86,13 @@ function show(path: string) {
   emit("open", path);
 }
 
-watch(() => props.cwd, () => { picked.value = ""; refresh(); }, { immediate: true });
-// Agent bisa mengubah file kapan saja.
-const timer = setInterval(() => !loading.value && refresh(), 5000);
-onUnmounted(() => clearInterval(timer));
+watch(() => props.cwd, () => { picked.value = ""; });
+watch([() => props.visible, () => props.cwd], ([visible], _, onCleanup) => {
+  if (!visible) return;
+  void refresh();
+  const timer = setInterval(() => !loading.value && refresh(), 5000);
+  onCleanup(() => clearInterval(timer));
+}, { immediate: true });
 
 </script>
 

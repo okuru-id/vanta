@@ -1,7 +1,6 @@
 // Master password: data di vanta.db dienkripsi, dan Vanta bisa dikunci.
 import { createApp, h, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import LockScreen from "@/components/LockScreen.vue";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { flushDb } from "./db";
 import { chatCache } from "./byteCache";
@@ -21,7 +20,9 @@ export async function masterStatus(): Promise<MasterStatus> {
 }
 
 /** Sebelum aplikasi dimuat: tampilkan layar kunci sampai dibuka (atau datanya dihapus). */
-export function waitForUnlock(): Promise<void> {
+export async function waitForUnlock(): Promise<void> {
+  // LockScreen memuat i18n yang membaca bahasa saat modul pertama kali diimpor.
+  const { default: LockScreen } = await import("@/components/LockScreen.vue");
   return new Promise((resolve) => {
     const el = document.createElement("div");
     document.body.append(el);

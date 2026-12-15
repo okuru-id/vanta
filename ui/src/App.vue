@@ -42,6 +42,7 @@ import {
   RefreshCw,
   Rows2,
   ScrollText,
+  Send,
   Settings2,
   ShieldCheck,
   ShieldOff,
@@ -190,8 +191,10 @@ const WorkspaceKeys = defineAsyncComponent(() => import("@/components/WorkspaceK
 const WorkspaceSnippets = defineAsyncComponent(() => import("@/components/WorkspaceSnippets.vue"));
 const SplitTerminal = defineAsyncComponent(() => import("@/components/SplitTerminal.vue"));
 const TerminalSettings = defineAsyncComponent(() => import("@/components/TerminalSettings.vue"));
+const RemoteAccessSettings = defineAsyncComponent(() => import("@/components/RemoteAccessSettings.vue"));
 const WorkspaceProxy = defineAsyncComponent(() => import("@/components/WorkspaceProxy.vue"));
 const preferenceTab = ref("general");
+const remoteTab = ref<"browser" | "telegram">("browser");
 /** Data terenkripsi dihapus dari layar kunci: muat ulang supaya daftar di memori ikut kosong. */
 const reloadPage = () => location.reload();
 const startPage = useDb<"connections" | "overview" | "vpn" | "ssh" | "agent" | "local">("vanta-start-page", "agent");
@@ -199,7 +202,7 @@ const vpnReconnect = useDb("vanta-vpn-default-reconnect", true);
 const vaultTimeout = useDb("vanta-vault-hide-seconds", 30);
 const preferencePages = computed(() => ({
   general:t("Umum","General"), terminal:"Terminal", vpn:"VPN", agent:"Agent", notifications:t("Notifikasi","Notifications"), appearance:t("Tampilan","Appearance"),
-  security:t("Keamanan","Security"), shortcuts:t("Pintasan","Shortcuts"), about:t("Tentang","About")
+  remote:t("Akses HP","Phone access"), security:t("Keamanan","Security"), shortcuts:t("Pintasan","Shortcuts"), about:t("Tentang","About")
 }));
 const defaultKey = useDb("vanta-default-key", "");
 const taskNotifications = useDb("vanta-task-notifications", true);
@@ -221,6 +224,11 @@ function title(v: View) {
 }
 
 const view = ref<View>(startPage.value);
+const remoteSettingsOpen = computed(() => !locked.value && view.value === "preferences" && preferenceTab.value === "remote");
+const telegramSettingsOpen = computed(() => remoteSettingsOpen.value && remoteTab.value === "telegram");
+watch(remoteSettingsOpen, open => {
+  if (!open) remoteTab.value = "browser";
+});
 const documentVisibility = useDocumentVisibility();
 const inTray = ref(false);
 const uiVisible = computed(() => !inTray.value && documentVisibility.value !== "hidden");
@@ -1017,6 +1025,12 @@ function runSnippet(key: number, command: string) {
 function openMenu(v: View) {
   if (v === "local" && !pickedTerm.value) openLocal();
   else view.value = v;
+}
+
+function openTelegramSettings() {
+  preferenceTab.value = "remote";
+  remoteTab.value = "telegram";
+  openMenu("preferences");
 }
 
 watch(view, () => {
@@ -2007,6 +2021,9 @@ async function installUpdate() {
             </div>
             <ShortcutSettings v-else-if="preferenceTab === 'shortcuts'" key="shortcuts" />
             <AgentSettings :target="searchTargetRow" @handled="searchTargetRow = undefined" v-else-if="preferenceTab === 'agent'" key="agent" @open="openMenu('agent')" @run="(command) => runSnippet(0, command)" />
+            <template v-else-if="preferenceTab === 'remote'">
+              <RemoteAccessSettings v-if="!locked" key="remote" v-model="remoteTab" />
+            </template>
             <div v-else :key="preferenceTab" class="rounded-[15px] border bg-card p-6">
             <FieldGroup class="gap-6">
               <template v-if="preferenceTab === 'general'">
@@ -2322,6 +2339,21 @@ async function installUpdate() {
             @click="openMenu(preferencesNav.view)"
           >
             <component :is="preferencesNav.icon" class="size-3.5" />
+          </Button>
+        </AppTooltip>
+        <AppTooltip text="Telegram Remote">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            class="size-7 shrink-0 rounded-md hover:bg-transparent focus-visible:ring-2 dark:hover:bg-transparent"
+            :class="telegramSettingsOpen ? 'text-primary hover:text-primary/80' : 'text-muted-foreground hover:text-foreground'"
+            :aria-pressed="telegramSettingsOpen"
+            aria-label="Telegram Remote"
+            :disabled="locked"
+            @click="openTelegramSettings"
+          >
+            <Send aria-hidden="true" class="size-3.5" />
           </Button>
         </AppTooltip>
       </template>

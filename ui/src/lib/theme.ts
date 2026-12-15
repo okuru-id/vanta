@@ -112,9 +112,6 @@ function savedBackground(): Background {
   return stored && Object.prototype.hasOwnProperty.call(BACKGROUNDS, stored) ? stored as Background : "navy";
 }
 export const background = ref(savedBackground());
-export function restoreBackground() {
-  background.value = savedBackground();
-}
 const storedRadius = read(RADIUS_KEY);
 export const windowRadius = ref<WindowRadius>(storedRadius && storedRadius in WINDOW_RADII ? (storedRadius as WindowRadius) : "md");
 export const windowBorder = ref(read(BORDER_KEY) !== "off");
@@ -126,6 +123,12 @@ export const fontLigatures = ref(read(FONT_LIGATURES_KEY) === "on");
 const storedSize = read(FONT_SIZE_KEY);
 export const fontSize = ref<FontSize>(storedSize && storedSize in FONT_SIZES ? (storedSize as FontSize) : "md");
 export const isDark = ref(true);
+
+// Saat layar kunci tampil, nilai terenkripsi belum tersedia di cache.
+export function restoreThemeAfterUnlock() {
+  background.value = savedBackground();
+  fontLigatures.value = read(FONT_LIGATURES_KEY) === "on";
+}
 
 export function applyTheme() {
   isDark.value = mode.value === "system" ? media.matches : mode.value === "dark";

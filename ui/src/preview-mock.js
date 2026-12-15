@@ -96,6 +96,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     emit("agent-orchestrators-changed", null);
   };
   const desktopKeys = () => { throw new Error("OpenSSH key management requires the desktop app."); };
+  const desktopRemote = () => { throw new Error("Remote access requires the Vanta desktop app."); };
   // GeoIP palsu: preview tidak memanggil layanan luar.
   const cities = {
     "": ["Jakarta", "Indonesia", -6.2, 106.85, "ID"],
@@ -182,6 +183,9 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       emit("activity-log-changed", null);
     },
     master_status: () => ({ enabled: !!master(), unlocked: !master() || unlocked }),
+    remote_status: () => ({ enabled: false, paired: false }),
+    telegram_status: () => ({ enabled: false, username: null, error: null }),
+    remote_start: desktopRemote, remote_pairing: desktopRemote, telegram_start: desktopRemote,
     master_unlock: async ({ password }) => { await checkMaster(password); unlocked = true; },
     master_lock: () => { unlocked = false; },
     master_enable: async ({ password }) => { await sleep(400); localStorage.setItem("mock-master", password); unlocked = true; },
