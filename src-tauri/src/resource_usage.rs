@@ -19,11 +19,35 @@ enum MemoryKind {
     Rss,
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VantaMemoryDetail {
+    binary_bytes: u64,
+    libraries_bytes: u64,
+    heap_bytes: u64,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WebviewMemory {
+    name: String,
+    bytes: u64,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct MemoryDetail {
+    vanta: Option<VantaMemoryDetail>,
+    webview: Vec<WebviewMemory>,
+}
+
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MemoryBreakdown {
     vanta_bytes: u64,
     webview_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detail: Option<MemoryDetail>,
 }
 
 impl MemoryBreakdown {
@@ -79,10 +103,18 @@ impl Sampler {
             .then(|| processes.clone().map(Process::cpu_usage).sum());
         self.has_sample = true;
         let (memory_breakdown, memory_kind) = memory_usage(
-            processes.map(|process| (process.pid(), process.memory())),
+            processes.map(|process| {
+                (
+                    process.pid(),
+                    process.name().to_string_lossy().into_owned(),
+                    process.memory(),
+                )
+            }),
             root,
             #[cfg(target_os = "linux")]
             pss_bytes,
+            #[cfg(target_os = "linux")]
+            vanta_memory_detail,
         );
         Some(ResourceUsage {
             cpu_percent,
@@ -116,21 +148,23 @@ fn belongs_to<'a>(system: &'a System, mut process: &'a Process, root: Pid) -> bo
 }
 
 fn memory_usage(
-    processes: impl Iterator<Item = (Pid, u64)>,
+    processes: impl Iterator<Item = (Pid, String, u64)>,
     root: Pid,
     #[cfg(target_os = "linux")] pss_for: impl Fn(Pid) -> Option<u64>,
+    #[cfg(target_os = "linux")] vanta_detail_for: impl Fn(Pid) -> Option<VantaMemoryDetail>,
 ) -> (MemoryBreakdown, MemoryKind) {
+    let processes: Vec<(Pid, String, u64)> = processes.collect();
     let mut rss = MemoryBreakdown::default();
     #[cfg(target_os = "linux")]
     let mut pss = Some(MemoryBreakdown::default());
 
-    for (pid, rss_bytes) in processes {
-        let is_vanta = pid == root;
-        rss.add(is_vanta, rss_bytes);
+    for (pid, _, rss_bytes) in &processes {
+        let is_vanta = *pid == root;
+        rss.add(is_vanta, *rss_bytes);
         #[cfg(target_os = "linux")]
-        if rss_bytes > 0 {
+        if *rss_bytes > 0 {
             pss = pss.and_then(|mut breakdown| {
-                breakdown.add(is_vanta, pss_for(pid)?);
+                breakdown.add(is_vanta, pss_for(*pid)?);
                 Some(breakdown)
             });
         }
@@ -138,9 +172,71 @@ fn memory_usage(
 
     #[cfg(target_os = "linux")]
     if let Some(breakdown) = pss.filter(|breakdown| breakdown.total() > 0) {
-        return (breakdown, MemoryKind::Pss);
+        let mut webview: Vec<_> = processes
+            .iter()
+            .filter(|(pid, _, rss_bytes)| *pid != root && *rss_bytes > 0)
+            .map(|(pid, name, _)| WebviewMemory {
+                name: webview_label(name),
+                bytes: pss_for(*pid).unwrap_or(0),
+            })
+            .collect();
+        webview.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+        let memory_breakdown = MemoryBreakdown {
+            vanta_bytes: breakdown.vanta_bytes,
+            webview_bytes: breakdown.webview_bytes,
+            detail: Some(MemoryDetail {
+                vanta: vanta_detail_for(root),
+                webview,
+            }),
+        };
+        return (memory_breakdown, MemoryKind::Pss);
     }
     (rss, MemoryKind::Rss)
+}
+
+/// Nama proses dari comm dipotong 15 karakter di Linux.
+#[cfg(target_os = "linux")]
+fn webview_label(name: &str) -> String {
+    match name {
+        "WebKitWebProces" | "WebKitWebProcess" => "WebProcess",
+        "WebKitNetworkPr" | "WebKitNetworkProcess" => "NetworkProcess",
+        _ => name,
+    }
+    .to_string()
+}
+
+/// Pecahan PSS proses utama: binari, library bersama, dan sisanya (heap + alokasi anonim).
+#[cfg(target_os = "linux")]
+fn vanta_memory_detail(pid: Pid) -> Option<VantaMemoryDetail> {
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    let exe = exe.to_string_lossy().into_owned();
+    let report = std::fs::read_to_string(format!("/proc/{pid}/smaps")).ok()?;
+    let mut detail = VantaMemoryDetail {
+        binary_bytes: 0,
+        libraries_bytes: 0,
+        heap_bytes: 0,
+    };
+    let mut path = "";
+    for line in report.lines() {
+        if let Some(rest) = line.strip_prefix("Pss:") {
+            let kib: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            let bytes = kib * 1024;
+            if path == exe {
+                detail.binary_bytes += bytes;
+            } else if path.contains(".so") {
+                detail.libraries_bytes += bytes;
+            } else {
+                detail.heap_bytes += bytes;
+            }
+        } else if line.as_bytes().first().is_some_and(|c| c.is_ascii_hexdigit()) {
+            path = line
+                .split_whitespace()
+                .nth(5)
+                .unwrap_or("")
+                .trim_end_matches(" (deleted)");
+        }
+    }
+    Some(detail)
 }
 
 #[cfg(target_os = "linux")]
@@ -163,21 +259,45 @@ mod tests {
         let other_webview = Pid::from_u32(3);
         let empty_webview = Pid::from_u32(4);
         let processes = [
-            (root, 80),
-            (webview, 50),
-            (other_webview, 35),
-            (empty_webview, 0),
+            (root, "vanta".to_string(), 80),
+            (webview, "WebKitWebProces".to_string(), 50),
+            (other_webview, "WebKitNetworkPr".to_string(), 35),
+            (empty_webview, "WebKitWebProces".to_string(), 0),
         ];
 
         let (breakdown, kind) = memory_usage(processes.into_iter(), root, |pid| {
             assert_ne!(pid, empty_webview);
-            Some(if pid == root { 60 } else { 20 })
+            Some(match pid {
+                p if p == root => 60,
+                p if p == webview => 25,
+                _ => 15,
+            })
+        }, |_| {
+            Some(VantaMemoryDetail {
+                binary_bytes: 10,
+                libraries_bytes: 20,
+                heap_bytes: 30,
+            })
         });
 
         assert_eq!(kind, MemoryKind::Pss);
         assert_eq!(breakdown.vanta_bytes, 60);
         assert_eq!(breakdown.webview_bytes, 40);
         assert_eq!(breakdown.total(), 100);
+        assert_eq!(
+            breakdown.detail,
+            Some(MemoryDetail {
+                vanta: Some(VantaMemoryDetail {
+                    binary_bytes: 10,
+                    libraries_bytes: 20,
+                    heap_bytes: 30,
+                }),
+                webview: vec![
+                    WebviewMemory { name: "WebProcess".into(), bytes: 25 },
+                    WebviewMemory { name: "NetworkProcess".into(), bytes: 15 },
+                ],
+            })
+        );
     }
 
     #[test]
@@ -185,35 +305,45 @@ mod tests {
         let root = Pid::from_u32(1);
         let webview = Pid::from_u32(2);
         let other_webview = Pid::from_u32(3);
-        let processes = [(root, 80), (webview, 50), (other_webview, 35)];
+        let processes = [
+            (root, "vanta".to_string(), 80),
+            (webview, "WebKitWebProces".to_string(), 50),
+            (other_webview, "WebKitNetworkPr".to_string(), 35),
+        ];
 
         let (breakdown, kind) = memory_usage(
             processes.into_iter(),
             root,
             #[cfg(target_os = "linux")]
             |pid| (pid == root).then_some(60),
+            #[cfg(target_os = "linux")]
+            |_| None,
         );
 
         assert_eq!(kind, MemoryKind::Rss);
         assert_eq!(breakdown.vanta_bytes, 80);
         assert_eq!(breakdown.webview_bytes, 85);
         assert_eq!(breakdown.total(), 165);
+        assert_eq!(breakdown.detail, None);
     }
 
     #[test]
     fn memory_usage_reports_zero_for_absent_webviews() {
         let root = Pid::from_u32(1);
         let (breakdown, kind) = memory_usage(
-            [(root, 80)].into_iter(),
+            [(root, "vanta".to_string(), 80)].into_iter(),
             root,
             #[cfg(target_os = "linux")]
             |_| Some(0),
+            #[cfg(target_os = "linux")]
+            |_| None,
         );
 
         assert_eq!(kind, MemoryKind::Rss);
         assert_eq!(breakdown.vanta_bytes, 80);
         assert_eq!(breakdown.webview_bytes, 0);
         assert_eq!(breakdown.total(), 80);
+        assert_eq!(breakdown.detail, None);
     }
 }
 

@@ -41,6 +41,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ close: []; split: [row: boolean]; next: []; app: [name: string]; consumed: []; activate: []; ubuntuUpgradeStatus: [status: UbuntuUpgradeStatus] }>();
 
+const root = ref<HTMLElement | null>(null);
 const el = ref<HTMLElement | null>(null);
 const ended = ref(false);
 /** Transfer selesai tanpa kesalahan. */
@@ -349,16 +350,22 @@ watch(
     if (!v) return;
     await nextTick();
     // Jangan rebut fokus dari tombol di panel ini.
-    if (!el.value?.parentElement?.contains(document.activeElement)) term.focus();
+    if (!root.value?.contains(document.activeElement)) term.focus();
   },
 );
 </script>
 
 <template>
-  <div class="flex h-full flex-col">
-    <!-- Tanpa padding di elemen xterm: FitAddon memakai ukurannya apa adanya. -->
+  <div ref="root" class="flex h-full flex-col">
+    <!-- Padding di pembungkus luar agar elemen xterm tetap tanpa padding untuk FitAddon. -->
     <ContextActions :items="menu" :disabled="termConfig.rightClickPaste">
-      <div ref="el" class="min-h-0 flex-1 overflow-hidden" @contextmenu="onContextMenu" />
+      <div
+        class="flex min-h-0 flex-1 cursor-text px-3 py-2"
+        @contextmenu="onContextMenu"
+        @mousedown.left.self.prevent="term.focus()"
+      >
+        <div ref="el" class="min-h-0 min-w-0 flex-1 overflow-hidden" />
+      </div>
     </ContextActions>
     <VimHelp v-if="vim && !ended && termConfig.vimHelp" />
     <div v-if="ended" class="flex flex-wrap items-center gap-2 border-t border-current/10 px-3 py-2">

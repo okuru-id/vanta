@@ -1200,9 +1200,9 @@ function clip(text: string, max: number) {
 
 /** Riwayat ringkas untuk agent yang baru masuk: pesan terbaru diberi ruang lebih,
  *  pesan lama dipotong pendek, dan total dibatasi supaya tidak memenuhi konteks input. */
-function compactHistory(budget = 12000) {
+function compactHistory(budget = 12000, limit = entries.value.length) {
   const lines: string[] = [];
-  const list = entries.value.flatMap(e => (e.role === "user" || e.role === "agent" || e.role === "report") && e.text.trim() ? [e] : []);
+  const list = entries.value.slice(0, limit).flatMap(e => (e.role === "user" || e.role === "agent" || e.role === "report") && e.text.trim() ? [e] : []);
   let used = 0;
   for (let i = list.length - 1; i >= 0; i--) {
     const e = list[i];
@@ -1226,7 +1226,7 @@ function compactHistory(budget = 12000) {
 interface ApprovedWorkerProfile { profile: AgentProfile; modelId?: string }
 let startupQuota = false;
 let requiredWorkerModel: string | undefined;
-async function start(approved?: ApprovedWorkerProfile) {
+async function start(approved?: ApprovedWorkerProfile, historyLimit?: number) {
   if (running.value || connecting.value) return false;
   const mine = run = nextRun();
   startupQuota = false;
@@ -1243,7 +1243,7 @@ async function start(approved?: ApprovedWorkerProfile) {
   logs.value = [];
   turnStart = entries.value.length;
   // A fallback is a new provider session for the same approved task, not a continuation of the failed provider's transcript.
-  restoredContext = approved ? "" : compactHistory();
+  restoredContext = approved ? "" : compactHistory(12000, historyLimit);
   earlyEvents.length = 0;
   info.value = null;
   options.value = [];
@@ -1334,6 +1334,7 @@ async function stop() {
   if (running.value) note(t("Agent dihentikan.", "Agent stopped."));
   sessionProfile.value = undefined;
   recordCompletion("cancelled");
+  liveTurn.value = -1;
   connecting.value = running.value = busy.value = changing.value = false;
   interrupt();
   if (previous) await invoke("acp_stop", { run: previous }).catch(() => {});
@@ -1362,12 +1363,21 @@ type WorkerOutcome = { status: "succeeded" | "failed" | "cancelled"; text: strin
 type PrerequisiteOutput = { worker: string; output: string };
 type WorkerInput = { prerequisites: PrerequisiteOutput[]; finish: (outcome: WorkerOutcome) => void };
 
-async function send(text = draft.value.trim(), report = false, files: Attachment[] = [], task?: TaskRef, worker?: WorkerInput, referenced: AgentQuote[] = [], shots: string[] = [], remote = false): Promise<string> {
-  if (!text || busy.value || !running.value || !sessionUsage) return "";
+async function send(text = draft.value.trim(), report = false, files: Attachment[] = [], task?: TaskRef, worker?: WorkerInput, referenced: AgentQuote[] = [], shots: string[] = [], remote = false, posted = false): Promise<string> {
+  if (!text || busy.value || !running.value || !sessionUsage) {
+    if (posted) liveTurn.value = -1;
+    return "";
+  }
   // Sesi thread lama masih kosong (riwayat ikut pesan pertama dalam bentuk ringkas), jadi /compact agent pasti gagal.
   if (!report && restoredContext && /^\/compact\b/.test(text)) {
-    appendEntries({ role: "user", text }, { role: "agent", text: t("Riwayat thread ini sudah diringkas otomatis dan dikirim bersama pesan berikutnya, jadi tidak perlu /compact.", "This thread's history is already compacted and sent with your next message, so /compact isn't needed.") });
-    setDraft("");
+    const notice: AgentEntry = { role: "agent", text: t("Riwayat thread ini sudah diringkas otomatis dan dikirim bersama pesan berikutnya, jadi tidak perlu /compact.", "This thread's history is already compacted and sent with your next message, so /compact isn't needed.") };
+    if (posted) {
+      appendEntries(notice);
+      liveTurn.value = -1;
+    } else {
+      appendEntries({ role: "user", text }, notice);
+      setDraft("");
+    }
     return "";
   }
   const mine = run;
@@ -1382,7 +1392,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
   let status: AgentTaskStatus = "done";
   let taskNote = "";
   let workerOutcome: WorkerOutcome | undefined;
-  if (!report) {
+  if (!report && !posted) {
     if (!entries.value.some(e => e.role === "user")) emit("title", text.split("\n")[0].slice(0, 72));
     appendEntries({ role: "user", text, ...(files.length && { files: files.map(f => f.path) }), ...(shots.some(Boolean) && { picks: shots, pickIndex: "raw" }), ...(referenced.length && { quotes: referenced }) });
     if (!remote) setDraft("");
@@ -1405,7 +1415,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
       : `<referenced-response index="${idx + 1}">\n${q.text}\n</referenced-response>`).join("\n\n")}\n\n`
     : "";
   error.value = "";
-  startedAt.value = Date.now();
+  if (!posted || !startedAt.value) startedAt.value = Date.now();
   liveTurn.value = turnStart;
   busy.value = true;
   try {
@@ -1648,29 +1658,66 @@ function removeQueued(id: number) {
 }
 const queueIndex = (id: number) => queue.value.findIndex((q) => q.id === id);
 let paused = false;
+let submitting = false;
 async function submit() {
-  if (props.workflowWorker) return;
+  if (props.workflowWorker || connecting.value || submitting) return;
   if (!draft.value.trim() && !picks.value.length && !attachments.value.length && !quotes.value.length) return;
-  if (!running.value && !(await start())) return;
-  const itemQuotes = quotes.value.splice(0);
-  const { text, shots } = withPicks(draft.value.trim());
-  const item = {
-    text: text || (itemQuotes.length
-      ? (itemQuotes.every((q) => !!q.image)
-        ? t("Lihat gambar yang di-mention.", "See the referenced image.")
-        : t("Tindak lanjuti respons yang di-mention.", "Follow up on the referenced response."))
-      : t("Lihat lampiran.", "See the attachments.")),
-    files: attachments.value.splice(0),
-    quotes: itemQuotes,
-    shots,
-  };
-  if (!queueing.value) return void send(item.text, false, item.files, undefined, undefined, item.quotes, item.shots);
-  const task = addTask(item.text, "queued");
-  queue.value.push({ ...item, task });
-  const pushed = queue.value.at(-1)!;
-  void task.then((saved) => saved && (pushed.id = saved.id));
-  paused = false;
-  setDraft("");
+  submitting = true;
+  try {
+    if (!historyLoaded.value && !(await loadHistory())) return;
+    if (props.workflowWorker || connecting.value) return;
+    if (!running.value && queueing.value && !(await start())) return;
+    const itemQuotes = quotes.value.splice(0);
+    const { text, shots } = withPicks(draft.value.trim());
+    const item = {
+      text: text || (itemQuotes.length
+        ? (itemQuotes.every((q) => !!q.image)
+          ? t("Lihat gambar yang di-mention.", "See the referenced image.")
+          : t("Tindak lanjuti respons yang di-mention.", "Follow up on the referenced response."))
+        : t("Lihat lampiran.", "See the attachments.")),
+      files: attachments.value.splice(0),
+      quotes: itemQuotes,
+      shots,
+    };
+    if (!running.value) {
+      const historyLimit = entries.value.length;
+      if (!entries.value.some(e => e.role === "user")) emit("title", item.text.split("\n")[0].slice(0, 72));
+      appendEntries({
+        role: "user",
+        text: item.text,
+        ...(item.files.length && { files: item.files.map(f => f.path) }),
+        ...(item.shots.some(Boolean) && { picks: item.shots, pickIndex: "raw" }),
+        ...(item.quotes.length && { quotes: item.quotes }),
+      });
+      setDraft("");
+      error.value = "";
+      startedAt.value = Date.now();
+      turnStart = entries.value.length;
+      const pendingTurn = turnStart;
+      liveTurn.value = pendingTurn;
+      stick.value = true;
+      void nextTick(() => { if (stick.value && props.visible) toBottom(); });
+      if (!(await start(undefined, historyLimit))) {
+        if (liveTurn.value === pendingTurn) liveTurn.value = -1;
+        return;
+      }
+      if (!queueing.value) {
+        void send(item.text, false, item.files, undefined, undefined, item.quotes, item.shots, false, true);
+        return;
+      }
+      if (liveTurn.value === pendingTurn) liveTurn.value = -1;
+      return;
+    }
+    if (!queueing.value) return void send(item.text, false, item.files, undefined, undefined, item.quotes, item.shots);
+    const task = addTask(item.text, "queued");
+    queue.value.push({ ...item, task });
+    const pushed = queue.value.at(-1)!;
+    void task.then((saved) => saved && (pushed.id = saved.id));
+    paused = false;
+    setDraft("");
+  } finally {
+    submitting = false;
+  }
 }
 function sendQueued(i: number) {
   if (i < 0 || waitingForWorkers.value) return;
@@ -2025,6 +2072,12 @@ async function cancelTurn() {
 }
 async function cancel() {
   sendNext.value = undefined;
+  if (connecting.value && !running.value) {
+    const hadPending = liveTurn.value >= 0;
+    await stop();
+    if (hadPending && !unmounted) note(t("Dibatalkan.", "Cancelled."));
+    return;
+  }
   await cancelTurn();
 }
 
@@ -2319,7 +2372,7 @@ onUnmounted(() => {
             </Button>
           </div>
           <template v-for="row in rows" :key="row.key">
-            <AgentTurnActivity v-if="row.kind === 'turn'" :turn="row.turn" :permissions="row.turn.live ? permissionIds : noPermissions" :started-at="startedAt" :cwd="directory" />
+            <AgentTurnActivity v-if="row.kind === 'turn'" :turn="row.turn" :permissions="row.turn.live ? permissionIds : noPermissions" :started-at="startedAt" :cwd="directory" :connecting="row.turn.live && connecting" />
             <template v-else-if="!systemRepeatOf.hidden.has(row.i)" v-for="{entry, i, turn: rowTurn} in [row]" :key="i">
             <div v-if="entry.role === 'user'" :data-entry="i" class="max-w-[85%] scroll-mt-4 self-end rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-sm break-words text-accent-foreground">
               <div v-if="entry.quotes?.length" class="mb-2 flex flex-col gap-1">
@@ -2809,12 +2862,12 @@ onUnmounted(() => {
               @switch="(value: string, modelId?: string) => emit('switchMode', value, modelId)"
             />
           </div>
-          <AppTooltip v-if="busy" :text="withShortcut(t('Batalkan giliran ini', 'Cancel this turn'), 'chatStop')">
+          <AppTooltip v-if="busy || (connecting && liveTurn >= 0)" :text="withShortcut(t('Batalkan giliran ini', 'Cancel this turn'), 'chatStop')">
             <Button size="icon-sm" variant="secondary" class="rounded-full" :aria-label="t('Batalkan giliran ini', 'Cancel this turn')" @click="cancel">
               <Square class="size-3 fill-current" />
             </Button>
           </AppTooltip>
-          <AppTooltip v-if="!busy || draft.trim() || attachments.length || picks.length || quotes.length" :text="withShortcut(queueing ? t('Masukkan ke antrean', 'Add to queue') : t('Kirim', 'Send'), 'chatSend')">
+          <AppTooltip v-if="(!busy && !(connecting && liveTurn >= 0)) || draft.trim() || attachments.length || picks.length || quotes.length" :text="withShortcut(queueing ? t('Masukkan ke antrean', 'Add to queue') : t('Kirim', 'Send'), 'chatSend')">
             <Button
               size="icon-sm"
               class="rounded-full disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"

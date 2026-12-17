@@ -1,66 +1,45 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
-import { useDb } from "@/lib/db";
+import { LayoutGrid, Sparkles, Terminal } from "@lucide/vue";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import AppTooltip from "@/components/AppTooltip.vue";
+import { t } from "@/lib/i18n";
 
-const props = defineProps<{
-  mini: boolean;
-  toolsOpen: boolean;
-  threadsOpen: boolean;
-  resizeLabel: string;
-}>();
-
-const minSize = 18;
-const savedSize = useDb("vanta-workspace-tools-size", 50);
-const initialSize = Number.isFinite(savedSize.value)
-  ? Math.max(minSize, Math.min(100 - minSize, savedSize.value))
-  : 50;
-const resizable = computed(() => !props.mini && props.toolsOpen && props.threadsOpen);
-
-function saveLayout([toolsSize, threadsSize]: number[]) {
-  if (resizable.value && Number.isFinite(toolsSize) && Number.isFinite(threadsSize)) {
-    savedSize.value = toolsSize;
-  }
-}
+defineProps<{ mini: boolean }>();
+const section = defineModel<string>({ required: true });
+const sections = computed(() => [
+  { value: "agent", icon: Sparkles, label: "Agent", title: "Agent" },
+  { value: "tools", icon: LayoutGrid, label: "Tools", title: t("Alat ruang kerja", "Workspace tools") },
+  { value: "local", icon: Terminal, label: "Terminal", title: "Terminal" },
+]);
 </script>
 
 <template>
-  <ResizablePanelGroup
-    direction="vertical"
-    class="mt-2 min-h-0 flex-1"
-    :class="mini && 'overflow-visible!'"
-    :keyboard-resize-by="5"
-    @layout="saveLayout"
-  >
-    <ResizablePanel
-      id="vanta-workspace-tools-panel"
-      :min-size="minSize"
-      :default-size="initialSize"
-      class="flex min-h-0 flex-col"
-      :class="mini ? 'flex-1!' : !toolsOpen ? 'flex-none!' : !threadsOpen && 'flex-initial!'"
-    >
+  <!-- Keep the thread Teleport target mounted across tab changes. -->
+  <Tabs v-model="section" :unmount-on-hide="false" :orientation="mini ? 'vertical' : 'horizontal'" class="flex min-h-0 flex-1 flex-col">
+    <TabsList :aria-label="t('Panel sidebar', 'Sidebar panels')"
+      class="mb-2 h-auto w-full shrink-0 gap-0.5 rounded-none border-b bg-transparent px-1 py-1"
+      :class="mini && 'flex-col gap-1'">
+      <AppTooltip v-for="item in sections" :key="item.value" :text="item.title" :side="mini ? 'right' : 'bottom'">
+        <TabsTrigger :value="item.value" :aria-label="item.title"
+          :class="mini ? 'size-9 flex-none rounded-[9px] p-0' : 'h-5 flex-auto gap-1 rounded px-0.5 py-0 text-[11px] leading-4'"
+          class="data-[state=active]:bg-accent data-[state=active]:shadow-none">
+          <component :is="item.icon" :class="mini ? 'size-[18px]' : 'size-3'" aria-hidden="true" />
+          <span v-if="!mini">{{ item.label }}</span>
+        </TabsTrigger>
+      </AppTooltip>
+    </TabsList>
+    <TabsContent value="agent" :tabindex="mini ? -1 : 0"
+      class="flex min-h-0 flex-col hidden:hidden" :class="mini ? 'flex-none' : 'overflow-hidden'">
+      <slot name="agent" />
+    </TabsContent>
+    <TabsContent value="tools" :tabindex="mini ? -1 : 0"
+      class="flex min-h-0 flex-col hidden:hidden">
       <slot name="tools" />
-    </ResizablePanel>
-
-    <ResizableHandle
-      v-show="!mini"
-      :disabled="!resizable"
-      :tabindex="resizable ? 0 : -1"
-      :aria-label="resizeLabel"
-      :aria-hidden="!resizable || undefined"
-      :with-handle="resizable"
-      class="shrink-0 bg-transparent before:pointer-events-none before:absolute before:inset-x-0 before:top-1/2 before:h-0.5 before:-translate-y-1/2 before:bg-foreground/45 data-[orientation=vertical]:h-2"
-      :class="resizable && 'z-10 cursor-row-resize hover:before:bg-primary focus-visible:before:bg-primary data-[state=drag]:before:bg-primary [&>div]:border-foreground/45 [&>div]:bg-sidebar [&>div]:text-foreground'"
-    />
-
-    <ResizablePanel
-      id="vanta-agent-threads-panel"
-      :min-size="minSize"
-      :default-size="100 - initialSize"
-      class="flex min-h-0 flex-col"
-      :class="mini ? 'flex-none! overflow-visible!' : !threadsOpen ? 'flex-none!' : !toolsOpen && 'flex-1!'"
-    >
-      <slot name="threads" />
-    </ResizablePanel>
-  </ResizablePanelGroup>
+    </TabsContent>
+    <TabsContent value="local" class="flex min-h-0 flex-col gap-1 overflow-y-auto hidden:hidden"
+      :class="mini ? 'items-center [scrollbar-width:thin] [scrollbar-gutter:stable_both-edges]' : 'overlay-scroll px-2'">
+      <slot name="terminal" />
+    </TabsContent>
+  </Tabs>
 </template>

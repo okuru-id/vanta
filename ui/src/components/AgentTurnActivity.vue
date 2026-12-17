@@ -12,7 +12,7 @@ import AgentActivityItem from "./AgentActivityItem.vue";
 
 /** One collapsible summary for all internal work of a turn. Collapsed it is at most three
  *  compact lines; streaming updates change its text, never its row count. */
-const props = defineProps<{ turn: TurnActivity; permissions: Set<string>; startedAt: number; cwd?: string }>();
+const props = defineProps<{ turn: TurnActivity; permissions: Set<string>; startedAt: number; cwd?: string; connecting?: boolean }>();
 
 const ui = computed(() => turnDisclosure(props.turn.key));
 const PAGE = 50;
@@ -50,7 +50,7 @@ function duration(ms: number) {
 
 const end = computed(() => props.turn.execution?.entry);
 const header = computed(() => {
-  if (props.turn.live) return { icon: undefined, label: t("Bekerja", "Working"), time: duration(now.value - props.startedAt), class: "" };
+  if (props.turn.live) return { icon: undefined, label: props.connecting ? t("Menghubungkan", "Connecting") : t("Bekerja", "Working"), time: duration(now.value - props.startedAt), class: "" };
   const e = end.value;
   if (!e) return { icon: Activity, label: t("Aktivitas", "Activity"), time: "", class: "" };
   if (e.status === "failed") return { icon: CircleX, label: t("Gagal setelah", "Failed after"), time: duration(e.duration), class: "text-destructive" };
@@ -90,7 +90,8 @@ const status = computed(() => {
     return { icon: ShieldAlert, class: "text-warning", text: t("Menunggu izin", "Waiting for permission") + (first.title ? `: ${first.title}` : "") };
   }
   if (turn.live) {
-    let text = turn.running ? label(turn.current) : turn.lastRole === "agent" ? t("Menulis jawaban…", "Writing response…")
+    let text = props.connecting ? t("Menghubungkan agent…", "Connecting to agent…")
+      : turn.running ? label(turn.current) : turn.lastRole === "agent" ? t("Menulis jawaban…", "Writing response…")
       : turn.lastRole === "thought" ? t("Berpikir…", "Thinking…") : turn.items.length ? label(turn.current) : t("Memulai…", "Starting…");
     if (turn.running > 1) text += t(` (+${turn.running - 1} paralel)`, ` (+${turn.running - 1} in parallel)`);
     return { icon: undefined, class: "text-muted-foreground", text };

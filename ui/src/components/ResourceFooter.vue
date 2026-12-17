@@ -12,14 +12,20 @@ import AgentTokenUsage from "./AgentTokenUsage.vue";
 
 defineProps<{ agent?: InstanceType<typeof AgentChat>["footer"] }>();
 
+interface MemoryDetail {
+  vanta?: { binaryBytes: number; librariesBytes: number; heapBytes: number } | null;
+  webview: { name: string; bytes: number }[];
+}
+
 interface ResourceUsage {
   cpuPercent: number | null;
   memoryBytes: number;
   memoryKind: "pss" | "rss";
-  memoryBreakdown: { vantaBytes: number; webviewBytes: number };
+  memoryBreakdown: { vantaBytes: number; webviewBytes: number; detail?: MemoryDetail | null };
 }
 
 const usage = shallowRef<ResourceUsage | null>(null);
+const detail = computed(() => usage.value?.memoryBreakdown.detail ?? null);
 const cpuFormat = computed(() => new Intl.NumberFormat(lang.value, { maximumFractionDigits: 3 }));
 const integer = computed(() => new Intl.NumberFormat(lang.value, { maximumFractionDigits: 0 }));
 const cpu = computed(() => usage.value?.cpuPercent == null
@@ -150,9 +156,31 @@ function onQuotaWheel(event: WheelEvent) {
                     <dt>{{ t("Proses Vanta", "Vanta process") }}</dt>
                     <dd>{{ formatMemory(usage.memoryBreakdown.vantaBytes) }}</dd>
                   </div>
+                  <template v-if="detail?.vanta">
+                    <div class="flex items-center justify-between gap-3 pl-3 text-muted-foreground">
+                      <dt>{{ t("Binari", "Binary") }}</dt>
+                      <dd>{{ formatMemory(detail.vanta.binaryBytes) }}</dd>
+                    </div>
+                    <div class="flex items-center justify-between gap-3 pl-3 text-muted-foreground">
+                      <dt>{{ t("Library bersama", "Shared libraries") }}</dt>
+                      <dd>{{ formatMemory(detail.vanta.librariesBytes) }}</dd>
+                    </div>
+                    <div class="flex items-center justify-between gap-3 pl-3 text-muted-foreground">
+                      <dt>{{ t("Heap", "Heap") }}</dt>
+                      <dd>{{ formatMemory(detail.vanta.heapBytes) }}</dd>
+                    </div>
+                  </template>
                   <div class="flex items-center justify-between gap-3">
                     <dt>WebView</dt>
                     <dd>{{ formatMemory(usage.memoryBreakdown.webviewBytes) }}</dd>
+                  </div>
+                  <div
+                    v-for="row in detail?.webview ?? []"
+                    :key="row.name"
+                    class="flex items-center justify-between gap-3 pl-3 text-muted-foreground"
+                  >
+                    <dt>{{ row.name }}</dt>
+                    <dd>{{ formatMemory(row.bytes) }}</dd>
                   </div>
                   <div class="flex items-center justify-between gap-3 border-t pt-1.5 font-medium">
                     <dt>Total</dt>

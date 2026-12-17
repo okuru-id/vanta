@@ -4,6 +4,22 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.2.4] - 2026-12-17
+
+### Ditambahkan
+
+- Di Linux, indikator RAM di footer menampilkan rincian memori binari Vanta, pustaka bersama, heap, dan setiap proses WebView saat data tersedia.
+
+### Diubah
+
+- Sidebar kini memiliki tiga tab berikon **Agent**, **Tools**, dan **Terminal**. Mode mini menampilkan ikon saja.
+- Daftar sesi terminal berpindah ke sidebar. Klik kanan untuk mengelola sesi atau seret untuk mengubah urutannya. Tombol aksi mengambang di kanan atas terminal.
+
+### Diperbaiki
+
+- Pesan langsung muncul di chat saat agent masih menyambung. Indikator pemuatan berhenti jika koneksi gagal atau dibatalkan.
+- Teks terminal memiliki jarak dari tepi kiri. Garis header sidebar dan terminal kini sejajar.
+
 ## [0.2.3] - 2026-12-17
 
 ### Ditambahkan
@@ -304,6 +320,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.2.4]: https://github.com/okuru-id/vanta/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/okuru-id/vanta/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/okuru-id/vanta/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/okuru-id/vanta/compare/v0.2.0...v0.2.1
