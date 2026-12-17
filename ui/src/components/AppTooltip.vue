@@ -10,6 +10,8 @@ const props = defineProps<{
   contentClass?: HTMLAttributes["class"];
 }>();
 const open = ref(false);
+// Keep the portal after first use so Reka can finish its close animation.
+const used = ref(false);
 let trigger: HTMLElement | null = null;
 let contentHovered = false;
 let closeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -30,6 +32,7 @@ function documentExit(event: PointerEvent) {
 }
 watch(open, (value) => {
   if (value) {
+    used.value = true;
     window.addEventListener("blur", close);
     document.addEventListener("pointerout", documentExit);
   } else {
@@ -72,7 +75,7 @@ TooltipTarget.inheritAttrs = false;
     <TooltipTrigger as-child>
       <TooltipTarget :active="!!text" :trigger-attrs="$attrs"><slot /></TooltipTarget>
     </TooltipTrigger>
-    <TooltipContent v-if="text" :side="side ?? 'top'" :class="['max-w-xs wrap-anywhere whitespace-pre-line', contentClass]"
+    <TooltipContent v-if="used && text" :side="side ?? 'top'" :class="['max-w-xs wrap-anywhere whitespace-pre-line', contentClass]"
       @pointerenter="contentHovered = true" @pointerleave="contentHovered = false; checkAfterLeave($event)">
       <slot name="content">{{ text }}</slot>
     </TooltipContent>

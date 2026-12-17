@@ -1,10 +1,16 @@
 <script setup lang="ts">
-import { remoteSharedIds, remoteWrites, telegramSharedIds, telegramWrites, type RemoteAction } from "@/lib/remoteAccess";
+import {
+  chooseTelegramAgent, clearTelegramAccess, remoteSharedIds, remoteWrites,
+  telegramAllThreads, telegramProfile, telegramProfileId, telegramSharedIds, telegramWrites, type RemoteAction,
+} from "@/lib/remoteAccess";
 import { locked } from "@/lib/master";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { isRecordingShortcut, matchesShortcut } from "@/lib/shortcuts";
 import { dbDelete, dbGet, flushDb, useDb } from "@/lib/db";
 import { confirm } from "@/lib/confirm";
+import { FONT_SIZES, fontSize } from "@/lib/theme";
+import { projectLayout, projectWindow } from "@/lib/projectWindow";
+import { idleCandidates } from "@/lib/agentIdle";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, shallowReactive, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -15,8 +21,7 @@ import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Ellipsis, ChevronDown, Che
 import type { LocalFileLink } from "./AgentMarkdown.vue";
 import ContextActions from "./ContextActions.vue";
 import AgentLogo from "./AgentLogo.vue";
-import AgentBrowser, { type BrowserTabs } from "./AgentBrowser.vue";
-import AgentMap from "./AgentMap.vue";
+import type { BrowserTabs } from "./AgentBrowser.vue";
 import SwitchField from "./SwitchField.vue";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -34,8 +39,10 @@ import { newThreadFileTabs, type ThreadFileTabs } from "@/lib/threadFileTabs";
 
 const AgentChat = defineAsyncComponent(() => import("./AgentChat.vue"));
 const AgentThreadFiles = defineAsyncComponent(() => import("./AgentThreadFiles.vue"));
+const AgentBrowser = defineAsyncComponent(() => import("./AgentBrowser.vue"));
+const AgentMap = defineAsyncComponent(() => import("./AgentMap.vue"));
 
-const props = defineProps<{ tasksOpen: boolean; active: boolean; sidebarMini?: boolean }>();
+const props = defineProps<{ tasksOpen: boolean; active: boolean; inTray: boolean; traySleep: "awake" | "light" | "deep"; sidebarMini?: boolean }>();
 const threadSectionOpen = defineModel<boolean>("threadSectionOpen", { required: true });
 const emit = defineEmits<{
   state: [running: boolean, busy: boolean, count: number, waiting: boolean];
@@ -76,9 +83,12 @@ const shownArchivedThreads = computed(() => {
     [thread.title, thread.profile.name, thread.cwd].some(value => value.toLowerCase().includes(query)),
   ) : archivedThreads.value;
 });
-const current = computed(() => activeThreads.value.find(x => x.id === selected.value));
+const current = computed(() => archivedIds.value.has(selected.value) ? undefined : threadById.value.get(selected.value));
 const opened = reactive(new Set<string>());
-const mountedThreads = computed(() => threads.value.filter(x => opened.has(x.id)));
+const mountedThreads = computed(() => [...opened].flatMap(id => {
+  const thread = threadById.value.get(id);
+  return thread ? [thread] : [];
+}));
 const chats = shallowReactive(new Map<string, InstanceType<typeof AgentChat>>());
 const footer = computed(() => chats.get(selected.value)?.footer);
 const states = reactive<Record<string, ThreadState>>({});
@@ -129,9 +139,13 @@ watch(current, (thread) => {
   const legacyTabs = urls ?? (open || dbGet("vanta-browser-url") !== null ? [url] : []);
   browserSessions.value = { [thread.id]: { open, tabs: { urls: legacyTabs, active: 0 } } };
 }, { immediate: true });
+// Viewport browser hanya dipertahankan untuk thread yang tampil atau sedang bekerja. Thread
+// lain yang browser-nya terbuka dilepas agar iframe dan halaman web tidak menahan RAM;
+// AgentBrowser memuat ulang tab dari URL terakhir saat dibuka kembali.
 const mountedBrowsers = computed(() => mountedThreads.value.flatMap(({ id }) => {
   const session = browserSessions.value?.[id];
-  return session?.open ? [{ id, session }] : [];
+  const active = (id === selected.value && props.traySleep === "awake") || states[id]?.busy || states[id]?.connecting || states[id]?.permission || inActiveBatch(id) || browserToolThreads.has(id);
+  return session?.open && active ? [{ id, session }] : [];
 }));
 // Panel di belakang browser tetap terpasang agar posisi editor dan draf tidak hilang.
 type FileSide = "files" | "git";
@@ -269,7 +283,15 @@ async function closeFiles() {
 }
 const gitBranches = reactive<Record<string, string>>({});
 const runningIds = computed(() => activeThreads.value.filter(th => states[th.id]?.running).map(th => th.id));
-defineExpose({ current, editorOpen, runningIds, activeThreads, footer, compose, pinThreadList, threadListOpen, toggleThreadList, hoverThreadList, leaveThreadList, dismissThreadList, selectThreadById });
+// An open chat may still own a draft, a queue, a permission request or a remote turn.
+// Let trimIdleChats close it normally before the native window can be discarded.
+function canSleep() {
+  return !opened.size && !releasing.size && !batches.size && !browserToolThreads.size &&
+    !dialog.value && !archiveOpen.value && !historyParent.value && !storageError.value &&
+    !filePanels.size && !hasFileDrafts(threadEditors.keys()) &&
+    ![...threadEditors.values()].some(editor => editor.tabs.length || editor.pendingOpen);
+}
+defineExpose({ canSleep, current, editorOpen, runningIds, activeThreads, footer, compose, pinThreadList, threadListOpen, toggleThreadList, hoverThreadList, leaveThreadList, dismissThreadList, selectThreadById });
 const gitBranchSeqs = new Map<string, number>();
 let nextGitBranchSeq = 0;
 let gitBranchLoading = false;
@@ -287,11 +309,13 @@ async function refreshGitBranch(cwd = current.value?.cwd) {
     if (seq === nextGitBranchSeq) gitBranchLoading = false;
   }
 }
-const browsers = new Map<string, InstanceType<typeof AgentBrowser>>();
+const browsers = shallowReactive(new Map<string, InstanceType<typeof AgentBrowser>>());
 function setBrowser(id: string, value: unknown) {
   if (value) browsers.set(id, value as InstanceType<typeof AgentBrowser>);
   else browsers.delete(id);
 }
+/** Thread yang browser-nya sedang dipakai tool MCP; viewport-nya ditahan selama panggilan. */
+const browserToolThreads = shallowReactive(new Map<string, number>());
 /** Tool MCP vanta-browser dari agent: buka panel bila perlu, jalankan, kirim hasilnya ke Rust. */
 const unlistenTool = listen<{ id: number; threadId: string; name: string; args: Record<string, unknown> | null }>("browser-tool", async ({ payload }) => {
   const reply = (ok: boolean, result: unknown) => invoke("browser_tool_result", { id: payload.id, ok, result: result ?? null }).catch(() => {});
@@ -300,15 +324,24 @@ const unlistenTool = listen<{ id: number; threadId: string; name: string; args: 
     if (!threadById.value.has(threadId) || archivedIds.value.has(threadId)) {
       throw new Error(t("Thread browser tidak tersedia.", "The browser thread is unavailable."));
     }
-    if (!browsers.has(threadId)) {
-      if (payload.name !== "browser_navigate") throw new Error(t("Browser Vanta belum dibuka. Pakai browser_navigate dulu.", "The Vanta browser is not open. Use browser_navigate first."));
-      opened.add(threadId);
-      setBrowserOpen(threadId, true);
-      await nextTick();
+    browserToolThreads.set(threadId, (browserToolThreads.get(threadId) ?? 0) + 1);
+    try {
+      const session = browserSessions.value?.[threadId];
+      if (!browsers.has(threadId)) {
+        if (!session?.open && payload.name !== "browser_navigate") throw new Error(t("Browser Vanta belum dibuka. Pakai browser_navigate dulu.", "The Vanta browser is not open. Use browser_navigate first."));
+        opened.add(threadId);
+        if (!session?.open) setBrowserOpen(threadId, true);
+        // Komponen browser dimuat lazy; tunggu chunk dan ref-nya siap sebelum menjalankan tool.
+        await until(() => browsers.has(threadId)).toBe(true, { timeout: 15000 });
+      }
+      const browser = browsers.get(threadId);
+      if (!browser) throw new Error(t("Browser Vanta tidak tersedia.", "The Vanta browser is unavailable."));
+      await reply(true, await browser.exec(payload.name, payload.args ?? {}));
+    } finally {
+      const remaining = browserToolThreads.get(threadId)! - 1;
+      if (remaining) browserToolThreads.set(threadId, remaining);
+      else browserToolThreads.delete(threadId);
     }
-    const browser = browsers.get(threadId);
-    if (!browser) throw new Error(t("Browser Vanta tidak tersedia.", "The Vanta browser is unavailable."));
-    await reply(true, await browser.exec(payload.name, payload.args ?? {}));
   } catch (e) {
     await reply(false, e instanceof Error ? e.message : String(e));
   }
@@ -331,38 +364,39 @@ const onWindowFocus = () => {
   if (props.active && !gitBranchLoading && current.value) void refreshGitBranch();
 };
 window.addEventListener("focus", onWindowFocus);
-/** Thread di latar yang selesai bekerja ditutup sesudah 1 menit: proses agent berhenti (±480 MiB),
- *  riwayat tetap tersimpan, dan agent dimulai lagi saat thread dibuka. */
 const idleSince = new Map<string, number>();
 const releasing = new Set<string>();
+const selectedFamily = (id: string) => id === selected.value || id === current.value?.parentId;
+function protectedChat(id: string) {
+  const state = states[id];
+  return state?.busy || state?.connecting || state?.permission || inActiveBatch(id) ||
+    browserToolThreads.has(id) || (remoteWrites.value && remoteSharedIds.value.includes(id)) ||
+    !chats.get(id)?.canReleaseIdle();
+}
 async function releaseIdle(id: string) {
   if (releasing.has(id)) return;
   releasing.add(id);
   try {
     await nextTick();
     await Promise.all([flushDb("vanta-agent-history-" + id), flushDb("vanta-agent-proposal-" + id)]);
-    const s = states[id];
-    if (id === selected.value || id === current.value?.parentId || inActiveBatch(id) ||
-        s?.busy || s?.connecting || s?.permission || !idleSince.has(id)) return;
+    // The user may have reopened the window or a remote request may have started during IPC.
+    if (!idleSince.has(id) || !opened.has(id) || protectedChat(id) ||
+        (selectedFamily(id) && props.traySleep !== "deep")) return;
     idleSince.delete(id);
     opened.delete(id);
     delete states[id];
   } catch { storageError.value = true; }
   finally { releasing.delete(id); }
 }
-const idleTimer = setInterval(() => {
-  const keep = new Set([selected.value, current.value?.parentId, ...batches.keys(), ...[...batches.values()].flat()]);
-  for (const id of [...opened]) {
-    const s = states[id];
-    if (keep.has(id) || s?.busy || s?.connecting || s?.permission) {
-      idleSince.delete(id);
-    } else if (!idleSince.has(id)) {
-      idleSince.set(id, Date.now());
-    } else if (Date.now() - idleSince.get(id)! >= 60_000) {
-      void releaseIdle(id);
-    }
+function trimIdleChats() {
+  const family = new Set([...opened].filter(selectedFamily));
+  const keep = new Set([...opened].filter(protectedChat));
+  for (const id of idleCandidates(idleSince, opened, keep, family, props.inTray, props.traySleep === "deep", Date.now(), id => !!states[id]?.running)) {
+    void releaseIdle(id);
   }
-}, 15_000);
+}
+const idleTimer = setInterval(trimIdleChats, 15_000);
+watch([selected, () => props.inTray, () => props.traySleep], trimIdleChats);
 onUnmounted(() => {
   batches.clear();
   clearInterval(idleTimer);
@@ -590,15 +624,15 @@ async function closeDelegationHistory() {
 function selectThread(thread: AgentThread) {
   if (archivedIds.value.has(thread.id)) return;
   dismissHistory();
-  const parent = thread.parentId && threads.value.find(item => item.id === thread.parentId);
+  const parent = thread.parentId && threadById.value.get(thread.parentId);
   const project = "p:" + projectPath(parent || thread);
-  collapsed.value = { ...collapsed.value, [project]: false };
+  if (!isOpen(project)) collapsed.value = { ...collapsed.value, [project]: false };
   if (parent) opened.add(parent.id);
   opened.add(thread.id);
   selected.value = thread.id;
 }
 function selectThreadById(id: string, revealChat = false) {
-  const thread = threads.value.find(item => item.id === id);
+  const thread = threadById.value.get(id);
   if (!thread) return;
   selectThread(thread);
   if (revealChat) {
@@ -606,8 +640,21 @@ function selectThreadById(id: string, revealChat = false) {
     if (filesShown.value && !chatDocked.value) filePanels.delete(id);
   }
 }
-if (current.value) selectThread(current.value);
-else if (selected.value) selectNextThread();
+// Thread aktif baru dipasang saat workspace Agent benar-benar tampil (bukan saat aplikasi
+// tersembunyi di tray atau memulai di menu lain), agar riwayat chat tidak dimuat lebih awal.
+function openCurrentThread() {
+  if (current.value) selectThread(current.value);
+  else if (selected.value) selectNextThread();
+}
+if (props.active) openCurrentThread();
+watch(() => props.active, (active) => {
+  if (!active) return;
+  const thread = current.value;
+  if (!thread) return openCurrentThread();
+  // Restore the selected family without changing the user's sidebar or delegation view.
+  opened.add(thread.id);
+  if (thread.parentId && threadById.value.has(thread.parentId)) opened.add(thread.parentId);
+});
 
 const projectGroups = computed(() => {
   const groups = new Map<string, ProjectFamily[]>();
@@ -640,18 +687,53 @@ const projects = computed(() => {
 });
 
 const visibleProjectPaths = computed(() => [...projects.value.keys()]);
+const projectList = ref<HTMLElement>();
+const sidebarReady = ref(!props.inTray);
+watch(() => props.inTray, hidden => { if (!hidden) sidebarReady.value = true; });
+const draggingProject = ref<string | null>(null);
+const listTop = ref(0);
+const { height: listHeight } = useElementSize(projectList);
+const layout = computed(() => projectLayout(projects.value, path => isOpen("p:" + path), FONT_SIZES[fontSize.value].px));
+// Update the component tree once per row instead of on every pixel of a trackpad scroll.
+const windowTop = computed(() => Math.floor(listTop.value / layout.value.stride) * layout.value.stride);
+const renderedProjects = computed(() => projectList.value
+  ? projectWindow(layout.value, windowTop.value, listHeight.value, draggingProject.value)
+  : []);
+function syncListTop() {
+  listTop.value = projectList.value?.scrollTop ?? 0;
+}
+watch(projectList, syncListTop);
+watch([selected, projectList], async () => {
+  await nextTick();
+  const list = projectList.value;
+  const thread = current.value;
+  if (!list || !thread) return;
+  const root = thread.parentId ? threadById.value.get(thread.parentId) : thread;
+  if (!root) return;
+  const block = layout.value.blocks.find(group => group.path === projectPath(root));
+  if (!block?.count) return;
+  const index = block.families.findIndex(family => family.root.id === root.id);
+  if (index < 0) return;
+  const y = block.start + index * layout.value.stride;
+  if (y < list.scrollTop) list.scrollTop = y;
+  else if (y + layout.value.stride > list.scrollTop + list.clientHeight) {
+    list.scrollTop = y + layout.value.stride - list.clientHeight;
+  }
+  syncListTop();
+}, { flush: "post" });
+
 const projectIcons = reactive(new Map<string, string | null>());
-watch(visibleProjectPaths, (paths) => {
+watch(renderedProjects, groups => {
+  const paths = new Set(groups.map(group => group.path));
+  for (const path of projectIcons.keys()) if (!paths.has(path)) projectIcons.delete(path);
   for (const path of paths) {
     if (!path || projectIcons.has(path)) continue;
     projectIcons.set(path, null);
     void invoke<string | null>("agent_project_icon", { cwd: path })
-      .then(icon => projectIcons.set(path, icon))
+      .then(icon => { if (projectIcons.has(path)) projectIcons.set(path, icon); })
       .catch(() => {});
   }
-}, { immediate: true });
-const projectList = ref<HTMLElement>();
-const draggingProject = ref<string | null>(null);
+});
 const projectDrop = ref<{ path: string; after: boolean } | null>(null);
 const projectAnnouncement = ref("");
 let projectDrag: { path: string; id: number; startX: number; startY: number; x: number; y: number } | null = null;
@@ -948,6 +1030,7 @@ async function createThread(profileKey: string, cwd: string, initialTask: string
   selectThread(thread);
   dialog.value = false;
   await nextTick();
+  if (!thread.pendingTask) return;
   // Wait for the lazy chat chunk only for this user-created thread. Never
   // auto-submit a pending task recovered from a previous launch.
   await until(() => chats.has(thread.id) || !opened.has(thread.id)).toBe(true);
@@ -1244,10 +1327,9 @@ const remoteChannels = {
 type RemoteChannel = typeof remoteChannels[keyof typeof remoteChannels];
 watch(locked, (isLocked) => {
   if (!isLocked) return;
-  for (const { ids, writes } of Object.values(remoteChannels)) {
-    ids.value = [];
-    writes.value = false;
-  }
+  clearTelegramAccess();
+  remoteSharedIds.value = [];
+  remoteWrites.value = false;
 }, { flush: "sync" });
 watch([archivedIds, threadById], () => {
   for (const { ids } of Object.values(remoteChannels)) {
@@ -1255,7 +1337,8 @@ watch([archivedIds, threadById], () => {
     if (valid.length !== ids.value.length) ids.value = valid;
   }
 });
-const remoteEnabled = (channel: RemoteChannel, id: string) => channel.ids.value.includes(id) &&
+const remoteEnabled = (channel: RemoteChannel, id: string) =>
+  ((channel === remoteChannels.telegram && telegramAllThreads.value) || channel.ids.value.includes(id)) &&
   !archivedIds.value.has(id) && !threadById.value.get(id)?.parentId && threadById.value.has(id);
 const remoteBatchIds = new WeakMap<string[], string>();
 function remoteBatchId(id: string) {
@@ -1265,11 +1348,52 @@ function remoteBatchId(id: string) {
   if (!key) { key = crypto.randomUUID(); remoteBatchIds.set(batch, key); }
   return key;
 }
+// Only submit after Rust has acknowledged the ticket. Agent startup and prompt
+// completion can take much longer than the remote request timeout.
+async function runTelegramTurn(ticket: string, id: string, text: string) {
+  let revoked = false;
+  const allowed = () => !revoked && !locked.value && telegramWrites.value && remoteEnabled(remoteChannels.telegram, id);
+  const unwatch = watch(allowed, ok => { if (!ok) revoked = true; }, { flush: "sync" });
+  let answer = "Agent tidak dapat dihubungi. Periksa Vanta.";
+  try {
+    if (!allowed()) return;
+    idleSince.delete(id);
+    opened.add(id);
+    await until(() => chats.has(id) || !opened.has(id) || !allowed()).toBe(true, { timeout: 15000 });
+    const chat = chats.get(id);
+    if (chat && allowed()) answer = await chat.telegramReply(text, allowed);
+  } catch {
+    // Never send provider errors or local paths to Telegram.
+  } finally {
+    unwatch();
+    // Four parts of 1,900 Unicode characters plus enough text to detect truncation.
+    const message = allowed() && answer ? answer.slice(0, 15202).replace(/[\uD800-\uDBFF]$/, "") : null;
+    await invoke("telegram_finish", { id: ticket, text: message }).catch(() => {});
+  }
+}
+
+function newTelegramThread(text: string) {
+  const profile = telegramProfile.value;
+  if (!profile) return { error: "Kirim /agent untuk memilih Agent sebelum membuat thread baru." };
+  const thread = makeThread(profile, profile.cwd.trim(), "");
+  threads.value.unshift(thread);
+  if (!telegramAllThreads.value) telegramSharedIds.value.push(thread.id);
+  return { id: thread.id, agent: profile.name, pending: text ? thread.id : undefined };
+}
+
 type RemoteTicket = { id: string; request: RemoteAction };
 async function remoteAction(channel: RemoteChannel, req: RemoteAction) {
   if (locked.value) return { error: "Vanta terkunci." };
-  if (req.action === "list") return { threads: activeThreads.value.filter(({ id }) => remoteEnabled(channel, id)).slice(0, 30)
-    .map(({ id, title }) => ({ id, title: title.slice(0, 160), status: stateText(id) })) };
+  if (req.action === "list") {
+    const shared = activeThreads.value.filter(({ id }) => remoteEnabled(channel, id));
+    return { threads: (channel === remoteChannels.browser ? shared.slice(0, 30) : shared)
+      .map(({ id, title }) => ({ id, title: title.slice(0, 160), status: stateText(id) })) };
+  }
+  if (req.action === "new" || req.action === "agent") {
+    if (channel !== remoteChannels.telegram || !telegramWrites.value) return { error: "Aktifkan tindakan jarak jauh untuk Telegram di Vanta." };
+    if (telegramProfileId.value === null) return { error: "Thread baru dinonaktifkan di Preferensi → Akses HP → Telegram." };
+    return req.action === "agent" ? chooseTelegramAgent(req.choice) : newTelegramThread(req.text);
+  }
   if (!remoteEnabled(channel, req.thread)) return { error: "Thread tidak dibagikan atau sudah diarsipkan." };
   const chat = chats.get(req.thread);
   if (req.action === "read") {
@@ -1290,6 +1414,15 @@ async function remoteAction(channel: RemoteChannel, req: RemoteAction) {
       })) };
   }
   if (!channel.writes.value) return { error: "Aksi dari HP dinonaktifkan di Vanta." };
+  if (req.action === "use" && channel === remoteChannels.telegram) {
+    return { ok: true, title: threadById.value.get(req.thread)?.title.slice(0, 160), status: stateText(req.thread) };
+  }
+  if (req.action === "reply" && channel === remoteChannels.telegram) {
+    const state = states[req.thread];
+    if (state?.permission) return { error: "Agent menunggu izin di Vanta." };
+    if (state?.busy || state?.connecting || inActiveBatch(req.thread)) return { error: "Agent masih bekerja. Kirim ulang setelah selesai." };
+    return { pending: req.thread };
+  }
   if (req.action === "reply") return chat?.remoteReply(req.text.trim()) ? { ok: true } :
     { error: "Agent belum siap. Mulai thread di desktop dan pastikan tidak ada tugas atau izin tertunda." };
   if (req.action === "approve" || req.action === "reject") return chat?.remoteDecide(req.proposal, req.action === "approve") ?
@@ -1305,7 +1438,11 @@ const unlistenRemote = Object.values(remoteChannels).map(channel =>
   listen<RemoteTicket>(channel.event, async ({ payload: { id, request } }) => {
     if (!await invoke<boolean>(channel.prefix + "_claim", { id }).catch(() => false)) return;
     const result = await remoteAction(channel, request).catch(() => ({ error: "Data thread tidak dapat dimuat." }));
-    await invoke(channel.prefix + "_complete", { id, result }).catch(() => {});
+    const accepted = await invoke<boolean | void>(channel.prefix + "_complete", { id, result }).catch(() => false);
+    if (accepted && channel === remoteChannels.telegram && "pending" in result && result.pending &&
+        (request.action === "reply" || request.action === "new")) {
+      void runTelegramTurn(id, result.pending, request.text.trim());
+    }
   }));
 onUnmounted(() => unlistenRemote.forEach(handle => void handle.then(unlisten => unlisten()).catch(() => {})));
 
@@ -1446,7 +1583,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
         @keydown="dismissThreadList"
       >
         <Collapsible
-          v-if="!sidebarMini || threadListOpen"
+          v-if="sidebarReady && (!sidebarMini || threadListOpen)"
           id="agent-thread-list"
           as="section"
           :open="sidebarMini || threadSectionOpen"
@@ -1534,85 +1671,88 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
           </div>
           <p class="sr-only" role="status">{{ projectAnnouncement }}</p>
           <CollapsibleContent class="flex min-h-0 flex-1 flex-col">
-            <div ref="projectList" class="overlay-scroll min-h-0 flex-1 space-y-0.5 overflow-y-auto">
+            <div ref="projectList" class="overlay-scroll min-h-0 flex-1 overflow-y-auto" @scroll.passive="syncListTop">
               <p v-if="!projects.size" class="px-2 py-2 text-xs text-muted-foreground">{{ t("Belum ada thread.", "No threads yet.") }}</p>
-              <Collapsible
-                v-for="([path, families], index) in projects"
-                :key="path"
-                :open="isOpen('p:' + path)"
-                :data-agent-project="path"
-                class="relative"
-                :class="{
-                  'opacity-50': draggingProject === path,
-                  'before:pointer-events-none before:absolute before:inset-x-0 before:z-10 before:h-0.5 before:rounded-full before:bg-primary': projectDrop?.path === path,
-                  'before:top-0': projectDrop?.path === path && !projectDrop.after,
-                  'before:bottom-0': projectDrop?.path === path && projectDrop.after,
-                }"
-                @update:open="toggle('p:' + path)"
-              >
-                <ContextActions :items="() => projectMenu(path)" content-class="agent-thread-list-menu">
-                  <div class="flex min-w-0 items-center gap-0.5">
-                    <CollapsibleTrigger as-child>
-                      <AppTooltip :text="path || '~'">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          class="min-h-8 min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left text-xs font-semibold text-foreground/90 hover:bg-accent/50 has-[>svg]:px-2"
-                        >
-                          <img
-                            v-if="projectIcons.get(path)"
-                            :src="projectIcons.get(path) ?? undefined"
-                            alt=""
-                            class="pointer-events-none size-4 shrink-0 object-contain"
-                            @error="projectIcons.set(path, null)"
-                          />
-                          <component
-                            v-else
-                            :is="isOpen('p:' + path) ? FolderOpen : Folder"
-                            class="size-4 shrink-0 text-accent-foreground"
-                            aria-hidden="true"
-                          />
-                          <span class="min-w-0 flex-1 truncate text-[13px]">{{ projectName(path) }}</span>
-                          <span class="ml-auto shrink-0 rounded bg-secondary/80 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
-                            {{ projectCount(families) }}
-                          </span>
-                          <ChevronRight
-                            class="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150"
-                            aria-hidden="true"
-                            :class="isOpen('p:' + path) && 'rotate-90'"
-                          />
-                        </Button>
-                      </AppTooltip>
-                    </CollapsibleTrigger>
-                    <DropdownMenu v-if="projects.size > 1">
-                      <DropdownMenuTrigger as-child>
-                        <AppTooltip :text="t('Seret atau klik untuk mengatur urutan', 'Drag or click to reorder')">
+              <div v-else class="relative" :style="{ height: layout.height + 'px' }">
+                <Collapsible
+                  v-for="{ path, families, index, top, end, offset, rows } in renderedProjects"
+                  :key="path"
+                  :open="isOpen('p:' + path)"
+                  :data-agent-project="path"
+                  class="absolute inset-x-0"
+                  :style="{ top: top + 'px', height: end - top + 'px' }"
+                  :class="{
+                    'opacity-50': draggingProject === path,
+                    'before:pointer-events-none before:absolute before:inset-x-0 before:z-10 before:h-0.5 before:rounded-full before:bg-primary': projectDrop?.path === path,
+                    'before:top-0': projectDrop?.path === path && !projectDrop.after,
+                    'before:bottom-0': projectDrop?.path === path && projectDrop.after,
+                  }"
+                  @update:open="toggle('p:' + path)"
+                >
+                  <ContextActions :items="() => projectMenu(path)" content-class="agent-thread-list-menu">
+                    <div class="flex min-w-0 items-center gap-0.5">
+                      <CollapsibleTrigger as-child>
+                        <AppTooltip :text="path || '~'">
                           <Button
-                            type="button"
                             variant="ghost"
-                            size="icon-xs"
-                            class="shrink-0 cursor-grab touch-none select-none text-muted-foreground active:cursor-grabbing"
-                            :aria-label="t(`Atur urutan ${projectName(path)}`, `Reorder ${projectName(path)}`)"
-                            @pointerdown="startProjectDrag($event, path)"
-                            @pointermove="trackProjectDrag"
-                            @pointerup="finishProjectDrag($event, true)"
-                            @pointercancel="finishProjectDrag"
-                            @lostpointercapture="finishProjectDrag"
-                            @click.capture="preventClickAfterDrag"
-                          ><GripVertical class="size-3.5" /></Button>
+                            size="sm"
+                            class="min-h-8 min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left text-xs font-semibold text-foreground/90 hover:bg-accent/50 has-[>svg]:px-2"
+                          >
+                            <img
+                              v-if="projectIcons.get(path)"
+                              :src="projectIcons.get(path) ?? undefined"
+                              alt=""
+                              class="pointer-events-none size-4 shrink-0 object-contain"
+                              @error="projectIcons.set(path, null)"
+                            />
+                            <component
+                              v-else
+                              :is="isOpen('p:' + path) ? FolderOpen : Folder"
+                              class="size-4 shrink-0 text-accent-foreground"
+                              aria-hidden="true"
+                            />
+                            <span class="min-w-0 flex-1 truncate text-[13px]">{{ projectName(path) }}</span>
+                            <span class="ml-auto shrink-0 rounded bg-secondary/80 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+                              {{ projectCount(families) }}
+                            </span>
+                            <ChevronRight
+                              class="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150"
+                              aria-hidden="true"
+                              :class="isOpen('p:' + path) && 'rotate-90'"
+                            />
+                          </Button>
                         </AppTooltip>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" class="agent-thread-list-menu">
-                        <DropdownMenuItem :disabled="index === 0" @select="moveProjectBy(path, -1)"><ArrowUp />{{ t("Pindah ke atas", "Move up") }}</DropdownMenuItem>
-                        <DropdownMenuItem :disabled="index === projects.size - 1" @select="moveProjectBy(path, 1)"><ArrowDown />{{ t("Pindah ke bawah", "Move down") }}</DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </div>
-                </ContextActions>
-                <CollapsibleContent class="space-y-px">
-                  <ThreadButton v-for="{ root, children } in families" :key="root.id" :thread="root" :delegation-count="children.length" />
-                </CollapsibleContent>
-              </Collapsible>
+                      </CollapsibleTrigger>
+                      <DropdownMenu v-if="projects.size > 1">
+                        <DropdownMenuTrigger as-child>
+                          <AppTooltip :text="t('Seret atau klik untuk mengatur urutan', 'Drag or click to reorder')">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              class="shrink-0 cursor-grab touch-none select-none text-muted-foreground active:cursor-grabbing"
+                              :aria-label="t(`Atur urutan ${projectName(path)}`, `Reorder ${projectName(path)}`)"
+                              @pointerdown="startProjectDrag($event, path)"
+                              @pointermove="trackProjectDrag"
+                              @pointerup="finishProjectDrag($event, true)"
+                              @pointercancel="finishProjectDrag"
+                              @lostpointercapture="finishProjectDrag"
+                              @click.capture="preventClickAfterDrag"
+                            ><GripVertical class="size-3.5" /></Button>
+                          </AppTooltip>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" class="agent-thread-list-menu">
+                          <DropdownMenuItem :disabled="index === 0" @select="moveProjectBy(path, -1)"><ArrowUp />{{ t("Pindah ke atas", "Move up") }}</DropdownMenuItem>
+                          <DropdownMenuItem :disabled="index === projects.size - 1" @select="moveProjectBy(path, 1)"><ArrowDown />{{ t("Pindah ke bawah", "Move down") }}</DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  </ContextActions>
+                  <CollapsibleContent class="space-y-px" :style="{ paddingTop: offset + 'px' }">
+                    <ThreadButton v-for="{ root, children } in rows" :key="root.id" :thread="root" :delegation-count="children.length" />
+                  </CollapsibleContent>
+                </Collapsible>
+              </div>
             </div>
           </CollapsibleContent>
         </Collapsible>

@@ -74,9 +74,13 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
         .build(app)?;
 
     let app = app.clone();
-    std::thread::spawn(move || loop {
-        std::thread::sleep(POLL);
-        poll_once(&app);
+    std::thread::spawn(move || {
+        let mut initialized = false;
+        loop {
+            std::thread::sleep(POLL);
+            poll_once(&app, initialized);
+            initialized = true;
+        }
     });
     Ok(())
 }
@@ -315,14 +319,41 @@ pub fn sync_profiles(app: &AppHandle) {
 }
 
 /// Ambil status terkini (sesi helper + mesh), perbarui menu bila daftar profil berubah.
-fn poll_once(app: &AppHandle) {
+fn poll_once(app: &AppHandle, initialized: bool) {
     let profiles = profile::load();
     let mesh = MeshState::read(true, true);
     if let Some(m) = app.try_state::<MeshHandle>() {
-        *m.0.lock().unwrap() = mesh;
+        let previous = std::mem::replace(&mut *m.0.lock().unwrap(), mesh.clone());
+        for profile in &profiles {
+            if matches!(profile.config, Config::Tailscale(_) | Config::Netbird(_)) {
+                let phase = mesh.phase(profile, &[]);
+                if initialized && phase != previous.phase(profile, &[]) {
+                    notify_background(app, &profile.id, phase);
+                }
+            }
+        }
     }
     rebuild_if_changed(app, profiles);
     refresh(app);
+}
+
+/// Vue handles notifications while mounted. A headless tray has no phase watcher.
+pub(crate) fn notify_background(app: &AppHandle, id: &str, phase: Phase) {
+    if app.get_webview_window("main").is_some() { return; }
+    let status = match phase {
+        Phase::Connected => tr("Terhubung", "Connected"),
+        Phase::Disconnected => tr("Terputus", "Disconnected"),
+        Phase::Error => tr("Koneksi gagal", "Connection failed"),
+        _ => return,
+    };
+    // Do not wait for the database or OS notifications while holding the session lock.
+    let app = app.clone();
+    let id = id.to_owned();
+    std::thread::spawn(move || {
+        if let Ok(profile) = profile::find(&id) {
+            crate::task::notify(app, format!("{status} · {}", profile.name), None, None);
+        }
+    });
 }
 
 /// Terapkan teks/ikon tray dari snapshot sesi + status mesh. Dipanggil dari thread mana pun.
@@ -392,13 +423,12 @@ fn refresh(app: &AppHandle) {
 }
 
 pub fn show_window(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        if w.show().is_ok() {
-            let _ = tauri::Emitter::emit(&w, "main-in-tray", false);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Err(error) = crate::desktop::show(&handle) {
+            eprintln!("Vanta: gagal membuka jendela: {error}");
         }
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-    }
+    });
 }
 
 #[cfg(test)]

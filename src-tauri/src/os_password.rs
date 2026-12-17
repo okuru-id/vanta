@@ -46,6 +46,10 @@ struct PromptToken {
 }
 
 impl ActivePrompt {
+    pub(crate) fn needs_ui(&self) -> bool {
+        self.0.try_lock().map_or(true, |state| state.current.is_some())
+    }
+
     fn begin(&self, session: u32) -> PromptToken {
         let mut state = self.0.lock().unwrap();
         if let Some(prev) = state.current.as_mut() {

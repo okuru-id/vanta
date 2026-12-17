@@ -5,7 +5,7 @@ import type { TermTab } from "@/lib/split";
 
 export type Kind = "pages" | "ssh" | "vpn" | "local" | "agent" | "threads" | "files" | "snippets" | "vault" | "keys" | "preferences" | "actions" | "orchestrators" | "proxy" | "logs";
 export type Scope = Kind | "all" | "help";
-export type Operation = "open" | "edit" | "copy" | "connect" | "disconnect" | "new" | "resume" | "workspace" | "reveal" | "run" | "filter" | "more" | "clear";
+export type Operation = "open" | "edit" | "duplicate" | "copy" | "connect" | "disconnect" | "new" | "resume" | "workspace" | "reveal" | "run" | "filter" | "more" | "clear";
 export interface FileItem {
   name: string;
   path: string;

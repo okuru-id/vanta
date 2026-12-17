@@ -1,0 +1,125 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+
+// Resolve Vite's extensionless local imports when running the composable in Node.
+const hooks = registerHooks({
+  resolve(specifier, context, next) {
+    if (context.parentURL?.endsWith("/lib/db.ts") && specifier.startsWith("./")) {
+      return next(specifier + ".ts", context);
+    }
+    return next(specifier, context);
+  },
+});
+globalThis.addEventListener = () => {};
+const { useThreadChat, prepareForSleep, dbSet, useDb, flushDb } = await import("../src/lib/db.ts");
+delete globalThis.addEventListener;
+hooks.deregister();
+
+test("completed tools release their payloads offscreen and reload only visible cards", async t => {
+  const saved = [];
+  const reads = [];
+  let fail = true;
+  globalThis.window = { __TAURI_INTERNALS__: { async invoke(cmd, args) {
+    if (cmd === "kv_get") return null;
+    if (cmd === "chat_history_save") {
+      if (fail) throw new Error("save failed");
+      for (const [i, json] of args.updates) saved[i] = JSON.parse(json);
+      return;
+    }
+    assert.equal(cmd, "chat_history_page");
+    const { before, visibleFrom: start = 0 } = args;
+    if (before != null) reads.push([start, before]);
+    return new TextEncoder().encode(JSON.stringify({ start, entries: saved.slice(start, before) })).buffer;
+  } } };
+  t.after(() => { delete globalThis.window; });
+  const chat = useThreadChat("memory-test", () => {});
+  await chat.load();
+  const tool = i => ({ role: "tool", tool: { toolCallId: String(i), content: [
+    { type: "content", content: { type: "image", data: "x".repeat(8192) } },
+  ] } });
+  chat.appendEntries(...Array.from({ length: 256 }, (_, i) => tool(i)));
+  await assert.rejects(chat.compactSaved(256), /save failed/);
+  assert.deepEqual(chat.entries.value[0], tool(0));
+  fail = false;
+  await chat.compactSaved(256);
+  assert.deepEqual(reads, []);
+  const preview = { role: "tool", tool: { toolCallId: "", hasImage: true, pendingCard: true } };
+  assert.ok(chat.entries.value.every(e => e.tool.pendingCard && !e.tool.content));
+  await chat.ensureCards(253, 256);
+  assert.deepEqual(reads, [[253, 256]]);
+  assert.deepEqual(chat.entries.value[255], tool(255));
+  chat.appendEntries(tool(256));
+  await chat.ensureCards(256, 257);
+  await chat.compactSaved(257);
+  assert.deepEqual(chat.entries.value[255], preview);
+  assert.deepEqual(chat.entries.value[256], tool(256));
+  await chat.ensureCards(0, 0);
+  assert.deepEqual(chat.entries.value[256], preview);
+  assert.deepEqual(saved[256], tool(256));
+  await chat.release();
+});
+
+test("long agent answers are stubbed offscreen and rehydrated when visible", async t => {
+  const saved = [];
+  const reads = [];
+  globalThis.window = { __TAURI_INTERNALS__: { async invoke(cmd, args) {
+    if (cmd === "kv_get") return null;
+    if (cmd === "chat_history_save") {
+      for (const [i, json] of args.updates) saved[i] = JSON.parse(json);
+      return;
+    }
+    assert.equal(cmd, "chat_history_page");
+    const { before, visibleFrom: start = 0 } = args;
+    if (before != null) reads.push([start, before]);
+    return new TextEncoder().encode(JSON.stringify({ start, entries: saved.slice(start, before) })).buffer;
+  } } };
+  t.after(() => { delete globalThis.window; });
+  const long = i => ({ role: "agent", text: `answer ${i} ` + "x".repeat(5000), promptTokens: i });
+  const first = useThreadChat("stub-test", () => {});
+  await first.load();
+  first.appendEntries(...Array.from({ length: 200 }, (_, i) => long(i)));
+  await flushDb();
+  await first.release();
+  const chat = useThreadChat("stub-test", () => {});
+  await chat.load();
+  // Jawaban di luar 128 entri terakhir diringkas; sisanya tetap utuh.
+  assert.ok(chat.entries.value[0].pendingContent && chat.entries.value[0].text.length < 200);
+  assert.equal(chat.entries.value[0].promptTokens, 0);
+  assert.equal(chat.entries.value[199].text, long(199).text);
+  // Rentang yang terlihat diisi ulang dari database tanpa menimpa data tersimpan.
+  await chat.ensureCards(0, 10);
+  assert.deepEqual(reads, [[0, 10]]);
+  assert.equal(chat.entries.value[0].text, long(0).text);
+  assert.ok(!chat.entries.value[0].pendingContent);
+  assert.equal(saved[0].text, long(0).text);
+  await chat.ensureCards(0, 0);
+  // Giliran baru yang panjang ikut diringkas setelah tersimpan, di luar rentang terlihat.
+  chat.appendEntries(long(200));
+  await flushDb();
+  await chat.compactSaved(201);
+  assert.ok(chat.entries.value[200].pendingContent && chat.entries.value[200].promptTokens === 200);
+  assert.deepEqual(saved[200], long(200));
+  await chat.release();
+});
+
+test("sleep awaits both direct and debounced writes and fails closed on save errors", async t => {
+  let fail = true;
+  const writes = [];
+  globalThis.window = { __TAURI_INTERNALS__: { async invoke(cmd, { key }) {
+    assert.equal(cmd, "kv_set");
+    writes.push(key);
+    if (fail) throw new Error("disk unavailable");
+  } } };
+  t.after(() => { delete globalThis.window; });
+  const selection = useDb("vanta-test-selection", "");
+  selection.value = "first";
+  dbSet("vanta-test-sidebar", "open");
+  assert.equal(await prepareForSleep(), false);
+  assert.deepEqual(writes.sort(), ["vanta-test-selection", "vanta-test-sidebar"]);
+  fail = false;
+  selection.value = "second";
+  assert.equal(await prepareForSleep(), false);
+  dbSet("vanta-test-sidebar", "hidden");
+  assert.equal(await prepareForSleep(), true);
+});

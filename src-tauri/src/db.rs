@@ -288,7 +288,7 @@ pub(crate) fn require_unlocked() -> Result<(), String> {
     }
 }
 
-fn unlock_with(password: &str) -> Result<(), String> {
+pub(crate) fn unlock_with(password: &str) -> Result<(), String> {
     let c = db()?.lock().unwrap();
     let master = read_master(&c)?.ok_or_else(|| tr("Master password belum diatur", "No master password is set"))?;
     let key = unwrap_dek(&master, password)?;
@@ -459,11 +459,52 @@ pub fn chat_history_load(thread: String) -> Result<tauri::ipc::Response, String>
     Ok(tauri::ipc::Response::new(history.into_bytes()))
 }
 
+// Read just the image flag for large off-screen tools. Unknown fields
+// (including rawInput, rawOutput and diff bodies) are skipped by serde.
+fn tool_index_image(raw: &str) -> Option<bool> {
+    #[derive(Deserialize)]
+    struct Entry<'a> {
+        role: &'a str,
+        #[serde(borrow)]
+        tool: Tool<'a>,
+    }
+    #[derive(Deserialize)]
+    struct Tool<'a> {
+        #[serde(borrow)]
+        content: Option<Vec<Block<'a>>>,
+    }
+    #[derive(Deserialize)]
+    struct Block<'a> {
+        r#type: &'a str,
+        #[serde(borrow)]
+        content: Option<Content<'a>>,
+    }
+    #[derive(Deserialize)]
+    struct Content<'a> {
+        r#type: &'a str,
+        data: Option<&'a str>,
+    }
+    let entry: Entry = serde_json::from_str(raw).ok()?;
+    (entry.role == "tool").then(|| entry.tool.content.into_iter().flatten().any(|block| {
+        block.r#type == "content" && block.content.is_some_and(|c|
+            c.r#type == "image" && c.data.is_some_and(|data| !data.is_empty()))
+    }))
+}
+
+fn pending_tool(image: bool) -> serde_json::Value {
+    serde_json::json!({"role":"tool","tool":{"toolCallId":"","hasImage":image,"pendingCard":true}})
+}
+
 /// The first request returns a light index for navigation, search and prompt
 /// context. Only subsequent pages contain activity cards. Large tool bodies
 /// stay in SQLite until an expanded row or an inline image needs them.
 fn history_card(raw: &str, index: usize, in_page: bool) -> Result<serde_json::Value, String> {
     use serde_json::{json, Value};
+    if !in_page && raw.len() > 4096 {
+        if let Some(image) = tool_index_image(raw) {
+            return Ok(pending_tool(image));
+        }
+    }
     let mut entry: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
     // Keep user and answer text searchable. Attachments and long thoughts
     // aren't needed by search, scroll markers or restored prompt context.
@@ -495,7 +536,7 @@ fn history_card(raw: &str, index: usize, in_page: bool) -> Result<serde_json::Va
             && b["content"]["data"].as_str().is_some_and(|s| !s.is_empty())
     ));
     if !in_page {
-        return Ok(json!({"role":"tool","tool":{"toolCallId":"","hasImage":image,"pendingCard":true}}));
+        return Ok(pending_tool(image));
     }
     if raw.len() <= 4096 {
         return Ok(entry);
@@ -606,7 +647,7 @@ pub fn chat_history_detail(thread: String, index: usize) -> Result<tauri::ipc::R
     history_detail(&c, &thread, index).map(tauri::ipc::Response::new)
 }
 
-fn chat_history_range(thread: &str) -> (String, String) {
+pub(crate) fn chat_history_range(thread: &str) -> (String, String) {
     // '/' and '0' are adjacent in SQLite's binary collation.
     (format!("agent-history/{thread}/"), format!("agent-history/{thread}0"))
 }
@@ -866,6 +907,18 @@ mod tests {
     }
 
     #[test]
+    fn large_tool_index_handles_empty_images_and_escaped_data() {
+        use serde_json::json;
+        for (data, expected) in [("", false), ("xxx", true), ("a\nb", true)] {
+            let raw = json!({"role":"tool","tool":{
+                "rawOutput":"x".repeat(8192),
+                "content":[{"type":"content","content":{"type":"image","data":data}}]
+            }}).to_string();
+            assert_eq!(history_card(&raw, 0, false).unwrap(), pending_tool(expected));
+        }
+    }
+
+    #[test]
     fn paged_history_preserves_absolute_indexes_and_full_tool_details() {
         use serde_json::{json, Value};
         let _serial = TEST_DB_SERIAL.lock().unwrap_or_else(|guard| guard.into_inner());
@@ -890,6 +943,8 @@ mod tests {
             let page: Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(page["start"], 0);
             assert_eq!(page["entries"][0]["tool"]["pendingCard"], true);
+            assert_eq!(page["entries"][0]["tool"]["hasImage"], true);
+            assert_eq!(tool_index_image(&tool.to_string()), Some(true));
             assert_eq!(page["entries"][1]["text"], "old reply");
             assert_eq!(page["entries"][2]["pendingContent"], true);
             assert!(page["entries"][2].get("picks").is_none());

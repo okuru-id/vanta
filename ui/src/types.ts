@@ -105,6 +105,7 @@ export function ovpnDirective(conf: string, name: string): string[] {
 export type Phase = "disconnected" | "connecting" | "connected" | "reconnecting" | "disconnecting" | "error";
 
 export interface Snapshot {
+  connected_at?: number | null;
   id: string;
   phase: Phase;
   message: string;

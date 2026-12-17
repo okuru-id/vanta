@@ -345,10 +345,7 @@ pub fn init_notifications(app: &AppHandle) {
         let thread_id = notification_thread_id(performed);
         let app_for_main = handle.clone();
         let _ = handle.run_on_main_thread(move || {
-            crate::tray::show_window(&app_for_main);
-            if let Some(id) = thread_id {
-                let _ = app_for_main.emit("notification-open-thread", id);
-            }
+            crate::desktop::open_notification(&app_for_main, thread_id);
         });
     });
 }

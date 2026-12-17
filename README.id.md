@@ -131,6 +131,61 @@ Semua operasi ini memerlukan Vanta dalam keadaan tidak terkunci.
 
 **Penggunaan resource:** footer mengambil sampel CPU/RAM tiap 8 detik saat jendela terlihat. Saat belum ada profil Tailscale/NetBird dan tidak ada form tipe tersebut yang dibuka, Vanta tidak menjalankan CLI-nya untuk cek status.
 
+### Agent dari terminal
+
+Jalankan `vanta agent` dari folder project untuk membuka TUI layar penuh tanpa desktop. Vanta memulai thread baru dengan profil thread teratas di folder tersebut. Jika belum ada riwayat dan tersedia beberapa profil, pilih Agent dengan ↑/↓ dan Enter. Nama seperti `codex` juga menampilkan pilihan akun bila ada beberapa profil Codex tanpa profil bernama persis Codex.
+
+```sh
+vanta agent
+vanta agent codex
+vanta agent resume
+vanta agent threads
+vanta agent list
+vanta agent quota
+vanta agent quota Codex
+vanta agent chat Pi "Jelaskan struktur project ini"
+```
+
+TUI menggunakan direktori terminal dan menyimpan percakapan ke riwayat Vanta setelah setiap jawaban teks. Tutup desktop saat memakai TUI agar perubahan pada daftar thread tidak saling menimpa. Resume membuka sesi ACP baru dan menyertakan cuplikan percakapan terbaru (hingga 12.000 karakter) pada pesan biasa pertama. Lampiran, hasil tool, dan status internal sesi provider tidak dipulihkan.
+
+Gunakan `vanta agent quota` untuk semua profil atau tambahkan nama atau ID profil. Codex membaca log sesi akun, Antigravity menjalankan `agy usage --json`, dan Claude memakai data terakhir yang disimpan desktop. Di TUI, laporan Claude dari sesi aktif memperbarui angka tersebut.
+
+Baris di bawah kotak pesan menampilkan agent, model, dan direktori kerja. Jika ruang cukup, sisa kuota dan pemakaian konteks juga tampil. Ketik `/quota` untuk memperbarui kuota dan melihat waktu menuju reset.
+
+Di akhir respons, TUI menampilkan jumlah token untuk satu permintaan beserta jawabannya. Tanda `— token` berarti agent tidak melaporkan angka tersebut. Pemakaian konteks di bawah kotak pesan dihitung terpisah.
+
+| Tombol atau perintah | Aksi |
+| --- | --- |
+| Ctrl+A atau `/agent` | Pilih profil untuk thread baru |
+| Ctrl+R atau `/resume` | Cari thread aktif di folder ini berdasarkan judul atau profil |
+| Ketik `/` | Saran perintah TUI dan agent muncul saat mengetik. Pilih dengan ↑/↓, lengkapi dengan Tab, atau tutup saran dengan Esc tanpa menghapus draf |
+| `/` atau `/help` lalu Enter | Cari perintah TUI dan agent. Enter memasukkan perintah ke editor agar argumennya bisa dilengkapi sebelum dikirim |
+| `/model` | Cari dan ganti model untuk sesi aktif jika didukung agent. Pilihan ini tidak mengubah profil |
+| Ctrl+T atau `/activity` | Lihat rencana, status 50 tool terakhir, dan pemakaian konteks yang dilaporkan agent. Ctrl+T juga bisa digunakan saat agent bekerja |
+| Tab di panel aktivitas atau `/timeline` | Beralih antara ringkasan dan kronologi 500 kejadian terakhir di sesi ini. Waktu dihitung dari awal tiap pesan |
+| Enter saat agent bekerja | Masukkan pesan ke antrean. Pesan dikirim satu per satu setelah respons sebelumnya berhasil |
+| Ctrl+G atau `/queue` | Pilih pesan dengan ↑/↓. Enter mendahulukannya setelah respons aktif atau melanjutkan antrean yang dijeda. Del menghapus pesan. Tombol e memindahkan pesan ke draf kosong untuk diedit dan dikirim ulang |
+| `/new` | Mulai thread baru dengan profil yang sama |
+| Enter | Kirim pesan |
+| Ctrl+J atau Alt+Enter | Sisipkan baris baru. Shift+Enter juga bisa jika terminal membedakannya dari Enter |
+| `/skills` | Cari dan pilih skill dari `~/.agents/skills`. Bisa juga langsung ketik `/nama-skill` lalu Tab atau Enter, tambahkan tugas, dan tekan Enter untuk mengirim |
+| `@` atau `$` | Sisipkan file proyek atau skill di tengah pesan. Jika nama skill sama dengan perintah TUI atau agent, gunakan `$nama-skill` atau pilih lewat `/skills` |
+| `/image <path>` | Lampirkan gambar sebelum mengetik pesan. Gunakan Tab untuk melengkapi path proyek lalu Enter untuk melampirkan. Ulangi untuk beberapa gambar. `/detach` melepas gambar terakhir |
+| Klik dan seret | Blok teks percakapan. Saat mouse dilepas, teks otomatis disalin. Jika terminal memblokir akses clipboard, gunakan F2 |
+| F2 | Blok teks dengan menyeret mouse, lalu salin dengan pintasan terminal (biasanya Ctrl+Shift+C). Tampilan berhenti bergulir sementara agent tetap bekerja. Gunakan PgUp/PgDn untuk berpindah halaman. Tekan F2 atau Esc untuk kembali. Di banyak terminal, Shift + seret juga bisa langsung memilih teks |
+| Roda mouse atau PgUp / PgDn | Gulir percakapan, termasuk saat agent masih menjawab. Gunakan ↑/↓ untuk menggulir satu baris saat kotak pesan kosong |
+| Ctrl+End | Kembali ke respons terbaru dan ikuti teks yang masuk. End juga bisa digunakan saat kotak pesan kosong |
+| Esc | Batalkan pilihan, izin, atau respons aktif |
+| Ctrl+Q atau `/exit` | Keluar |
+
+Respons agent ditampilkan dengan format Markdown, termasuk saat teks masih masuk dan setelah resume. Lampiran PNG, JPEG, GIF, dan WebP maksimal 10 MiB per gambar memerlukan agent yang mendukung gambar. Gambar dibaca dari file saat dikirim. Riwayat hanya menyimpan nama gambar.
+
+Di atas kotak pesan, Vanta menampilkan waktu berjalan, jumlah tool, dan aktivitas terkini. Pembatalan atau kegagalan menjeda antrean. Antrean dan kronologi hanya tersedia selama sesi TUI berjalan. Selesaikan atau kosongkan antrean sebelum berpindah thread.
+
+Gunakan `vanta agent resume <id>` untuk membuka thread tertentu. Perintah dengan pesan awal atau melalui pipe tetap memakai mode teks tanpa riwayat, dengan folder kerja profil jika diatur. Tool MCP desktop belum tersedia. Akun bernama didukung untuk Codex dan Vibe.
+
+Di terminal Linux, CLI meminta master password saat database terkunci. Untuk memasok password melalui pipe di semua platform, gunakan `vanta agent --password-stdin chat Codex "pesan"` dengan master password dari pengelola password melalui stdin. Permintaan izin Agent dapat dijawab dengan nomor pilihan di terminal interaktif. Pada masukan melalui pipe, permintaan izin dibatalkan.
+
 ## Cara kerja
 
 ```

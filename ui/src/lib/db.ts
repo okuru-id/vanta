@@ -1,5 +1,6 @@
 // Pengaturan UI dimuat dari SQLite sebelum app di-mount. Riwayat dibaca saat thread dibuka.
 import { invoke } from "@tauri-apps/api/core";
+import { toolHasImage } from "./acpTimeline";
 import { flushStreams } from "./acpStream";
 import type { AgentEntry } from "./agentThreads";
 import { markRaw, effectScope, nextTick, ref, toRaw, watch, type EffectScope, type Ref } from "vue";
@@ -8,6 +9,8 @@ const PREFIX = "vanta-";
 const HISTORY_PREFIX = "vanta-agent-history-";
 const PROPOSAL_PREFIX = "vanta-agent-proposal-";
 const cache = new Map<string, string>();
+const failedWrites = new Set<string>();
+const immediateWrites = new Set<Promise<void>>();
 const pending = new Map<string, () => Promise<void>>();
 const writing = new Map<string, Promise<void>>();
 /** Satu ref per key, supaya komponen yang memakai key yang sama tetap sinkron. */
@@ -41,7 +44,10 @@ export function dbGet(key: string) {
 }
 export function dbSet(key: string, value: string | null) {
   if (value == null) cache.delete(key); else cache.set(key, value);
-  invoke("kv_set", { key, value }).catch(() => {});
+  const write = invoke<void>("kv_set", { key, value })
+    .then(() => { failedWrites.delete(key); }, () => { failedWrites.add(key); })
+    .finally(() => immediateWrites.delete(write));
+  immediateWrites.add(write);
 }
 
 addEventListener("beforeunload", () => void flushDb());
@@ -72,6 +78,14 @@ export async function flushDb(key?: string) {
   flushStreams();
   const writes = [...pending.values()].map(flush => flush());
   await Promise.allSettled([...writes, ...writing.values()]);
+}
+
+/** A failed or newly queued write must keep the UI alive. */
+export async function prepareForSleep() {
+  await nextTick();
+  await Promise.all([flushDb(), ...immediateWrites]);
+  await nextTick();
+  return !failedWrites.size && !pending.size && !writing.size && !immediateWrites.size;
 }
 
 export function useDb<T>(key: string, initial: T, onError?: (e: unknown) => void): Ref<T> {
@@ -109,7 +123,9 @@ function scheduleDbSave<T>(key: string, state: Ref<T>, onError?: (e: unknown) =>
     const previous = writing.get(key);
     const persist = () => invoke<void>("kv_set", { key, value: v });
     const write = (previous ? previous.catch(() => {}).then(persist) : persist())
+      .then(() => { failedWrites.delete(key); })
       .catch((e) => {
+        failedWrites.add(key);
         onError?.(e);
         if (threadData) {
           // Pertahankan perubahan yang belum tersimpan sampai percobaan berikutnya.
@@ -128,6 +144,13 @@ function scheduleDbSave<T>(key: string, state: Ref<T>, onError?: (e: unknown) =>
     timer = setTimeout(() => void flush().catch(() => {}), 300);
   };
 }
+
+/** Jawaban AI lebih panjang dari ini diringkas di memori bila di luar jendela terakhir,
+ *  sama seperti kartu tool; teks penuh diisi ulang saat rentangnya terlihat. */
+const TEXT_PREVIEW_LIMIT = 4096;
+const TEXT_PREVIEW_CHARS = 160;
+/** Entri terakhir yang selalu ditahan utuh (jendela awal dan giliran hidup). */
+const KEEP_RECENT_ENTRIES = 128;
 
 /** Chat memiliki riwayatnya selama masih terpasang. Hanya penulisan yang tertunda
  *  boleh menahan referensi setelah chat dilepas. */
@@ -213,6 +236,14 @@ export function useThreadChat<Proposal>(id: string, onSaveError: (e: unknown) =>
   function isPreview(entry: AgentEntry) {
     return entry.role === "tool" ? entry.tool.pendingCard : "pendingContent" in entry && entry.pendingContent;
   }
+  function textPreview(entry: { text: string; promptTokens?: number | null }): AgentEntry {
+    return markRaw<AgentEntry>({
+      role: "agent",
+      text: entry.text.trim().slice(0, TEXT_PREVIEW_CHARS),
+      promptTokens: entry.promptTokens,
+      pendingContent: true,
+    });
+  }
 
   async function ensureCards(from: number, to: number) {
     visibleStart = from;
@@ -248,21 +279,18 @@ export function useThreadChat<Proposal>(id: string, onSaveError: (e: unknown) =>
     if (end <= savedEnd || closed) return;
     await flushDb(historyKey);
     if (closed || dirtyEntries.size || writing.has(historyKey)) return;
-    for (let i = end - 1; i >= savedEnd; i--) {
-      const entry = entries.value[i];
-      if (entry?.role !== "tool" || entry.tool.detailIndex != null || entry.tool.pendingCard) continue;
-      const { start, entries: cards } = await page(i + 1);
-      if (closed || dirtyEntries.size || writing.has(historyKey)) return;
-      for (let j = Math.max(start, savedEnd); j <= i; j++) {
-        const card = cards[j - start];
-        if (card.role === "tool" && entries.value[j].role === "tool") entries.value[j] = card;
-      }
-      i = start;
-    }
     for (let i = savedEnd; i < end; i++) {
       const entry = entries.value[i];
       let preview: AgentEntry | undefined;
-      if (entry.role === "user" && (entry.picks?.some(Boolean) || entry.quotes?.some(q => q.image?.url))) {
+      if (entry.role === "tool") {
+        // Match the initial SQLite index. Only visible tools need a card,
+        // and scrolling away must release even newly completed cards.
+        preview = markRaw<AgentEntry>({
+          role: "tool", tool: { toolCallId: "", hasImage: toolHasImage(entry.tool), pendingCard: true },
+        });
+        entries.value[i] = preview;
+        continue;
+      } else if (entry.role === "user" && (entry.picks?.some(Boolean) || entry.quotes?.some(q => q.image?.url))) {
         preview = markRaw({
           ...toRaw(entry),
           picks: undefined,
@@ -271,6 +299,8 @@ export function useThreadChat<Proposal>(id: string, onSaveError: (e: unknown) =>
         });
       } else if (entry.role === "thought" && entry.text.length > 4096) {
         preview = markRaw<AgentEntry>({ role: "thought", text: entry.text.trim().slice(0, 160), pendingContent: true });
+      } else if (entry.role === "agent" && entry.text.length > TEXT_PREVIEW_LIMIT) {
+        preview = textPreview(entry);
       }
       if (!preview) continue;
       if (i >= visibleStart && i < visibleEnd) previews.set(i, preview);
@@ -294,6 +324,12 @@ export function useThreadChat<Proposal>(id: string, onSaveError: (e: unknown) =>
     savedEnd = parsed.length;
     const parsedProposal = proposed == null ? null : JSON.parse(proposed);
     entries.value = parsed;
+    // Jawaban panjang di luar jendela terakhir diringkas di memori; ensureCards
+    // mengisi ulang teks penuh saat rentangnya terlihat.
+    for (let i = parsed.length - KEEP_RECENT_ENTRIES; i >= 0; i--) {
+      const entry = parsed[i];
+      if (entry.role === "agent" && entry.text.length > TEXT_PREVIEW_LIMIT) entries.value[i] = textPreview(entry);
+    }
     proposal.value = parsedProposal;
     scope.run(() => watchDb(proposalKey, proposal, onSaveError, true));
     loaded.value = true;

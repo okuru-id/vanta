@@ -1,3 +1,4 @@
+import presetCommands from "./agentPresets.json";
 import { workflowNode } from "@/lib/agentPrompt";
 import { dbGet, flushDb, useDb } from "@/lib/db";
 import { invoke } from "@tauri-apps/api/core";
@@ -111,7 +112,7 @@ export interface AgentQuote {
 
 export type AgentEntry =
   | { role: "execution"; start: number; duration: number; status: "done" | "failed" | "cancelled" }
-  | { role: "user" | "agent" | "thought" | "system" | "report"; text: string; pendingContent?: boolean; id?: string; /** Path lampiran pesan user. */ files?: string[]; /** Pratinjau elemen browser per chip pesan user ("" = tanpa gambar). */ picks?: string[]; pickIndex?: "raw"; /** Respons AI yang di-mention oleh user pada pesan ini. */ quotes?: AgentQuote[]; /** Id profil asal dan tujuan saat ganti agent. */ switch?: [string, string]; /** Jumlah kemunculan note sistem sama yang digabung. */ repeat?: number }
+  | { role: "user" | "agent" | "thought" | "system" | "report"; text: string; promptTokens?: number | null; pendingContent?: boolean; id?: string; /** Path lampiran pesan user. */ files?: string[]; /** Pratinjau elemen browser per chip pesan user ("" = tanpa gambar). */ picks?: string[]; pickIndex?: "raw"; /** Respons AI yang di-mention oleh user pada pesan ini. */ quotes?: AgentQuote[]; /** Id profil asal dan tujuan saat ganti agent. */ switch?: [string, string]; /** Jumlah kemunculan note sistem sama yang digabung. */ repeat?: number }
   | { role: "tool"; tool: AcpToolCall }
   | { role: "plan"; plan: AcpPlanEntry[] };
 
@@ -122,19 +123,7 @@ export interface ThreadState {
   permission: boolean;
 }
 
-export const presets: AgentProfile[] = [
-  ["Claude", "npx -y @agentclientprotocol/claude-agent-acp"],
-  ["Codex", "npx -y @agentclientprotocol/codex-acp"],
-  ["Pi", "npx -y pi-acp"],
-  ["OpenCode", "opencode acp"],
-  ["Gemini CLI", "gemini --acp"],
-  ["Antigravity", "agy acp"],
-  ["MiniMax Code", "mcode acp"],
-  ["Qoder", "qodercli --acp"],
-  ["Copilot", "copilot --acp"],
-  ["Jcode", "jcode acp --quiet"],
-  ["Vibe", "vibe-acp"],
-].map(([name, command]) => ({ id: name, name, command, cwd: "" }));
+export const presets: AgentProfile[] = presetCommands.map(([name, command]) => ({ id: name, name, command, cwd: "" }));
 
 /** Agent ACP yang dikenal, untuk "Tambah dari preset". `env` = variabel yang biasanya diperlukan. */
 export const catalog = [

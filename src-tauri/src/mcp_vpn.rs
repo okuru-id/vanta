@@ -238,6 +238,7 @@ mod tests {
             id: "p1".into(),
             phase: Phase::Reconnecting,
             message: "private".into(),
+            connected_at: None,
         }];
         assert_eq!(mesh.phase(&vpn, &snaps), Phase::Reconnecting);
         vpn.id = "p2".into();

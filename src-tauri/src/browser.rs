@@ -417,7 +417,7 @@ pub fn start_mcp(app: AppHandle) {
 
 /// Daftar `mcpServers` untuk `session/new` ACP; kosong bila socket gagal dibuka.
 pub fn mcp_servers(scope: &str, thread: Option<&str>) -> Value {
-    let (Some((port, secret)), Ok(exe)) = (MCP.get(), std::env::current_exe()) else { return json!([]) };
+    let (Some((port, secret)), Ok(exe)) = (MCP.get(), crate::platform::self_exe()) else { return json!([]) };
     json!([{
         "name": "vanta",
         "command": exe.to_string_lossy(),

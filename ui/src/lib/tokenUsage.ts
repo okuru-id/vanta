@@ -101,7 +101,7 @@ export function readPromptUsage(result: AcpPromptResult | null) {
 }
 
 const usageFields = ["total", "input", "output", "cacheRead", "cacheWrite", "thought"] as const;
-export type RecordTurnUsage = (report: UsageReport, final?: boolean) => void;
+export type TurnUsage = ReturnType<ReturnType<typeof trackTokenSession>["startTurn"]>;
 
 /** Setiap sesi ACP punya snapshot konteks dan biaya kumulatif sendiri. */
 export function trackTokenSession(thread: string, agent: string) {
@@ -127,20 +127,25 @@ export function trackTokenSession(thread: string, agent: string) {
       usage.contextUpdated = Date.now();
     },
 
-    startTurn(): RecordTurnUsage {
-      const snapshot: UsageReport = {};
+    startTurn() {
+      let snapshot: UsageReport = {};
+      let completed = 0;
+      let reported = false;
       let previousTotal = 0;
       let recorded = 0;
       let recordedIn: AgentUsage | undefined;
-      return (report, final = false) => {
+      function record(report: UsageReport, final = false) {
+        reported = true;
+        // Jika hasil akhir memuat kedua komponen, total sementara sudah kedaluwarsa.
+        if (final && report.input !== undefined && report.output !== undefined) delete snapshot.total;
         for (const field of usageFields) {
           const value = report[field];
           if (value !== undefined) snapshot[field] = final ? value : Math.max(value, snapshot[field] ?? 0);
         }
         // Preferensi total eksplisit menghindari penjumlahan ulang cache atau thought yang sudah termasuk.
-        const total = snapshot.total ?? (
+        const total = completed + (snapshot.total ?? (
           (snapshot.input ?? 0) + (snapshot.output ?? 0) + (snapshot.cacheRead ?? 0) + (snapshot.cacheWrite ?? 0) + (snapshot.thought ?? 0)
-        );
+        ));
         const delta = total - previousTotal;
         previousTotal = total;
         if (!delta) return;
@@ -151,6 +156,15 @@ export function trackTokenSession(thread: string, agent: string) {
         recordedIn = usage;
         usage.tokens += recorded - before;
         usage.turns += Number(recorded > 0) - Number(before > 0);
+      }
+      return {
+        record,
+        get tokens() { return reported ? previousTotal : null; },
+        // Permintaan lanjutan otomatis masih bagian dari prompt yang sama.
+        continuePrompt() {
+          completed = previousTotal;
+          snapshot = {};
+        },
       };
     },
   };

@@ -54,6 +54,13 @@ struct Call {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     List,
+    // Keep Telegram-only actions off the browser API.
+    #[serde(skip_deserializing)]
+    Agent { choice: String },
+    #[serde(skip_deserializing)]
+    New { text: String },
+    #[serde(skip_deserializing)]
+    Use { thread: String },
     Read { thread: String },
     Reply { thread: String, text: String },
     Approve { thread: String, proposal: String },
@@ -67,7 +74,9 @@ impl Action {
         }
         match self {
             Self::List => true,
-            Self::Read { thread } => id(thread),
+            Self::Agent { choice } => choice.len() <= 256 && !choice.chars().any(char::is_control),
+            Self::New { text } => text.len() <= 8192 && !text.trim_start().starts_with('/'),
+            Self::Use { thread } | Self::Read { thread } => id(thread),
             Self::Cancel { thread, operation } => id(thread) && id(operation),
             Self::Reply { thread, text } => id(thread) && text.len() <= 8192 && !text.trim().is_empty() && !text.trim_start().starts_with('/'),
             Self::Approve { thread, proposal } | Self::Reject { thread, proposal } => id(thread) && id(proposal),
@@ -319,6 +328,9 @@ mod tests {
         for bad in [r#"{"action":"shell","thread":"a"}"#, r#"{"action":"read","thread":"a","extra":"b"}"#, r#"{"action":"approve","thread":"a"}"#, r#"{"action":"cancel","thread":"a"}"#] {
             assert!(serde_json::from_str::<Action>(bad).is_err(), "{bad}");
         }
+        assert!(serde_json::from_str::<Action>(r#"{"action":"new","text":"hello"}"#).is_err());
+        assert!(serde_json::from_str::<Action>(r#"{"action":"agent","choice":"1"}"#).is_err());
+        assert!(serde_json::from_str::<Action>(r#"{"action":"use","thread":"abc"}"#).is_err());
         assert!(!Action::Read { thread: "../outside".into() }.valid());
         assert!(!Action::Reply { thread: "a".into(), text: "/shell".into() }.valid());
     }

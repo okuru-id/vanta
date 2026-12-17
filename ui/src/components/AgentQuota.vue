@@ -1,48 +1,3 @@
-<script lang="ts">
-import { reactive } from "vue";
-import { agentQuota, type AgentProfile, type AgentQuota } from "@/lib/agentThreads";
-
-const QUOTA_INTERVAL = 15_000;
-interface QuotaReading {
-  list: AgentQuota[];
-  failed: string;
-  loading: boolean;
-  requestedAt: number;
-}
-
-// Footer dan Preferences membaca hasil yang sama untuk akun yang sama.
-const quotas = reactive(new Map<string, QuotaReading>());
-const pending = new Map<string, Promise<void>>();
-
-function requestQuota(profile: AgentProfile, key: string, force = false): Promise<void> {
-  const existing = pending.get(key);
-  if (existing) {
-    // Jika giliran selesai saat sampel sebelumnya masih berjalan, ambil satu sampel lagi.
-    return force ? existing.then(() => pending.get(key) ?? requestQuota(profile, key, true)) : existing;
-  }
-  let reading = quotas.get(key);
-  if (!reading) {
-    reading = reactive({ list: [], failed: "", loading: false, requestedAt: 0 });
-    quotas.set(key, reading);
-  }
-  if (!force && Date.now() - reading.requestedAt < QUOTA_INTERVAL) return Promise.resolve();
-  const target = reading;
-  target.requestedAt = Date.now();
-  target.loading = true;
-  const request = agentQuota(profile).then((list) => {
-    target.list = list ?? [];
-    target.failed = "";
-  }, (error) => {
-    target.failed = String(error);
-  }).finally(() => {
-    target.loading = false;
-    pending.delete(key);
-  });
-  pending.set(key, request);
-  return request;
-}
-</script>
-
 <script setup lang="ts">
 import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, onUnmounted, ref, watch } from "vue";
@@ -51,7 +6,8 @@ import AgentLogo from "@/components/AgentLogo.vue";
 import { toast } from "vue-sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { agentQuotaSource, agyVerificationUrl, checkClaudeAuth, claudeAuthStatus, claudeQuota, isClaude, verifyAgyAccount } from "@/lib/agentThreads";
+import { QUOTA_INTERVAL, quotas, requestQuota, resetAt, quotaLeft, quotaCountdown } from "@/lib/agentQuota";
+import { type AgentProfile, type AgentQuota, agentQuotaSource, agyVerificationUrl, checkClaudeAuth, claudeAuthStatus, claudeQuota, isClaude, verifyAgyAccount } from "@/lib/agentThreads";
 import { t } from "@/lib/i18n";
 
 const props = defineProps<{ profile: AgentProfile; busy?: boolean; refresh?: unknown; dash?: boolean; embedded?: boolean }>();
@@ -111,19 +67,8 @@ const now = ref(Date.now());
 const tick = setInterval(() => (now.value = Date.now()), 60_000);
 onUnmounted(() => clearInterval(tick));
 
-const resetAt = (q: AgentQuota) => (q.resets == null ? null : new Date(typeof q.resets === "number" ? q.resets * 1000 : q.resets));
-/** Jendela yang sudah lewat waktu resetnya dianggap penuh lagi. */
-function left(q: AgentQuota) {
-  const at = resetAt(q);
-  return at && at.getTime() < now.value ? 1 : Math.max(0, Math.min(1, q.remaining));
-}
-/** Sisa waktu ke reset, ringkas: "2h 13m", "6d 4h"; kosong bila sudah lewat. */
-function short(q: AgentQuota) {
-  const at = resetAt(q);
-  if (!at || at.getTime() <= now.value) return "";
-  const mins = Math.round((at.getTime() - now.value) / 60000);
-  return mins >= 1440 ? `${Math.floor(mins / 1440)}d ${Math.floor((mins % 1440) / 60)}h` : mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`;
-}
+const left = (q: AgentQuota) => quotaLeft(q, now.value);
+const short = (q: AgentQuota) => quotaCountdown(q, now.value);
 function until(q: AgentQuota) {
   const at = resetAt(q);
   if (!at || !short(q)) return t("sudah reset", "already reset");

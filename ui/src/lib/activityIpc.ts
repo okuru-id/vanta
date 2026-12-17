@@ -25,7 +25,7 @@ export interface ConnectionLogLine {
 type UiEvent = "menu" | "snippet" | "exception" | "unhandled_rejection" | "vue_error" | "asset_error" | "ipc";
 
 const background = new Set([
-  "resource_usage", "statuses", "ts_status", "ts_accounts", "nb_status", "nb_profiles",
+  "main_ready", "sleep_main", "resource_usage", "statuses", "ts_status", "ts_accounts", "nb_status", "nb_profiles",
   "shell_cwd", "ssh_has_password", "ssh_read", "ssh_write", "ssh_resize", "ssh_wait",
   "list_profiles", "saved_secret", "kv_get", "kv_load_settings", "chat_history_load", "chat_history_page", "chat_history_detail", "chat_history_save",
   "master_status", "global_file_index", "task_list", "task_list_all", "task_footer", "orchestrator_list", "agent_quota",

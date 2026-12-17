@@ -260,8 +260,9 @@ html[data-window-border="on"]:not(.maximized) body::after {
   [data-slot="tabs-content"] { animation: none; }
 }
 
-/* Modal: kartu bersudut lebih bulat, latar diburamkan, footer terpisah. */
-[data-slot="dialog-overlay"] { background: rgb(0 0 0 / .45); backdrop-filter: blur(3px); }
+/* Modal: kartu bersudut lebih bulat, latar digelapkan tanpa backdrop-filter
+   (blur latar memaksa WebKitGTK membuat offscreen layer tambahan dan memakan RAM/GPU). */
+[data-slot="dialog-overlay"] { background: rgb(0 0 0 / .55); }
 [data-slot="dialog-content"] {
   background: var(--card); color: var(--card-foreground); border-radius: 16px;
   box-shadow: 0 24px 64px -16px rgb(0 0 0 / .45), 0 0 0 1px rgb(0 0 0 / .02);

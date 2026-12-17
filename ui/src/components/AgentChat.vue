@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { remoteTranscript, remoteWrites, telegramWrites } from "@/lib/remoteAccess";
+import { remoteProfileAllowed, teamBypassFlag, unsafeTeamOption, remoteTranscript, remoteWrites, telegramWrites } from "@/lib/remoteAccess";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { matchesShortcut, withShortcut } from "@/lib/shortcuts";
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, toRaw, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, toRaw, watch, watchEffect } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { subscribeRun } from "@/lib/acpEvents";
 import { textStream } from "@/lib/acpStream";
@@ -12,10 +12,10 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { agentProfiles, knownAgentModels, launchSpec, nextRun, readAgentEnv, readDelegation, rememberAgentModels, selectableProfiles, updateClaudeQuota, validateDelegation, workflowNode, workflowTaskError, type AgentThread, type AgentEntry, type AgentProfile, type AgentQuote, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
 import { delegationInstructions, profileFallback, profileRequest, taskInstructions, teamContext, workerPrefix } from "@/lib/agentPrompt";
-import { flushTokenUsage, readPromptUsage, readUsage, trackTokenSession, type RecordTurnUsage } from "@/lib/tokenUsage";
+import { flushTokenUsage, readPromptUsage, readUsage, trackTokenSession, fullTokens, type TurnUsage } from "@/lib/tokenUsage";
 import { createReusableTemplate, useDebouncedRefHistory, useIntersectionObserver, useResizeObserver, useSpeechRecognition } from "@vueuse/core";
 import { eventJournal, useThreadChat } from "@/lib/db";
-import { ArrowDown, ArrowRight, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Circle, CircleCheck, Copy, FileText, Crosshair, FolderOpen, GitBranch, LoaderCircle, MessageSquareQuote, Mic, Plus, ListTodo, OctagonX, Reply, ShieldAlert, Square, Workflow, X } from "@lucide/vue";
+import { ArrowDown, ArrowRight, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Circle, CircleCheck, Coins, Copy, FileText, Crosshair, FolderOpen, GitBranch, LoaderCircle, MessageSquareQuote, Mic, Plug, Plus, ListTodo, OctagonX, Reply, ShieldAlert, Square, Workflow, X } from "@lucide/vue";
 import AgentOption from "@/components/AgentOption.vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import type { BrowserPick } from "@/components/AgentBrowser.vue";
@@ -168,13 +168,13 @@ const request = computed(() => requests.value[0]);
 const copied = ref(-1);
 
 const commands = ref<AcpCommand[]>([]);
-/** Skill global dari `~/.agents/skills`, dimuat saat sesi dimulai (atau komponen terpasang). */
+/** Skill global dari `~/.agents/skills`, dimuat saat sesi dimulai atau saat mengetik perintah. */
 const skills = ref<AgentSkill[]>([]);
 interface SlashItem extends AcpCommand { skill?: AgentSkill }
 const skillsByName = computed(() => new Map(skills.value.map((s) => [s.name.toLowerCase(), s])));
 const nativeCommandNames = computed(() => new Set(commands.value.map((c) => c.name.toLowerCase())));
 const slashItems = computed<SlashItem[]>(() => {
-  const list: SlashItem[] = [...commands.value];
+  const list: SlashItem[] = running.value ? [...commands.value] : [];
   for (const s of skills.value) {
     const key = s.name.toLowerCase();
     if (!nativeCommandNames.value.has(key) && !nativeCommandNames.value.has(`$${key}`)) {
@@ -189,7 +189,7 @@ const active = ref(0);
 const dismissed = ref("");
 /** Perintah/skill yang namanya memuat teks setelah `/`: sama persis, berawalan sama, lalu sisanya. */
 const matches = computed(() => {
-  if (!running.value || !draft.value.startsWith("/") || draft.value === dismissed.value) return [];
+  if (!draft.value.startsWith("/") || draft.value === dismissed.value) return [];
   const rawQuery = draft.value.slice(1).toLowerCase();
   const skillQuery = rawQuery.startsWith("$") ? rawQuery.slice(1) : rawQuery;
   const rank = (c: SlashItem) => {
@@ -205,6 +205,8 @@ const matches = computed(() => {
 const activeIndex = computed(() => Math.min(active.value, matches.value.length - 1));
 /** Menu `@` (file di folder kerja) dan menu `$` (skill global): dicocokkan dengan teks di kursor. */
 const files = ref<string[] | null>(null);
+// ACP may resolve the same project to an absolute path during the first send.
+watch(() => props.thread.cwd, () => { files.value = null; });
 const caret = ref(0);
 const fileActive = ref(0);
 const fileDismissed = ref("");
@@ -295,7 +297,7 @@ const mentionItems = computed<MentionItem[]>(() => {
   }
 
   const fileItems: MentionItem[] = [];
-  if (running.value && files.value) {
+  if (files.value) {
     const rank = (f: string) => {
       const name = f.slice(f.lastIndexOf("/") + 1).toLowerCase();
       const path = f.toLowerCase();
@@ -313,7 +315,7 @@ const mentionItems = computed<MentionItem[]>(() => {
   return !q || responseKeyword ? [...responseMatches, ...fileItems] : [...fileItems, ...responseMatches];
 });
 const skillMatches = computed(() => {
-  if (!running.value || !skillMention.value || !skills.value.length || draft.value === skillDismissed.value) return [];
+  if (!skillMention.value || !skills.value.length || draft.value === skillDismissed.value) return [];
   const q = skillMention.value.query;
   const rank = (s: AgentSkill) => {
     const name = s.name.toLowerCase();
@@ -325,7 +327,7 @@ const fileIndex = computed(() => Math.min(fileActive.value, mentionItems.value.l
 const skillIndex = computed(() => Math.min(skillActive.value, skillMatches.value.length - 1));
 watch(mention, async (m) => {
   fileActive.value = 0;
-  if (!m || files.value || !running.value) return;
+  if (!m || files.value) return;
   files.value = [];
   files.value = await invoke<string[]>("agent_files", { cwd: info.value?.cwd || props.thread.cwd }).catch(() => []);
 });
@@ -578,7 +580,13 @@ watch(() => props.visible ? firstShown.value : undefined, start => {
   }
 });
 watch(stick, follow => { if (follow && props.visible) pageStart.value = firstShown.value; });
-const rows = computed(() => conversationRows(entries.value, segments.value, { from: pageStart.value, to: pageEnd.value, scope: props.thread.id, liveStart: liveTurn.value }));
+// A lazy computed would retain the last rendered tools and images while hidden.
+const rows = shallowRef<ReturnType<typeof conversationRows>>([]);
+watchEffect(() => {
+  rows.value = props.visible ? conversationRows(entries.value, segments.value, {
+    from: pageStart.value, to: pageEnd.value, scope: props.thread.id, liveStart: liveTurn.value,
+  }) : [];
+});
 
 interface ResponseMatch extends TextMatch { entry: number }
 interface SearchableResponse {
@@ -859,7 +867,7 @@ useResizeObserver([body, content], () => {
   ensureScrollable();
 });
 watch(() => props.visible, visible => {
-  if (!visible) return;
+  if (!visible) { setPreviewImage(null); return; }
   void nextTick(() => {
     if (stick.value) toBottom();
     else if (body.value && lastTop > 0 && body.value.scrollTop === 0) body.value.scrollTop = lastTop;
@@ -934,9 +942,18 @@ function interrupt() {
 }
 
 const earlyEvents: AcpEvent[] = [];
-function recordCompletion(status: "done" | "failed" | "cancelled") {
+function recordCompletion(status: "done" | "failed" | "cancelled", turn = activeTurn) {
   stream.flush();
   if (!busy.value) return;
+  if (turn?.submitted) {
+    for (let i = entries.value.length - 1; i >= turnStart; i--) {
+      const entry = entries.value[i];
+      if (entry.role !== "agent" || !entry.text.trim()) continue;
+      entry.promptTokens = turn.usage.tokens;
+      historyChanged(i);
+      break;
+    }
+  }
   appendEntries({ role: "execution", start: turnStart, duration: Date.now() - startedAt.value, status });
   const end = entries.value.length;
   void nextTick(() => compactSaved(end)).catch(() => { /* Keep originals for retry. */ });
@@ -1009,7 +1026,7 @@ function applyEvent(e: AcpEvent) {
   const rateLimit = update?._meta?.["_claude/rateLimit"];
   if (rateLimit) updateClaudeQuota(live.value.id, rateLimit);
   const metaUsage = readUsage(update?._meta?.usage);
-  if (metaUsage && activeTurn?.submitted && activeTurn.run === e.run) activeTurn.recordUsage(metaUsage);
+  if (metaUsage && activeTurn?.submitted && activeTurn.run === e.run) activeTurn.usage.record(metaUsage);
   const response = normalizeResponse(update, info.value?.protocolVersion ?? 1);
   if (response?.role === "tool") {
     if (activeTurn) activeTurn.toolSeen = true;
@@ -1058,8 +1075,6 @@ function toggleDefaultModel(value: string) {
 /** Nilai pengaturan sesi yang berarti akses penuh: Claude & MiniMax Code (bypassPermissions),
  *  Codex (agent-full-access, sekalian membuka sandbox), Gemini/Qwen (yolo). */
 const FULL_ACCESS = ["bypassPermissions", "agent-full-access", "yolo"];
-const unsafeTeamOption = (value: string) => /(?:bypasspermissions|agent[-_]full[-_]access|danger[-_]full[-_]access|yolo|accept[-_]?edits|auto[-_]?approve)/i.test(value);
-const teamBypassFlag = /--(?:dangerously-skip-permissions|dangerously-bypass-approvals-and-sandbox|yolo|auto-approve|approval-mode(?:[=\s]+)(?:never|auto_edit)|sandbox(?:[=\s]+)danger-full-access)(?=$|[\s"';&|])/i;
 function permissionOption(option: AcpOption) {
   if (isModelOption(option)) return false;
   return /permission|approval|sandbox|mode/i.test(option.category ?? option.id)
@@ -1233,7 +1248,6 @@ async function start(approved?: ApprovedWorkerProfile) {
   info.value = null;
   options.value = [];
   commands.value = [];
-  files.value = null;
   void invoke<AgentSkill[]>("agent_skills").then((list) => {
     if (mine === run) skills.value = list;
   }).catch(() => {});
@@ -1362,7 +1376,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
   const slashCommand = resolved.slashCommand;
   // Setiap permintaan user jadi task; perintah `/` dan laporan delegasi tidak.
   if (!report && !slashCommand) task ??= addTask(text, "running");
-  const turn: ChatTurn = { task, writes: queued ? finishTask(queued, "running") : Promise.resolve(), submitted: false, cancelled: false, run: mine, recordUsage: sessionUsage.startTurn() };
+  const turn: ChatTurn = { task, writes: queued ? finishTask(queued, "running") : Promise.resolve(), submitted: false, cancelled: false, run: mine, usage: sessionUsage.startTurn() };
   activeTurn = turn;
   void task?.then((saved) => activeTurn === turn && (runningTask.value = saved?.id));
   let status: AgentTaskStatus = "done";
@@ -1428,7 +1442,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
       const result = await invoke<AcpPromptResult | null>("acp_prompt", { run: mine, text: prompt, files: paths, images });
       stream.flush();
       const usage = readPromptUsage(result);
-      if (usage) turn.recordUsage(usage, true);
+      if (usage) turn.usage.record(usage, true);
       return result;
     }
     if (slashCommand && /^\/(compact|clear|reset)\b/.test(text)) sentRole = "";
@@ -1441,7 +1455,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
         last.text = "";
         historyChanged(entries.value.length - 1);
         restoredContext = "";
-        turn.recordUsage = sessionUsage.startTurn();
+        turn.usage.continuePrompt();
         result = await submit(profileFallback(delegationProfiles.value), [], []);
       }
     }
@@ -1489,6 +1503,11 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
         historyChanged(firstReply + newEntries.lastIndexOf(last));
       }
     }
+    if (remote && !reason && proposal.value) {
+      // The delegation block was removed from the displayed message above.
+      const reply = replies.flatMap(e => e.role === "agent" ? [e.text] : []).join("\n").trim();
+      return reply + "\nBuka /read nomor untuk meninjau usulan delegasi.";
+    }
     return reason || answer || t("Giliran selesai tanpa pesan teks.", "Turn completed without a text reply.");
   } catch (e) {
     if (mine === run && !(worker && turn.cancelled)) {
@@ -1500,6 +1519,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
       }
       interrupt();
     } else status = "cancelled";
+    if (remote) return "Tugas gagal. Periksa detail di Vanta.";
     return mine === run ? String(e) : "";
   } finally {
     if (worker) worker.finish(workerOutcome ?? {
@@ -1512,7 +1532,7 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
     });
     if (activeTurn === turn) [activeTurn, runningTask.value] = [undefined, undefined];
     if (mine === run) {
-      recordCompletion(status === "done" ? "done" : status === "failed" ? "failed" : "cancelled");
+      recordCompletion(status === "done" ? "done" : status === "failed" ? "failed" : "cancelled", turn);
       busy.value = false;
       flushReports();
     }
@@ -1570,7 +1590,7 @@ interface ChatTurn {
   permissionDenied?: boolean;
   toolSeen?: boolean;
   run: number;
-  recordUsage: RecordTurnUsage;
+  usage: TurnUsage;
 }
 const taskScope = computed(() => info.value?.taskScope ?? "");
 function addTask(text: string, status: AgentTaskStatus): TaskRef {
@@ -1757,6 +1777,12 @@ async function addPath(path: string) {
     attachments.value.push({ name, path });
   }
 }
+let pendingAttachments = 0;
+async function withAttachmentLoad(load: () => Promise<void>) {
+  pendingAttachments++;
+  try { await load(); }
+  finally { pendingAttachments--; }
+}
 async function browse() {
   const picked = await open({ multiple: true, defaultPath: info.value?.cwd || props.thread.cwd || undefined });
   for (const path of [picked ?? []].flat()) await addPath(path);
@@ -1941,6 +1967,18 @@ function remoteSnapshot() {
     cancelId: remoteCancelId(),
   };
 }
+async function telegramReply(text: string, allowed: () => boolean) {
+  if (!allowed() || unmounted) return "";
+  if (!running.value) {
+    if (connecting.value || props.thread.pendingTask || !savedProfile.value || !remoteProfileAllowed(savedProfile.value)) {
+      return "Sesi belum siap. Periksa profil, tugas tertunda, atau izin akses penuh di Vanta.";
+    }
+    if (!await start()) return "Agent gagal dimulai. Periksa profil dan login di Vanta.";
+  }
+  if (!allowed() || unmounted) return "";
+  if (!remoteCanReply.value) return "Pesan belum dikirim. Periksa tugas aktif, permintaan izin, atau mode akses penuh di Vanta.";
+  return await send(text, false, [], undefined, undefined, [], [], true) || "Tugas dihentikan.";
+}
 function remoteReply(text: string) {
   if (!remoteCanReply.value) return false;
   void send(text, false, [], undefined, undefined, [], [], true).catch(() => {});
@@ -1971,7 +2009,13 @@ const footer = computed(() => ({
   remove: removeQueued,
   stop: cancel,
 }));
-defineExpose({ remoteSnapshot, remoteReply, remoteDecide, remoteCancel, start, stop, send, sendWorker, deliver, note, loadHistory, getStartupQuota: () => startupQuota, getError: () => historyFailed.value ? historyError() : error.value, getWorkspaceDir: () => info.value?.cwd || props.thread.cwd, attach, footer, openSearch, focusFilePanelButton });
+// Unmounting stops the ACP session and discards the local composer.
+function canReleaseIdle() {
+  return !(busy.value || connecting.value || changing.value || activeTurn || requests.value.length ||
+    queue.value.length || sendNext.value || reports.length || waitingForWorkers.value || props.thread.pendingTask ||
+    draft.value || pendingAttachments || attachments.value.length || quotes.value.length || picks.value.length || isListening.value);
+}
+defineExpose({ canReleaseIdle, remoteSnapshot, telegramReply, remoteReply, remoteDecide, remoteCancel, start, stop, send, sendWorker, deliver, note, loadHistory, getStartupQuota: () => startupQuota, getError: () => historyFailed.value ? historyError() : error.value, getWorkspaceDir: () => info.value?.cwd || props.thread.cwd, attach, footer, openSearch, focusFilePanelButton });
 async function cancelTurn() {
   reports.length = 0;
   interrupt();
@@ -2118,22 +2162,23 @@ function setDraft(text: string) {
   if (props.visible) composer.value?.$el.focus();
 }
 
-/** Sesi agent dimulai otomatis saat thread dibuka; thread dengan tugas awal dimulai oleh workspace. */
-async function activateChat() {
-  if (!props.visible || !(await loadHistory()) || unmounted) return;
-  if (props.visible && !running.value && !connecting.value && !props.thread.parentId && !props.thread.pendingTask && !props.workflowWorker) emit("startSession");
-}
-watch(() => props.visible, () => nextTick(activateChat));
+// Reading history must never launch a provider or its MCP servers.
+watch(() => props.visible, visible => {
+  if (visible) void loadHistory();
+}, { immediate: true });
+
+watch(() => draft.value.startsWith("/") || !!skillMention.value, needed => {
+  if (!needed || running.value || connecting.value) return;
+  void invoke<AgentSkill[]>("agent_skills").then(list => {
+    if (!unmounted && !running.value) skills.value = list;
+  }).catch(() => {});
+}, { once: true });
 
 onMounted(() => {
   void nextTick(() => {
     if (stick.value && props.visible) toBottom();
     ensureScrollable();
-    void activateChat();
   });
-  void invoke<AgentSkill[]>("agent_skills").then((list) => {
-    if (!skills.value.length) skills.value = list;
-  }).catch(() => {});
   interrupt();
 });
 onUnmounted(() => {
@@ -2150,9 +2195,10 @@ onUnmounted(() => {
     class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden select-text"
     :class="compact ? 'bg-card' : 'bg-[color-mix(in_oklab,var(--card),var(--background)_30%)]'"
   >
-  <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+  <!-- Keep the session and draft in setup while releasing hidden controls and portals. -->
+  <div v-if="visible" class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
     <!-- Detail thread aktif ditampilkan di satu toolbar Vanta. -->
-    <Teleport v-if="visible" defer to="#agent-thread-header">
+    <Teleport defer to="#agent-thread-header">
     <div class="flex min-w-0 flex-1 items-center gap-2" data-tauri-drag-region>
       <span class="h-4 w-px shrink-0 bg-border" aria-hidden="true" />
       <AppTooltip :text="[agentName, info?.agent?.version, running ? t('berjalan', 'running') : t('berhenti', 'stopped')].filter(Boolean).join(' · ')">
@@ -2184,7 +2230,7 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div v-if="visible" class="@container/chat relative flex min-h-0 flex-1 flex-col">
+    <div class="@container/chat relative flex min-h-0 flex-1 flex-col">
     <TooltipProvider :delay-duration="100">
       <nav
         v-if="marks.length > 1"
@@ -2225,7 +2271,7 @@ onUnmounted(() => {
           <div v-if="!historyLoaded" class="my-auto text-center text-sm text-muted-foreground">
             <p v-if="historyFailed" role="alert">{{ historyError() }}</p>
             <p v-else role="status">{{ t("Memuat riwayat chat…", "Loading chat history…") }}</p>
-            <Button v-if="historyFailed" variant="outline" size="sm" class="mt-2" @click="activateChat">
+            <Button v-if="historyFailed" variant="outline" size="sm" class="mt-2" @click="loadHistory">
               {{ t("Coba lagi", "Try again") }}
             </Button>
           </div>
@@ -2324,30 +2370,40 @@ onUnmounted(() => {
 
             <div v-else-if="entry.role === 'agent'" v-show="entry.text" :data-entry="i" class="group scroll-mt-4">
               <AgentMarkdown :streaming="busy && i === entries.length - 1 && !searchTerm" :text="entry.text" :cwd="directory" :search="responseHighlights.get(i)" :mentionable="!workflowWorker" @preview="openImagePreview($event, i)" @mention-image="mentionImage($event, i)" @open-file="openMarkdownFile($event, i)" />
-              <div v-if="!busy || i !== entries.length - 1" class="mt-1.5 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  type="button"
-                  class="flex items-center gap-1.5 rounded-md text-xs text-muted-foreground hover:text-foreground"
-                  @click="copyText(entry.text, i)"
-                >
-                  <component :is="copied === i ? Check : Copy" class="size-3.5" />
-                  {{ copied === i ? t("Tersalin", "Copied") : t("Salin", "Copy") }}
-                </Button>
-                <AppTooltip v-if="!workflowWorker" :text="t('Mention respons ini (atau teks yang diseleksi) untuk dikirim ulang', 'Mention this response (or selected text) to resend')">
+              <div v-if="!busy || i !== entries.length - 1" class="mt-1.5 flex flex-wrap items-center gap-1">
+                <AppTooltip v-if="entry.promptTokens !== undefined" :text="entry.promptTokens === null
+                  ? t('Agent tidak melaporkan jumlah token.', 'The agent did not report a token count.')
+                  : t('Total token untuk prompt dan jawaban ini', 'Total tokens for this prompt and response')">
+                  <span class="mr-2 inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
+                    <Coins aria-hidden="true" class="size-3.5" />
+                    {{ entry.promptTokens === null ? "—" : fullTokens(entry.promptTokens, lang) }} {{ t("token", "tokens") }}
+                  </span>
+                </AppTooltip>
+                <div class="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                   <Button
                     variant="ghost"
                     size="xs"
                     type="button"
                     class="flex items-center gap-1.5 rounded-md text-xs text-muted-foreground hover:text-foreground"
-                    @mousedown.prevent
-                    @click="mentionResponse(i, entry.text)"
+                    @click="copyText(entry.text, i)"
                   >
-                    <Reply class="size-3.5" />
-                    {{ t("Mention", "Mention") }}
+                    <component :is="copied === i ? Check : Copy" class="size-3.5" />
+                    {{ copied === i ? t("Tersalin", "Copied") : t("Salin", "Copy") }}
                   </Button>
-                </AppTooltip>
+                  <AppTooltip v-if="!workflowWorker" :text="t('Mention respons ini (atau teks yang diseleksi) untuk dikirim ulang', 'Mention this response (or selected text) to resend')">
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      type="button"
+                      class="flex items-center gap-1.5 rounded-md text-xs text-muted-foreground hover:text-foreground"
+                      @mousedown.prevent
+                      @click="mentionResponse(i, entry.text)"
+                    >
+                      <Reply class="size-3.5" />
+                      {{ t("Mention", "Mention") }}
+                    </Button>
+                  </AppTooltip>
+                </div>
               </div>
             </div>
 
@@ -2371,7 +2427,7 @@ onUnmounted(() => {
                     type="button"
                     variant="secondary"
                     size="xs"
-                    class="absolute top-2 right-2 z-10 h-6 gap-1 rounded-md border border-border/80 bg-card/90 px-2 text-xs text-foreground opacity-0 shadow-sm backdrop-blur-xs transition-opacity group-hover/img:opacity-100 focus-visible:opacity-100 hover:bg-accent"
+                    class="absolute top-2 right-2 z-10 h-6 gap-1 rounded-md border border-border/80 bg-card px-2 text-xs text-foreground opacity-0 shadow-sm transition-opacity group-hover/img:opacity-100 focus-visible:opacity-100 hover:bg-accent"
                     :aria-label="t('Mention gambar', 'Mention image') + ': ' + image.name"
                     @mousedown.prevent
                     @click.stop="mentionImage(image, i)"
@@ -2724,20 +2780,24 @@ onUnmounted(() => {
           @input="syncCaret"
           @click="syncCaret"
           @keyup="syncCaret"
-          @paste="onPaste"
+          @paste="withAttachmentLoad(() => onPaste($event))"
           rows="1"
           class="block min-h-11 max-h-48 w-full resize-none rounded-none border-0 bg-transparent px-0.5 py-1 font-[family-name:var(--app-mono-font,var(--font-mono))] text-[13px] leading-relaxed shadow-none outline-none placeholder:text-muted-foreground focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent"
           @keydown="onKey"
         />
         <div class="mt-1.5 flex min-w-0 items-center gap-1">
           <AppTooltip :text="t('Lampirkan file atau gambar (atau tempel dengan Ctrl+V)', 'Attach files or images (or paste with Ctrl+V)')">
-            <Button size="icon-sm" variant="ghost" class="-ml-1 text-muted-foreground hover:text-foreground" :disabled="!running || workflowWorker" :aria-label="t('Lampirkan file atau gambar', 'Attach files or images')" @click="browse"><Plus class="size-4.5" /></Button>
+            <Button size="icon-sm" variant="ghost" class="-ml-1 text-muted-foreground hover:text-foreground" :disabled="connecting || workflowWorker" :aria-label="t('Lampirkan file atau gambar', 'Attach files or images')" @click="withAttachmentLoad(browse)"><Plus class="size-4.5" /></Button>
           </AppTooltip>
           <AppTooltip v-if="canDictate" :text="isListening ? t('Hentikan dikte', 'Stop dictation') : t('Dikte pesan', 'Dictate message')">
             <Button variant="ghost" size="icon-sm" :class="isListening ? 'bg-accent text-primary' : 'text-muted-foreground'"
               :disabled="connecting || workflowWorker" :aria-label="t('Dikte pesan', 'Dictate message')" :aria-pressed="isListening" @click="speech.toggle()"><Mic /></Button>
           </AppTooltip>
           <div class="ml-auto flex min-w-0 items-center justify-end gap-1">
+            <AppTooltip v-if="!running && !connecting && !workflowWorker && !thread.pendingTask"
+              :text="t('Hubungkan untuk memilih model dan melihat perintah agent. Mengirim pesan juga menghubungkan otomatis.', 'Connect to choose a model and see agent commands. Sending a message also connects automatically.')">
+              <Button size="icon-sm" variant="ghost" :aria-label="t('Hubungkan agent', 'Connect agent')" @click="emit('startSession')"><Plug /></Button>
+            </AppTooltip>
             <AgentOption
               :option="pickerOption" :siblings="selects.filter(s => s.id !== pickerOption.id)"
               :switcher="switcher" :switch-disabled="connecting || busy || workflowWorker" :trigger-disabled="connecting || workflowWorker"

@@ -1,0 +1,46 @@
+[
+  [
+    "Claude",
+    "npx -y @agentclientprotocol/claude-agent-acp"
+  ],
+  [
+    "Codex",
+    "npx -y @agentclientprotocol/codex-acp"
+  ],
+  [
+    "Pi",
+    "npx -y pi-acp"
+  ],
+  [
+    "OpenCode",
+    "opencode acp"
+  ],
+  [
+    "Gemini CLI",
+    "gemini --acp"
+  ],
+  [
+    "Antigravity",
+    "agy acp"
+  ],
+  [
+    "MiniMax Code",
+    "mcode acp"
+  ],
+  [
+    "Qoder",
+    "qodercli --acp"
+  ],
+  [
+    "Copilot",
+    "copilot --acp"
+  ],
+  [
+    "Jcode",
+    "jcode acp --quiet"
+  ],
+  [
+    "Vibe",
+    "vibe-acp"
+  ]
+]

@@ -39,6 +39,26 @@ Yang khusus Linux dan harus diganti:
 
 Yang sudah lintas platform: Tauri, Vue UI, crate `keyring` (Secret Service / Credential Manager / Keychain).
 
+### 2.1 Siklus hidup WebView di Linux
+
+Proses Rust memiliki tray, sesi VPN, koneksi ke daemon, dan status jendela utama. Saat login dengan `--hidden`, Rust menjalankan tray tanpa membuat WebView. Pengecualian berlaku untuk pembukaan pertama setelah pembaruan. Menu tray, permintaan dari instance kedua, atau klik notifikasi membuka jendela dengan konfigurasi Tauri yang sama.
+
+Setelah lima menit di tray, Vue memeriksa apakah halaman dapat dipulihkan, menunggu penulisan SQLite, dan memeriksa ulang keadaan UI. Rust memeriksa visibilitas jendela, sesi ACP, terminal, dialog kata sandi, akses HP, dan Telegram sebelum melepas jendela. Selama ada pekerjaan aktif, draf, tab editor, atau tampilan yang perlu dipertahankan, UI tetap terpasang. Vue mengulangi pemeriksaan setiap 30 detik. Minimize biasa tidak memulai proses ini.
+
+`src-tauri/src/desktop.rs` menyimpan ukuran jendela, status maksimisasi, menu terakhir, dan tujuan notifikasi di memori proses. Setelah Vue memasang listener, `main_ready` mengambil tujuan yang tertunda. Daftar thread dan pengaturan dimuat dari SQLite. Status VPN dibaca kembali dari Rust. Untuk koneksi yang dikelola helper, waktu awal koneksi ikut dikirim agar durasi tidak terhitung ulang saat membuka jendela. Saat jendela tidak ada, tray menangani notifikasi perubahan status koneksi.
+
+Melepas jendela terakhir tidak menghentikan proses Rust. Perintah keluar dari tray dan restart pembaruan tetap mengakhiri proses. WebKitGTK dapat mempertahankan proses jaringan bersama setelah renderer dilepas.
+
+### 2.2 Sesi agent dan riwayat thread
+
+Membuka riwayat atau membuat thread kosong hanya memuat data lokal. Pengiriman pesan pertama, tombol Hubungkan agent, dan pemilihan profil atau model dapat memulai CLI lewat ACP. Thread baru dengan tugas awal dan worker yang dijadwalkan tetap langsung berjalan. Setelah proses berhenti, sesi baru menerima ringkasan percakapan lokal lewat pesan berikutnya. Status internal CLI sebelumnya tidak dipulihkan.
+
+Di luar thread terpilih dan induknya, workspace menyimpan paling banyak dua chat yang aman dilepas, termasuk paling banyak satu sesi CLI idle. Batas idle sesi CLI adalah 60 detik dan batas chat tanpa sesi adalah 120 detik. Pemeriksaan berjalan saat berpindah thread dan setiap 15 detik. Pekerjaan aktif, permintaan izin, draf, antrean, dan sesi lain yang masih diperlukan dikecualikan. Sebelum melepas chat, workspace menunggu penyimpanan riwayat dan proposal lalu memeriksa kembali status sesi.
+
+Di Linux dengan glibc, proses desktop menetapkan ambang `mmap` sebesar 512 KiB sebelum GTK dan Tauri berjalan. Ini mengurangi memori yang tertahan di heap setiap pekerja setelah membaca riwayat besar. Ambang ini berlaku untuk semua alokasi glibc dalam proses desktop. Daemon, CLI, dan proses WebKit terpisah tetap memakai pengaturan masing-masing.
+
+Saat menyusun indeks riwayat, Rust hanya memeriksa keberadaan gambar pada entri tool besar yang formatnya dikenali. Detail lengkap tetap tersedia saat dibuka. Pemeriksaan versi CLI, autentikasi, dan kuota agy di desktop berbagi satu antrean agar proses pemeriksaan berat berjalan bergiliran. Pembacaan kuota Codex memakai 64 KiB terakhir log terlebih dahulu, lalu membaca per baris bila diperlukan.
+
 ## 3. Arsitektur Target
 
 ```
@@ -161,7 +181,7 @@ Tombol pencarian pada header membuka palet pencarian global. `Ctrl/Cmd+K` membuk
 | `:` | Snippet |
 | `?` | Bantuan pencarian |
 
-Gunakan `\` sebelum awalan untuk mencari karakter literal. Panah memilih hasil, Enter membuka pilihan, dan `Ctrl/Cmd+Enter` membuka menu aksi. Esc menutup lapisan teratas. Pilihan biasa untuk SSH dan VPN membuka detail. Aksi cepat **Sambungkan VPN** mengubah Enter menjadi Sambungkan sampai pengguna membatalkan atau beralih kategori. Preview bersifat opsional.
+Gunakan `\` sebelum awalan untuk mencari karakter literal. Panah memilih hasil, Enter membuka pilihan, dan `Ctrl/Cmd+Enter` membuka menu aksi. Esc menutup lapisan teratas. Klik atau Enter pada hasil SSH dan VPN membuka daftar terkait dan menyorot baris profil tanpa memulai koneksi. Pilih **Edit** dari menu aksi untuk membuka formulir profil. Aksi cepat **Sambungkan VPN** mengubah Enter menjadi Sambungkan sampai pengguna membatalkan atau beralih kategori. Preview bersifat opsional.
 
 **Aliran data**
 

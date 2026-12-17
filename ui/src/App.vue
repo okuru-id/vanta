@@ -6,7 +6,7 @@ import { agentProfiles, isSignedOut } from "@/lib/agentThreads";
 import { useSnippets } from "@/lib/snippets";
 import type { Command, HistoryEntry, FileContext, FileItem, FileSearchBatch, FileSearchFolder, Operation, Resources, Scope, SearchResult, SearchTarget } from "@/lib/global-search/types";
 import type { AgentThread } from "@/lib/agentThreads";
-import { dbGet, dbSet, useDb } from "@/lib/db";
+import { dbGet, dbSet, prepareForSleep, useDb } from "@/lib/db";
 import { reportActivity, type ConnectionLogLine } from "@/lib/activityIpc";
 import { useWorkspaceSidebarWidth } from "@/lib/workspaceSidebarWidth";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
@@ -87,6 +87,7 @@ import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
 import WorkspaceSidebarSections from "@/components/WorkspaceSidebarSections.vue";
 import GroupPicker from "@/components/GroupPicker.vue";
 import { manualPlaces } from "@/lib/geo";
+import { chatCache } from "@/lib/byteCache";
 import AgentWorkspace from "@/components/AgentWorkspace.vue";
 import FortiForm from "@/components/FortiForm.vue";
 import FontPicker from "@/components/FontPicker.vue";
@@ -108,7 +109,7 @@ import ResourceFooter from "@/components/ResourceFooter.vue";
 import TailscaleForm from "@/components/TailscaleForm.vue";
 import { confirm } from "@/lib/confirm";
 import { textMenu, type MenuEntry } from "@/lib/context-menu";
-import { isMac } from "@/lib/os";
+import { isLinux, isMac } from "@/lib/os";
 
 const isDevBuild = ref(import.meta.env.DEV);
 const appName = computed(() => isDevBuild.value ? "Vanta Dev" : "Vanta");
@@ -198,10 +199,9 @@ const remoteTab = ref<"browser" | "telegram">("browser");
 /** Data terenkripsi dihapus dari layar kunci: muat ulang supaya daftar di memori ikut kosong. */
 const reloadPage = () => location.reload();
 const startPage = useDb<"connections" | "overview" | "vpn" | "ssh" | "agent" | "local">("vanta-start-page", "agent");
-const vpnReconnect = useDb("vanta-vpn-default-reconnect", true);
 const vaultTimeout = useDb("vanta-vault-hide-seconds", 30);
 const preferencePages = computed(() => ({
-  general:t("Umum","General"), terminal:"Terminal", vpn:"VPN", agent:"Agent", notifications:t("Notifikasi","Notifications"), appearance:t("Tampilan","Appearance"),
+  general:t("Umum","General"), terminal:"Terminal", agent:"Agent", notifications:t("Notifikasi","Notifications"), appearance:t("Tampilan","Appearance"),
   remote:t("Akses HP","Phone access"), security:t("Keamanan","Security"), shortcuts:t("Pintasan","Shortcuts"), about:t("Tentang","About")
 }));
 const defaultKey = useDb("vanta-default-key", "");
@@ -224,14 +224,32 @@ function title(v: View) {
 }
 
 const view = ref<View>(startPage.value);
+const desktopReady = ref(false);
+const proxyNeedsUi = ref(false);
+const orchestratorNeedsUi = ref(false);
+const resumableViews = new Set<View>(["agent", "overview", "vpn", "connections", "ssh", "logs", "local"]);
 const remoteSettingsOpen = computed(() => !locked.value && view.value === "preferences" && preferenceTab.value === "remote");
 const telegramSettingsOpen = computed(() => remoteSettingsOpen.value && remoteTab.value === "telegram");
 watch(remoteSettingsOpen, open => {
   if (!open) remoteTab.value = "browser";
 });
 const documentVisibility = useDocumentVisibility();
-const inTray = ref(false);
+// Bila WebKit melaporkan jendela tersembunyi sejak awal (autostart --hidden), jangan
+// anggap UI langsung terlihat sebelum pengecekan isVisible() selesai.
+const inTray = ref(documentVisibility.value === "hidden");
 const uiVisible = computed(() => !inTray.value && documentVisibility.value !== "hidden");
+// Only a real tray hide starts sleep. Minimizing or switching workspaces does not.
+const traySleep = ref<"awake" | "light" | "deep">("awake");
+watch(inTray, (hidden, _, onCleanup) => {
+  traySleep.value = "awake";
+  if (!hidden) return;
+  const light = setTimeout(() => {
+    traySleep.value = "light";
+    chatCache.clear();
+  }, 60_000);
+  const deep = setTimeout(() => { traySleep.value = "deep"; }, 300_000);
+  onCleanup(() => { clearTimeout(light); clearTimeout(deep); });
+}, { immediate: true, flush: "sync" });
 const trayListener = listen<boolean>("main-in-tray", e => { inTray.value = e.payload; });
 onUnmounted(() => void trayListener.then(off => off()));
 onMounted(async () => {
@@ -349,6 +367,7 @@ const termKey = computed({
 const shownTerm = computed(() => terms.value.find((x) => x.key === termKey.value));
 const agentWorkspace = ref<{
   $el: HTMLElement;
+  canSleep: () => boolean;
   activeThreads: AgentThread[];
   footer: InstanceType<typeof AgentWorkspace>["footer"];
   compose: (dir?: string, separate?: boolean, agent?: string) => void;
@@ -689,7 +708,7 @@ watch(phaseMap, (next, prev) => {
     const [a, b] = [prev[p.id], next[p.id]];
     if (!a || a === b) continue;
     if (b === "error") reactToPetFailure();
-    if (b === "connected") connectedAt.value[p.id] = Date.now();
+    if (b === "connected") connectedAt.value[p.id] = snaps.value[p.id]?.connected_at ?? Date.now();
     if (b !== "connected") delete connectedAt.value[p.id];
     const entry: Record<string, [string, Activity["tone"]]> = {
       connected: [`${t("Terhubung ke", "Connected to")} ${p.name}`, "ok"],
@@ -725,6 +744,33 @@ async function openDetail(p: Profile) {
   info.value = "";
   await fill(p);
   view.value = "detail";
+}
+
+async function duplicateProfile(p: Profile) {
+  if (locked.value) return;
+  const origin = view.value;
+  const revision = formKey.value;
+  try {
+    const credential = await invoke<string | null>("saved_secret", { id: p.id });
+    if (locked.value || view.value !== origin || formKey.value !== revision || !profiles.value.includes(p)) return;
+
+    const names = new Set(profiles.value.map(profile => profile.name));
+    const base = `${p.name} (${t("Salinan", "Copy")})`;
+    let name = base;
+    for (let n = 2; names.has(name); n++) name = `${base} ${n}`;
+
+    selectedId.value = "";
+    await fill({ ...p, id: "", name }, credential ?? "");
+    placeDraft.value = savedPlace(p.id);
+    cardError.value = "";
+    info.value = t(
+      "Periksa tujuan dan kredensial sebelum menyimpan salinan sebagai profil baru.",
+      "Review the destination and credentials before saving this copy as a new profile.",
+    );
+    view.value = "detail";
+  } catch (err) {
+    toast.error(t("Gagal menduplikasi profil", "Could not duplicate profile"), { description: String(err) });
+  }
 }
 
 function startAdd() {
@@ -766,7 +812,6 @@ function addSsh() {
 
 function pickKind(kind: Kind) {
   const profile = emptyProfile(kind);
-  if (kind !== "ssh") profile.auto_reconnect = vpnReconnect.value;
   if ((profile.kind === "ssh" || profile.kind === "ssh_exit") && defaultKey.value) {
     profile.auth = "key";
     profile.key_path = defaultKey.value.replace(/\.pub$/, "");
@@ -778,6 +823,7 @@ async function save(): Promise<Profile> {
   if (formOutdated.value) throw new Error(t("Profil sudah berubah. Buka kembali dari daftar koneksi.", "Profile changed. Reopen it from the connection list."));
   const saved = await invoke<Profile>("save_profile", { profile: { ...form.value, group: form.value?.group?.trim() ?? "" }, secret: secret.value || null });
   selectedId.value = saved.id;
+  info.value = "";
   const { [saved.id]: _, ...rest } = manualPlaces.value;
   manualPlaces.value = placeDraft.value.trim() ? { ...rest, [saved.id]: placeDraft.value.trim() } : rest;
   await reload();
@@ -1123,7 +1169,12 @@ async function runSearchAction(item: SearchResult, operation: Operation, folder?
         if (await confirm({ title: t("Putuskan koneksi?", "Disconnect?"), description: p.name,
           action: t("Putuskan", "Disconnect"), destructive: true }) && !locked.value &&
           profiles.value.includes(p) && ACTIVE.includes(phaseOf(p))) disconnect(p);
-      } else await openDetail(p);
+      } else if (operation === "edit") await openDetail(p);
+      else if (operation === "duplicate") await duplicateProfile(p);
+      else if (operation === "open") {
+        openMenu(p.kind === "ssh" ? "ssh" : "vpn");
+        searchTargetRow.value = { id, operation };
+      }
     } else if (kind === "local") {
       const tab = terms.value.find(x => x.key === Number(id));
       if (!tab) return;
@@ -1291,26 +1342,30 @@ const unlistenProfile = listen<string>("mcp-profile-changed", async ({ payload: 
 onUnmounted(() => void unlistenProfile.then((unlisten) => unlisten()));
 
 onMounted(async () => {
-  for (const s of await invoke<Snapshot[]>("statuses")) snaps.value[s.id] = s;
+  function openNotificationThread(id: string) {
+    if (!id.trim()) return;
+    openMenu("agent");
+    void nextTick(() => agentWorkspace.value?.selectThreadById(id, true));
+  }
+  await listen<string>("notification-open-thread", e => openNotificationThread(e.payload));
+  const resume = await invoke<{ view?: View; thread?: string } | null>("main_ready").catch(() => null);
+  if (resume?.thread) openNotificationThread(resume.thread);
+  else if (resume?.view && resumableViews.has(resume.view)) view.value = resume.view;
+  desktopReady.value = true;
   await listen<Snapshot>("conn-status", (e) => {
     snaps.value[e.payload.id] = e.payload;
     if (e.payload.phase === "error" && e.payload.id === selectedId.value) cardError.value = e.payload.message;
   });
+  // Events received while fetching the snapshot are newer than the initial state.
+  for (const s of await invoke<Snapshot[]>("statuses")) snaps.value[s.id] ??= s;
   await listen<{ id: string; kind: string; line: string }>("conn-log", (e) => {
     logPulse.start();
     logs.value = [...logs.value.slice(-(CONNECTION_LOG_LIMIT - 1)), { time: Date.now(), ...e.payload }];
   });
   await listen<string>("auth-url", (e) => (authUrl.value = e.payload));
-  await listen<string>("notification-open-thread", (e) => {
-    const id = e.payload?.trim();
-    if (!id) return;
-    openMenu("agent");
-    void nextTick(() => agentWorkspace.value?.selectThreadById(id, true));
-  });
-
   await reload();
   await meshPoll();
-  for (const p of active.value) if (phaseOf(p) === "connected") connectedAt.value[p.id] = Date.now();
+  for (const p of active.value) if (phaseOf(p) === "connected") connectedAt.value[p.id] = snaps.value[p.id]?.connected_at ?? Date.now();
   ready.value = true;
 });
 
@@ -1376,6 +1431,31 @@ const autoCheck = () => checkUpdate().catch(() => {});
 autoCheck();
 const updateTimer = setInterval(autoCheck, 60 * 60 * 1000);
 onUnmounted(() => clearInterval(updateTimer));
+
+function canSleep() {
+  return inTray.value && traySleep.value === "deep" && ready.value && !locked.value &&
+    resumableViews.has(view.value) && !terms.value.length && !savingLocal &&
+    !dirty.value && !meshBusy.value && !authUrl.value && updating.value === null &&
+    !tasksOpen.value && !commandPaletteOpen.value && !proxyNeedsUi.value && !orchestratorNeedsUi.value &&
+    !document.querySelector('[role="dialog"], [role="alertdialog"]') && agentWorkspace.value?.canSleep();
+}
+
+// Retry after idle chats finish flushing, or when a background session ends.
+watch(traySleep, (phase, _, onCleanup) => {
+  if (!isLinux || phase !== "deep") return;
+  let cancelled = false;
+  let timer: ReturnType<typeof setTimeout>;
+  async function attempt() {
+    try {
+      if (canSleep() && await prepareForSleep() && !cancelled && canSleep()) {
+        await invoke("sleep_main", { view: view.value });
+      }
+    } catch { /* Keep the hidden window and retry. */ }
+    if (!cancelled) timer = setTimeout(attempt, 30_000);
+  }
+  timer = setTimeout(attempt, 1000);
+  onCleanup(() => { cancelled = true; clearTimeout(timer); });
+});
 
 const appVersion = ref("");
 getVersion().then((v) => (appVersion.value = v));
@@ -1859,7 +1939,9 @@ async function installUpdate() {
         ref="agentWorkspace"
         v-show="view === 'agent'"
         v-model:thread-section-open="threadSectionOpen"
-        :active="view === 'agent' && uiVisible"
+        :active="desktopReady && view === 'agent' && uiVisible"
+        :in-tray="inTray"
+        :tray-sleep="traySleep"
         :tasks-open="tasksOpen"
         :sidebar-mini="sidebarMini"
         @state="(running, busy, count, waiting) => Object.assign(agent, { running, busy, count, waiting })"
@@ -1907,7 +1989,7 @@ async function installUpdate() {
             : transferHost ? transferHost.name : undefined" />
 
         <OverviewDashboard
-          v-if="view === 'overview'"
+          v-if="view === 'overview' && traySleep === 'awake'"
           :profiles="profiles" :hero="hero" :phase-of="phaseOf" :address="heroAddress" :duration="duration"
           :terms="terms" :agent="agent" :activity="activity" :now="now"
           @go="(v) => openMenu(v as View)" @detail="openDetail" @tab="openTab"
@@ -1944,6 +2026,8 @@ async function installUpdate() {
         <template v-if="view === 'connections' || view === 'vpn'">
           <ConnectionTable
             :profiles="view === 'connections' ? listedConnections : vpns"
+            :target="view === 'vpn' ? searchTargetRow : undefined"
+            @handled="searchTargetRow = undefined"
             :key="view"
             :workspace="view === 'connections'"
             :filtered="view === 'connections' && (group !== 'all' || folder !== 'all')"
@@ -1954,6 +2038,7 @@ async function installUpdate() {
             :phase-of="phaseOf"
             :busy="!!meshBusy"
             @open="openDetail"
+            @duplicate="duplicateProfile"
             @connect="quickConnect"
             @delete="removeProfile"
             @disconnect="disconnect"
@@ -1978,9 +2063,12 @@ async function installUpdate() {
           v-if="view === 'ssh'"
           ssh
           :profiles="sshHosts"
+          :target="searchTargetRow"
+          @handled="searchTargetRow = undefined"
           :phase-of="phaseOf"
           :busy="false"
           @open="openDetail"
+          @duplicate="duplicateProfile"
           @connect="quickConnect"
           @transfer="openTransfer"
           @delete="removeProfile"
@@ -1998,7 +2086,7 @@ async function installUpdate() {
         </ConnectionTable>
 
         <KeepAlive>
-          <WorkspaceProxy v-if="view === 'proxy'" :target="searchTargetRow" @handled="searchTargetRow = undefined" @open-agent="openProxyAgent" />
+          <WorkspaceProxy @needs-ui="proxyNeedsUi = $event" v-if="view === 'proxy'" :target="searchTargetRow" @handled="searchTargetRow = undefined" @open-agent="openProxyAgent" />
         </KeepAlive>
         <WorkspaceFiles ref="filesWorkspace" :target="fileTarget" @handled="fileTarget = undefined" v-if="view === 'files'" :hosts="sshHosts"
           @search="folder => openSearch('files', folder)" />
@@ -2006,7 +2094,7 @@ async function installUpdate() {
         <WorkspaceVault :target="searchTargetRow" @handled="searchTargetRow = undefined" v-if="view === 'vault'" :hide-seconds="vaultTimeout" />
         <WorkspaceSnippets :target="searchTargetRow" @handled="searchTargetRow = undefined" v-if="view === 'snippets'" :tabs="terms" @run="runSnippet" />
         <KeepAlive>
-          <AgentOrchestratorSettings v-if="view === 'orchestrators'" :target="searchTargetRow" @handled="searchTargetRow = undefined" />
+          <AgentOrchestratorSettings @needs-ui="orchestratorNeedsUi = $event" v-if="view === 'orchestrators'" :target="searchTargetRow" @handled="searchTargetRow = undefined" />
         </KeepAlive>
         <section v-if="view === 'preferences'" class="grid gap-5">
           <Tabs v-model="preferenceTab">
@@ -2153,13 +2241,6 @@ async function installUpdate() {
                   </SettingRow>
                 </template>
               </template>
-              <SwitchField
-                v-else-if="preferenceTab === 'vpn'"
-                id="pref-reconnect"
-                v-model="vpnReconnect"
-                :label="t('Sambung ulang otomatis untuk VPN baru', 'Auto-reconnect for new VPN profiles')"
-                :description="t('Nilai awal opsi sambung ulang saat menambah koneksi VPN.', 'Default for the reconnect option when adding a VPN connection.')"
-              />
               <template v-else-if="preferenceTab === 'notifications'">
                 <SwitchField
                   id="pref-task-notifications"
@@ -2373,7 +2454,7 @@ async function installUpdate() {
       </AppTooltip>
     </ResourceFooter>
 
-    <ContextActions v-if="petShown" :items="petMenu">
+    <ContextActions v-if="petShown && uiVisible" :items="petMenu">
     <AppTooltip :text="t('Geser untuk memindah, klik dua kali untuk melompat, klik kanan untuk pengaturan', 'Drag to move, double-click to jump, right-click for settings')">
       <button
         type="button"

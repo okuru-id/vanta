@@ -41,7 +41,7 @@ export function providers(data: Resources, loadLogs: () => boolean): SearchProvi
         if (ssh || phase === "disconnected" || phase === "error") actions.push("connect");
         else if (phase !== "disconnecting") actions.push("disconnect");
       }
-      actions.push("edit");
+      actions.push("edit", "duplicate");
       if (ssh) actions.push("copy");
       return {
         kind: ssh ? "ssh" : "vpn", id: p.id, title: p.name, actions, last,

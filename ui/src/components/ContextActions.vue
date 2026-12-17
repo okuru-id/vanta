@@ -48,7 +48,7 @@ function closed(e: Event) {
     <ContextMenuTrigger as-child :disabled="disabled">
       <slot />
     </ContextMenuTrigger>
-    <ContextMenuContent class="min-w-52" :class="contentClass" @close-auto-focus="closed">
+    <ContextMenuContent v-if="list.length" class="min-w-52" :class="contentClass" @close-auto-focus="closed">
       <template v-for="(x, i) in list" :key="i">
         <ContextMenuSeparator v-if="x === '-'" />
         <ContextMenuSub v-else-if="x.children">

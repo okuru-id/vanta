@@ -131,6 +131,10 @@ pub fn host_keys(host: &str, port: u16, known_hosts: &Path) -> Result<Vec<String
 pub struct Terminals(Mutex<HashMap<u32, Terminal>>);
 
 impl Terminals {
+    pub(crate) fn needs_ui(&self) -> bool {
+        self.0.try_lock().map_or(true, |state| !state.is_empty())
+    }
+
     fn reader(&self, session: u32) -> Option<Reader> {
         self.0.lock().unwrap().get(&session).map(Terminal::reader)
     }

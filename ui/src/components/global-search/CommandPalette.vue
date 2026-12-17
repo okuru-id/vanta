@@ -36,6 +36,7 @@ const primary = computed(() => selected.value?.primary ?? "open");
 const previewAction = computed(() => selected.value?.actions?.find(a => ["connect","disconnect","resume","new"].includes(a)) || primary.value);
 const operations = computed<Record<Operation,string>>(() => ({
   open: t("Buka", "Open"), edit: t("Edit", "Edit"), run: t("Jalankan", "Run"),
+  duplicate: t("Duplikat profil", "Duplicate profile"),
   new: t("Sesi baru", "New session"), resume: t("Lanjutkan sesi", "Resume session"),
   connect: t("Sambungkan", "Connect"), disconnect: t("Putuskan", "Disconnect"),
   workspace: t("Buka ruang kerja", "Open workspace"), reveal: t("Tampilkan di File", "Reveal in Files"),

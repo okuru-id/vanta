@@ -191,7 +191,14 @@ export type ConversationRow =
 export function conversationRows(entries: AgentEntry[], segments: TurnSegment[], options: { from?: number; to?: number; scope?: string; liveStart?: number } = {}) {
   const { from = 0, to = entries.length, scope = "", liveStart = -1 } = options;
   const rows: ConversationRow[] = [];
-  const byStart = new Map(segments.map(s => [s.start, s]));
+  // Segments are sorted and disjoint. Seek directly to the render window
+  // instead of allocating a map of the full history on every stream update.
+  let next = 0, high = segments.length;
+  while (next < high) {
+    const mid = Math.floor((next + high) / 2);
+    if (segments[mid].start < from) next = mid + 1;
+    else high = mid;
+  }
   let turn: TurnActivity | undefined;
   let trailingSummary: ConversationRow | undefined;
   const open = (segment: TurnSegment) => {
@@ -206,20 +213,19 @@ export function conversationRows(entries: AgentEntry[], segments: TurnSegment[],
     trailingSummary = undefined;
     turn = undefined;
   };
-  const cut = segments.find(s => s.start < from && s.end > from);
-  if (cut) open(cut);
+  const cut = segments[next - 1];
+  if (cut && cut.end > from) open(cut);
   for (let i = from; i < to; i++) {
     if (turn && i >= turn.end) close();
-    const segment = byStart.get(i);
-    if (segment) open(segment);
+    if (segments[next]?.start === i) open(segments[next++]);
     const entry = entries[i];
     if (entry.role === "thought") continue;
     if (entry.role === "tool" && !toolHasImage(entry.tool)) continue;
     rows.push({ kind: "entry", key: String(i), entry, i, turn });
   }
   close();
-  const pending = byStart.get(entries.length);
-  if (pending && to === entries.length) open(pending);
+  const pending = segments[next];
+  if (pending?.start === entries.length && to === entries.length) open(pending);
   return rows;
 }
 

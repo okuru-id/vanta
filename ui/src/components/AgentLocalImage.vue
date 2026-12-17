@@ -273,7 +273,7 @@ onUnmounted(() => {
         type="button"
         variant="secondary"
         size="xs"
-        class="absolute top-2 right-2 z-10 h-6 gap-1 rounded-md border border-border/80 bg-card/90 px-2 text-xs text-foreground opacity-0 shadow-sm backdrop-blur-xs transition-opacity group-hover/img:opacity-100 focus-visible:opacity-100 hover:bg-accent"
+        class="absolute top-2 right-2 z-10 h-6 gap-1 rounded-md border border-border/80 bg-card px-2 text-xs text-foreground opacity-0 shadow-sm transition-opacity group-hover/img:opacity-100 focus-visible:opacity-100 hover:bg-accent"
         :aria-label="t('Mention gambar', 'Mention image') + ': ' + name"
         @mousedown.prevent
         @click.stop="emit('mention', { name, path: isSafeDataImageUrl(path) ? '' : path, url })"

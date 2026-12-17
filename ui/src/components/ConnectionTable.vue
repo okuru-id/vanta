@@ -39,10 +39,12 @@ import AppTooltip from "@/components/AppTooltip.vue";
 import { dbGet, dbSet, useDb } from "@/lib/db";
 import { computed, ref, watch } from "vue";
 import { toast } from "vue-sonner";
-import { ArrowUpDown, ChevronLeft, ChevronRight, Copy, Eye, EyeOff, Folder, Pencil, Plug, SquareTerminal, Star, Trash2, Unplug } from "@lucide/vue";
+import { ArrowUpDown, ChevronLeft, ChevronRight, Copy, CopyPlus, Eye, EyeOff, Folder, Pencil, Plug, SquareTerminal, Star, Trash2, Unplug } from "@lucide/vue";
 import ContextActions from "@/components/ContextActions.vue";
 import KindIcon from "@/components/KindIcon.vue";
 import type { MenuEntry } from "@/lib/context-menu";
+import { useSearchTarget } from "@/lib/global-search/target";
+import type { SearchTarget } from "@/lib/global-search/types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -52,6 +54,7 @@ import { KINDS, PHASE_TEXT, VPN_KINDS, endpoint, profileConfig, subtitle, type K
 
 const props = defineProps<{
   profiles: Profile[];
+  target?: SearchTarget;
   phaseOf: (p: Profile) => Phase;
   busy: boolean;
   /** Daftar SSH terminal: tanpa filter tipe, kolom tipe, dan status. */
@@ -61,18 +64,27 @@ const props = defineProps<{
   favorites?: string[];
   lastUsed?: Record<string, number>;
 }>();
-const emit = defineEmits<{ open: [p: Profile]; connect: [p: Profile]; disconnect: [p: Profile]; transfer: [p: Profile]; favorite: [id: string]; delete: [p: Profile] }>();
+const emit = defineEmits<{
+  handled: [];
+  open: [p: Profile];
+  duplicate: [p: Profile];
+  connect: [p: Profile];
+  disconnect: [p: Profile];
+  transfer: [p: Profile];
+  favorite: [id: string];
+  delete: [p: Profile];
+}>();
 
 const kind = ref<"all" | Kind>("all");
 /** "all", "none" (tanpa grup), atau "g:<nama>". */
 const folder = ref("all");
+const matchesFolder = (p: Profile) => folder.value === "all" || folder.value === (p.group ? "g:" + p.group : "none");
 const groupNames = computed(() => [...new Set(props.profiles.map((p) => p.group).filter(Boolean))].sort((a, b) => a.localeCompare(b)));
 
 const rows = computed(() => {
   const list = props.profiles.filter(
     (p) =>
-      (kind.value === "all" || p.kind === kind.value) &&
-      (folder.value === "all" || folder.value === (p.group ? "g:" + p.group : "none")),
+      (kind.value === "all" || p.kind === kind.value) && matchesFolder(p),
   );
   // Urut per grup (tanpa grup paling bawah); urutan di dalam grup tetap.
   return grouped.value ? list.sort((a, b) => groupOrder(a).localeCompare(groupOrder(b))) : list;
@@ -103,6 +115,20 @@ const page = computed(() => Math.min(wanted.value, pages.value));
 const start = computed(() => (page.value - 1) * pageSize.value);
 const pageRows = computed(() => items.value.slice(start.value, start.value + pageSize.value));
 watch([kind, folder, pageSize], () => (wanted.value = 1));
+
+const tableRoot = ref<HTMLElement | null>(null);
+const { highlighted } = useSearchTarget(props, () => emit("handled"), target => {
+  const profile = props.profiles.find(p => p.id === target.id);
+  if (!profile) return -1;
+  if (kind.value !== "all" && kind.value !== profile.kind) kind.value = "all";
+  if (!matchesFolder(profile)) folder.value = "all";
+  if (folded.value.includes(profile.group)) toggleGroup(profile.group);
+  return items.value.findIndex(item => "id" in item && item.id === target.id);
+}, {
+  root: () => tableRoot.value,
+  // Pilih halaman setelah perubahan filter mengembalikan tabel ke halaman pertama.
+  reveal: index => { wanted.value = Math.floor(index / pageSize.value) + 1; },
+});
 
 const STATUS_TEXT: Record<Phase, string> = {
   connected: "text-success",
@@ -143,6 +169,7 @@ function rowMenu(p: Profile): MenuEntry[] {
         },
     ...(vpn ? [] : [{ label: t("Transfer file", "Transfer files"), icon: ArrowUpDown, action: () => emit("transfer", p) }]),
     { label: "Edit", icon: Pencil, action: () => emit("open", p) },
+    { label: t("Duplikat profil", "Duplicate profile"), icon: CopyPlus, action: () => emit("duplicate", p) },
     { label: t("Salin konfigurasi", "Copy config"), icon: Copy, action: () => copyConfig(p) },
     ...(props.workspace
       ? [{ label: favorite ? t("Hapus dari favorit", "Remove from favorites") : t("Tambah ke favorit", "Add to favorites"), icon: Star, action: () => emit("favorite", p.id) }]
@@ -179,7 +206,7 @@ function rowMenu(p: Profile): MenuEntry[] {
       <div v-if="$slots.actions" class="ms-auto min-w-0"><slot name="actions" /></div>
     </div>
 
-    <div class="workspace-table">
+    <div ref="tableRoot" class="workspace-table">
       <Table>
         <TableHeader>
           <TableRow>
@@ -225,7 +252,8 @@ function rowMenu(p: Profile): MenuEntry[] {
             </TableCell>
           </TableRow>
           <ContextActions v-if="'id' in p" :items="() => rowMenu(p)">
-          <TableRow class="group/row cursor-pointer" @click="emit('open', p)">
+          <TableRow class="group/row cursor-pointer" :class="highlighted === p.id && 'bg-accent/50'"
+            :data-search-destination="highlighted === p.id || undefined" tabindex="-1" @click="emit('open', p)">
             <TableCell>
               <div class="flex items-center gap-3">
                 <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground">
@@ -292,6 +320,17 @@ function rowMenu(p: Profile): MenuEntry[] {
                     @click="emit('open', p)"
                   >
                     <Pencil class="size-3.5" />
+                  </Button>
+                </AppTooltip>
+                <AppTooltip :text="t('Duplikat profil', 'Duplicate profile')">
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    class="size-8 text-muted-foreground"
+                    :aria-label="`${t('Duplikat profil', 'Duplicate profile')} ${p.name}`"
+                    @click="emit('duplicate', p)"
+                  >
+                    <CopyPlus class="size-3.5" />
                   </Button>
                 </AppTooltip>
                 <Button v-if="workspace" size="icon-sm" variant="ghost" :aria-pressed="favorites?.includes(p.id)" :aria-label="t('Favorit', 'Favorite') + ' ' + p.name" @click="emit('favorite', p.id)">

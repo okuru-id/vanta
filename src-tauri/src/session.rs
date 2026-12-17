@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Batas tunggu helper mulai (dialog pkexec bila tanpa daemon).
@@ -42,6 +42,7 @@ pub struct Snapshot {
     pub id: String,
     pub phase: Phase,
     pub message: String,
+    pub connected_at: Option<i64>,
 }
 
 /// Yang berbeda per tipe koneksi.
@@ -192,8 +193,13 @@ fn update(app: &AppHandle, g: &mut Inner, id: &str, phase: Phase, message: impl 
             Phase::Error => (Level::Error, "connection_failed"),
         };
         crate::activity_log::record(app, level, "vpn", "connection_state", detail, id);
+        crate::tray::notify_background(app, id, phase);
     }
-    let snap = Snapshot { id: id.to_string(), phase, message: message.into() };
+    let connected_at = (phase == Phase::Connected).then(|| {
+        g.sessions.get(id).and_then(|session| session.snap.connected_at)
+            .unwrap_or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64)
+    });
+    let snap = Snapshot { id: id.to_string(), phase, message: message.into(), connected_at };
     let _ = app.emit("conn-status", snap.clone());
     g.sessions.entry(id.to_string()).or_default().snap = snap;
     let all: Vec<Snapshot> = g.sessions.values().map(|s| s.snap.clone()).collect();

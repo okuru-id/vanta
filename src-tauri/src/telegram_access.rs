@@ -21,4 +21,6 @@ pub fn telegram_status(state: State<'_, TelegramRemote>) -> BotStatus { state.st
 #[tauri::command]
 pub fn telegram_claim(state: State<'_, TelegramRemote>, id: String) -> bool { state.claim(&id) }
 #[tauri::command]
-pub fn telegram_complete(state: State<'_, TelegramRemote>, id: String, result: Value) { state.complete(&id, result); }
+pub fn telegram_complete(state: State<'_, TelegramRemote>, id: String, result: Value) -> bool { state.complete(&id, result) }
+#[tauri::command]
+pub fn telegram_finish(state: State<'_, TelegramRemote>, id: String, text: Option<String>) { state.finish(&id, text); }

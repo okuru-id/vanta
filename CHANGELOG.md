@@ -4,6 +4,23 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.2.3] - 2026-12-17
+
+### Ditambahkan
+
+- **Agent dari terminal** dengan `vanta agent`: TUI layar penuh tanpa aplikasi desktop. Pilih profil, lanjutkan thread (`resume`, `threads`, `list`), cek kuota, atau mulai chat langsung (`vanta agent chat Codex "pesan"`). Respons ditampilkan dengan Markdown, mendukung lampiran gambar, antrean pesan, panel aktivitas (`Ctrl+T`), pemilihan skill, seleksi teks dengan mouse, dan permintaan izin yang dijawab lewat terminal. Di Linux, CLI meminta master password saat database terkunci, atau gunakan `--password-stdin`.
+- **Chat langsung dari Telegram**: `/threads` untuk memilih thread, pesan biasa untuk melanjutkan percakapan, `/agent` untuk memilih Agent lewat tombol beserta model dan sisa kuota, serta `/new` untuk memulai thread baru yang otomatis dibagikan ke Telegram. Bot menampilkan indikator mengetik selama agent bekerja dan membagi jawaban panjang hingga empat pesan.
+- Opsi **Bagikan semua thread induk** dan **Izin tindakan jarak jauh** di pengaturan Telegram, dengan pengaturan thread terpisah untuk browser HP.
+- Kuota agent dibaca sekali dan dipakai bersama oleh footer, Preferensi, dan Telegram untuk akun yang sama. Perintah `vanta agent quota [profil]` tersedia dari CLI.
+
+### Diubah
+
+- RAM proses utama dan WebKit lebih hemat: ambang `mmap` glibc disetel ulang, pembacaan riwayat besar tidak lagi menahan buffer di heap pekerja, jawaban AI panjang di luar jendela terakhir diringkas di memori dan diisi ulang saat terlihat, jendela utama hanya dibuat saat dibutuhkan, chat menganggur dilepas dari memori, serta pemeriksaan versi, autentikasi, dan kuota CLI berjalan bergiliran dengan batas satu proses.
+
+### Diperbaiki
+
+- Log sesi Codex dibaca baris demi baris saat kuota tidak ditemukan di akhir berkas sehingga berkas besar tidak lagi dimuat utuh ke memori.
+
 ## [0.2.2] - 2026-12-15
 
 ### Ditambahkan
@@ -287,6 +304,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.2.3]: https://github.com/okuru-id/vanta/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/okuru-id/vanta/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/okuru-id/vanta/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/okuru-id/vanta/compare/v0.1.52...v0.2.0

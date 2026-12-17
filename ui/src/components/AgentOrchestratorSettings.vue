@@ -23,13 +23,14 @@ import { locked } from "@/lib/master";
 import { lang, t } from "@/lib/i18n";
 
 const props = defineProps<{ target?: SearchTarget }>();
-const emit = defineEmits<{ handled: [] }>();
+const emit = defineEmits<{ handled: []; needsUi: [active: boolean] }>();
 const draft = ref<AgentOrchestrator | null>(null);
 const editing = computed(() => !!draft.value?.id);
 const saving = ref(false);
 const page = ref<HTMLElement | null>(null);
 
 const deleting = ref(false);
+watch(() => !!draft.value || saving.value || deleting.value, active => emit("needsUi", active));
 
 async function focusList(id?: string, action = "edit") {
   await nextTick();

@@ -54,6 +54,7 @@ mod ssh;
 mod supervise;
 mod tailscale;
 mod tray;
+mod desktop;
 mod update;
 #[cfg(windows)]
 mod win;
@@ -64,6 +65,15 @@ mod workspace;
 
 use tauri::Manager;
 
+// glibc raises its mmap threshold after large frees. Repeated history loads
+// can then leave multi-MiB buffers resident in each worker's heap.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn configure_desktop_allocator() {
+    // SAFETY: glibc accepts this positive byte threshold. Set it before
+    // starting GTK and Tauri workers, only in the desktop process.
+    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 512 * 1024); }
+}
+
 fn main() {
     // ssh memanggil vanta sebagai askpass dengan teks prompt sebagai argumen, jadi cek ini dulu.
     if let Ok(id) = std::env::var(ssh::ASKPASS_ENV) {
@@ -73,6 +83,7 @@ fn main() {
     {
         let args: Vec<String> = std::env::args().collect();
         match args.get(1).map(String::as_str) {
+            Some("agent") => std::process::exit(acp::cli::run(&args[2..])),
             Some("--mcp-stdio") => std::process::exit(browser::run_mcp_bridge(args.get(2), args.get(3), args.get(4))),
             Some("--mcp-browser") => std::process::exit(browser::run_browser_bridge(args.get(2), args.get(3), args.get(4))),
             Some("--mcp-tasks") => std::process::exit(browser::run_task_bridge(args.get(2), args.get(3), args.get(4))),
@@ -107,7 +118,19 @@ fn main() {
         std::process::exit(code);
     }
 
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    configure_desktop_allocator();
+
     let context = tauri::generate_context!();
+    #[cfg(target_os = "linux")]
+    let context = {
+        let mut context = context;
+        // Retain the configured dimensions, capabilities and URL for on-demand creation.
+        for window in &mut context.config_mut().app.windows {
+            if window.label == "main" { window.create = false; }
+        }
+        context
+    };
     #[cfg(all(target_os = "linux", debug_assertions))]
     {
         let id = &context.config().identifier;
@@ -138,6 +161,7 @@ fn main() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--hidden"]),
         ))
+        .manage(desktop::Desktop::default())
         .manage(session::Sessions::default())
         .manage(ssh::Terminals::default())
         .manage(os_password::ActivePrompt::default())
@@ -149,6 +173,7 @@ fn main() {
         // Halaman dimuat ulang = tab terminalnya hilang, jadi sesinya ikut ditutup.
         .on_page_load(|webview, payload| {
             if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
+                desktop::loading(webview.app_handle());
                 remote_access::disable(&webview.state::<remote_access::RemoteAccess>());
                 webview.state::<telegram_remote::TelegramRemote>().disable();
                 webview.state::<os_password::ActivePrompt>().cancel(None);
@@ -168,59 +193,6 @@ fn main() {
                     gtk::main_do_event(e);
                 }
             }));
-            // Cache model bawaan WebKitGTK menyimpan banyak halaman dan resource di memori.
-            // Vanta hanya memuat satu halaman lokal, jadi pakai model paling hemat.
-            // Jangan ubah HardwareAccelerationPolicy ke Never setelah halaman dimuat: di
-            // WebKitGTK 2.52+, itu memutus ThreadedCompositor sementara LayerTreeHost tetap
-            // aktif sehingga resize jendela memicu segfault WebKitWebProcess dan membuat
-            // jendela transparan tanpa bingkai menghilang.
-            #[cfg(target_os = "linux")]
-            if let Some(w) = app.get_webview_window("main") {
-                use gtk::prelude::ObjectExt;
-                use webkit2gtk::{CacheModel, WebContextExt, WebProcessTerminationReason, WebViewExt};
-                let app_handle = app.handle().clone();
-                if let Err(err) = w.with_webview(move |v| {
-                    let webview = v.inner();
-                    if let Some(ctx) = webview.context() {
-                        ctx.set_cache_model(CacheModel::DocumentViewer);
-                    }
-                    let recovery = std::cell::RefCell::new(WebProcessRecovery::new());
-                    webview.connect_web_process_terminated(move |view, reason| {
-                        let detail = match reason {
-                            WebProcessTerminationReason::Crashed => "crashed",
-                            WebProcessTerminationReason::ExceededMemoryLimit => "exceeded_memory_limit",
-                            WebProcessTerminationReason::TerminatedByApi => "terminated_by_api",
-                            _ => "unknown",
-                        };
-                        activity_log::record(
-                            &app_handle,
-                            activity_log::Level::Error,
-                            "ui",
-                            "web_process_terminated",
-                            detail,
-                            "",
-                        );
-                        eprintln!("Vanta: WebKitWebProcess berhenti ({detail})");
-                        if matches!(
-                            reason,
-                            WebProcessTerminationReason::Crashed
-                                | WebProcessTerminationReason::ExceededMemoryLimit
-                        ) && recovery.borrow_mut().allow(std::time::Instant::now())
-                        {
-                            let weak = view.downgrade();
-                            gtk::glib::idle_add_local_once(move || {
-                                if let Some(view) = weak.upgrade() {
-                                    view.reload();
-                                }
-                            });
-                        }
-                    });
-                    window_resize::attach(&webview);
-                }) {
-                    activity_log::record(app.handle(), activity_log::Level::Error, "ui", "webview_setup_failed", "", "");
-                    eprintln!("Vanta: gagal menyiapkan webview utama: {err}");
-                }
-            }
             #[cfg(target_os = "windows")]
             if let Some(w) = app.get_webview_window("main") {
                 // Shadow undecorated bawaan Tauri di Windows mempertahankan border 1px kotak
@@ -231,23 +203,17 @@ fn main() {
                 }
             }
             tray::init(app.handle())?;
+            #[cfg(not(target_os = "linux"))]
             // Judul jendela membedakan instance dev dari app terinstall yang berjalan bersamaan.
             if platform::is_dev() {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.set_title(platform::app_name());
-                    #[cfg(all(target_os = "linux", debug_assertions))]
-                    if app.config().identifier.ends_with(".dev") {
-                        use gtk::prelude::GtkWindowExt;
-                        if let Ok(window) = w.gtk_window() {
-                            let _ = window.set_icon_from_file(platform::DEV_ICON);
-                        }
-                    }
                 }
             }
-            // Jendela dibuat tersembunyi (lihat tauri.conf.json) supaya tidak berkedip saat autostart.
+            // Linux memulai --hidden tanpa WebView. Setelah pembaruan, tetap tampilkan UI.
             let updated = update::just_updated();
             if updated || !std::env::args().any(|a| a == "--hidden") {
-                tray::show_window(app.handle());
+                desktop::show(app.handle())?;
             }
             Ok(())
         })
@@ -257,6 +223,7 @@ fn main() {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     if window.hide().is_ok() {
+                        desktop::hidden(window.app_handle());
                         let _ = tauri::Emitter::emit(window, "main-in-tray", true);
                     }
                     activity_log::record(window.app_handle(), activity_log::Level::Info, "app", "hidden_to_tray", "", "");
@@ -268,7 +235,8 @@ fn main() {
             remote_access::remote_start, remote_access::remote_stop, remote_access::remote_status,
             remote_access::remote_pairing, remote_access::remote_claim, remote_access::remote_complete,
             telegram_access::telegram_start, telegram_access::telegram_stop, telegram_access::telegram_status,
-            telegram_access::telegram_claim, telegram_access::telegram_complete,
+            telegram_access::telegram_claim, telegram_access::telegram_complete, telegram_access::telegram_finish,
+            desktop::main_ready, desktop::sleep_main,
             i18n::set_locale,
             activity_log::activity_log_list,
             activity_log::activity_log_clear,
@@ -392,6 +360,15 @@ fn main() {
         .build(context)
         .expect("gagal menjalankan aplikasi")
         .run(|app, event| {
+            #[cfg(target_os = "linux")]
+            match &event {
+                // Closing the last WebView must not end the VPN/tray process. Explicit
+                // quit and updater restart requests carry an exit code.
+                tauri::RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+                tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. }
+                    if label == "main" => desktop::destroyed(app),
+                _ => {}
+            }
             if let tauri::RunEvent::Exit = event {
                 remote_access::disable(&app.state::<remote_access::RemoteAccess>());
                 app.state::<telegram_remote::TelegramRemote>().disable();

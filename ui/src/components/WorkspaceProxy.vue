@@ -42,7 +42,7 @@ type SourceProgress =
   | { phase: "started"; endpoint: ProxyEndpoint }
   | { phase: "finished"; endpoint: ProxyEndpoint; check: ProxyCheck };
 const props = defineProps<{ target?: SearchTarget }>();
-const emit = defineEmits<{ handled: []; openAgent: [launch: ProxyAgentLaunch] }>();
+const emit = defineEmits<{ needsUi: [active: boolean]; handled: []; openAgent: [launch: ProxyAgentLaunch] }>();
 const root = ref<HTMLElement | null>(null);
 const browsers = ref<{ id: ProxyBrowser; name: string }[]>([]);
 const vantaBrowserAvailable = ref(false);
@@ -83,6 +83,8 @@ const sourceFailed = ref(0);
 const sourceSummary = ref("");
 const sourceError = ref("");
 const manualImportOpen = ref(false);
+watch(() => !!address.value || fetchingSource.value || checkingCountries.value || busy.value,
+  active => emit("needsUi", active), { immediate: true });
 const sourceStatus = computed(() => {
   if (!fetchingSource.value) return sourceSummary.value;
   if (checkingCountries.value) return t("Memeriksa negara IP keluar…", "Verifying exit IP countries…");

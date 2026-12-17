@@ -34,7 +34,8 @@ const MCODE_UPDATE: &str = "printf 'y\\n' | script -q /dev/null mcode update";
 const MCODE_UPDATE: &str = "mcode update";
 static HTTP: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 static INSTALLING: Mutex<()> = Mutex::const_new(());
-static PROBING: Semaphore = Semaphore::const_new(2);
+// Some CLIs load their full runtime even for --version or usage.
+static PROBING: Semaphore = Semaphore::const_new(1);
 
 #[derive(Clone, Copy)]
 enum Agent {
@@ -604,11 +605,12 @@ async fn remote_version(
         .ok_or_else(unavailable)
 }
 
-async fn run(command: &str, limit: Duration) -> Result<String, String> {
-    let mut process = shell(command);
-    if let Some(home) = dirs::home_dir() {
-        process.current_dir(home);
-    }
+pub(crate) async fn quota_output(command: &str) -> Result<std::process::Output, String> {
+    let _permit = PROBING.acquire().await.map_err(|_| unavailable())?;
+    run_output(shell(command), Duration::from_secs(30)).await
+}
+
+async fn run_output(process: std::process::Command, limit: Duration) -> Result<std::process::Output, String> {
     let child = Command::from(process)
         .kill_on_drop(true)
         .stdin(Stdio::null())
@@ -618,8 +620,8 @@ async fn run(command: &str, limit: Duration) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     #[cfg(unix)]
     let pid = child.id();
-    let out = match timeout(limit, child.wait_with_output()).await {
-        Ok(result) => result.map_err(|e| e.to_string())?,
+    match timeout(limit, child.wait_with_output()).await {
+        Ok(result) => result.map_err(|e| e.to_string()),
         Err(_) => {
             // acp::shell makes a process group for the shell and its subprocesses on Unix.
             #[cfg(unix)]
@@ -634,7 +636,15 @@ async fn run(command: &str, limit: Duration) -> Result<String, String> {
             )
             .into());
         }
-    };
+    }
+}
+
+async fn run(command: &str, limit: Duration) -> Result<String, String> {
+    let mut process = shell(command);
+    if let Some(home) = dirs::home_dir() {
+        process.current_dir(home);
+    }
+    let out = run_output(process, limit).await?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     if out.status.success() {

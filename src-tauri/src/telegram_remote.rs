@@ -8,16 +8,26 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tokio::{sync::oneshot, task::JoinHandle};
+use tokio::{sync::{mpsc, oneshot, Notify}, task::JoinHandle};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 type Dispatch = Arc<dyn Fn(String, Action) -> bool + Send + Sync>;
-const HELP: &str = "Vanta · Akses Telegram\n/threads — daftar thread yang dibagikan\n/read 1 — lihat status dan pesan terakhir\n/reply 1 pesan — balas agent aktif (jika diizinkan)\n/read juga menampilkan kode persetujuan atau penghentian bila tersedia.";
+const HELP: &str = "Vanta · Akses Telegram
+/threads — daftar thread · /threads 2 untuk halaman kedua
+/use 1 — pilih thread, lalu kirim teks biasa
+/agent — pilih lewat tombol untuk melihat model dan kuota
+/new — buat dan pilih thread baru
+/new pesan — mulai thread dengan pesan pertama
+/read 1 — status, pesan terakhir dan kode aksi
+/reply 1 pesan — kirim sekali tanpa berganti thread
+/approve kode · /reject kode · /cancel kode";
 const REPLY_LIMIT: usize = 3500;
 const TICKET_TTL: Duration = Duration::from_secs(4);
 const DECISION_TTL: Duration = Duration::from_secs(120);
 const MAX_BODY: usize = 512_000;
+// Telegram typing status expires after about five seconds; refresh it while a turn runs.
+const TYPING_INTERVAL: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Default)]
 pub struct TelegramRemote(Arc<Mutex<Control>>);
@@ -32,6 +42,10 @@ struct Running {
     id: Uuid,
     poller: JoinHandle<()>,
     ticket: Option<Ticket>,
+    // A turn can outlive the short IPC ticket, but never the bot activation.
+    pending: HashMap<String, String>,
+    started: Arc<Notify>,
+    answers: mpsc::Sender<(String, String)>,
 }
 struct Ticket {
     id: String,
@@ -64,6 +78,39 @@ struct BotUser {
 struct Update {
     update_id: i64,
     message: Option<Message>,
+    callback_query: Option<CallbackQuery>,
+}
+#[derive(Deserialize)]
+struct CallbackQuery {
+    id: String,
+    from: User,
+    message: Option<CallbackMessage>,
+    data: Option<String>,
+}
+#[derive(Deserialize)]
+struct CallbackMessage {
+    message_id: i64,
+    chat: Chat,
+    date: u64,
+}
+impl CallbackQuery {
+    fn owner_message(&self, owner: i64, start: u64) -> Option<i64> {
+        let message = self.message.as_ref()?;
+        // The timestamp belongs to the original menu, not to the tap.
+        (self.from.id == owner && !self.from.is_bot && message.chat.kind == "private"
+            && message.chat.id == owner && message.date >= start && message.message_id > 0)
+            .then_some(message.message_id)
+    }
+}
+struct BotReply {
+    text: String,
+    keyboard: Option<Value>,
+}
+impl From<&str> for BotReply {
+    fn from(text: &str) -> Self { Self { text: text.into(), keyboard: None } }
+}
+impl From<String> for BotReply {
+    fn from(text: String) -> Self { Self { text, keyboard: None } }
 }
 #[derive(Deserialize)]
 struct Message {
@@ -136,18 +183,43 @@ impl Bot {
         api.result.filter(|_| api.ok).ok_or("Telegram menolak permintaan bot.")
     }
     async fn updates(&self, offset: i64, wait: u32) -> Result<Vec<Update>, &'static str> {
-        self.api("getUpdates", json!({ "offset":offset, "timeout":wait, "limit":16, "allowed_updates":["message"] })).await
+        self.api("getUpdates", json!({ "offset":offset, "timeout":wait, "limit":16, "allowed_updates":["message","callback_query"] })).await
     }
-    async fn send(&self, text: &str) -> Result<(), &'static str> {
-        let _: Value = self.api("sendMessage", json!({
-            "chat_id": self.owner, "text": clipped(text, REPLY_LIMIT),
-            "protect_content": true, "link_preview_options": { "is_disabled": true }
-        })).await?;
+    async fn acknowledge(&self, query: &CallbackQuery, valid: bool) {
+        let mut body = json!({"callback_query_id": query.id});
+        if !valid { body["text"] = json!("Menu sudah tidak aktif. Kirim /agent lagi."); }
+        let _ = tokio::time::timeout(Duration::from_secs(2), self.api::<bool>("answerCallbackQuery", body)).await;
+    }
+    async fn typing(&self) {
+        // Best effort only: a failed typing ping must not surface as a bot error.
+        let _ = tokio::time::timeout(Duration::from_secs(2), self.api::<bool>("sendChatAction", json!({"chat_id": self.owner, "action": "typing"}))).await;
+    }
+    async fn send(&self, reply: BotReply, edit: Option<i64>) -> Result<(), &'static str> {
+        let mut body = json!({
+            "chat_id": self.owner, "text": clipped(&reply.text, REPLY_LIMIT),
+            "link_preview_options": { "is_disabled": true }
+        });
+        if let Some(rows) = reply.keyboard {
+            body["reply_markup"] = json!({"inline_keyboard": rows});
+        } else if edit.is_some() {
+            body["reply_markup"] = json!({"inline_keyboard": []});
+        }
+        if let Some(message_id) = edit {
+            body["message_id"] = json!(message_id);
+            let _: Value = self.api("editMessageText", body).await?;
+        } else {
+            body["protect_content"] = json!(true);
+            let _: Value = self.api("sendMessage", body).await?;
+        }
         Ok(())
     }
 }
 
 impl TelegramRemote {
+    pub(crate) fn needs_ui(&self) -> bool {
+        self.0.try_lock().map_or(true, |state| state.run.is_some())
+    }
+
     pub async fn start(&self, token: String, owner: i64, ready: impl Fn() -> Result<(), String>, dispatch: Dispatch) -> Result<(), String> {
         // Stop, reload, or lock must also invalidate an in-flight connection attempt.
         let generation = {
@@ -171,9 +243,11 @@ impl TelegramRemote {
         ready()?;
         if control.run.is_some() { return Err("Bot Telegram sudah aktif.".into()); }
         let id = Uuid::new_v4();
-        let poller = tokio::spawn(self.clone().poll(bot, user.username.clone(), id, offset, start, dispatch));
+        let (answers, rx) = mpsc::channel(32);
+        let started = Arc::new(Notify::new());
+        let poller = tokio::spawn(self.clone().poll(bot, user.username.clone(), id, offset, start, dispatch, rx, started.clone()));
         control.error = None;
-        control.run = Some(Running { name: user.username, id, poller, ticket: None });
+        control.run = Some(Running { name: user.username, id, poller, ticket: None, pending: HashMap::new(), started, answers });
         Ok(())
     }
     pub fn disable(&self) {
@@ -197,13 +271,33 @@ impl TelegramRemote {
         ticket.claimed = true;
         true
     }
-    pub fn complete(&self, id: &str, result: Value) {
+    pub fn complete(&self, id: &str, result: Value) -> bool {
         let mut control = self.0.lock().unwrap();
-        if let Some(run) = control.run.as_mut() {
-            if run.ticket.as_ref().is_some_and(|t| t.id == id && t.claimed) {
-                if let Some(ticket) = run.ticket.take() { let _ = ticket.result.send(result); }
+        let Some(run) = control.run.as_mut() else { return false; };
+        if !run.ticket.as_ref().is_some_and(|t| t.id == id && t.claimed) { return false; }
+        let ticket = run.ticket.take().unwrap();
+        let pending = result["pending"].as_str().map(str::to_owned);
+        // Publish the pending turn before waking the poller, so typing starts with the reply.
+        if let Some(thread) = &pending { run.pending.insert(id.into(), thread.clone()); }
+        if ticket.result.send(result).is_err() {
+            if pending.is_some() { run.pending.remove(id); }
+            return false;
+        }
+        if pending.is_some() { run.started.notify_waiters(); }
+        true
+    }
+    pub fn finish(&self, id: &str, text: Option<String>) {
+        let mut control = self.0.lock().unwrap();
+        let Some(run) = control.run.as_mut() else { return; };
+        let Some(thread) = run.pending.remove(id) else { return; };
+        if let Some(text) = text {
+            if run.answers.try_send((thread, text)).is_err() {
+                control.error = Some("Antrean balasan Telegram penuh. Buka thread di Vanta.");
             }
         }
+    }
+    fn has_pending_turns(&self, run_id: Uuid) -> bool {
+        self.0.lock().unwrap().run.as_ref().is_some_and(|run| run.id == run_id && !run.pending.is_empty())
     }
     async fn request(&self, run_id: Uuid, action: Action, dispatch: &Dispatch) -> Result<Value, &'static str> {
         if !action.valid() { return Err("Format perintah tidak valid."); }
@@ -218,11 +312,46 @@ impl TelegramRemote {
         if let Some(run) = self.0.lock().unwrap().run.as_mut().filter(|r| r.id == run_id) { run.ticket = None; }
         result.ok_or("Panel agent tidak merespons. Periksa Vanta lalu coba lagi.")
     }
-    async fn poll(self, bot: Bot, username: String, id: Uuid, mut offset: i64, start: u64, dispatch: Dispatch) {
+    async fn poll(self, bot: Bot, username: String, id: Uuid, mut offset: i64, start: u64, dispatch: Dispatch, mut answers: mpsc::Receiver<(String, String)>, started: Arc<Notify>) {
         let mut view = BotView::default();
         let mut retry = 1;
+        let mut typing = tokio::time::interval(TYPING_INTERVAL);
+        typing.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            let mut updates = match bot.updates(offset, 25).await {
+            // Keep the long poll alive while completed agent turns arrive.
+            let updates = bot.updates(offset, 25);
+            tokio::pin!(updates);
+            let response = loop {
+                tokio::select! {
+                    result = &mut updates => break result,
+                    _ = typing.tick() => {
+                        if self.has_pending_turns(id) { bot.typing().await; }
+                    },
+                    _ = started.notified() => {
+                        if self.has_pending_turns(id) { bot.typing().await; }
+                    },
+                    Some((thread, answer)) = answers.recv() => {
+                        let Some(alias) = view.aliases.get(&thread) else { continue; };
+                        let mut chars = answer.chars().peekable();
+                        for part in 1..=4 {
+                            // Sharing can change while the reply waits behind other messages.
+                            let access = self.request(id, Action::Use { thread: thread.clone() }, &dispatch).await;
+                            if !matches!(access, Ok(ref data) if data["ok"] == true) { break; }
+                            let body: String = chars.by_ref().take(1900).collect();
+                            let more = chars.peek().is_some();
+                            let tail = if more && part == 4 { "\n… Buka Vanta untuk membaca selengkapnya." } else { "" };
+                            let message = format!("Thread {alias} · Agent\n{body}{tail}");
+                            if let Err(error) = bot.send(message.into(), None).await {
+                                self.set_error(id, Some(error));
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(1050)).await;
+                            if !more { break; }
+                        }
+                    }
+                }
+            };
+            let mut updates = match response {
                 Ok(updates) => { retry = 1; self.set_error(id, None); updates }
                 Err(error) => {
                     self.set_error(id, Some(error));
@@ -235,30 +364,74 @@ impl TelegramRemote {
             for update in updates {
                 if update.update_id < offset { continue; }
                 offset = update.update_id.saturating_add(1);
-                let Some(text) = update.message.as_ref().and_then(|m| m.owner_command(bot.owner, unix_secs(), start)) else { continue; };
-                let out = self.execute(&mut view, id, &dispatch, &username, text).await;
-                if let Some(text) = out {
-                    if let Err(error) = bot.send(&text).await { self.set_error(id, Some(error)); }
+                let (out, edit) = if let Some(query) = update.callback_query {
+                    let Some(message_id) = query.owner_message(bot.owner, start) else {
+                        if query.from.id == bot.owner && !query.from.is_bot { bot.acknowledge(&query, false).await; }
+                        continue;
+                    };
+                    let button = query.data.as_deref().and_then(|data| view.take_agent_button(data));
+                    bot.acknowledge(&query, button.is_some()).await;
+                    let Some(button) = button else { continue; };
+                    (Some(self.agent_reply(&mut view, id, &dispatch, button).await), Some(message_id))
+                } else {
+                    let Some(text) = update.message.as_ref().and_then(|m| m.owner_command(bot.owner, unix_secs(), start)) else { continue; };
+                    bot.typing().await;
+                    (self.execute(&mut view, id, &dispatch, &username, text).await, None)
+                };
+                if let Some(reply) = out {
+                    if let Err(error) = bot.send(reply, edit).await { self.set_error(id, Some(error)); }
                     // No burst of API sends while draining an authorized queue.
                     tokio::time::sleep(Duration::from_millis(1050)).await;
                 }
             }
         }
     }
-    async fn execute(&self, view: &mut BotView, id: Uuid, dispatch: &Dispatch, username: &str, text: &str) -> Option<String> {
+    async fn agent_reply(&self, view: &mut BotView, id: Uuid, dispatch: &Dispatch, button: AgentButton) -> BotReply {
+        let (choice, page) = match button {
+            AgentButton::Select(choice) => (choice, 0),
+            AgentButton::Page(page) => (String::new(), page),
+        };
+        match self.request(id, Action::Agent { choice }, dispatch).await {
+            Err(error) => error.into(),
+            Ok(value) if value["error"].is_string() => clipped(field(&value, "error"), 240).into(),
+            Ok(value) if value["agent"].is_string() => agent_response(&value).into(),
+            Ok(value) => view.agent_menu(&value, page),
+        }
+    }
+    async fn execute(&self, view: &mut BotView, id: Uuid, dispatch: &Dispatch, username: &str, text: &str) -> Option<BotReply> {
         let (command, rest) = text.trim().split_once(char::is_whitespace).unwrap_or((text.trim(), ""));
         let command = match command.split_once('@') {
-            Some((name, target)) if target.eq_ignore_ascii_case(username) => name,
-            Some(_) => return None,
-            None => command,
+            Some((name, target)) if name.starts_with('/') => {
+                if !target.eq_ignore_ascii_case(username) { return None; }
+                name
+            }
+            _ => command,
         };
         let rest = rest.trim();
+        let mut page = 1;
         let (action, read_thread) = match command {
             "/start" | "/help" => return Some(HELP.into()),
-            "/threads" if rest.is_empty() => (Action::List, None),
-            "/read" => {
+            "/threads" => {
+                if !rest.is_empty() {
+                    let Ok(n @ 1..) = rest.parse::<usize>() else { return Some("Gunakan /threads atau /threads 2.".into()); };
+                    page = n;
+                }
+                (Action::List, None)
+            }
+            "/agent" => {
+                let choice = if rest.is_empty() { AgentButton::Page(0) } else { AgentButton::Select(rest.into()) };
+                return Some(self.agent_reply(view, id, dispatch, choice).await);
+            }
+            "/new" => {
+                view.active = None;
+                (Action::New { text: rest.into() }, None)
+            }
+            "/use" | "/read" => {
+                if command == "/use" { view.active = None; }
                 let Some(thread) = view.resolve(rest) else { return Some("Nomor thread tidak dikenal. Jalankan /threads.".into()); };
-                (Action::Read { thread: thread.clone() }, Some(thread))
+                let action = if command == "/use" { Action::Use { thread: thread.clone() } }
+                    else { Action::Read { thread: thread.clone() } };
+                (action, Some(thread))
             }
             "/reply" => {
                 let Some((alias, text)) = rest.split_once(char::is_whitespace) else { return Some("Gunakan /reply nomor pesan.".into()); };
@@ -270,19 +443,73 @@ impl TelegramRemote {
                 (action, None)
             }
             _ if command.starts_with('/') => return Some(HELP.into()),
-            _ => return None,
+            _ => {
+                let Some(thread) = view.active.clone() else {
+                    return Some("Pilih thread lewat /threads lalu /use nomor, atau buat dengan /new.".into());
+                };
+                (Action::Reply { thread, text: text.trim().into() }, None)
+            }
         };
         let list = matches!(action, Action::List);
-        match self.request(id, action, dispatch).await {
+        let response: Option<String> = match self.request(id, action, dispatch).await {
             Err(error) => Some(error.into()),
             Ok(value) if value["error"].is_string() => value["error"].as_str().map(|s| clipped(s, 240)),
-            Ok(value) if list => Some(view.list(&value)),
+            Ok(value) if list => Some(view.list(&value, page)),
+            Ok(value) if command == "/new" => {
+                let thread = value["id"].as_str()?;
+                let alias = view.alias(thread);
+                view.active = Some(thread.into());
+                let hint = if rest.is_empty() { "Kirim pesan langsung di sini." } else { "Pesan diterima." };
+                Some(format!("Thread baru {alias} · {}. {hint}", clipped(field(&value, "agent"), 80)))
+            }
+            Ok(value) if command == "/use" => {
+                view.active = read_thread;
+                Some(format!("Thread aktif {rest} · {}\n{} · Kirim pesan langsung di sini.",
+                    clipped(field(&value, "title"), 160), field(&value, "status")))
+            }
+            Ok(value) if value["pending"].is_string() => {
+                let alias = view.alias(field(&value, "pending"));
+                Some(format!("Pesan diterima · thread {alias}."))
+            }
             Ok(value) => match read_thread {
                 Some(thread) => Some(view.read(&thread, rest, &value)),
                 None => Some("Permintaan diterima oleh Vanta.".into()),
             },
-        }
+        };
+        response.map(BotReply::from)
     }
+}
+
+fn agent_response(value: &Value) -> String {
+    let name = field(value, "agent");
+    let model = value["model"].as_str().filter(|s| !s.is_empty()).unwrap_or("Bawaan Agent");
+    let mut out = format!("Agent untuk thread baru · {}\nModel · {}\nSisa kuota", clipped(name, 80), clipped(model, 120));
+    if let Some(windows) = value["quota"].as_array().filter(|rows| !rows.is_empty()) {
+        for window in windows {
+            let Some(percent) = window["percent"].as_u64().filter(|p| *p <= 100) else { continue; };
+            let label = clipped(field(window, "label"), 100);
+            let reset = field(window, "resetIn");
+            out.push_str(&format!("\n• {label} · {percent}%"));
+            if window["resetPassed"] == true {
+                out.push_str(" · sudah reset");
+            } else if !reset.is_empty() {
+                out.push_str(&format!(" · reset dalam {}", clipped(reset, 32)));
+            }
+            if out.chars().count() > REPLY_LIMIT - 300 {
+                out.push_str("\n… Lihat kuota lengkap di Vanta.");
+                break;
+            }
+        }
+    } else {
+        out.push_str(match field(value, "quotaStatus") {
+            "unsupported" => " · Belum didukung untuk Agent ini.",
+            "loading" => " · Masih dimuat. Pilih ulang Agent sebentar lagi.",
+            "failed" => " · Gagal dibaca. Periksa akun di Vanta.",
+            _ => " · Belum ada data dari sesi Agent.",
+        });
+    }
+    out.push_str("\n\nKirim /new atau /new pesan. Thread aktif tetap sama.");
+    out
 }
 
 fn clipped(text: &str, max: usize) -> String {
@@ -298,26 +525,78 @@ fn field<'a>(obj: &'a Value, key: &str) -> &'a str { obj[key].as_str().unwrap_or
 #[derive(Default)]
 struct BotView {
     // Aliases are never recycled during an activation, so an old /reply cannot target a different thread.
+    active: Option<String>,
     next_alias: u64,
     aliases: HashMap<String, u64>,
     decisions: HashMap<String, Decision>,
+    agent_buttons: HashMap<String, AgentButton>,
 }
+enum AgentButton { Select(String), Page(usize) }
 enum Kind { Delegation(String), Cancel(String) }
 struct Decision { thread: String, kind: Kind, expires: Instant }
 impl BotView {
+    fn agent_button(&mut self, text: String, action: AgentButton) -> Value {
+        let key = Uuid::new_v4().simple().to_string();
+        self.agent_buttons.insert(key.clone(), action);
+        json!({ "text": text, "callback_data": key })
+    }
+    fn take_agent_button(&mut self, data: &str) -> Option<AgentButton> {
+        // Only the most recent menu is live. A double tap must not switch profiles twice.
+        let action = self.agent_buttons.remove(data)?;
+        self.agent_buttons.clear();
+        Some(action)
+    }
+    fn agent_menu(&mut self, value: &Value, page: usize) -> BotReply {
+        const PAGE_SIZE: usize = 12;
+        self.agent_buttons.clear();
+        let Some(agents) = value["agents"].as_array().filter(|a| !a.is_empty()) else {
+            return "Belum ada Agent yang tersedia. Periksa profil dan login di Vanta.".into();
+        };
+        let pages = agents.len().div_ceil(PAGE_SIZE);
+        let page = page.min(pages - 1);
+        let mut text = String::from("Pilih Agent untuk thread baru");
+        if pages > 1 { text.push_str(&format!(" · {}/{pages}", page + 1)); }
+        text.push_str("\nKetuk tombol untuk melihat model dan sisa kuota.");
+        let mut rows = Vec::new();
+        for pair in agents[page * PAGE_SIZE..].chunks(2).take(PAGE_SIZE / 2) {
+            let mut row = Vec::new();
+            for agent in pair {
+                let Some(number) = agent["number"].as_u64() else { continue; };
+                let mark = if agent["selected"] == true { "✓ " } else { "" };
+                let label = format!("{mark}{number}. {}", clipped(field(agent, "name"), 36));
+                row.push(self.agent_button(label, AgentButton::Select(number.to_string())));
+            }
+            if !row.is_empty() { rows.push(row); }
+        }
+        let mut nav = Vec::new();
+        if page > 0 { nav.push(self.agent_button("‹ Sebelumnya".into(), AgentButton::Page(page - 1))); }
+        if page + 1 < pages { nav.push(self.agent_button("Berikutnya ›".into(), AgentButton::Page(page + 1))); }
+        if !nav.is_empty() { rows.push(nav); }
+        BotReply { text, keyboard: Some(json!(rows)) }
+    }
     fn resolve(&self, value: &str) -> Option<String> {
         let alias = value.parse::<u64>().ok()?;
         self.aliases.iter().find(|(_, id)| **id == alias).map(|(thread, _)| thread.clone())
     }
-    fn list(&mut self, value: &Value) -> String {
+    fn alias(&mut self, thread: &str) -> u64 {
+        *self.aliases.entry(thread.into()).or_insert_with(|| { self.next_alias += 1; self.next_alias })
+    }
+    fn list(&mut self, value: &Value, page: usize) -> String {
         let Some(threads) = value["threads"].as_array() else { return "Belum ada thread dibagikan.".into(); };
-        self.aliases.retain(|id, _| threads.iter().any(|entry| field(entry, "id") == id));
-        if threads.is_empty() { return "Belum ada thread dibagikan ke Telegram. Pilih thread di Vanta.".into(); }
-        let mut result = String::from("Thread dibagikan · gunakan /read nomor\n");
-        for entry in threads.iter().take(30) {
-            let id = self.aliases.entry(field(entry, "id").to_string()).or_insert_with(|| { self.next_alias += 1; self.next_alias });
-            result.push_str(&format!("\n{id}. {} · {}", clipped(field(entry, "title"), 68), clipped(field(entry, "status"), 36)));
+        let shared: std::collections::HashSet<_> = threads.iter().map(|entry| field(entry, "id")).collect();
+        self.aliases.retain(|id, _| shared.contains(id.as_str()));
+        if self.active.as_ref().is_some_and(|id| !self.aliases.contains_key(id)) { self.active = None; }
+        if threads.is_empty() { return "Belum ada thread. Gunakan /new atau pilih thread di Vanta.".into(); }
+        let pages = threads.len().div_ceil(20);
+        if page > pages { return format!("Hanya ada {pages} halaman. Gunakan /threads."); }
+        let mut result = format!("Thread · {page}/{pages} · pilih dengan /use nomor\n");
+        for entry in threads.iter().skip((page - 1) * 20).take(20) {
+            let thread = field(entry, "id");
+            let id = self.alias(thread);
+            let mark = if self.active.as_deref() == Some(thread) { " ✓" } else { "" };
+            result.push_str(&format!("\n{id}. {} · {}{mark}", clipped(field(entry, "title"), 68), clipped(field(entry, "status"), 36)));
         }
+        if page < pages { result.push_str(&format!("\n\nBerikutnya /threads {}", page + 1)); }
         result
     }
     fn issue(&mut self, thread: &str, kind: Kind) -> String {
@@ -413,9 +692,9 @@ mod tests {
     #[test]
     fn aliases_never_retarget_and_approval_requires_full_preview() {
         let mut view = BotView::default();
-        view.list(&json!({"threads":[{"id":"first"}]}));
+        view.list(&json!({"threads":[{"id":"first"}]}), 1);
         assert_eq!(view.resolve("1").as_deref(), Some("first"));
-        view.list(&json!({"threads":[{"id":"second"}]}));
+        view.list(&json!({"threads":[{"id":"second"}]}), 1);
         assert_eq!(view.resolve("1"), None);
         assert_eq!(view.resolve("2").as_deref(), Some("second"));
         let long = view.read("second", "2", &json!({"proposal":{"id":"old-id","tasks":[{"worker":"A","task":"a".repeat(4000)}]}}));
@@ -433,6 +712,148 @@ mod tests {
     }
 
     #[test]
+    fn agent_buttons_require_the_owners_private_chat_and_current_session() {
+        let update: Update = serde_json::from_value(json!({
+            "update_id": 20,
+            "callback_query": {
+                "id":"tap", "data":"choice", "from":{"id":42,"is_bot":false},
+                "message":{"message_id":8,"date":130,"chat":{"id":42,"type":"private"}}
+            }
+        })).unwrap();
+        let mut query = update.callback_query.unwrap();
+        assert_eq!(query.owner_message(42, 100), Some(8));
+        assert_eq!(query.owner_message(42, 131), None);
+        query.from.id = 43;
+        assert_eq!(query.owner_message(42, 100), None);
+        query.from.id = 42;
+        query.message.as_mut().unwrap().chat.kind = "group".into();
+        assert_eq!(query.owner_message(42, 100), None);
+        query.message = None;
+        assert_eq!(query.owner_message(42, 100), None);
+    }
+
+    #[test]
+    fn agent_pages_have_two_columns_and_reject_stale_or_forged_choices() {
+        let mut view = BotView::default();
+        let list = json!({"agents": (1..=13).map(|i| json!({"number":i,"name":"Agent"})).collect::<Vec<_>>()});
+        let rows = view.agent_menu(&list, 0).keyboard.unwrap();
+        assert_eq!(rows[0].as_array().unwrap().len(), 2);
+        let first = rows[0][0]["callback_data"].as_str().unwrap();
+        assert!(first.len() <= 64);
+        assert!(view.take_agent_button("/new malicious").is_none());
+        let next = rows[6][0]["callback_data"].as_str().unwrap();
+        assert!(matches!(view.take_agent_button(next), Some(AgentButton::Page(1))));
+        let last = view.agent_menu(&list, 1).keyboard.unwrap();
+        assert_eq!(last[0][0]["text"], "13. Agent");
+        assert!(view.take_agent_button(first).is_none());
+        let back = last[1][0]["callback_data"].as_str().unwrap();
+        assert!(matches!(view.take_agent_button(back), Some(AgentButton::Page(0))));
+        assert!(view.agent_menu(&json!({"agents":[]}), 0).keyboard.is_none());
+    }
+
+    #[test]
+    fn agent_selection_shows_model_and_quota_without_local_details() {
+        let reply = agent_response(&json!({
+            "agent":"My Codex", "model":"Model A", "account":"private-account", "cwd":"private-folder",
+            "quota":[
+                {"label":"5h","percent":0,"resetIn":"18m"},
+                {"label":"7d","percent":73,"resetIn":"4d 2h"},
+                {"label":"Other","percent":100,"resetPassed":true}
+            ]
+        }));
+        assert!(reply.contains("Model · Model A"));
+        assert!(reply.contains("5h · 0% · reset dalam 18m"));
+        assert!(reply.contains("7d · 73% · reset dalam 4d 2h"));
+        assert!(reply.contains("Other · 100% · sudah reset"));
+        assert!(!reply.contains("private-"));
+        for (status, hint) in [
+            ("unsupported", "Belum didukung"), ("loading", "Masih dimuat"),
+            ("failed", "Gagal dibaca"), ("", "Belum ada data"),
+        ] {
+            let reply = agent_response(&json!({"agent":"Test", "quotaStatus":status, "quota":[]}));
+            assert!(reply.contains(hint) && reply.contains("/new"));
+            assert!(!reply.contains('%'));
+        }
+    }
+
+    #[test]
+    fn paged_threads_preserve_selection_until_revoked() {
+        let mut view = BotView::default();
+        let list = json!({"threads": (0..46).map(|i| json!({"id":i.to_string(),"title":format!("Item {i}")})).collect::<Vec<_>>()});
+        assert!(view.list(&list, 3).contains("1. Item 40"));
+        view.active = view.resolve("1");
+        assert!(view.list(&list, 1).contains("/threads 2"));
+        assert_eq!(view.active.as_deref(), Some("40"));
+        view.list(&json!({"threads":[]}), 1);
+        assert!(view.active.is_none());
+        assert!(view.resolve("1").is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn direct_messages_follow_selection_and_answers_are_single_use() {
+        let state = TelegramRemote::default();
+        let id = Uuid::new_v4();
+        let (answers, mut rx) = mpsc::channel(4);
+        state.0.lock().unwrap().run = Some(Running {
+            name: "test_bot".into(), id, poller: tokio::spawn(std::future::pending()), ticket: None,
+            pending: HashMap::new(), started: Arc::new(Notify::new()), answers,
+        });
+        let bridge = state.clone();
+        let mock: Dispatch = Arc::new(move |ticket, action| {
+            assert!(bridge.claim(&ticket));
+            let result = match action {
+                Action::Use { thread } if thread == "old" => json!({"ok":true,"title":"Old"}),
+                Action::Agent { choice } if choice.is_empty() => json!({
+                    "agents":[{"number":2,"name":"MiniMax Code","selected":true}]
+                }),
+                Action::Agent { choice } if choice == "2" || choice == "MiniMax Code" => json!({"agent":"MiniMax Code"}),
+                Action::Agent { .. } => json!({"error":"Agent tidak tersedia."}),
+                Action::New { text } if text == "first" => json!({"id":"fresh","agent":"Test","pending":"fresh"}),
+                Action::Reply { thread, text } => {
+                    assert!(matches!((thread.as_str(), text.as_str()), ("old","@agent hello") | ("fresh","next")));
+                    json!({"pending":thread})
+                },
+                _ => panic!("unexpected action"),
+            };
+            assert!(bridge.complete(&ticket, result));
+            bridge.finish(&ticket, Some("done".into()));
+            bridge.finish(&ticket, Some("duplicate".into()));
+            true
+        });
+        let mut view = BotView::default();
+        view.alias("old");
+        state.execute(&mut view, id, &mock, "test_bot", "/use 1").await.unwrap();
+        let menu = state.execute(&mut view, id, &mock, "test_bot", "/agent").await.unwrap();
+        let rows = menu.keyboard.unwrap();
+        assert_eq!(rows[0][0]["text"], "✓ 2. MiniMax Code");
+        let data = rows[0][0]["callback_data"].as_str().unwrap();
+        let selection = view.take_agent_button(data).unwrap();
+        assert!(view.take_agent_button(data).is_none());
+        let selected = state.agent_reply(&mut view, id, &mock, selection).await;
+        assert!(selected.text.contains("Agent untuk thread baru · MiniMax Code"));
+        assert!(selected.keyboard.is_none());
+        assert_eq!(view.active.as_deref(), Some("old"));
+        for (cmd, expected) in [
+            ("/agent 2", "Agent untuk thread baru · MiniMax Code"),
+            ("/agent@test_bot MiniMax Code", "/new"),
+            ("/agent 99", "Agent tidak tersedia."),
+        ] {
+            let response = state.execute(&mut view, id, &mock, "test_bot", cmd).await.unwrap();
+            assert!(response.text.contains(expected));
+            assert_eq!(view.active.as_deref(), Some("old"));
+        }
+        for cmd in ["@agent hello", "/new first", "next"] {
+            assert!(state.execute(&mut view, id, &mock, "test_bot", cmd).await.is_some());
+        }
+        for thread in ["old", "fresh", "fresh"] {
+            assert_eq!(rx.try_recv().unwrap(), (thread.to_string(), "done".to_string()));
+        }
+        assert!(rx.try_recv().is_err());
+        assert!(!Action::New { text: "/shell".into() }.valid());
+        state.disable();
+    }
+
+    #[test]
     fn prevent_token_url_injection_and_bound_message_length() {
         let good = "123456789:abcdefghijklmnopqrstuvwx-ABC_123";
         assert!(valid_token(good));
@@ -447,7 +868,8 @@ mod tests {
         let state = TelegramRemote::default();
         let id = Uuid::new_v4();
         state.0.lock().unwrap().run = Some(Running {
-            name:"test_bot".into(), id, poller:tokio::spawn(std::future::pending()), ticket:None,
+            name: "test_bot".into(), id, poller: tokio::spawn(std::future::pending()), ticket: None,
+            pending: HashMap::new(), started: Arc::new(Notify::new()), answers: mpsc::channel(1).0,
         });
         let bridge = state.clone();
         let mock: Dispatch = Arc::new(move |ticket, action| {
@@ -468,14 +890,42 @@ mod tests {
             true
         });
         let mut view = BotView::default();
-        assert!(state.execute(&mut view, id, &mock, "test_bot", "ordinary text").await.is_none());
+        assert!(state.execute(&mut view, id, &mock, "test_bot", "ordinary text").await.unwrap().text.contains("/use"));
         assert!(state.execute(&mut view, id, &mock, "test_bot", "/threads@different_bot").await.is_none());
-        assert!(state.execute(&mut view, id, &mock, "test_bot", "/threads").await.unwrap().contains("1. Shared"));
-        assert!(state.execute(&mut view, id, &mock, "test_bot", "/read 1").await.unwrap().contains("hello"));
-        assert!(state.execute(&mut view, id, &mock, "test_bot", "/reply 1 /shell").await.unwrap().contains("tidak valid"));
-        assert!(state.execute(&mut view, id, &mock, "test_bot", "/reply 1 check tests").await.unwrap().contains("diterima"));
+        assert!(state.execute(&mut view, id, &mock, "test_bot", "/threads").await.unwrap().text.contains("1. Shared"));
+        assert!(state.execute(&mut view, id, &mock, "test_bot", "/read 1").await.unwrap().text.contains("hello"));
+        assert!(state.execute(&mut view, id, &mock, "test_bot", "/reply 1 /shell").await.unwrap().text.contains("tidak valid"));
+        assert!(state.execute(&mut view, id, &mock, "test_bot", "/reply 1 check tests").await.unwrap().text.contains("diterima"));
         state.disable();
         assert!(!state.claim("previous-ticket"));
-        assert!(state.execute(&mut view, id, &mock, "test_bot", "/threads").await.unwrap().contains("tidak aktif"));
+        assert!(state.execute(&mut view, id, &mock, "test_bot", "/threads").await.unwrap().text.contains("tidak aktif"));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn typing_indicator_tracks_pending_turns() {
+        let state = TelegramRemote::default();
+        let id = Uuid::new_v4();
+        let (answers, _rx) = mpsc::channel(4);
+        state.0.lock().unwrap().run = Some(Running {
+            name: "test_bot".into(), id, poller: tokio::spawn(std::future::pending()), ticket: None,
+            pending: HashMap::new(), started: Arc::new(Notify::new()), answers,
+        });
+        assert!(!state.has_pending_turns(id));
+        assert!(!state.has_pending_turns(Uuid::new_v4()));
+        // A result whose receiver is gone must not leave a stale pending turn typing forever.
+        let (tx, rx) = oneshot::channel();
+        state.0.lock().unwrap().run.as_mut().unwrap().ticket = Some(Ticket { id: "lost".into(), result: tx, claimed: false });
+        drop(rx);
+        assert!(state.claim("lost"));
+        assert!(!state.complete("lost", json!({"pending":"thread-1"})));
+        assert!(!state.has_pending_turns(id));
+        let (tx, _rx) = oneshot::channel();
+        state.0.lock().unwrap().run.as_mut().unwrap().ticket = Some(Ticket { id: "turn".into(), result: tx, claimed: false });
+        assert!(state.claim("turn"));
+        assert!(state.complete("turn", json!({"pending":"thread-1"})));
+        assert!(state.has_pending_turns(id));
+        state.finish("turn", None);
+        assert!(!state.has_pending_turns(id));
+        state.disable();
     }
 }

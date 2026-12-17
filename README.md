@@ -131,6 +131,61 @@ Open **Preferences** from the gear icon in the footer. Use the top bar sidebar b
 
 **Resource use:** the footer samples CPU and RAM every 8 seconds while the window is visible. Vanta does not poll Tailscale or NetBird unless a profile of that type exists or its form is open.
 
+### Agent in the terminal
+
+Run `vanta agent` from your project directory to open a full-screen TUI without the desktop app. A new thread uses the profile of the top thread in this directory. If there is no history and multiple profiles exist, choose one with ↑/↓ and Enter. A short name such as `codex` opens an account picker when multiple named profiles match and there is no exact match.
+
+```sh
+vanta agent
+vanta agent codex
+vanta agent resume
+vanta agent threads
+vanta agent list
+vanta agent quota
+vanta agent quota Codex
+vanta agent chat Pi "Explain this project"
+```
+
+The TUI uses the terminal's working directory and saves each completed text exchange to Vanta history. Close the desktop app while using the TUI to avoid conflicting writes to the thread list. Resume opens a new ACP session and includes excerpts of recent messages (up to 12,000 characters) with the first regular prompt. Attachments, tool results and internal provider session state are excluded.
+
+Run `vanta agent quota` for all profiles or add a profile name or ID. Codex reads account session logs, Antigravity runs `agy usage --json`, and Claude uses the last data saved by the desktop app. In the TUI, live Claude session reports update those figures.
+
+The line below the message box shows the agent, model, and working directory. When space allows, it also shows remaining quota and context usage. Type `/quota` to refresh the figures and see the time until reset.
+
+Each response ends with the token count for that prompt and reply. The TUI shows `— token` when the agent omits usage. The context window shown below the message box is a separate measurement.
+
+| Key or command | Action |
+| --- | --- |
+| Ctrl+A or `/agent` | Pick a profile for a new thread |
+| Ctrl+R or `/resume` | Search active threads in this directory by title or profile |
+| Type `/` | Filter TUI and agent commands as you type. Select with ↑/↓, complete with Tab, or dismiss with Esc to keep your draft |
+| `/` or `/help` then Enter | Search TUI and agent commands. Enter inserts the command into the editor so you can add arguments before sending |
+| `/model` | Search and switch models for this session when supported by the agent. The profile stays unchanged |
+| Ctrl+T or `/activity` | View the plan, status of the last 50 tool calls and context usage reported by the agent. Ctrl+T also works during a response |
+| Tab in the activity panel or `/timeline` | Switch between the summary and the last 500 events in this session. Times are relative to the start of each turn |
+| Enter during a response | Queue a message. Messages are sent in order after each successful response |
+| Ctrl+G or `/queue` | Select with ↑/↓. Enter prioritizes the message after the active response or resumes a paused queue. Del removes it. Press e to move it to an empty draft for editing and resubmission |
+| `/new` | Start a new thread with the same profile |
+| Enter | Send a message |
+| Ctrl+J or Alt+Enter | Insert a newline. Shift+Enter also works when the terminal distinguishes it from Enter |
+| `/skills` | Search skills from `~/.agents/skills`. You can also type `/skill-name`, press Tab or Enter to complete it, add a task, and press Enter to send |
+| `@` or `$` | Insert a project file or skill within a message. If a skill name matches a TUI or agent command, use `$skill-name` or select it from `/skills` |
+| `/image <path>` | Attach an image before typing a message. Use Tab to complete a project path and Enter to attach it. Repeat for multiple images. `/detach` removes the last image |
+| Click and drag | Select text in the conversation. Releasing the mouse copies it automatically. Use F2 if the terminal blocks clipboard access |
+| F2 | Drag to select text and use the terminal’s copy shortcut (usually Ctrl+Shift+C). The view stays still while the agent continues working. Use PgUp/PgDn to change pages. Press F2 or Esc to return. Many terminals also support Shift+drag directly |
+| Mouse wheel or PgUp / PgDn | Scroll through messages, including streaming responses. Use ↑/↓ for one line at a time when the editor is empty |
+| Ctrl+End | Jump to the latest reply and follow new output. End also works when the editor is empty |
+| Esc | Cancel a selection, permission request or running response |
+| Ctrl+Q or `/exit` | Quit |
+
+Agent responses render as Markdown while streaming and after resume. Image attachments require a compatible agent and support PNG, JPEG, GIF and WebP up to 10 MiB each. Images are read from disk at send time. History keeps only the file names.
+
+Elapsed time, tool count and current activity appear above the composer. Cancellation or failure pauses the queue. The queue and timeline last only for the current TUI session. Finish or clear the queue before switching threads.
+
+Use `vanta agent resume <id>` to open a specific thread. An initial message or piped input uses the plain text interface without history, honoring the profile working directory if set. Desktop MCP tools are unavailable. Named accounts are supported for Codex and Vibe.
+
+On Linux, an interactive terminal prompts for the master password if the database is locked. To supply it from a password manager, pipe the password as the first line to `vanta agent --password-stdin chat Codex "message"`. Choose a numbered permission option interactively. With piped input, Vanta cancels permission requests.
+
 ## How it works
 
 ```

@@ -1,15 +1,26 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { Bot, Power, ShieldCheck } from "@lucide/vue";
+import { Power, ShieldCheck } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import RemoteThreadSettings from "./RemoteThreadSettings.vue";
+import SettingRow from "./SettingRow.vue";
+import { FieldGroup, FieldSeparator } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { useDb } from "@/lib/db";
 import { t } from "@/lib/i18n";
-import type { AgentThread } from "@/lib/agentThreads";
-import { telegramSharedIds, telegramWrites } from "@/lib/remoteAccess";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import SwitchField from "./SwitchField.vue";
+import {
+  clearTelegramAccess, telegramAllThreads, telegramProfile, telegramProfileId, telegramProfiles, telegramSharedIds, telegramWrites,
+} from "@/lib/remoteAccess";
+
+const agentChoice = computed({
+  get: () => telegramProfileId.value === null ? "disabled" : telegramProfile.value?.id || "choose",
+  set: (value: string) => {
+    telegramProfileId.value = value === "disabled" ? null : value === "choose" ? "" : value;
+  },
+});
 
 type Status = { enabled: boolean; username: string | null; error: string | null };
 const status = ref<Status>({ enabled: false, username: null, error: null });
@@ -18,14 +29,8 @@ const owner = useDb("vanta-telegram-owner-id", "");
 const ownerInput = ref(owner.value);
 const busy = ref(false);
 const error = ref("");
-const threads = useDb<AgentThread[]>("vanta-agent-threads", []);
-const candidates = computed(() => threads.value.filter(thread => !thread.parentId && thread.archivedAt == null));
 let timer: ReturnType<typeof setInterval>;
 
-function share(id: string, checked: boolean) {
-  if (!checked) telegramSharedIds.value = telegramSharedIds.value.filter(other => other !== id);
-  else if (telegramSharedIds.value.length < 30) telegramSharedIds.value = [...new Set([...telegramSharedIds.value, id])];
-}
 async function refresh() {
   status.value = await invoke<Status>("telegram_status");
 }
@@ -48,8 +53,7 @@ async function stop() {
   error.value = "";
   try {
     await invoke("telegram_stop");
-    telegramSharedIds.value = [];
-    telegramWrites.value = false;
+    clearTelegramAccess();
     await refresh();
   } catch (e) {
     error.value = String(e);
@@ -65,46 +69,65 @@ onUnmounted(() => { clearInterval(timer); token.value = ""; });
 </script>
 
 <template>
-  <section class="grid gap-5 rounded-xl border bg-card p-5" aria-labelledby="telegram-access-title">
-    <div class="grid gap-1">
-      <h2 id="telegram-access-title" class="flex items-center gap-2 font-semibold"><Bot class="size-4" /> {{ t("Akses lewat bot Telegram", "Access via Telegram bot") }}</h2>
-      <p class="text-sm text-muted-foreground">{{ t("Atur bot langsung di Vanta. Tidak ada pairing, QR, webhook, atau port masuk.", "Configure your bot in Vanta. No pairing, QR code, webhook, or inbound port.") }}</p>
-    </div>
-
-    <form v-if="!status.enabled" id="telegram-config" class="grid gap-4" @submit.prevent="start">
-      <Field>
-        <FieldLabel for="telegram-token">{{ t("Token bot Telegram", "Telegram bot token") }}</FieldLabel>
+  <FieldGroup class="gap-6">
+    <form v-if="!status.enabled" id="telegram-config" class="grid gap-6" @submit.prevent="start">
+      <SettingRow
+        id="telegram-token" :label="t('Token bot Telegram', 'Telegram bot token')"
+        :description="t('Gunakan token bot khusus dari @BotFather. Token hanya berada di memori selama bot aktif.', 'Use a dedicated token from @BotFather. The token is only held in memory while the bot is running.')"
+      >
         <Input id="telegram-token" v-model="token" type="password" autocomplete="off" spellcheck="false" required :disabled="busy" maxlength="110" />
-        <FieldDescription>{{ t("Gunakan token bot khusus dari @BotFather. Token hanya berada di memori selama bot aktif.", "Use a dedicated token from @BotFather. The token is only held in memory while the bot is running.") }}</FieldDescription>
-      </Field>
-      <Field>
-        <FieldLabel for="telegram-owner">Telegram User ID</FieldLabel>
+      </SettingRow>
+      <SettingRow
+        id="telegram-owner" :label="t('ID pengguna Telegram', 'Telegram user ID')"
+        :description="t('Masukkan ID numerik akun Anda. Bot hanya merespons chat pribadi dari ID ini.', 'Enter your numeric account ID. The bot only responds to private chats from this ID.')"
+      >
         <Input id="telegram-owner" v-model="ownerInput" inputmode="numeric" autocomplete="off" placeholder="123456789" maxlength="16" required :disabled="busy" />
-        <FieldDescription>{{ t("Masukkan ID angka milik akunmu, bukan @username. Bot hanya melayani chat privat dari ID ini.", "Enter your numeric account ID, not your @username. The bot only handles private chats from this ID.") }}</FieldDescription>
-      </Field>
+      </SettingRow>
     </form>
-    <div v-else class="grid gap-1 text-sm">
-      <p class="flex items-center gap-2"><ShieldCheck class="size-4" /> {{ t("Bot aktif:", "Bot active:") }} @{{ status.username }}</p>
-      <p class="text-muted-foreground">{{ t("Buka chat privat bot di Telegram, lalu kirim /threads.", "Open the bot's private chat in Telegram and send /threads.") }}</p>
-    </div>
+    <SettingRow
+      v-else id="telegram-status" :label="t('Status bot', 'Bot status')"
+      :description="t('Buka chat pribadi dengan bot di Telegram, lalu kirim /threads.', 'Open a private chat with the bot in Telegram and send /threads.')"
+    >
+      <output id="telegram-status" class="flex items-center gap-2 text-sm">
+        <ShieldCheck class="size-4 shrink-0 text-success" />
+        <span class="break-all">@{{ status.username }} · {{ t("Aktif", "Active") }}</span>
+      </output>
+    </SettingRow>
 
-    <div class="grid gap-2 border-y py-4">
-      <h3 class="text-sm font-medium">{{ t("Thread yang dibagikan ke Telegram", "Threads shared to Telegram") }}</h3>
-      <p class="text-xs text-muted-foreground">{{ t("Terpisah dari akses browser. Pesan yang diminta lewat bot diproses oleh Telegram. Jangan bagikan thread sensitif.", "Separate from browser access. Messages requested through the bot are processed by Telegram. Do not share sensitive threads.") }}</p>
-      <p v-if="!candidates.length" class="text-sm text-muted-foreground">{{ t("Belum ada thread untuk dibagikan.", "No threads to share.") }}</p>
-      <div v-else class="grid max-h-48 gap-1 overflow-auto">
-        <label v-for="thread in candidates" :key="thread.id" class="flex min-h-9 items-center gap-3 rounded-md px-2 text-sm hover:bg-muted">
-          <Checkbox :model-value="telegramSharedIds.includes(thread.id)" :disabled="telegramSharedIds.length >= 30 && !telegramSharedIds.includes(thread.id)" @update:model-value="v => share(thread.id, v === true)" />
-          <span class="truncate">{{ thread.title }}</span>
-        </label>
-      </div>
-      <label class="flex min-h-9 items-center gap-3 rounded-md px-2 text-sm hover:bg-muted"><Checkbox v-model="telegramWrites" />{{ t("Izinkan balas, tinjau delegasi, dan hentikan tugas", "Allow replies, delegation review, and task cancellation") }}</label>
-    </div>
+    <FieldSeparator />
+    <SwitchField
+      id="telegram-all-threads" v-model="telegramAllThreads"
+      :label="t('Bagikan semua thread induk', 'Share all parent threads')"
+      :description="t('Termasuk thread baru dan yang dipulihkan dari arsip. Telegram dapat membaca riwayatnya. Thread worker dan arsip tetap dikecualikan.', 'Includes new and restored threads. Telegram can read their history. Workers and archived threads stay excluded.')"
+    />
+    <RemoteThreadSettings channel="telegram" :all-threads="telegramAllThreads" v-model:shared-ids="telegramSharedIds" v-model:writes="telegramWrites" />
+    <SettingRow
+      v-if="telegramWrites" id="telegram-agent" :label="t('Agent untuk thread baru', 'Agent for new threads')"
+      :description="t('Pilih Agent di sini atau lewat /agent di Telegram. Perintah /new memakai folder bawaan profil dan membagikan thread baru ke Telegram.', 'Choose an agent here or with /agent in Telegram. The /new command uses its default folder and shares the new thread with Telegram.')"
+    >
+      <Select v-model="agentChoice">
+        <SelectTrigger id="telegram-agent" class="w-full"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="choose">{{ t("Pilih lewat /agent", "Choose with /agent") }}</SelectItem>
+          <SelectItem value="disabled">{{ t("Nonaktifkan /agent dan /new", "Disable /agent and /new") }}</SelectItem>
+          <SelectItem v-for="profile in telegramProfiles" :key="profile.id" :value="profile.id">{{ profile.name }}</SelectItem>
+        </SelectContent>
+      </Select>
+      <p v-if="telegramProfile" class="mt-2 break-all font-mono text-xs text-muted-foreground">{{ telegramProfile.cwd || "~" }}</p>
+    </SettingRow>
+    <FieldSeparator />
 
-    <div class="flex gap-2">
-      <Button v-if="!status.enabled" type="submit" form="telegram-config" :disabled="busy || !token.trim() || !ownerInput.trim()"><Power />{{ busy ? t("Menghubungkan…", "Connecting…") : t("Aktifkan bot", "Enable bot") }}</Button>
-      <Button v-else variant="outline" :disabled="busy" @click="stop">{{ t("Matikan bot", "Disable bot") }}</Button>
-    </div>
-    <p v-if="error || status.error" role="alert" class="text-sm text-destructive">{{ error || status.error }}</p>
-  </section>
+    <SettingRow
+      id="telegram-access" :label="t('Bot Telegram', 'Telegram bot')"
+      :description="t('Gunakan /threads lalu /use 1 untuk melanjutkan chat. Untuk thread baru, pilih Agent lewat /agent lalu kirim /new.', 'Use /threads and /use 1 to resume a chat. For a new thread, choose an agent with /agent and send /new.')"
+    >
+      <Button v-if="!status.enabled" id="telegram-access" type="submit" form="telegram-config" class="justify-self-start" :disabled="busy || !token.trim() || !ownerInput.trim()">
+        <Power />{{ busy ? t("Menghubungkan…", "Connecting…") : t("Aktifkan bot", "Enable bot") }}
+      </Button>
+      <Button v-else id="telegram-access" variant="outline" class="justify-self-start" :disabled="busy" @click="stop">
+        {{ t("Matikan bot", "Disable bot") }}
+      </Button>
+      <p v-if="error || status.error" role="alert" class="mt-2 break-words text-sm text-destructive">{{ error || status.error }}</p>
+    </SettingRow>
+  </FieldGroup>
 </template>

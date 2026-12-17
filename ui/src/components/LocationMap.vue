@@ -131,7 +131,7 @@ const arc = (p: Place) => {
         @click="emit('go', 'connections')"
       >
         <span class="size-3.5 rounded-full border-2 border-[#101422]" :class="g.on ? 'bg-[#44db9d] shadow-[0_0_10px_#44db9d]' : 'bg-[#7a8aa0]'" />
-        <span class="rounded-full border border-[#28334e] bg-[#10162bd9] px-2.5 py-1 backdrop-blur">
+        <span class="rounded-full border border-[#28334e] bg-[#10162b] px-2.5 py-1">
           {{ g.place.city }} <span class="text-[#bfcae2]">{{ g.on }}/{{ g.total }}</span>
         </span>
       </button>

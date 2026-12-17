@@ -5,6 +5,9 @@
 //! agentclientprotocol.com/protocol/transports). Kemampuan `fs/*` dan `terminal/*` tidak
 //! diiklankan, jadi bila agent tetap memintanya, jawabannya "tidak didukung".
 
+#[path = "agent_cli.rs"]
+pub(crate) mod cli;
+
 use crate::i18n::tr;
 use crate::platform;
 use serde::Serialize;
@@ -68,7 +71,7 @@ impl Agent {
         if command.is_empty() {
             return Err(tr("Perintah agent masih kosong.", "The agent command is empty.").into());
         }
-        let mut child = agent_shell(command, env)
+        let mut child = A::launch(command, env)
             .current_dir(cwd)
             .envs(env)
             .stdin(Stdio::piped())
@@ -238,6 +241,10 @@ fn quote_shell_word(word: &str) -> String {
 }
 
 fn agent_shell(command: &str, env: &HashMap<String, String>) -> Command {
+    agent_shell_with(command, env, shell)
+}
+
+fn agent_shell_with(command: &str, env: &HashMap<String, String>, shell: fn(&str) -> Command) -> Command {
     let adapter = npx_adapter_command(command, env);
     let launch = adapter.as_deref().unwrap_or(command);
     // Keep Claude's CLI fallback after resolving the npm adapter so the
@@ -263,11 +270,16 @@ pub(crate) fn shell(command: &str) -> Command {
 
 #[cfg(unix)]
 pub(crate) fn agent_login_shell(script: &str) -> Command {
+    unix_shell("-ilc", script)
+}
+
+#[cfg(unix)]
+fn unix_shell(flags: &str, script: &str) -> Command {
     use std::os::unix::process::CommandExt;
     let shell = std::env::var_os("SHELL").filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
     let mut cmd = platform::command(&shell.to_string_lossy());
     // Keep the login profile for tools such as nvm, but skip Conda's implicit activation.
-    cmd.args(["-ilc", script])
+    cmd.args([flags, script])
         .env("CONDA_AUTO_ACTIVATE", "false")
         .env("CONDA_AUTO_ACTIVATE_BASE", "false");
     // Sesi sendiri: shell interaktif tidak merebut terminal tempat aplikasi dijalankan, dan
@@ -294,7 +306,14 @@ pub(crate) fn shell(command: &str) -> Command {
 
 /// Penerima kejadian: `Ui` di aplikasi, kolektor di test.
 trait Notify: Send + Sync + 'static + Clone {
+    fn launch(command: &str, env: &HashMap<String, String>) -> Command {
+        agent_shell(command, env)
+    }
     fn notify(&self, payload: Value);
+    fn permission(&self, agent: &Agent, id: &Value, params: &Value) {
+        agent.shared.waiting.lock().unwrap().push(id.clone());
+        self.notify(json!({ "kind": "permission", "requestId": id, "params": params }));
+    }
 }
 
 /// `run` menandai kejadian, supaya sisa kejadian agent lama tidak dikira milik agent baru.
@@ -365,10 +384,7 @@ fn dispatch<A: Notify>(agent: &Agent, app: &A, msg: Value) {
         // Permintaan dari agent. Yang kita dukung hanya izin tool call.
         (Some(id), Some(method)) => {
             if method == "session/request_permission" {
-                agent.shared.waiting.lock().unwrap().push(id.clone());
-                app.notify(
-                    json!({ "kind": "permission", "requestId": id, "params": msg.get("params") }),
-                );
+                app.permission(agent, id, &msg["params"]);
             } else {
                 // Kemampuan yang tidak diiklankan di `initialize`.
                 let _ = agent.send(json!({
@@ -389,6 +405,10 @@ fn no_session() -> String {
 }
 
 impl Acp {
+    pub(crate) fn needs_ui(&self) -> bool {
+        self.0.try_lock().map_or(true, |state| !state.is_empty())
+    }
+
     fn start<A: Notify>(&self, run: u64, ui: A, command: &str, dir: &str, env: &HashMap<String, String>) -> Result<Arc<Agent>, String> {
         let mut runs = self.0.lock().unwrap();
         let Entry::Vacant(slot) = runs.entry(run) else {
@@ -500,43 +520,45 @@ pub fn agent_project_icon(cwd: String) -> Option<String> {
 /// selain itu ditelusuri tanpa folder tersembunyi dan folder build. Maksimal 20.000.
 #[tauri::command]
 pub async fn agent_files(cwd: String) -> Result<Vec<String>, String> {
-    const LIMIT: usize = 20_000;
     let dir = workdir(&cwd)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let git = platform::command("git")
-            .args(["-C", &dir, "ls-files", "-co", "--exclude-standard"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output();
-        if let Some(out) = git.ok().filter(|o| o.status.success()) {
-            return Ok(String::from_utf8_lossy(&out.stdout).lines().take(LIMIT).map(str::to_string).collect());
-        }
-        const SKIP: [&str; 6] = ["node_modules", "target", "dist", "build", "vendor", "__pycache__"];
-        let root = PathBuf::from(&dir);
-        let mut files = vec![];
-        let mut stack = vec![root.clone()];
-        while let Some(d) = stack.pop() {
-            for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') || SKIP.contains(&name.as_str()) {
-                    continue;
-                }
-                let path = e.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if let Ok(rel) = path.strip_prefix(&root) {
-                    files.push(rel.to_string_lossy().replace('\\', "/"));
-                    if files.len() >= LIMIT {
-                        return Ok(files);
-                    }
+    tauri::async_runtime::spawn_blocking(move || project_files(&dir))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn project_files(dir: &str) -> Result<Vec<String>, String> {
+    const LIMIT: usize = 20_000;
+    let git = platform::command("git")
+        .args(["-C", dir, "ls-files", "-z", "-co", "--exclude-standard"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    if let Some(out) = git.ok().filter(|o| o.status.success()) {
+        return Ok(String::from_utf8_lossy(&out.stdout).split_terminator('\0').take(LIMIT).map(str::to_string).collect());
+    }
+    const SKIP: [&str; 6] = ["node_modules", "target", "dist", "build", "vendor", "__pycache__"];
+    let root = PathBuf::from(dir);
+    let mut files = vec![];
+    let mut stack = vec![root.clone()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || SKIP.contains(&name.as_str()) {
+                continue;
+            }
+            let path = e.path();
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push(path);
+            } else if let Ok(rel) = path.strip_prefix(&root) {
+                files.push(rel.to_string_lossy().replace('\\', "/"));
+                if files.len() >= LIMIT {
+                    return Ok(files);
                 }
             }
         }
-        files.sort();
-        Ok(files)
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    }
+    files.sort();
+    Ok(files)
 }
 
 /// Skill global dari `~/.agents/skills/<nama>/SKILL.md` untuk kotak tulis chat.
@@ -885,13 +907,15 @@ pub fn acp_cancel(state: State<'_, Acp>, run: u64) -> Result<(), String> {
 /// menyediakannya; agent lain menghasilkan daftar kosong.
 #[tauri::command]
 pub async fn agent_quota(kind: String, command: Option<String>, home: Option<String>) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || match kind.as_str() {
-        "agy" => agy_quota(command.as_deref().unwrap_or("agy usage --json")),
-        "codex" => Ok(codex_quota(home)),
+    match kind.as_str() {
+        "agy" => {
+            let out = crate::agent_versions::quota_output(command.as_deref().unwrap_or("agy usage --json")).await?;
+            parse_agy_quota(&out.stdout, &out.stderr)
+        }
+        "codex" => tauri::async_runtime::spawn_blocking(move || codex_quota(home))
+            .await.map_err(|e| e.to_string()),
         _ => Ok(json!([])),
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    }
 }
 
 fn default_account_config(kind: &str) -> Result<Option<PathBuf>, String> {
@@ -943,12 +967,6 @@ fn prepare_account_dir(dir: &Path, default_config: Option<&Path>) -> Result<(), 
 pub fn prepare_agent_account(kind: String, dir: String) -> Result<(), String> {
     let default_config = default_account_config(&kind)?;
     prepare_account_dir(Path::new(dir.trim()), default_config.as_deref())
-}
-
-/// `command` = `agy usage --json`, bisa dibungkus keyring akun agy (lihat agentThreads.ts).
-fn agy_quota(command: &str) -> Result<Value, String> {
-    let out = shell(command).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
-    parse_agy_quota(&out.stdout, &out.stderr)
 }
 
 fn parse_agy_quota(stdout: &[u8], stderr: &[u8]) -> Result<Value, String> {
@@ -1032,19 +1050,34 @@ fn read_codex_rate_limits(mut log: impl Read + Seek) -> io::Result<Option<Value>
     }
     // Event kuota lama atau baris besar tetap bisa ditemukan.
     log.rewind()?;
-    let mut text = String::new();
-    log.read_to_string(&mut text)?;
-    Ok(latest_codex_rate_limits(&text))
+    // Bound fallback memory by the largest line, even for long sessions.
+    let mut reader = BufReader::with_capacity(CODEX_LOG_TAIL, log.take(size));
+    let mut line = Vec::new();
+    let mut latest = None;
+    while reader.read_until(b'\n', &mut line)? != 0 {
+        if let Some(limits) = codex_limits_event(&line) {
+            latest = Some(limits);
+        }
+        line.clear();
+    }
+    Ok(latest)
 }
 
 fn latest_codex_rate_limits(text: &str) -> Option<Value> {
-    text.lines().rev()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find_map(|event| {
-            let payload = &event["payload"];
-            let limits = &payload["rate_limits"];
-            (payload["type"] == "token_count" && limits["limit_id"] == "codex" && !limits["primary"].is_null()).then(|| limits.clone())
-        })
+    text.lines().rev().find_map(|line| codex_limits_event(line.as_bytes()))
+}
+
+fn codex_limits_event(line: &[u8]) -> Option<Value> {
+    // Ignore unrelated payloads without allocating copies of tool output.
+    #[derive(serde::Deserialize)]
+    struct Event { payload: Payload }
+    #[derive(serde::Deserialize)]
+    struct Payload { r#type: String, rate_limits: Option<Value> }
+
+    let event: Event = serde_json::from_slice(line).ok()?;
+    let limits = event.payload.rate_limits?;
+    (event.payload.r#type == "token_count" && limits["limit_id"] == "codex" && !limits["primary"].is_null())
+        .then_some(limits)
 }
 
 /// Jawab `session/request_permission`. `option_id` kosong = tolak/batalkan.
@@ -1320,7 +1353,7 @@ done
         let limits = read_codex_rate_limits(io::Cursor::new(log)).unwrap().unwrap();
         assert_eq!(limits["primary"]["used_percent"], 23);
 
-        let log = format!("{older}\n{large_line}\n");
+        let log = format!("{newer}\n{{invalid\n{older}\n{large_line}\n");
         let limits = read_codex_rate_limits(io::Cursor::new(log)).unwrap().unwrap();
         assert_eq!(limits["primary"]["used_percent"], 12);
     }

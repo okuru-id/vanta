@@ -50,24 +50,31 @@ const typed = ref(tab.value.url);
 type PointMode = "select" | "region" | "draw" | "erase";
 const pointMode = ref<PointMode | null>(null);
 const picking = computed(() => pointMode.value !== null);
-const frames = new Map<string, HTMLIFrameElement>();
-const setFrame = (id: string, el: unknown) => {
-  if (el instanceof HTMLIFrameElement) frames.set(id, el);
-  else frames.delete(id);
-};
+const frame = ref<HTMLIFrameElement | null>(null);
 const input = ref<InstanceType<typeof Input> | null>(null);
 const editing = ref(false);
 /** Elemen terakhir yang ditunjuk user (untuk tool browser_selected). */
 const lastPick = ref<BrowserPick | null>(null);
-const navWaiters = new Map<string, (error?: Error) => void>();
 const calls = new Map<number, { tabId: string; win: Window; finish: (ok: boolean, value: unknown) => void }>();
+// Hanya satu iframe terpasang. Semua tool yang menunggu halaman berbagi satu timer.
+let ready = false;
+let pendingNav: { promise: Promise<void>; finish: (error?: Error) => void } | undefined;
+let restoring: Promise<void> | undefined;
+function restoreTab() {
+  const target = tab.value;
+  restoring = target.url && !target.src ? go(target.url, target) : undefined;
+}
+function reload(target: Tab) {
+  if (target.id === activeId.value) stopWaiting(target.id);
+  target.key++;
+}
 let disposed = false;
 let callId = 0;
 
 const tabLabel = (x: Tab) => x.title || x.url.replace(/^https?:\/\//, "").replace(/\/$/, "") || t("Tab baru", "New tab");
 
 function stopPicking() {
-  if (pointMode.value) frames.get(activeId.value)?.contentWindow?.postMessage({ vanta: "pick", on: false }, "*");
+  if (pointMode.value) frame.value?.contentWindow?.postMessage({ vanta: "pick", on: false }, "*");
   pointMode.value = null;
 }
 watch(() => props.visible, (visible) => { if (!visible) stopPicking(); });
@@ -92,12 +99,15 @@ function selectTab(id: string) {
   stopPicking();
   // Hanya tab aktif yang punya iframe; tab yang ditinggal dimuat ulang di alamat terakhirnya.
   const prev = tab.value;
+  if (activeId.value !== id) stopWaiting(activeId.value);
   if (prev.id !== id && prev.src && prev.url) {
-    stopWaiting(prev.id);
     const url = new URL(prev.url);
     prev.src = new URL(prev.src).origin + url.pathname + url.search + url.hash;
   }
-  activeId.value = id;
+  if (activeId.value !== id) {
+    activeId.value = id;
+    restoreTab();
+  }
   typed.value = tab.value.url;
   saveTabs();
 }
@@ -111,7 +121,6 @@ function closeTab(id: string) {
   const i = tabs.value.findIndex((x) => x.id === id);
   if (i < 0) return;
   stopWaiting(id);
-  frames.delete(id);
   tabs.value.splice(i, 1);
   if (!tabs.value.length) tabs.value.push(makeTab());
   if (id === activeId.value) selectTab(tabs.value[Math.min(i, tabs.value.length - 1)].id);
@@ -123,7 +132,6 @@ function duplicateTab(id: string) {
   const created = makeTab(tabs.value[i].url);
   tabs.value.splice(i + 1, 0, created);
   selectTab(created.id);
-  if (created.url) void go(created.url, created);
 }
 /** Tutup beberapa tab sekaligus; tab aktif pindah ke tab yang tersisa. */
 function closeTabs(keep: (x: Tab, i: number) => boolean) {
@@ -134,7 +142,7 @@ function tabMenu(x: Tab): MenuEntry[] {
   return [
     { label: t("Tab baru", "New tab"), icon: Plus, action: addTab },
     { label: t("Duplikat", "Duplicate"), icon: CopyPlus, action: () => duplicateTab(x.id) },
-    { label: t("Muat ulang", "Reload"), icon: RotateCw, disabled: !x.src, action: () => x.key++ },
+    { label: t("Muat ulang", "Reload"), icon: RotateCw, disabled: !x.src, action: () => reload(x) },
     { label: t("Salin alamat", "Copy address"), icon: Copy, disabled: !x.url, action: () => navigator.clipboard.writeText(x.url) },
     "-",
     { label: t("Tutup tab", "Close tab"), icon: X, action: () => closeTab(x.id) },
@@ -157,28 +165,34 @@ const navHistory = (delta: number) => command(tab.value, "history", { delta }).c
 
 function stopWaiting(tabId: string) {
   const message = t("Tab browser ditutup.", "The browser tab was closed.");
-  navWaiters.get(tabId)?.(new Error(message));
+  if (tabId === activeId.value) {
+    frame.value = null;
+    ready = false;
+    pendingNav?.finish(new Error(message));
+  }
   for (const call of calls.values()) {
     if (call.tabId === tabId) call.finish(false, message);
   }
 }
-/** Tunggu laporan dari halaman pada tab yang diminta. */
-function waitNav(target: Tab) {
-  navWaiters.get(target.id)?.(new Error(t("Navigasi diganti.", "Navigation was replaced.")));
-  return new Promise<void>((resolve, reject) => {
-    const done = (error?: Error) => {
+/** Tunggu laporan navigasi dari skrip di iframe aktif. */
+function waitNav() {
+  if (pendingNav) return pendingNav.promise;
+  let finish!: (error?: Error) => void;
+  const promise = new Promise<void>((resolve, reject) => {
+    finish = (error) => {
       clearTimeout(timer);
-      navWaiters.delete(target.id);
+      pendingNav = undefined;
       if (error) reject(error);
       else resolve();
     };
-    const timer = setTimeout(() => done(new Error(t("Halaman tidak menjawab.", "The page did not respond."))), 15000);
-    navWaiters.set(target.id, done);
+    const timer = setTimeout(() => finish(new Error(t("Halaman tidak menjawab.", "The page did not respond."))), 15000);
   });
+  pendingNav = { promise, finish };
+  return promise;
 }
 /** Kirim perintah ke skrip di halaman tab aktif (browser_picker.js) dan tunggu jawabannya. */
 function command(target: Tab, name: string, args: unknown) {
-  const win = frames.get(target.id)?.contentWindow;
+  const win = target.id === activeId.value && frame.value?.contentWindow;
   if (!win) return Promise.reject(new Error(t("Belum ada halaman yang terbuka di browser Vanta.", "No page is open in the Vanta browser.")));
   const id = ++callId;
   return new Promise((resolve, reject) => {
@@ -196,6 +210,12 @@ function command(target: Tab, name: string, args: unknown) {
 /** Tool MCP vanta-browser dari agent (lihat browser.rs); semuanya bekerja di tab aktif. */
 async function exec(name: string, args: Record<string, unknown>): Promise<unknown> {
   const target = tab.value;
+  if (name !== "browser_navigate" && name !== "browser_selected") {
+    const restore = restoring;
+    await restore;
+    if (disposed || target !== tab.value || restore !== restoring) throw new Error(t("Tab berubah.", "The tab changed."));
+    if (target.src && !ready && name !== "browser_reload") await waitNav();
+  }
   const status = () => ({ url: target.url, title: target.title });
   switch (name) {
     case "browser_navigate": {
@@ -206,9 +226,8 @@ async function exec(name: string, args: Record<string, unknown>): Promise<unknow
       return target.src ? status() : t("Browser terbuka tanpa halaman.", "The browser is open without a page.");
     case "browser_reload": {
       if (!target.src) throw new Error(t("Belum ada halaman yang terbuka.", "No page is open."));
-      const nav = waitNav(target);
-      target.key++;
-      await nav;
+      reload(target);
+      await waitNav();
       return status();
     }
     case "browser_selected": {
@@ -254,21 +273,23 @@ async function go(raw = typed.value, target = tab.value, wait = false) {
     if (disposed || !tabs.value.includes(target)) {
       throw new Error(t("Tab browser ditutup.", "The browser tab was closed."));
     }
-    if (navigation !== target.navigation) {
+    if (navigation !== target.navigation || (wait && target.id !== activeId.value)) {
       if (wait) throw new Error(t("Navigasi diganti.", "Navigation was replaced."));
       return;
     }
-    const nav = wait ? waitNav(target) : undefined;
-    if (!wait) navWaiters.get(target.id)?.(new Error(t("Navigasi diganti.", "Navigation was replaced.")));
+    if (target.id === activeId.value) {
+      frame.value = null;
+      ready = false;
+      pendingNav?.finish(new Error(t("Navigasi diganti.", "Navigation was replaced.")));
+    }
     target.origin = url.origin;
     target.url = url.href;
     target.title = "";
     if (target.id === activeId.value) typed.value = url.href;
-    frames.delete(target.id);
     target.src = `http://localhost:${port}${url.pathname}${url.search}${url.hash}`;
     target.key++;
     saveTabs();
-    await nav;
+    if (wait) await waitNav();
   } catch (e) {
     if (wait) throw e;
     if (navigation === target.navigation) target.error = String(e);
@@ -282,7 +303,7 @@ function togglePick(mode?: PointMode) {
 }
 
 function syncPickerKeys() {
-  frames.get(activeId.value)?.contentWindow?.postMessage({ vanta: "pick", on: !!pointMode.value, mode: pointMode.value, cancelKeys: effectiveShortcutKeys("browserCancel") }, "*");
+  frame.value?.contentWindow?.postMessage({ vanta: "pick", on: !!pointMode.value, mode: pointMode.value, cancelKeys: effectiveShortcutKeys("browserCancel") }, "*");
 }
 watch(() => effectiveShortcutKeys("browserCancel").join(" "), () => { if (pointMode.value) syncPickerKeys(); });
 
@@ -294,17 +315,17 @@ function pickerKey(event: KeyboardEvent) {
 
 function onMessage(e: MessageEvent) {
   if (e.data?.vanta !== true) return;
-  const from = tabs.value.find((x) => frames.get(x.id)?.contentWindow === e.source);
-  if (!from) return;
+  const from = tab.value;
+  if (!e.source || frame.value?.contentWindow !== e.source) return;
   const d = e.data;
   if (d.type === "nav") {
+    const previousUrl = from.url;
     from.url = from.origin + d.path;
     from.title = d.title ?? "";
-    if (from.id === activeId.value) {
-      if (!editing.value) typed.value = from.url;
-    }
-    navWaiters.get(from.id)?.();
-    saveTabs();
+    if (!editing.value) typed.value = from.url;
+    ready = true;
+    pendingNav?.finish();
+    if (from.url !== previousUrl) saveTabs();
   } else if (d.type === "result") {
     const call = calls.get(d.id);
     if (call?.win === e.source) call.finish(d.ok, d.result);
@@ -330,7 +351,7 @@ function onMessage(e: MessageEvent) {
 onMounted(() => {
   window.addEventListener("message", onMessage);
   window.addEventListener("pointerup", stopDrag);
-  for (const x of tabs.value) if (x.url) void go(x.url, x);
+  restoreTab();
 });
 onBeforeUnmount(() => {
   disposed = true;
@@ -406,7 +427,7 @@ onBeforeUnmount(() => {
         </Button>
       </AppTooltip>
       <AppTooltip :text="t('Muat ulang', 'Reload')">
-        <Button type="button" size="icon-sm" variant="ghost" :disabled="!tab.src" :aria-label="t('Muat ulang', 'Reload')" @click="tab.key++">
+        <Button type="button" size="icon-sm" variant="ghost" :disabled="!tab.src" :aria-label="t('Muat ulang', 'Reload')" @click="reload(tab)">
           <RotateCw />
         </Button>
       </AppTooltip>
@@ -449,7 +470,7 @@ onBeforeUnmount(() => {
     <!-- Toolbar pointing melayang di atas halaman (pojok bawah-tengah). -->
     <div class="absolute inset-x-0 bottom-3 z-20 flex justify-center" role="group" :aria-label="t('Mode pointing', 'Pointing mode')">
       <AppTooltip :text="t('Pilih mode pointing: elemen, wilayah, gambar, atau hapus anotasi', 'Choose a pointing mode: element, region, draw, or erase annotations')">
-        <div class="flex items-center gap-0.5 rounded-full border bg-card/90 p-1 shadow-lg backdrop-blur" :class="picking && 'ring-1 ring-primary/40'">
+        <div class="flex items-center gap-0.5 rounded-full border bg-card p-1 shadow-lg" :class="picking && 'ring-1 ring-primary/40'">
           <AppTooltip :text="pointMode === 'select' ? withShortcut(t('Batalkan pilih elemen', 'Cancel picking'), 'browserCancel') : t('Pilih elemen untuk dikirim ke agent', 'Pick an element to send to the agent')">
             <Button type="button" size="icon-xs" :variant="pointMode === 'select' ? 'default' : 'ghost'" class="size-8 rounded-full" :disabled="!tab.src" :aria-pressed="pointMode === 'select'" :aria-label="t('Pilih elemen', 'Pick element')" @click="togglePick('select')"><MousePointer2 class="size-4" /></Button>
           </AppTooltip>
@@ -465,15 +486,14 @@ onBeforeUnmount(() => {
         </div>
       </AppTooltip>
     </div>
-    <template v-for="x in tabs" :key="x.id + ':' + x.key">
-      <iframe
-        v-if="x.src && x.id === activeId"
-        :ref="(el) => setFrame(x.id, el)"
-        :src="x.src"
-        class="min-h-0 w-full flex-1 bg-white"
-        :title="tabLabel(x)"
-      />
-    </template>
+    <iframe
+      v-if="tab.src"
+      :key="tab.id + ':' + tab.key"
+      ref="frame"
+      :src="tab.src"
+      class="min-h-0 w-full flex-1 bg-white"
+      :title="tabLabel(tab)"
+    />
     <div v-if="!tab.src" class="m-auto flex max-w-xs flex-col items-center gap-2 p-6 text-center text-sm text-muted-foreground">
       <Globe class="size-8" />
       {{ t("Buka frontend lokal (mis. http://localhost:5173) atau situs internet, lalu pilih elemen untuk ditunjuk ke agent.", "Open a local frontend (e.g. http://localhost:5173) or an internet site, then pick elements to point the agent at.") }}
