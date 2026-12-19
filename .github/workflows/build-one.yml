@@ -9,6 +9,7 @@ on:
       cli: { type: string, required: true }
       script: { type: string, required: true }
       bundle: { type: string, required: true }
+      version: { type: string, required: false, default: '' }
 
 permissions:
   contents: read
@@ -31,6 +32,10 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: ui/package-lock.json
+
+      - name: Terapkan versi build
+        if: inputs.version != ''
+        run: node scripts/set-nightly-version.mjs "${{ inputs.version }}"
 
       # Nama paket memakai versi dari tauri.conf.json, jadi harus sama dengan tag-nya.
       - name: Cocokkan tag dengan versi aplikasi

@@ -1,13 +1,22 @@
 // Tanda tangani paket rilis dan buat latest.json untuk pembaruan di dalam aplikasi.
-// Pakai: TAURI_SIGNING_PRIVATE_KEY=… node scripts/sign-release.mjs <folder paket>
+// Pakai: TAURI_SIGNING_PRIVATE_KEY=… node scripts/sign-release.mjs <folder paket> [--version <ver>] [--tag <tag>] [--notes-file <path>]
 // Hanya paket yang ada di folder yang ditandatangani: setiap OS dirilis sendiri (lihat release-one.yml).
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { extractChangelog } from "./extract-changelog.mjs";
 
-const { version, plugins } = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
-const dir = process.argv[2];
+const conf = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+const args = process.argv.slice(2);
+const dir = args[0];
+const option = (flag) => {
+  const index = args.indexOf(flag);
+  return index >= 0 ? args[index + 1] : undefined;
+};
+const version = option("--version") || conf.version;
+const tag = option("--tag") || `v${version}`;
+const notesFile = option("--notes-file");
+const { plugins } = conf;
 const mac = `vanta_${version}_universal.app.tar.gz`;
 const PACKAGES = {
   "linux-x86_64-deb": `vanta_${version}_amd64.deb`,
@@ -33,12 +42,14 @@ for (const name of new Set(present.map(([, name]) => name))) {
   }
 }
 
-const url = (name) => `https://github.com/okuru-id/vanta/releases/download/v${version}/${name}`;
+const url = (name) => `https://github.com/okuru-id/vanta/releases/download/${tag}/${name}`;
 const platforms = Object.fromEntries(
   present.map(([target, name]) => [target, { signature: signatures[name], url: url(name) }]),
 );
 const changelogPath = new URL("../CHANGELOG.md", import.meta.url);
-const notes = existsSync(changelogPath) ? extractChangelog(readFileSync(changelogPath, "utf8"), version)?.trim() : null;
+const notes = notesFile && existsSync(notesFile)
+  ? readFileSync(notesFile, "utf8").trim()
+  : existsSync(changelogPath) ? extractChangelog(readFileSync(changelogPath, "utf8"), version)?.trim() : null;
 const manifest = { version, ...(notes ? { notes } : {}), platforms };
 writeFileSync(join(dir, "latest.json"), JSON.stringify(manifest, null, 2) + "\n");
-console.log(`latest.json untuk ${version}: ${Object.keys(platforms).join(", ")}`);
+console.log(`latest.json untuk ${version} (${tag}): ${Object.keys(platforms).join(", ")}`);

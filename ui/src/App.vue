@@ -1500,17 +1500,29 @@ async function setAutostart(v: boolean) {
 }
 
 // Pembaruan aplikasi. Versi kosong = belum ada yang baru; gagal mengecek (mis. offline) dicoba lagi nanti.
+type UpdateChannel = "stable" | "nightly";
+const savedUpdateChannel = useDb<"" | UpdateChannel>("vanta-update-channel", "");
+const appVersion = ref("");
+const isNightlyBuild = computed(() => appVersion.value.includes("-nightly"));
+const updateChannel = computed<UpdateChannel>({
+  get: () => savedUpdateChannel.value || (isNightlyBuild.value ? "nightly" : "stable"),
+  set: (v) => { savedUpdateChannel.value = v; },
+});
 const newVersion = ref("");
 /** Persen unduhan (100 = sedang dipasang); null = tidak sedang memperbarui. */
 const updating = ref<number | null>(null);
 async function checkUpdate() {
-  const version = (await invoke<string | null>("check_update")) ?? "";
+  const version = (await invoke<string | null>("check_update", { channel: updateChannel.value })) ?? "";
   if (updating.value === null) newVersion.value = version;
 }
 /** Versi yang notifikasinya sudah dijawab. Tombol di header tetap ada. */
 const seenVersion = ref("");
 const autoCheck = () => checkUpdate().catch(() => {});
-autoCheck();
+getVersion().then((v) => {
+  appVersion.value = v;
+  autoCheck();
+}).catch(() => autoCheck());
+getIdentifier().then(id => { isDevBuild.value = id.endsWith(".dev"); }).catch(() => {});
 const updateTimer = setInterval(autoCheck, 60 * 60 * 1000);
 onUnmounted(() => clearInterval(updateTimer));
 
@@ -1539,9 +1551,6 @@ watch(traySleep, (phase, _, onCleanup) => {
   onCleanup(() => { cancelled = true; clearTimeout(timer); });
 });
 
-const appVersion = ref("");
-getVersion().then((v) => (appVersion.value = v));
-getIdentifier().then(id => { isDevBuild.value = id.endsWith(".dev"); }).catch(() => {});
 const checking = ref(false);
 /** Tombol di sidebar: hasilnya selalu diberitahukan, dan notifikasi yang sudah dijawab muncul lagi. */
 async function manualCheck() {
@@ -1555,6 +1564,15 @@ async function manualCheck() {
   } finally {
     checking.value = false;
   }
+}
+
+function changeUpdateChannel(value: unknown) {
+  if (value !== "stable" && value !== "nightly") return;
+  if (updateChannel.value === value) return;
+  updateChannel.value = value;
+  newVersion.value = "";
+  seenVersion.value = "";
+  void manualCheck();
 }
 
 async function installUpdate() {
@@ -1573,7 +1591,7 @@ async function installUpdate() {
   progress.onmessage = (percent) => (updating.value = percent);
   try {
     // Bila berhasil, aplikasi dibuka ulang. Kembali tanpa error = versi barunya sudah tidak ada.
-    await invoke("install_update", { progress });
+    await invoke("install_update", { channel: updateChannel.value, progress });
     newVersion.value = "";
   } catch (e) {
     toast.error(t("Gagal memperbarui Vanta", "Could not update Vanta"), { description: String(e) });
@@ -2294,11 +2312,42 @@ async function installUpdate() {
                   </Select>
                 </SettingRow>
               </template>
-              <SettingRow v-else id="pref-update" :label="`Vanta ${appVersion}`" :description="t('Periksa versi terbaru di GitHub Releases.', 'Check GitHub Releases for a newer version.')">
-                <Button id="pref-update" variant="outline" class="justify-self-start" :disabled="checking || updating !== null" @click="manualCheck">
-                  <RefreshCw :class="checking && 'animate-spin'" />{{ t("Cek pembaruan", "Check for updates") }}
-                </Button>
-              </SettingRow>
+              <template v-else>
+                <SettingRow
+                  id="pref-update-channel"
+                  :label="t('Saluran pembaruan', 'Update channel')"
+                  :description="updateChannel === 'nightly'
+                    ? t('Mengikuti build Nightly terbaru dari main (prerelease). Anda dapat kembali ke Stabil kapan saja.', 'Follows the latest Nightly builds from main (prerelease). You can switch back to Stable at any time.')
+                    : t('Hanya menerima rilis stabil resmi. Pilih Nightly untuk mencoba fitur terbaru lebih awal.', 'Receives official stable releases only. Choose Nightly to try new features early.')"
+                >
+                  <Select :model-value="updateChannel" :disabled="checking || updating !== null" @update:model-value="changeUpdateChannel">
+                    <SelectTrigger id="pref-update-channel" class="w-full"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="stable">{{ t("Stabil", "Stable") }}</SelectItem>
+                      <SelectItem value="nightly">Nightly</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </SettingRow>
+                <FieldSeparator />
+                <SettingRow
+                  id="pref-update"
+                  :label="`Vanta ${appVersion}`"
+                  :description="updateChannel === 'nightly'
+                    ? t('Periksa build Nightly terbaru di GitHub Releases.', 'Check GitHub Releases for the latest Nightly build.')
+                    : t('Periksa versi stabil terbaru di GitHub Releases.', 'Check GitHub Releases for the latest stable version.')"
+                >
+                  <div class="flex flex-wrap items-center gap-2">
+                    <Button id="pref-update" variant="outline" :disabled="checking || updating !== null" @click="manualCheck">
+                      <RefreshCw :class="checking && 'animate-spin'" />{{ t("Cek pembaruan", "Check for updates") }}
+                    </Button>
+                    <Button v-if="newVersion" :disabled="updating !== null" @click="installUpdate">
+                      <LoaderCircle v-if="updating !== null" class="animate-spin" />
+                      <Download v-else />
+                      {{ updating === null ? t(`Perbarui ke ${newVersion}`, `Update to ${newVersion}`) : updating < 100 ? `${updating}%` : t("Memasang…", "Installing…") }}
+                    </Button>
+                  </div>
+                </SettingRow>
+              </template>
             </FieldGroup>
             </div>
           </Transition>

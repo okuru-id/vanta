@@ -1,0 +1,204 @@
+name: Nightly
+
+# Build harian otomatis dari branch main dan terbitkan sebagai GitHub Prerelease (tag: nightly)
+# lengkap dengan latest.json bertanda tangan untuk saluran Nightly di updater aplikasi.
+# Prerelease tidak mengubah /releases/latest sehingga pengguna saluran Stabil tidak terpengaruh.
+on:
+  schedule:
+    # Setiap hari pukul 00:00 UTC (07:00 WIB).
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Cek perubahan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Periksa commit baru & tentukan versi nightly
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          DATE=$(date -u +%Y%m%d)
+          VERSION=$(node scripts/set-nightly-version.mjs --print "$DATE" "${{ github.run_number }}")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          LAST_SHA=$(gh api "repos/$GH_REPO/git/ref/tags/nightly" --jq '.object.sha' 2>/dev/null || true)
+          if [ -n "$LAST_SHA" ] && [ "$LAST_SHA" = "$GITHUB_SHA" ]; then
+            echo "Tidak ada commit baru sejak nightly terakhir ($LAST_SHA); build dilewati."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  deb:
+    needs: check
+    if: needs.check.outputs.run == 'true'
+    uses: ./.github/workflows/build-one.yml
+    with:
+      name: deb
+      os: ubuntu-24.04
+      cli: x86_64-unknown-linux-gnu.tgz
+      script: build:linux
+      bundle: release/bundle/deb/*.deb
+      version: ${{ needs.check.outputs.version }}
+
+  macos:
+    needs: check
+    if: needs.check.outputs.run == 'true'
+    uses: ./.github/workflows/build-one.yml
+    with:
+      name: macos
+      os: macos-latest
+      cli: aarch64-apple-darwin.zip
+      script: build:mac
+      bundle: universal-apple-darwin/release/bundle/dmg/*.dmg
+      version: ${{ needs.check.outputs.version }}
+
+  windows:
+    needs: check
+    if: needs.check.outputs.run == 'true'
+    uses: ./.github/workflows/build-one.yml
+    with:
+      name: windows
+      os: windows-latest
+      cli: x86_64-pc-windows-msvc.zip
+      script: build:windows
+      bundle: release/bundle/nsis/*.exe
+      version: ${{ needs.check.outputs.version }}
+
+  publish:
+    name: Terbitkan Nightly
+    needs: [check, deb, macos, windows]
+    if: >-
+      always() &&
+      needs.check.outputs.run == 'true' &&
+      (needs.deb.result == 'success' || needs.macos.result == 'success' || needs.windows.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Private key hanya ada di environment ini, jadi tidak terlihat oleh job build.
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Program ini menerima private key, jadi isinya dipastikan dulu.
+      - name: Pasang tauri-cli
+        env:
+          FILE: cargo-tauri-x86_64-unknown-linux-gnu.tgz
+          SHA256: 2f635874cbb0103878cd04794aab9f1fec9adf3950ca7c4b1be7f1d845244501
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.12.3/$FILE"
+          echo "$SHA256  $FILE" | sha256sum -c
+          tar xzf "$FILE" -C ~/.cargo/bin
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: paket
+          merge-multiple: true
+
+      - name: Susun catatan & tanda tangani paket nightly
+        env:
+          NIGHTLY_VERSION: ${{ needs.check.outputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        run: |
+          set -euo pipefail
+          DATE=$(date -u +%Y-%m-%d)
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          LAST_TAG=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
+          {
+            echo "> Build nightly otomatis dari \`main\` (\`$SHORT_SHA\`, $DATE UTC)."
+            echo "> Versi ini merupakan prerelease untuk pengujian dan belum tentu stabil."
+            echo ""
+            if [ -n "$LAST_TAG" ]; then
+              echo "### Perubahan sejak $LAST_TAG"
+              git log "${LAST_TAG}..HEAD" --pretty=format:'- `%h` %s' -n 30 || true
+              echo ""
+            fi
+          } > "$RUNNER_TEMP/notes.md"
+
+          node scripts/sign-release.mjs paket \
+            --version "$NIGHTLY_VERSION" \
+            --tag nightly \
+            --notes-file "$RUNNER_TEMP/notes.md"
+          rm paket/*.sig
+
+      - name: Perbarui tag dan prerelease nightly
+        env:
+          NIGHTLY_VERSION: ${{ needs.check.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          DATE=$(date -u +%Y-%m-%d)
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          TITLE="Vanta Nightly $NIGHTLY_VERSION ($DATE · $SHORT_SHA)"
+
+          # Arahkan tag nightly ke commit yang baru dibangun.
+          if gh api "repos/$GH_REPO/git/ref/tags/nightly" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          else
+            gh api -X POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/nightly" -f sha="$GITHUB_SHA" >/dev/null
+          fi
+
+          if ! gh release view nightly >/dev/null 2>&1; then
+            gh release create nightly \
+              --prerelease \
+              --title "$TITLE" \
+              --notes-file "$RUNNER_TEMP/notes.md" \
+              paket/*
+            exit 0
+          fi
+
+          gh release edit nightly \
+            --prerelease \
+            --title "$TITLE" \
+            --notes-file "$RUNNER_TEMP/notes.md"
+
+          # Hapus aset lama yang ekstensinya sama agar versi nightly lama tidak menumpuk.
+          OLD_ASSETS=$(gh release view nightly --json assets --jq '.assets[].name' || true)
+          for ext in .deb .dmg .app.tar.gz .exe; do
+            shopt -s nullglob
+            NEW_FILES=(paket/*"$ext")
+            shopt -u nullglob
+            [ ${#NEW_FILES[@]} -eq 0 ] && continue
+            while IFS= read -r asset; do
+              [ -z "$asset" ] && continue
+              case "$asset" in
+                *"$ext")
+                  if [ ! -f "paket/$asset" ]; then
+                    gh release delete-asset nightly "$asset" --yes || true
+                  fi
+                  ;;
+              esac
+            done <<< "$OLD_ASSETS"
+          done
+
+          gh release upload nightly paket/* --clobber

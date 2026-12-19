@@ -286,7 +286,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     nb_status: () => ({ installed: false, state: "", profile: "", ip: "", fqdn: "", peers_connected: 0, peers_total: 0, error: "" }),
     nb_profiles: () => [],
     autostart_enabled: () => false,
-    check_update: () => "9.9.9",
+    check_update: ({ channel } = {}) => channel === "nightly" ? "0.3.1-nightly.20261219.1" : "9.9.9",
     agent_quota: () => [],
     claude_usage: () => localStorage.getItem("mock-claude-logged-in") === "0" ? {} : { five_hour: { utilization: 0.25 } },
     task_list: ({ scope }) => structuredClone(tasks.get(scope) ?? []),

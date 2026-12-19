@@ -5,14 +5,59 @@
 
 use crate::i18n::tr;
 use crate::{acp, profile, session, ssh};
+use semver::Version;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
+use url::Url;
 
-async fn find(app: &AppHandle) -> Result<Option<Update>, String> {
+const STABLE_ENDPOINT: &str = "https://github.com/okuru-id/vanta/releases/latest/download/latest.json";
+const NIGHTLY_ENDPOINT: &str = "https://github.com/okuru-id/vanta/releases/download/nightly/latest.json";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpdateChannel {
+    Stable,
+    Nightly,
+}
+
+impl UpdateChannel {
+    fn from_opt(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some("nightly") => Self::Nightly,
+            _ => Self::Stable,
+        }
+    }
+
+    fn endpoint(self) -> &'static str {
+        match self {
+            Self::Stable => STABLE_ENDPOINT,
+            Self::Nightly => NIGHTLY_ENDPOINT,
+        }
+    }
+}
+
+fn should_install(channel: UpdateChannel, current: &Version, remote: &Version) -> bool {
+    match channel {
+        UpdateChannel::Nightly => remote > current,
+        UpdateChannel::Stable => {
+            if !current.pre.is_empty() && remote.pre.is_empty() {
+                // Izinkan kembali dari build nightly ke rilis stabil saat pengguna memilih saluran Stabil.
+                remote != current
+            } else {
+                remote > current
+            }
+        }
+    }
+}
+
+async fn find(app: &AppHandle, channel: UpdateChannel) -> Result<Option<Update>, String> {
+    let endpoint = Url::parse(channel.endpoint()).map_err(|e| e.to_string())?;
     app.updater_builder()
+        .endpoints(vec![endpoint])
+        .map_err(|e| e.to_string())?
+        .version_comparator(move |current, remote| should_install(channel, &current, &remote.version))
         // Tanpa batas ini, koneksi yang macet membuat tombolnya menunggu selamanya.
         .configure_client(|c| c.connect_timeout(Duration::from_secs(15)).read_timeout(Duration::from_secs(30)))
         .build()
@@ -24,22 +69,22 @@ async fn find(app: &AppHandle) -> Result<Option<Update>, String> {
 
 /// Versi baru yang tersedia, atau None.
 #[tauri::command]
-pub async fn check_update(app: AppHandle) -> Result<Option<String>, String> {
+pub async fn check_update(app: AppHandle, channel: Option<String>) -> Result<Option<String>, String> {
     // Build dev tidak menawarkan update: paket rilis akan menimpa binary dev.
     if crate::platform::is_dev() {
         return Ok(None);
     }
-    Ok(find(&app).await?.map(|u| u.version))
+    Ok(find(&app, UpdateChannel::from_opt(channel.as_deref())).await?.map(|u| u.version))
 }
 
 /// Unduh, pasang, lalu buka ulang aplikasi. `progress` berisi persen unduhan. Hanya kembali bila
 /// gagal, atau bila sudah tidak ada versi baru.
 #[tauri::command]
-pub async fn install_update(app: AppHandle, progress: Channel<u64>) -> Result<(), String> {
+pub async fn install_update(app: AppHandle, channel: Option<String>, progress: Channel<u64>) -> Result<(), String> {
     if crate::platform::is_dev() {
         return Err(tr("Build dev tidak memperbarui diri. Jalankan ulang npm run dev.", "Dev builds don't self-update. Re-run npm run dev.").into());
     }
-    let Some(update) = find(&app).await? else { return Ok(()) };
+    let Some(update) = find(&app, UpdateChannel::from_opt(channel.as_deref())).await? else { return Ok(()) };
     let (mut received, mut percent) = (0, 0);
     let on_chunk = |len: usize, total: Option<u64>| {
         received += len as u64;
@@ -112,7 +157,7 @@ chmod 755 "$d"
 cat > "$d/vanta.deb"
 [ "$(wc -c < "$d/vanta.deb")" -eq "$1" ]
 export DEBIAN_FRONTEND=noninteractive
-apt-get -o DPkg::Lock::Timeout=120 install -y "$d/vanta.deb""#;
+apt-get -o DPkg::Lock::Timeout=120 install -y --allow-downgrades "$d/vanta.deb""#;
 
 /// Bukan `Update::install`: itu memakai `dpkg -i` (dependency baru tidak ikut terpasang), dan
 /// meminta password lagi lewat zenity dan sudo setelah dialog pertama dibatalkan.
@@ -144,4 +189,26 @@ fn install_deb(app: &AppHandle, package: Vec<u8>) -> Result<(), String> {
         e if e != stderr => e,
         _ => trf!("Pemasangan gagal; lihat menu Log. {last}", "Installation failed; see the Log menu. {last}"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compares_stable_and_nightly_channels() {
+        let v030 = Version::parse("0.3.0").unwrap();
+        let v031 = Version::parse("0.3.1").unwrap();
+        let n1 = Version::parse("0.3.1-nightly.20261219.1").unwrap();
+        let n2 = Version::parse("0.3.1-nightly.20261220.2").unwrap();
+
+        assert!(should_install(UpdateChannel::Nightly, &v030, &n1));
+        assert!(should_install(UpdateChannel::Nightly, &n1, &n2));
+        assert!(!should_install(UpdateChannel::Nightly, &n2, &n2));
+        assert!(should_install(UpdateChannel::Stable, &n1, &v030));
+        assert!(should_install(UpdateChannel::Stable, &n1, &v031));
+        assert!(should_install(UpdateChannel::Stable, &v030, &v031));
+        assert!(!should_install(UpdateChannel::Stable, &v031, &v030));
+        assert!(!should_install(UpdateChannel::Stable, &v030, &v030));
+    }
 }
