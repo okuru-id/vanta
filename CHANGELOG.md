@@ -4,6 +4,27 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-12-19
+
+### Ditambahkan
+
+- Saluran pembaruan **Stabil** dan **Nightly** di pengaturan aplikasi beserta alur build nightly otomatis.
+- Jembatan MCP Vanta otomatis untuk sesi agent **Pi** (`pi-acp`) sehingga tool MCP Vanta dapat langsung dipakai oleh Pi.
+- Indikator ukuran basis data SQLite (**DB**) beserta rincian berkas utama, WAL, dan SHM di footer sumber daya.
+- Animasi indikator proses agent (gelombang 3×3) dan animasi masuk teks respons streaming memakai Anime.js yang hemat sumber daya.
+- Dukungan metadata model (jendela konteks, batas token, penalaran, modalitas input) pada pengaturan provider Pi serta cache daftar model agar pemilih model tetap menampilkan model terakhir saat thread belum tersambung.
+
+### Diubah
+
+- Tab pengaturan **Umum**, **Notifikasi**, **Keamanan**, dan **Tentang** digabung menjadi satu pada tab **Umum** dengan kata kunci pencarian global yang tetap menjangkau semua bagian.
+- Penggunaan RAM WebKitGTK di Linux lebih hemat melalui pengaturan tekanan memori, pembersihan cache saat jendela tersembunyi, penonaktifan fitur WebView yang tidak dipakai, dan penyetelan batas memori JSC/glibc yang tidak diwariskan ke terminal atau CLI agent.
+
+### Diperbaiki
+
+- Dialog konfirmasi saat menghapus provider Pi (dan dialog konfirmasi di atas modal lain) tidak lagi terkunci atau tidak bisa dioperasikan.
+- Animasi proses kerja agent tidak lagi macet di awal atau saat respons mulai masuk di WebKitGTK.
+- Perbaikan tampilan modal, indikator penggunaan konteks, seret-lepas urutan project, dan pengelolaan provider Pi.
+
 ## [0.3.0] - 2026-12-19
 
 ### Ditambahkan
@@ -336,6 +357,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.3.1]: https://github.com/okuru-id/vanta/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/okuru-id/vanta/compare/v0.2.4...v0.3.0
 [0.2.4]: https://github.com/okuru-id/vanta/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/okuru-id/vanta/compare/v0.2.2...v0.2.3

@@ -33,6 +33,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { agentOrchestrators, agentProfiles, checkClaudeAuth, checkCommandAvailable, commandAvailable, isSignedOut, orchestratorWorkers, selectableProfiles, threadSearchText, validateDelegation, workflowNode, workflowTaskError, type AgentOrchestrator, type AgentProfile, type AgentThread, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
+import { isPi, rememberPiModel } from "@/lib/piProviders";
 import type { MenuEntry } from "@/lib/context-menu";
 import { gitBranchName } from "@/lib/git";
 import { t } from "@/lib/i18n";
@@ -1059,6 +1060,14 @@ function stack(thread: AgentThread) {
   return [...ids.map(id => profiles.value.find(p => p.id === id)).filter((p): p is AgentProfile => !!p), thread.profile];
 }
 
+function setThreadModel(thread: AgentThread, modelId: string, label?: string) {
+  const nextLabel = label?.trim() || undefined;
+  if (thread.lastModel === modelId && thread.lastModelLabel === nextLabel) return;
+  thread.lastModel = modelId;
+  if (nextLabel) thread.lastModelLabel = nextLabel;
+  else delete thread.lastModelLabel;
+}
+
 /** Ganti agent di thread yang sama. Riwayat percakapan ikut dikirim ke agent baru (lihat
  *  `restoredContext` di AgentChat), jadi semua agent berbagi satu sesi proyek. */
 async function switchAgent(thread: AgentThread, profileKey: string, modelId?: string) {
@@ -1066,13 +1075,23 @@ async function switchAgent(thread: AgentThread, profileKey: string, modelId?: st
   const chat = chats.get(thread.id);
   if (!profile || !chat || (profile.id === thread.profile.id && !thread.orchestrator)) return false;
   if (!(await chat.loadHistory()) || chats.get(thread.id) !== chat) return false;
-  if (modelId) profile.defaultModel = modelId;
+  if (modelId) {
+    profile.defaultModel = modelId;
+    if (isPi(profile.command)) profile.piProviders = rememberPiModel(profile.piProviders, modelId);
+  }
   delete thread.orchestrator;
   await chat.stop();
   await nextTick(); // status "running" di `states` diperbarui lewat event, tunggu dulu
   const from = thread.profile.id;
   thread.agents = [...agentsOf(thread).filter(id => id !== profile.id), profile.id];
   thread.profile = { ...profile };
+  if (modelId) {
+    thread.lastModel = modelId;
+    delete thread.lastModelLabel;
+  } else if (from !== profile.id) {
+    delete thread.lastModel;
+    delete thread.lastModelLabel;
+  }
   if (from !== profile.id) delete thread.workerModelId;
   chat.note(t(`Beralih ke ${profile.name}.`, `Switched to ${profile.name}.`), [from, profile.id]);
   return true;
@@ -1092,6 +1111,10 @@ async function switchMode(thread: AgentThread, value: string, modelId?: string) 
   thread.agents = [...agentsOf(thread).filter(id => id !== team.coordinator.id), team.coordinator.id];
   thread.profile = { ...team.coordinator };
   thread.orchestrator = snapshotTeam(team.orchestrator);
+  if (from !== team.coordinator.id) {
+    delete thread.lastModel;
+    delete thread.lastModelLabel;
+  }
   chat.note(t(`Beralih ke orkestrator ${team.orchestrator.name}.`, `Switched to orchestrator ${team.orchestrator.name}.`), [from, team.coordinator.id]);
   return true;
 }
@@ -1100,11 +1123,14 @@ async function switchMode(thread: AgentThread, value: string, modelId?: string) 
  *  dilanjutkan dengan hasilnya. */
 async function delegateSingle(thread: AgentThread, { profileId, task }: DelegatedTask) {
   const from = thread.profile.id;
+  const fromModel = thread.lastModel;
+  const fromModelLabel = thread.lastModelLabel;
   if (!task.trim() || !(await switchAgent(thread, profileId))) return;
   thread.pendingTask = task.trim();
   await startThread(thread);
   const chat = chats.get(thread.id);
   if (!chat || !(await switchAgent(thread, from))) return;
+  if (fromModel) setThreadModel(thread, fromModel, fromModelLabel);
   if (await chat.start()) {
     await chat.send(t("Tugas delegasi selesai; hasilnya ada di riwayat di atas. Lanjutkan permintaan awal.", "The delegated task is done; its result is in the transcript above. Continue the original request."), true);
   }
@@ -1824,7 +1850,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
           :thread="item" :profiles="profiles" :branch="gitBranches[item.cwd]" :visible="active && selected === item.id && !historyParent && (!filesShown || chatDocked)" :can-find="searchableThread === item.id" :floating="floating" :compact="floating || fullBrowser" :tasks-open="tasksOpen"
           :file-panel="filesShown && !historyParent ? filePanel?.side : undefined"
           :workers="teamWorkers(item.orchestrator)" :teams="teamChoices" :delegating="batches.has(item.id)" :workflow-worker="flowStates.has(item.id) && inActiveBatch(item.id)" :waiting-for-prerequisites="flowStates.get(item.id) === 'waiting'"
-          @start-session="startThread(item)" @title="item.title = $event" @state="states[item.id] = $event" @failure="emit('failure')"
+          @start-session="startThread(item)" @title="item.title = $event" @model="(id, label) => setThreadModel(item, id, label)" @state="states[item.id] = $event" @failure="emit('failure')"
           @delegate="(tasks, cwd) => delegate(item, tasks, cwd)"
           @open-file="(target) => openChatFile(item, target)"
           @toggle-files="togglePanel('files')" @toggle-git="togglePanel('git')"

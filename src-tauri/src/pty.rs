@@ -20,6 +20,7 @@ pub struct Terminal {
 impl Terminal {
     /// Jalankan `cmd` dengan PTY baru sebagai terminal pengendalinya.
     pub fn spawn(mut cmd: Command, cols: u16, rows: u16) -> std::io::Result<Self> {
+        crate::desktop::strip_webview_env(&mut cmd);
         let (pty, slave) = open_pty()?;
         set_size(&pty, cols, rows)?;
         cmd.stdin(slave.try_clone()?).stdout(slave.try_clone()?).stderr(slave);

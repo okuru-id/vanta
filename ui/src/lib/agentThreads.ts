@@ -1,4 +1,5 @@
 import presetCommands from "./agentPresets.json";
+import { normalizeKnownModels } from "@/lib/agentPicker";
 import { workflowNode } from "@/lib/agentPrompt";
 import { dbGet, flushDb, useDb } from "@/lib/db";
 import { invoke } from "@tauri-apps/api/core";
@@ -84,6 +85,10 @@ export interface AgentThread {
   workerPermission?: OrchestratorWorkflowNode["permission"];
   /** Model explicitly selected for an approved worker attempt. */
   workerModelId?: string;
+  /** Model ACP terakhir yang dipakai di thread ini (agar tetap tampil dan dipulihkan saat dibuka ulang). */
+  lastModel?: string;
+  /** Nama tampilan model terakhir di thread ini sebagai cadangan sebelum sesi terhubung. */
+  lastModelLabel?: string;
   pendingTask?: string;
   profile: AgentProfile;
   cwd: string;
@@ -155,16 +160,8 @@ export const agentProfiles = useDb<AgentProfile[]>(PROFILES_KEY, presets);
 // Yang sudah pernah ditawarkan dicatat, jadi preset yang dihapus pengguna tidak muncul lagi.
 export const knownAgentModels = useDb<Record<string, { id: string; label: string }[]>>("vanta-agent-known-models", {});
 /** Cache only models already announced by an existing session; the settings editor never starts providers. */
-export function rememberAgentModels(profileId: string, models: { id: string; label: string }[]) {
-  const unique = new Map<string, { id: string; label: string }>();
-  for (const { id, label } of models) {
-    if (typeof id === "string" && id && [...id].length <= 200 && !/[\x00-\x1f\x7f-\x9f]/.test(id)) {
-      const title = typeof label === "string" && label.trim() ? label : id;
-      unique.set(id, { id, label: Array.from(title).slice(0, 160).join("") });
-    }
-    if (unique.size === 60) break;
-  }
-  const list = [...unique.values()];
+export function rememberAgentModels(profileId: string, models: { id: string; label: string }[], pinnedId?: string) {
+  const list = normalizeKnownModels(models, pinnedId);
   if (!list.length || JSON.stringify(Object.prototype.hasOwnProperty.call(knownAgentModels.value, profileId)
     ? knownAgentModels.value[profileId] : null) === JSON.stringify(list)) return;
   knownAgentModels.value = Object.fromEntries([

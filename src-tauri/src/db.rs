@@ -38,6 +38,15 @@ const PLAIN_KV: &[&str] = &[
 ];
 const MIN_PASSWORD: usize = 8;
 
+pub(crate) fn db_path() -> std::path::PathBuf {
+    // Test memakai folder sementara tanpa mengubah env (set_var saat test paralel tidak aman).
+    #[cfg(test)]
+    let dir = std::env::temp_dir().join(format!("vanta-db-test-{}", std::process::id()));
+    #[cfg(not(test))]
+    let dir = crate::profile::config_dir();
+    dir.join("vanta.db")
+}
+
 pub(crate) fn db() -> Result<&'static Mutex<Connection>, String> {
     static DB: OnceLock<Mutex<Connection>> = OnceLock::new();
     if let Some(c) = DB.get() {
@@ -49,13 +58,10 @@ pub(crate) fn db() -> Result<&'static Mutex<Connection>, String> {
     if let Some(c) = DB.get() {
         return Ok(c);
     }
-    // Test memakai folder sementara tanpa mengubah env (set_var saat test paralel tidak aman).
-    #[cfg(test)]
-    let dir = std::env::temp_dir().join(format!("vanta-db-test-{}", std::process::id()));
-    #[cfg(not(test))]
-    let dir = crate::profile::config_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join("vanta.db");
+    let path = db_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
     let mut conn = Connection::open(&path).map_err(|e| e.to_string())?;
     // Proses lain (askpass SSH) atau pembukaan bersamaan menunggu, bukan gagal "database is locked".
     conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;

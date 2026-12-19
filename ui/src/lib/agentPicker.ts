@@ -258,3 +258,85 @@ export function buildAllProviderSections(params: {
 
   return sections;
 }
+
+export interface KnownAgentModel {
+  id: string;
+  label: string;
+}
+
+export const MAX_KNOWN_AGENT_MODELS = 500;
+
+/**
+ * Sanitize and deduplicate announced ACP models for caching, ensuring the currently active
+ * model (`pinnedId`) is retained even when a multi-provider agent (such as Pi) exposes many models.
+ */
+export function normalizeKnownModels(
+  models: { id: string; label: string }[],
+  pinnedId?: string,
+  limit = MAX_KNOWN_AGENT_MODELS,
+): KnownAgentModel[] {
+  const unique = new Map<string, KnownAgentModel>();
+  const sanitize = ({ id, label }: { id: string; label: string }): KnownAgentModel | null => {
+    if (typeof id !== "string" || !id || [...id].length > 200 || /[\x00-\x1f\x7f-\x9f]/.test(id)) return null;
+    const title = typeof label === "string" && label.trim() ? label : id;
+    return { id, label: Array.from(title).slice(0, 160).join("") };
+  };
+  for (const item of models) {
+    const clean = sanitize(item);
+    if (clean) unique.set(clean.id, clean);
+    if (unique.size >= limit) break;
+  }
+  const pinned = pinnedId?.trim();
+  if (pinned && !unique.has(pinned)) {
+    const found = models.find((item) => item.id === pinned);
+    const clean = sanitize(found ?? { id: pinned, label: pinned });
+    if (clean) {
+      if (unique.size >= limit) {
+        const lastKey = [...unique.keys()].pop();
+        if (lastKey) unique.delete(lastKey);
+      }
+      unique.set(clean.id, clean);
+    }
+  }
+  return [...unique.values()];
+}
+
+/**
+ * Build a synthetic model option for a disconnected thread so the chip and picker still show
+ * the model previously used in the thread (or profile default) along with cached models.
+ */
+export function buildOfflineModelOption(params: {
+  name: string;
+  workerModelId?: string;
+  threadModelId?: string;
+  threadModelLabel?: string;
+  defaultModelId?: string;
+  knownModels?: KnownAgentModel[];
+}) {
+  const currentValue = (
+    params.workerModelId?.trim()
+    || params.threadModelId?.trim()
+    || params.defaultModelId?.trim()
+    || ""
+  );
+  const options = (params.knownModels ?? []).map(({ id, label }) => ({ value: id, name: label || id }));
+  if (currentValue) {
+    const fallbackLabel = currentValue === params.threadModelId?.trim() && params.threadModelLabel?.trim()
+      ? params.threadModelLabel.trim()
+      : currentValue;
+    const existing = options.find((item) => item.value === currentValue);
+    if (!existing) {
+      options.unshift({ value: currentValue, name: fallbackLabel });
+    } else if (existing.name === currentValue && fallbackLabel !== currentValue) {
+      existing.name = fallbackLabel;
+    }
+  }
+  return {
+    id: "",
+    name: params.name,
+    category: "model",
+    type: "select" as const,
+    currentValue,
+    options,
+  };
+}

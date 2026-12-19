@@ -465,6 +465,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
         api: provider.api || "openai-completions",
         baseUrl: provider.baseUrl,
         models: provider.models,
+        modelDetails: provider.modelDetails || {},
         hasApiKey: provider.auth !== "piLogin",
         apiKeyEnv: provider.auth === "profile" ? `VANTA_PI_KEY_${provider.id.toUpperCase().replaceAll("-", "_")}` : null,
         auth: provider.auth,
@@ -484,6 +485,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
         api: provider.api || existing.api || "openai-completions",
         baseUrl: provider.baseUrl || existing.baseUrl || null,
         models: provider.models.length ? provider.models : existing.models,
+        modelDetails: provider.modelDetails ?? existing.modelDetails ?? {},
         hasApiKey: nextAuth !== "piLogin",
         apiKeyEnv: nextEnv,
         auth: nextAuth,
@@ -500,8 +502,15 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     pi_fetch_provider_models: async ({ api }) => {
       await sleep(350);
       return api === "anthropic-messages"
-        ? ["claude-sonnet-4-5", "claude-haiku-4-5"]
-        : ["llama3.2:latest", "qwen2.5-coder:7b", "deepseek-r1:8b"];
+        ? [
+          { id: "claude-sonnet-4-5", contextWindow: 200000, maxTokens: 64000, reasoning: true },
+          { id: "claude-haiku-4-5", contextWindow: 200000, maxTokens: 64000 },
+        ]
+        : [
+          { id: "llama3.2:latest", contextWindow: 131072, maxTokens: 8192 },
+          { id: "qwen2.5-coder:7b", contextWindow: 131072, maxTokens: 8192 },
+          { id: "deepseek-r1:8b", contextWindow: 131072, maxTokens: 16384, reasoning: true },
+        ];
     },
     agent_provider_test_connection: async () => { await sleep(400); },
     agent_install_update: async ({ command }) => {
@@ -601,11 +610,20 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     resource_usage: () => {
       const vantaBytes = 96 * 1024 ** 2;
       const webviewBytes = 246 * 1024 ** 2;
+      const mainBytes = 42 * 1024 ** 2;
+      const walBytes = 512 * 1024;
+      const shmBytes = 32 * 1024;
       return {
         cpuPercent: 2.4,
         memoryBytes: vantaBytes + webviewBytes,
         memoryKind: "pss",
         memoryBreakdown: { vantaBytes, webviewBytes },
+        dbSize: {
+          totalBytes: mainBytes + walBytes + shmBytes,
+          mainBytes,
+          walBytes,
+          shmBytes,
+        },
       };
     },
     ssh_close: ({ session }) => { const s = sessions[session]; delete sessions[session]; s?.wake?.(); },

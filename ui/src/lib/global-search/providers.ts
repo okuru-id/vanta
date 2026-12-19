@@ -66,7 +66,10 @@ export function providers(data: Resources, loadLogs: () => boolean): SearchProvi
     })) },
     { kind: "preferences", search: () => Object.entries(data.preferences).map(([id, label]) => ({
       kind: "preferences", id, title: label, subtitle: t("Pengaturan", "Preferences"),
-      keywords: id === "appearance" ? "appearance theme tema font" : id,
+      keywords:
+        id === "appearance" ? "appearance theme tema font"
+        : id === "general" ? "general umum notifications notifikasi security keamanan master password vault about tentang update pembaruan"
+        : id,
     })) },
     { kind: "ssh", search: () => connections(true) },
     { kind: "vpn", search: () => connections(false) },

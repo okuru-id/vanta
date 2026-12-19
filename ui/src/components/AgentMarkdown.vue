@@ -286,14 +286,24 @@ export function responseSearchText(text: string, cwd?: string) {
 </script>
 
 <script setup lang="ts">
-import { refThrottled } from "@vueuse/core";
-import { computed, toRef, h, type Component, type VNodeChild } from "vue";
+import { refThrottled, useDocumentVisibility, useMediaQuery } from "@vueuse/core";
+import { computed, onUnmounted, ref, toRef, watch, h, type Component, type VNodeChild } from "vue";
+import { animate, type JSAnimation } from "animejs/animation";
+import { stagger } from "animejs/utils";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, CircleAlert, Image as ImageIcon, Info, Lightbulb, OctagonAlert, TriangleAlert } from "@lucide/vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { t } from "@/lib/i18n";
 
-const props = defineProps<{ text: string; streaming?: boolean; cwd?: string; mentionable?: boolean; search?: ResponseHighlights }>();
+const props = defineProps<{
+  text: string;
+  streaming?: boolean;
+  animate?: boolean;
+  visible?: boolean;
+  cwd?: string;
+  mentionable?: boolean;
+  search?: ResponseHighlights;
+}>();
 const emit = defineEmits<{
   preview: [image: { name: string; path: string; url: string }];
   mentionImage: [image: { name: string; path: string; url: string }];
@@ -308,8 +318,181 @@ const ALERT_META: Record<AlertKind, { icon: Component; label: () => string }> = 
   caution: { icon: OctagonAlert, label: () => t("Perhatian", "Caution") },
 };
 
+const BLOCK_FPS = 24;
+const CHUNK_FPS = 24;
+const BLOCK_DURATION = 240;
+const CHUNK_DURATION = 200;
+const MAX_INITIAL_ANIMATED_BLOCKS = 6;
+const MAX_ACTIVE_CHUNKS = 24;
+
+interface StreamChunk {
+  id: number;
+  start: number;
+  end: number;
+  done: boolean;
+}
+
+const rootEl = ref<HTMLElement | null>(null);
+const visibility = useDocumentVisibility();
+const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+const animEnabled = computed(
+  () => !!props.animate && !props.search && props.visible !== false && visibility.value !== "hidden" && !reducedMotion.value,
+);
+
+const activeChunks = ref<StreamChunk[]>([]);
+let nextChunkId = 0;
+let lastTextLen = -1;
+let initializedBlocks = false;
+const seenBlocks = new WeakSet<HTMLElement>();
+const seenChunks = new WeakSet<HTMLElement>();
+const activeAnims = new Set<JSAnimation>();
+
+function countTextLength(node: Node): number {
+  if (node instanceof Text) return node.data.length;
+  if (node instanceof HTMLElement) {
+    if (
+      node.dataset.codeIndex !== undefined ||
+      node.dataset.localImage !== undefined ||
+      node.dataset.externalImage !== undefined ||
+      node.dataset.taskCheck !== undefined
+    ) {
+      return 0;
+    }
+  }
+  let total = 0;
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    total += countTextLength(child);
+  }
+  return total;
+}
+
+function renderStreamChunks(text: string, start: number, chunks: readonly StreamChunk[]): VNodeChild {
+  const end = start + text.length;
+  if (!text || !chunks.length || end <= chunks[0].start || start >= chunks[chunks.length - 1].end) return text;
+  const out: VNodeChild[] = [];
+  let pos = start;
+  for (const chunk of chunks) {
+    if (chunk.end <= pos) continue;
+    if (chunk.start >= end) break;
+    const from = Math.max(pos, chunk.start);
+    const to = Math.min(end, chunk.end);
+    if (from > pos) out.push(text.slice(pos - start, from - start));
+    if (to > from) {
+      const slice = text.slice(from - start, to - start);
+      // Jangan bungkus whitespace murni (mis. "\n" di antara blok) agar tidak memicu spasi `.markdown > * + *`.
+      if (/\S/.test(slice)) {
+        out.push(
+          h(
+            "span",
+            {
+              key: `sc-${chunk.id}-${from}`,
+              class: "md-stream-chunk",
+              "data-chunk-id": String(chunk.id),
+            },
+            slice,
+          ),
+        );
+      } else {
+        out.push(slice);
+      }
+    }
+    pos = to;
+    if (pos >= end) break;
+  }
+  if (pos < end) out.push(text.slice(pos - start));
+  return out.length === 1 && typeof out[0] === "string" ? out[0] : out;
+}
+
+function collectBlocks(root: HTMLElement): HTMLElement[] {
+  const blocks: HTMLElement[] = [];
+  for (const child of Array.from(root.children)) {
+    if (!(child instanceof HTMLElement)) continue;
+    if (child.tagName === "UL" || child.tagName === "OL") {
+      for (const li of child.querySelectorAll<HTMLElement>(":scope > li")) {
+        blocks.push(li);
+      }
+    } else {
+      blocks.push(child);
+    }
+  }
+  return blocks;
+}
+
+function cleanupChunksIfIdle() {
+  if (!animEnabled.value && activeAnims.size === 0 && activeChunks.value.length) {
+    activeChunks.value = [];
+  }
+}
+
+function disposeAnims() {
+  for (const anim of activeAnims) {
+    anim.revert(false);
+  }
+  activeAnims.clear();
+  if (activeChunks.value.length) activeChunks.value = [];
+}
+
+function markChunksDone(chunkIds: Set<number>) {
+  for (const chunk of activeChunks.value) {
+    if (chunkIds.has(chunk.id)) chunk.done = true;
+  }
+}
+
 const streamedText = refThrottled(toRef(props, "text"), 48);
 const prepared = computed(() => prepareMarkdown(props.streaming ? streamedText.value : props.text, props.cwd));
+
+watch(
+  prepared,
+  (val) => {
+    if (!animEnabled.value) {
+      lastTextLen = -1;
+      return;
+    }
+    const len = countTextLength(val.content);
+    if (lastTextLen < 0) {
+      lastTextLen = len;
+      return;
+    }
+    const current = activeChunks.value;
+    let firstActive = 0;
+    while (firstActive < current.length && current[firstActive].done) {
+      firstActive++;
+    }
+    if (len > lastTextLen) {
+      const next = current.slice(firstActive);
+      next.push({ id: ++nextChunkId, start: lastTextLen, end: len, done: false });
+      activeChunks.value = next.length > MAX_ACTIVE_CHUNKS ? next.slice(next.length - MAX_ACTIVE_CHUNKS) : next;
+    } else if (firstActive > 0) {
+      activeChunks.value = current.slice(firstActive);
+    }
+    lastTextLen = len;
+  },
+  { immediate: true, flush: "sync" },
+);
+
+watch(
+  () => Boolean(props.search) || reducedMotion.value || props.visible === false || visibility.value === "hidden",
+  (blocked) => {
+    if (!blocked) return;
+    disposeAnims();
+    lastTextLen = -1;
+  },
+);
+
+watch(
+  () => props.animate,
+  (active) => {
+    if (active) {
+      lastTextLen = countTextLength(prepared.value.content);
+      return;
+    }
+    lastTextLen = -1;
+    cleanupChunksIfIdle();
+  },
+);
+
+onUnmounted(disposeAnims);
+
 const searchOffsets = computed(() => {
   if (!props.search) return undefined;
   const offsets = new Map<Node, number>();
@@ -320,12 +503,18 @@ const nodes = computed(() => {
   const { content, codeBlocks } = prepared.value;
   const offsets = searchOffsets.value;
   const search = props.search;
+  const chunks = search ? [] : activeChunks.value;
   let imageIndex = 0;
+  let cursor = 0;
 
   const renderNode = (node: Node): VNodeChild => {
     const offset = offsets?.get(node);
     if (node instanceof Text) {
-      return search && offset !== undefined ? renderSearchText(node.data, offset, search) : node.data;
+      const start = cursor;
+      cursor += node.data.length;
+      if (search && offset !== undefined) return renderSearchText(node.data, offset, search);
+      if (chunks.length) return renderStreamChunks(node.data, start, chunks);
+      return node.data;
     }
     if (!(node instanceof HTMLElement)) return null;
 
@@ -394,7 +583,10 @@ const nodes = computed(() => {
       );
     }
 
-    const children = Array.from(node.childNodes, renderNode);
+    const children = Array.from(node.childNodes).flatMap((child) => {
+      const rendered = renderNode(child);
+      return Array.isArray(rendered) ? rendered : rendered === null ? [] : [rendered];
+    });
 
     const alertKind = node.dataset.alert as AlertKind | undefined;
     if (node.localName === "blockquote" && alertKind && alertKind in ALERT_META) {
@@ -442,9 +634,100 @@ const nodes = computed(() => {
     }
     return h(node.localName, attrs, children);
   };
-  return Array.from(content.childNodes, renderNode);
+  return Array.from(content.childNodes).flatMap((child) => {
+    const rendered = renderNode(child);
+    return Array.isArray(rendered) ? rendered : rendered === null ? [] : [rendered];
+  });
 });
 const MarkdownContent = () => nodes.value;
+
+watch(
+  [nodes, rootEl, animEnabled],
+  ([, el, enabled]) => {
+    if (!el) return;
+    const blocks = collectBlocks(el);
+    if (!enabled) {
+      for (const block of blocks) seenBlocks.add(block);
+      initializedBlocks = true;
+      return;
+    }
+    const freshBlocks: HTMLElement[] = [];
+    for (const block of blocks) {
+      if (seenBlocks.has(block)) continue;
+      seenBlocks.add(block);
+      freshBlocks.push(block);
+    }
+    const isInitialMount = !initializedBlocks;
+    initializedBlocks = true;
+    const animateBlocks = isInitialMount && freshBlocks.length > MAX_INITIAL_ANIMATED_BLOCKS ? [] : freshBlocks;
+    const freshBlockSet = new Set(animateBlocks);
+
+    if (animateBlocks.length) {
+      const anim = animate(animateBlocks, {
+        opacity: [0, 1],
+        y: [5, 0],
+        duration: BLOCK_DURATION,
+        delay: animateBlocks.length > 1 ? stagger(32) : 0,
+        ease: "outCubic",
+        frameRate: BLOCK_FPS,
+        composition: "none",
+        onComplete: (self) => {
+          self.revert(false);
+          activeAnims.delete(self);
+          cleanupChunksIfIdle();
+        },
+      });
+      activeAnims.add(anim);
+    }
+
+    const freshChunks: HTMLElement[] = [];
+    const freshChunkIds = new Set<number>();
+    const skippedChunkIds = new Set<number>();
+    const renderedChunkIds = new Set<number>();
+    for (const span of el.querySelectorAll<HTMLElement>(".md-stream-chunk")) {
+      const id = Number(span.dataset.chunkId);
+      if (Number.isFinite(id)) renderedChunkIds.add(id);
+      if (seenChunks.has(span)) continue;
+      seenChunks.add(span);
+      let insideFreshBlock = false;
+      for (const block of freshBlockSet) {
+        if (block.contains(span)) {
+          insideFreshBlock = true;
+          break;
+        }
+      }
+      if (insideFreshBlock) {
+        if (Number.isFinite(id)) skippedChunkIds.add(id);
+        continue;
+      }
+      freshChunks.push(span);
+      if (Number.isFinite(id)) freshChunkIds.add(id);
+    }
+    for (const chunk of activeChunks.value) {
+      if (!renderedChunkIds.has(chunk.id)) skippedChunkIds.add(chunk.id);
+    }
+    for (const id of freshChunkIds) skippedChunkIds.delete(id);
+    if (skippedChunkIds.size) markChunksDone(skippedChunkIds);
+
+    if (freshChunks.length) {
+      const anim = animate(freshChunks, {
+        opacity: [0, 1],
+        duration: CHUNK_DURATION,
+        ease: "outQuad",
+        frameRate: CHUNK_FPS,
+        composition: "none",
+        onComplete: (self) => {
+          self.revert(false);
+          activeAnims.delete(self);
+          markChunksDone(freshChunkIds);
+          cleanupChunksIfIdle();
+        },
+      });
+      activeAnims.add(anim);
+    }
+  },
+  { immediate: true, flush: "post" },
+);
 
 function openLink(event: Event) {
   const target = event.target as HTMLElement;
@@ -468,7 +751,7 @@ function openLink(event: Event) {
 </script>
 
 <template>
-  <div class="markdown text-sm leading-relaxed break-words" @click="openLink" @keydown.enter="openLink">
+  <div ref="rootEl" class="markdown text-sm leading-relaxed break-words" @click="openLink" @keydown.enter="openLink">
     <MarkdownContent />
   </div>
 </template>

@@ -15,16 +15,17 @@ import { t } from "@/lib/i18n";
 </script>
 
 <template>
-  <!-- Fokus awal di Batal, dan Esc = batal. -->
-  <AlertDialogRoot :open="!!question" @update:open="(open) => open || answer(false)">
+  <!-- Fokus awal di Batal, dan Esc = batal.
+       Mount portal hanya saat ada pertanyaan dan naikkan z-index agar selalu
+       berada di atas Dialog lain (termasuk dalam urutan DOM DismissableLayer). -->
+  <AlertDialogRoot v-if="question" :open="true" @update:open="(open) => open || answer(false)">
     <AlertDialogPortal>
       <AlertDialogOverlay
         data-slot="alert-dialog-overlay"
-        class="fixed inset-x-0 top-[var(--app-header-height)] bottom-0 z-50 animate-in bg-black/60 fade-in-0"
+        class="fixed inset-x-0 top-[var(--app-header-height)] bottom-0 z-[60] animate-in bg-black/60 fade-in-0"
       />
       <AlertDialogContent
-        v-if="question"
-        class="fixed top-[calc(50%+var(--app-header-height)/2)] left-1/2 z-50 flex max-h-[calc(100dvh-var(--app-header-height)-2rem)] flex-col w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 animate-in gap-4 overflow-y-auto rounded-[15px] border bg-card p-6 text-card-foreground shadow-lg outline-none fade-in-0 zoom-in-95"
+        class="fixed top-[calc(50%+var(--app-header-height)/2)] left-1/2 z-[60] flex max-h-[calc(100dvh-var(--app-header-height)-2rem)] flex-col w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 animate-in gap-4 overflow-y-auto rounded-[15px] border bg-card p-6 text-card-foreground shadow-lg outline-none fade-in-0 zoom-in-95"
       >
         <div class="min-h-0 space-y-2 overflow-y-auto overscroll-contain">
           <AlertDialogTitle class="font-display text-lg font-bold">{{ question.title }}</AlertDialogTitle>

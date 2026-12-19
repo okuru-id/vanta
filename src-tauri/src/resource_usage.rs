@@ -64,6 +64,15 @@ impl MemoryBreakdown {
     }
 }
 
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DbSize {
+    total_bytes: u64,
+    main_bytes: u64,
+    wal_bytes: u64,
+    shm_bytes: u64,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResourceUsage {
@@ -71,6 +80,8 @@ pub struct ResourceUsage {
     memory_bytes: u64,
     memory_kind: MemoryKind,
     memory_breakdown: MemoryBreakdown,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    db_size: Option<DbSize>,
 }
 
 impl Sampler {
@@ -116,13 +127,33 @@ impl Sampler {
             #[cfg(target_os = "linux")]
             vanta_memory_detail,
         );
+        let db_size = db_size_at(&crate::db::db_path());
         Some(ResourceUsage {
             cpu_percent,
             memory_bytes: memory_breakdown.total(),
             memory_kind,
             memory_breakdown,
+            db_size,
         })
     }
+}
+
+fn suffix_path(path: &std::path::Path, suffix: &str) -> std::path::PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(suffix);
+    std::path::PathBuf::from(os)
+}
+
+fn db_size_at(path: &std::path::Path) -> Option<DbSize> {
+    let main_bytes = std::fs::metadata(path).ok()?.len();
+    let wal_bytes = std::fs::metadata(suffix_path(path, "-wal")).map(|m| m.len()).unwrap_or(0);
+    let shm_bytes = std::fs::metadata(suffix_path(path, "-shm")).map(|m| m.len()).unwrap_or(0);
+    Some(DbSize {
+        total_bytes: main_bytes.saturating_add(wal_bytes).saturating_add(shm_bytes),
+        main_bytes,
+        wal_bytes,
+        shm_bytes,
+    })
 }
 
 fn is_webview(process: &Process) -> bool {
@@ -345,6 +376,46 @@ mod tests {
         assert_eq!(breakdown.total(), 80);
         assert_eq!(breakdown.detail, None);
     }
+
+    #[test]
+    fn db_size_at_sums_main_wal_and_shm_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "vanta-db-size-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("vanta.db");
+        std::fs::write(&db, vec![0u8; 4096]).unwrap();
+        std::fs::write(suffix_path(&db, "-wal"), vec![0u8; 1024]).unwrap();
+        std::fs::write(suffix_path(&db, "-shm"), vec![0u8; 256]).unwrap();
+
+        let size = db_size_at(&db);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            size,
+            Some(DbSize {
+                total_bytes: 5376,
+                main_bytes: 4096,
+                wal_bytes: 1024,
+                shm_bytes: 256,
+            })
+        );
+    }
+
+    #[test]
+    fn db_size_at_returns_none_when_db_file_missing() {
+        let path = std::env::temp_dir().join(format!(
+            "vanta-db-size-missing-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(db_size_at(&path), None);
+    }
 }
 
 #[tauri::command]
@@ -432,6 +503,14 @@ fn detail(secs: f64) -> serde_json::Value {
         "withDescendants": { "cpuPercent": (all_cpu * 10.0).round() / 10.0, "memoryMiB": mib(all_mem), "processes": rows.len() },
         "processes": rows.iter().take(25).map(|r| r.3.clone()).collect::<Vec<_>>(),
     });
+    if let Some(db) = db_size_at(&crate::db::db_path()) {
+        out["dbSize"] = serde_json::json!({
+            "totalMiB": mib(db.total_bytes),
+            "mainMiB": mib(db.main_bytes),
+            "walMiB": mib(db.wal_bytes),
+            "shmMiB": mib(db.shm_bytes),
+        });
+    }
     #[cfg(target_os = "linux")]
     {
         out["busyThreads"] = busy_threads(&system, root, before, secs);

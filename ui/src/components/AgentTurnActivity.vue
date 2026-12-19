@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
-import { useIntervalFn } from "@vueuse/core";
+import { computed, onUnmounted, ref, watch } from "vue";
+import { useDocumentVisibility, useIntervalFn, useMediaQuery } from "@vueuse/core";
+import { animate, type JSAnimation } from "animejs/animation";
+import { stagger } from "animejs/utils";
 import { Activity, Brain, BookOpen, Check, ChevronRight, CircleSlash, CircleX, Pencil, Search, ShieldAlert, SquareTerminal } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from "@/components/ui/collapsible";
@@ -12,33 +14,72 @@ import AgentActivityItem from "./AgentActivityItem.vue";
 
 /** One collapsible summary for all internal work of a turn. Collapsed it is at most three
  *  compact lines; streaming updates change its text, never its row count. */
-const props = defineProps<{ turn: TurnActivity; permissions: Set<string>; startedAt: number; cwd?: string; connecting?: boolean }>();
+const props = defineProps<{ turn: TurnActivity; permissions: Set<string>; startedAt: number; cwd?: string; connecting?: boolean; visible?: boolean }>();
 
 const ui = computed(() => turnDisclosure(props.turn.key));
 const PAGE = 50;
-
-// Gelombang digerakkan JS 5 langkah/detik, bukan animasi CSS 60 fps: di WebKitGTK tiap frame
-// animasi digambar CPU, jadi 9 kotak beranimasi terus membuat CPU tinggi selama agent bekerja.
-const now = ref(Date.now());
-const frame = ref(0);
-const { pause, resume } = useIntervalFn(() => {
-  frame.value++;
-  now.value = Date.now();
-}, 200, { immediate: false });
-watch(() => props.turn.live, live => {
-  now.value = Date.now();
-  if (live) {
-    frame.value = 0;
-    resume();
-  } else {
-    pause();
-  }
-}, { immediate: true });
-
 /** Kotak 3×3 menyala bergelombang diagonal dari kiri-atas ke kanan-bawah. */
-const TILES = Array.from({ length: 9 }, (_, i) => Math.floor(i / 3) + (i % 3));
-const PERIOD = 8; // langkah per putaran (1,6 detik)
-const level = (step: number) => ["on", "mid"][(frame.value - step + PERIOD * 9) % PERIOD] ?? "";
+const TILE_COUNT = 9;
+const WAVE_FPS = 20; // Batasi 20 fps agar halus sekaligus hemat CPU di WebKitGTK.
+
+// Animasi gelombang memakai Anime.js JS engine (subpath import agar tree-shakeable, bukan WAAPI)
+// sehingga tidak terkena bug CSS keyframes stuck di WebKitGTK dan tidak memicu re-render Vue per frame.
+// Engine Anime.js otomatis menghentikan rAF ketika animasi dijeda/direvert (visible=false atau document.hidden).
+const visibility = useDocumentVisibility();
+const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+const waveEl = ref<HTMLElement | null>(null);
+const timerActive = computed(() => props.turn.live && props.visible !== false && visibility.value !== "hidden");
+let waveAnim: JSAnimation | null = null;
+
+function disposeWave() {
+  if (!waveAnim) return;
+  waveAnim.revert(false);
+  waveAnim = null;
+}
+
+watch(
+  [() => props.turn.live, reducedMotion, waveEl],
+  ([live, reduced, el]) => {
+    disposeWave();
+    if (!live || !el || reduced) return;
+    const tiles = el.querySelectorAll<HTMLElement>(".tile");
+    if (!tiles.length) return;
+    waveAnim = animate(tiles, {
+      keyframes: {
+        "0%": { opacity: 0.25, y: 0, scale: 0.72 },
+        "50%": { opacity: 1, y: -1.25, scale: 1.06 },
+        "100%": { opacity: 0.25, y: 0, scale: 0.72 },
+      },
+      duration: 720,
+      delay: stagger(110, { grid: [3, 3], from: "first" }),
+      ease: "inOutSine",
+      frameRate: WAVE_FPS,
+      composition: "none",
+      autoplay: timerActive.value,
+      loop: true,
+    });
+  },
+  { immediate: true, flush: "post" },
+);
+
+watch(timerActive, active => {
+  if (!waveAnim) return;
+  if (active) waveAnim.play();
+  else waveAnim.pause();
+});
+
+const elapsedSec = ref(0);
+function syncElapsed() {
+  const sec = props.startedAt ? Math.max(0, Math.floor((Date.now() - props.startedAt) / 1000)) : 0;
+  if (sec !== elapsedSec.value) elapsedSec.value = sec;
+}
+const { pause, resume } = useIntervalFn(syncElapsed, 1000, { immediate: false });
+watch([timerActive, () => props.startedAt], ([active]) => {
+  syncElapsed();
+  if (active) resume();
+  else pause();
+}, { immediate: true });
+onUnmounted(disposeWave);
 
 function duration(ms: number) {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -50,7 +91,7 @@ function duration(ms: number) {
 
 const end = computed(() => props.turn.execution?.entry);
 const header = computed(() => {
-  if (props.turn.live) return { icon: undefined, label: props.connecting ? t("Menghubungkan", "Connecting") : t("Bekerja", "Working"), time: duration(now.value - props.startedAt), class: "" };
+  if (props.turn.live) return { icon: undefined, label: props.connecting ? t("Menghubungkan", "Connecting") : t("Bekerja", "Working"), time: duration(elapsedSec.value * 1000), class: "" };
   const e = end.value;
   if (!e) return { icon: Activity, label: t("Aktivitas", "Activity"), time: "", class: "" };
   if (e.status === "failed") return { icon: CircleX, label: t("Gagal setelah", "Failed after"), time: duration(e.duration), class: "text-destructive" };
@@ -120,9 +161,9 @@ const streamingItem = (item: ActivityItem) => props.turn.live && item.thought !=
 <template>
   <Collapsible v-model:open="ui.open" class="min-w-0 text-xs" :data-turn="turn.start" :aria-busy="turn.live">
     <CollapsibleTrigger as-child>
-      <Button variant="ghost" size="xs" class="-ml-1.5 h-6 max-w-full gap-1.5 px-1.5 text-[12.5px] font-normal text-muted-foreground hover:text-foreground">
-        <span v-if="turn.live" class="grid size-3.5 shrink-0 grid-cols-3 grid-rows-3 gap-px" aria-hidden="true">
-          <span v-for="(step, i) in TILES" :key="i" class="tile rounded-[1px] bg-primary" :class="level(step)" />
+      <Button variant="ghost" size="xs" class="-ml-1.5 h-6 max-w-full gap-1.5 px-1.5 text-[12.5px] font-normal text-muted-foreground transition-colors hover:text-foreground">
+        <span v-if="turn.live" ref="waveEl" class="wave grid size-3.5 shrink-0 grid-cols-3 grid-rows-3 gap-px" aria-hidden="true">
+          <span v-for="i in TILE_COUNT" :key="i" class="tile rounded-[1px] bg-primary" />
         </span>
         <component :is="header.icon" v-else class="size-3.5 shrink-0" :class="header.class" />
         <span :class="header.class" :role="turn.live ? 'status' : undefined">{{ header.label }}</span>
@@ -184,10 +225,14 @@ const streamingItem = (item: ActivityItem) => props.turn.live && item.thought !=
 </template>
 
 <style scoped>
-.tile { opacity: 0.25; transform: scale(0.7); }
-.tile.mid { opacity: 0.6; transform: scale(0.9); }
-.tile.on { opacity: 1; transform: translateY(-1.5px) scale(1.1); }
+.wave {
+  contain: layout style;
+}
+.tile {
+  opacity: 0.25;
+  transform: scale(0.72);
+}
 @media (prefers-reduced-motion: reduce) {
-  .tile, .tile.mid, .tile.on { opacity: 0.7; transform: none; }
+  .tile { opacity: 0.7; transform: none; }
 }
 </style>

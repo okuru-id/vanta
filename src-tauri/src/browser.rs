@@ -415,13 +415,21 @@ pub fn start_mcp(app: AppHandle) {
     });
 }
 
+/// Detail koneksi TCP MCP untuk jembatan khusus (mis. ekstensi Pi).
+pub fn mcp_endpoint(scope: &str, thread: Option<&str>) -> Option<(u16, String, String)> {
+    let (port, secret) = MCP.get()?;
+    Some((*port, secret.clone(), json!([scope, thread]).to_string()))
+}
+
 /// Daftar `mcpServers` untuk `session/new` ACP; kosong bila socket gagal dibuka.
 pub fn mcp_servers(scope: &str, thread: Option<&str>) -> Value {
-    let (Some((port, secret)), Ok(exe)) = (MCP.get(), crate::platform::self_exe()) else { return json!([]) };
+    let (Some((port, secret, context)), Ok(exe)) = (mcp_endpoint(scope, thread), crate::platform::self_exe()) else {
+        return json!([]);
+    };
     json!([{
         "name": "vanta",
         "command": exe.to_string_lossy(),
-        "args": ["--mcp-stdio", &port.to_string(), secret, &json!([scope, thread]).to_string()],
+        "args": ["--mcp-stdio", &port.to_string(), secret, context],
         "env": []
     }])
 }

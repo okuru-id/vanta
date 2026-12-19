@@ -206,8 +206,8 @@ const reloadPage = () => location.reload();
 const startPage = useDb<"connections" | "overview" | "vpn" | "ssh" | "agent" | "local">("vanta-start-page", "agent");
 const vaultTimeout = useDb("vanta-vault-hide-seconds", 30);
 const preferencePages = computed(() => ({
-  general:t("Umum","General"), terminal:"Terminal", agent:"Agent", notifications:t("Notifikasi","Notifications"), appearance:t("Tampilan","Appearance"),
-  remote:t("Akses HP","Phone access"), security:t("Keamanan","Security"), shortcuts:t("Pintasan","Shortcuts"), about:t("Tentang","About")
+  general:t("Umum","General"), terminal:"Terminal", agent:"Agent", appearance:t("Tampilan","Appearance"),
+  remote:t("Akses HP","Phone access"), shortcuts:t("Pintasan","Shortcuts")
 }));
 const defaultKey = useDb("vanta-default-key", "");
 const taskNotifications = useDb("vanta-task-notifications", true);
@@ -1219,7 +1219,7 @@ async function runSearchAction(item: SearchResult, operation: Operation, folder?
     if (kind === "actions" || kind === "pages") {
       paletteActions.value.find(c => c.id === id)?.run?.();
     } else if (kind === "preferences") {
-      preferenceTab.value = id;
+      preferenceTab.value = id in preferencePages.value ? id : "general";
       openMenu("preferences");
     } else if (kind === "ssh" || kind === "vpn") {
       const p = profiles.value.find(p => p.id === id);
@@ -2142,7 +2142,109 @@ async function installUpdate() {
           </Tabs>
           <!-- Panel preferensi: tiap panel punya key, jadi transisi berjalan saat tab berganti. -->
           <Transition name="tab-panel" mode="out-in">
-            <div v-if="preferenceTab === 'terminal'" key="terminal" class="grid gap-5">
+            <div v-if="preferenceTab === 'general'" key="general" class="grid gap-5">
+              <section class="rounded-[15px] border bg-card p-6">
+                <h2 class="mb-5 text-xl font-bold">{{ t("Umum", "General") }}</h2>
+                <FieldGroup class="gap-6">
+                  <SettingRow id="pref-lang" :label="t('Bahasa', 'Language')">
+                    <Select :model-value="lang" @update:model-value="(v) => setLang(v as Lang)">
+                      <SelectTrigger id="pref-lang" class="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent><SelectItem value="id">Indonesia</SelectItem><SelectItem value="en">English</SelectItem></SelectContent>
+                    </Select>
+                  </SettingRow>
+                  <SettingRow id="pref-start" :label="t('Halaman awal', 'Startup page')" :description="t('Vanta membuka AI Agent secara bawaan.', 'Vanta opens AI Agent by default.')">
+                    <Select v-model="startPage">
+                      <SelectTrigger id="pref-start" class="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent><SelectItem v-for="v in (['agent', 'overview', 'connections', 'vpn', 'ssh', 'local'] as const)" :key="v" :value="v">{{ title(v) }}</SelectItem></SelectContent>
+                    </Select>
+                  </SettingRow>
+                  <FieldSeparator />
+                  <SwitchField id="pref-autostart" :model-value="autostart" :label="t('Jalankan saat login', 'Launch at login')" :description="t('Vanta berjalan di tray setelah Anda masuk ke komputer.', 'Vanta starts in the tray after you sign in.')" @update:model-value="setAutostart" />
+                </FieldGroup>
+              </section>
+
+              <section class="rounded-[15px] border bg-card p-6">
+                <h2 class="mb-5 text-xl font-bold">{{ t("Notifikasi", "Notifications") }}</h2>
+                <FieldGroup class="gap-6">
+                  <SwitchField
+                    id="pref-task-notifications"
+                    v-model="taskNotifications"
+                    :label="t('Notifikasi sistem', 'System notifications')"
+                    :description="t('Tampilkan notifikasi saat task agent selesai, juga saat proses lain (koneksi, transfer, pembaruan, dll.) selesai atau gagal ketika jendela Vanta tidak aktif atau di tray.', 'Show a notification when an agent task finishes, and when other processes (connections, transfers, updates, etc.) finish or fail while the Vanta window is inactive or in the tray.')"
+                  />
+                  <SwitchField
+                    id="pref-task-notification-sound"
+                    v-model="taskNotificationSound"
+                    :disabled="!taskNotifications"
+                    :label="t('Suara notifikasi', 'Notification sound')"
+                    :description="t('Putar bunyi bersama notifikasi.', 'Play a sound with notifications.')"
+                  />
+                  <FieldSeparator />
+                  <SettingRow id="pref-notify-test" :label="t('Uji notifikasi', 'Test notification')" :description="t('Kirim satu notifikasi contoh sesuai pengaturan di atas.', 'Send a sample notification using the settings above.')">
+                    <Button id="pref-notify-test" variant="outline" class="justify-self-start" :disabled="!taskNotifications" @click="invoke('notify', { title: 'Vanta', body: t('Notifikasi berfungsi.', 'Notifications are working.') })">
+                      {{ t("Kirim notifikasi uji", "Send test notification") }}
+                    </Button>
+                  </SettingRow>
+                </FieldGroup>
+              </section>
+
+              <section class="rounded-[15px] border bg-card p-6">
+                <h2 class="mb-5 text-xl font-bold">{{ t("Keamanan", "Security") }}</h2>
+                <FieldGroup class="gap-6">
+                  <MasterPasswordSettings />
+                  <SettingRow id="pref-search-history" :label="t('Riwayat pencarian', 'Search history')">
+                    <Button id="pref-search-history" variant="outline" size="sm" :disabled="!searchHistory.length" @click="clearSearchHistory">{{ t("Hapus riwayat pencarian", "Clear search history") }}</Button>
+                  </SettingRow>
+                  <SettingRow id="pref-vault" :label="t('Sembunyikan isi Vault setelah', 'Hide revealed secrets after')">
+                    <Select v-model="vaultTimeout">
+                      <SelectTrigger id="pref-vault" class="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent><SelectItem v-for="n in [15, 30, 60]" :key="n" :value="n">{{ n }} {{ t("detik", "seconds") }}</SelectItem></SelectContent>
+                    </Select>
+                  </SettingRow>
+                </FieldGroup>
+              </section>
+
+              <section class="rounded-[15px] border bg-card p-6">
+                <h2 class="mb-5 text-xl font-bold">{{ t("Tentang", "About") }}</h2>
+                <FieldGroup class="gap-6">
+                  <SettingRow
+                    id="pref-update-channel"
+                    :label="t('Saluran pembaruan', 'Update channel')"
+                    :description="updateChannel === 'nightly'
+                      ? t('Mengikuti build Nightly terbaru dari main (prerelease). Anda dapat kembali ke Stabil kapan saja.', 'Follows the latest Nightly builds from main (prerelease). You can switch back to Stable at any time.')
+                      : t('Hanya menerima rilis stabil resmi. Pilih Nightly untuk mencoba fitur terbaru lebih awal.', 'Receives official stable releases only. Choose Nightly to try new features early.')"
+                  >
+                    <Select :model-value="updateChannel" :disabled="checking || updating !== null" @update:model-value="changeUpdateChannel">
+                      <SelectTrigger id="pref-update-channel" class="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="stable">{{ t("Stabil", "Stable") }}</SelectItem>
+                        <SelectItem value="nightly">Nightly</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </SettingRow>
+                  <FieldSeparator />
+                  <SettingRow
+                    id="pref-update"
+                    :label="`Vanta ${appVersion}`"
+                    :description="updateChannel === 'nightly'
+                      ? t('Periksa build Nightly terbaru di GitHub Releases.', 'Check GitHub Releases for the latest Nightly build.')
+                      : t('Periksa versi stabil terbaru di GitHub Releases.', 'Check GitHub Releases for the latest stable version.')"
+                  >
+                    <div class="flex flex-wrap items-center gap-2">
+                      <Button id="pref-update" variant="outline" :disabled="checking || updating !== null" @click="manualCheck">
+                        <RefreshCw :class="checking && 'animate-spin'" />{{ t("Cek pembaruan", "Check for updates") }}
+                      </Button>
+                      <Button v-if="newVersion" :disabled="updating !== null" @click="installUpdate">
+                        <LoaderCircle v-if="updating !== null" class="animate-spin" />
+                        <Download v-else />
+                        {{ updating === null ? t(`Perbarui ke ${newVersion}`, `Update to ${newVersion}`) : updating < 100 ? `${updating}%` : t("Memasang…", "Installing…") }}
+                      </Button>
+                    </div>
+                  </SettingRow>
+                </FieldGroup>
+              </section>
+            </div>
+            <div v-else-if="preferenceTab === 'terminal'" key="terminal" class="grid gap-5">
               <TerminalSettings />
             </div>
             <ShortcutSettings v-else-if="preferenceTab === 'shortcuts'" key="shortcuts" />
@@ -2150,25 +2252,8 @@ async function installUpdate() {
             <template v-else-if="preferenceTab === 'remote'">
               <RemoteAccessSettings v-if="!locked" key="remote" v-model="remoteTab" />
             </template>
-            <div v-else :key="preferenceTab" class="rounded-[15px] border bg-card p-6">
-            <FieldGroup class="gap-6">
-              <template v-if="preferenceTab === 'general'">
-                <SettingRow id="pref-lang" :label="t('Bahasa', 'Language')">
-                  <Select :model-value="lang" @update:model-value="(v) => setLang(v as Lang)">
-                    <SelectTrigger id="pref-lang" class="w-full"><SelectValue /></SelectTrigger>
-                    <SelectContent><SelectItem value="id">Indonesia</SelectItem><SelectItem value="en">English</SelectItem></SelectContent>
-                  </Select>
-                </SettingRow>
-                <SettingRow id="pref-start" :label="t('Halaman awal', 'Startup page')" :description="t('Vanta membuka AI Agent secara bawaan.', 'Vanta opens AI Agent by default.')">
-                  <Select v-model="startPage">
-                    <SelectTrigger id="pref-start" class="w-full"><SelectValue /></SelectTrigger>
-                    <SelectContent><SelectItem v-for="v in (['agent', 'overview', 'connections', 'vpn', 'ssh', 'local'] as const)" :key="v" :value="v">{{ title(v) }}</SelectItem></SelectContent>
-                  </Select>
-                </SettingRow>
-                <FieldSeparator />
-                <SwitchField id="pref-autostart" :model-value="autostart" :label="t('Jalankan saat login', 'Launch at login')" :description="t('Vanta berjalan di tray setelah Anda masuk ke komputer.', 'Vanta starts in the tray after you sign in.')" @update:model-value="setAutostart" />
-              </template>
-              <template v-else-if="preferenceTab === 'appearance'">
+            <div v-else key="appearance" class="rounded-[15px] border bg-card p-6">
+              <FieldGroup class="gap-6">
                 <SettingRow id="pref-mode" :label="t('Mode', 'Mode')" :description="t('Sistem mengikuti pengaturan terang/gelap komputer.', 'System follows the computer light/dark setting.')">
                   <Tabs :model-value="mode" @update:model-value="(v) => setMode(v as Mode)">
                     <AnimatedTabsList id="pref-mode" class="w-full">
@@ -2278,77 +2363,7 @@ async function installUpdate() {
                     </Button>
                   </SettingRow>
                 </template>
-              </template>
-              <template v-else-if="preferenceTab === 'notifications'">
-                <SwitchField
-                  id="pref-task-notifications"
-                  v-model="taskNotifications"
-                  :label="t('Notifikasi sistem', 'System notifications')"
-                  :description="t('Tampilkan notifikasi saat task agent selesai, juga saat proses lain (koneksi, transfer, pembaruan, dll.) selesai atau gagal ketika jendela Vanta tidak aktif atau di tray.', 'Show a notification when an agent task finishes, and when other processes (connections, transfers, updates, etc.) finish or fail while the Vanta window is inactive or in the tray.')"
-                />
-                <SwitchField
-                  id="pref-task-notification-sound"
-                  v-model="taskNotificationSound"
-                  :disabled="!taskNotifications"
-                  :label="t('Suara notifikasi', 'Notification sound')"
-                  :description="t('Putar bunyi bersama notifikasi.', 'Play a sound with notifications.')"
-                />
-                <FieldSeparator />
-                <SettingRow id="pref-notify-test" :label="t('Uji notifikasi', 'Test notification')" :description="t('Kirim satu notifikasi contoh sesuai pengaturan di atas.', 'Send a sample notification using the settings above.')">
-                  <Button id="pref-notify-test" variant="outline" class="justify-self-start" :disabled="!taskNotifications" @click="invoke('notify', { title: 'Vanta', body: t('Notifikasi berfungsi.', 'Notifications are working.') })">
-                    {{ t("Kirim notifikasi uji", "Send test notification") }}
-                  </Button>
-                </SettingRow>
-              </template>
-              <template v-else-if="preferenceTab === 'security'">
-                <MasterPasswordSettings />
-                <SettingRow id="pref-search-history" :label="t('Riwayat pencarian', 'Search history')">
-                  <Button id="pref-search-history" variant="outline" size="sm" :disabled="!searchHistory.length" @click="clearSearchHistory">{{ t("Hapus riwayat pencarian", "Clear search history") }}</Button>
-                </SettingRow>
-                <SettingRow id="pref-vault" :label="t('Sembunyikan isi Vault setelah', 'Hide revealed secrets after')">
-                  <Select v-model="vaultTimeout">
-                    <SelectTrigger id="pref-vault" class="w-full"><SelectValue /></SelectTrigger>
-                    <SelectContent><SelectItem v-for="n in [15, 30, 60]" :key="n" :value="n">{{ n }} {{ t("detik", "seconds") }}</SelectItem></SelectContent>
-                  </Select>
-                </SettingRow>
-              </template>
-              <template v-else>
-                <SettingRow
-                  id="pref-update-channel"
-                  :label="t('Saluran pembaruan', 'Update channel')"
-                  :description="updateChannel === 'nightly'
-                    ? t('Mengikuti build Nightly terbaru dari main (prerelease). Anda dapat kembali ke Stabil kapan saja.', 'Follows the latest Nightly builds from main (prerelease). You can switch back to Stable at any time.')
-                    : t('Hanya menerima rilis stabil resmi. Pilih Nightly untuk mencoba fitur terbaru lebih awal.', 'Receives official stable releases only. Choose Nightly to try new features early.')"
-                >
-                  <Select :model-value="updateChannel" :disabled="checking || updating !== null" @update:model-value="changeUpdateChannel">
-                    <SelectTrigger id="pref-update-channel" class="w-full"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="stable">{{ t("Stabil", "Stable") }}</SelectItem>
-                      <SelectItem value="nightly">Nightly</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </SettingRow>
-                <FieldSeparator />
-                <SettingRow
-                  id="pref-update"
-                  :label="`Vanta ${appVersion}`"
-                  :description="updateChannel === 'nightly'
-                    ? t('Periksa build Nightly terbaru di GitHub Releases.', 'Check GitHub Releases for the latest Nightly build.')
-                    : t('Periksa versi stabil terbaru di GitHub Releases.', 'Check GitHub Releases for the latest stable version.')"
-                >
-                  <div class="flex flex-wrap items-center gap-2">
-                    <Button id="pref-update" variant="outline" :disabled="checking || updating !== null" @click="manualCheck">
-                      <RefreshCw :class="checking && 'animate-spin'" />{{ t("Cek pembaruan", "Check for updates") }}
-                    </Button>
-                    <Button v-if="newVersion" :disabled="updating !== null" @click="installUpdate">
-                      <LoaderCircle v-if="updating !== null" class="animate-spin" />
-                      <Download v-else />
-                      {{ updating === null ? t(`Perbarui ke ${newVersion}`, `Update to ${newVersion}`) : updating < 100 ? `${updating}%` : t("Memasang…", "Installing…") }}
-                    </Button>
-                  </div>
-                </SettingRow>
-              </template>
-            </FieldGroup>
+              </FieldGroup>
             </div>
           </Transition>
         </section>

@@ -313,11 +313,11 @@ body:has([data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"]) [data
 }
 [data-slot="dialog-title"] { font-family: var(--font-display); font-size: 1.15rem; font-weight: 700; padding-right: 2rem; }
 [data-slot="dialog-description"] { line-height: 1.5; }
-[data-slot="dialog-close"] {
+[data-slot="dialog-content"] > [data-slot="dialog-close"] {
   display: grid; place-items: center; width: 2rem; height: 2rem; top: .85rem; right: .85rem;
   border-radius: 999px; opacity: .6;
 }
-[data-slot="dialog-close"]:hover { background: var(--accent); opacity: 1; }
+[data-slot="dialog-content"] > [data-slot="dialog-close"]:hover { background: var(--accent); opacity: 1; }
 :is([data-slot="dialog-content"], [role="alertdialog"]) [data-slot="dialog-footer"] {
   position: sticky; bottom: 0; z-index: 1; flex-wrap: wrap;
   margin: .25rem -1.5rem 0; padding: .9rem 1.5rem; border-top: 1px solid var(--border);

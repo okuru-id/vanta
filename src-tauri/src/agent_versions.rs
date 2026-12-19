@@ -621,7 +621,7 @@ pub async fn pi_provider_config(cwd: String, agent_dir: Option<String>) -> Resul
     Ok(PiProviderConfig { agent_dir: dir, providers })
 }
 
-async fn pi_agent_dir(cwd: &str, agent_dir: Option<String>) -> Result<PathBuf, String> {
+pub(crate) async fn pi_agent_dir(cwd: &str, agent_dir: Option<String>) -> Result<PathBuf, String> {
     let cwd = PathBuf::from(crate::acp::workdir(cwd)?);
     let agent_dir = match agent_dir {
         Some(dir) => Some(dir),
@@ -658,12 +658,54 @@ pub struct PiProviderConfig {
     providers: HashMap<String, PiConfiguredProvider>,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PiModelDetails {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Vec<String>>,
+}
+
+impl PiModelDetails {
+    fn is_empty(&self) -> bool {
+        self.name.is_none()
+            && self.context_window.is_none()
+            && self.max_tokens.is_none()
+            && self.reasoning.is_none()
+            && self.input.is_none()
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PiFetchedModel {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<Vec<String>>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PiConfiguredProvider {
     api: Option<String>,
     base_url: Option<String>,
     models: Vec<String>,
+    model_details: HashMap<String, PiModelDetails>,
     has_api_key: bool,
     api_key_env: Option<String>,
     auth: String,
@@ -708,12 +750,27 @@ fn parse_pi_providers(content: &str) -> serde_json::Result<HashMap<String, PiCon
             None => "piLogin",
             Some(_) => "custom",
         }.to_owned();
-        let models = config["models"].as_array().into_iter().flatten()
-            .filter_map(|model| model["id"].as_str().map(str::to_owned)).collect();
+        let mut models = Vec::new();
+        let mut model_details = HashMap::new();
+        for model in config["models"].as_array().into_iter().flatten() {
+            let Some(model_id) = model["id"].as_str() else { continue };
+            models.push(model_id.to_owned());
+            let details = PiModelDetails {
+                name: model["name"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned),
+                context_window: parse_positive_u64(&model["contextWindow"]),
+                max_tokens: parse_positive_u64(&model["maxTokens"]),
+                reasoning: model["reasoning"].as_bool(),
+                input: sanitize_pi_input_modalities(model.get("input")),
+            };
+            if !details.is_empty() {
+                model_details.insert(model_id.to_owned(), details);
+            }
+        }
         (id.clone(), PiConfiguredProvider {
             api,
             base_url,
             models,
+            model_details,
             has_api_key: key.is_some(),
             api_key_env,
             auth,
@@ -728,6 +785,8 @@ pub struct PiNewProvider {
     api: PiProviderApi,
     base_url: String,
     models: Vec<String>,
+    #[serde(default)]
+    model_details: HashMap<String, PiModelDetails>,
     auth: PiProviderAuth,
 }
 
@@ -738,6 +797,8 @@ pub struct PiUpdateProvider {
     api: Option<String>,
     base_url: Option<String>,
     models: Vec<String>,
+    #[serde(default)]
+    model_details: Option<HashMap<String, PiModelDetails>>,
     auth: PiUpdateProviderAuth,
 }
 
@@ -746,6 +807,7 @@ pub struct PiUpdateProvider {
 enum PiProviderApi {
     OpenaiCompletions,
     AnthropicMessages,
+    GoogleGenerativeAi,
 }
 
 #[derive(Deserialize)]
@@ -792,6 +854,156 @@ fn validate_pi_models(models: &[String], allow_empty: bool) -> Result<(), String
         return Err(tr("Isi ID model tanpa spasi, satu per baris.", "Enter model IDs without spaces, one per line.").into());
     }
     Ok(())
+}
+
+fn validate_pi_model_details(details: &HashMap<String, PiModelDetails>) -> Result<(), String> {
+    for item in details.values() {
+        if item.context_window == Some(0) {
+            return Err(tr("Context window model harus lebih besar dari 0.", "Model context window must be greater than 0.").into());
+        }
+        if item.max_tokens == Some(0) {
+            return Err(tr("Batas output token model harus lebih besar dari 0.", "Model max output tokens must be greater than 0.").into());
+        }
+    }
+    Ok(())
+}
+
+fn parse_positive_u64(value: &Value) -> Option<u64> {
+    if let Some(n) = value.as_u64() {
+        return (n > 0).then_some(n);
+    }
+    if let Some(n) = value.as_i64() {
+        return (n > 0).then_some(n as u64);
+    }
+    if let Some(n) = value.as_f64() {
+        if n.is_finite() && n >= 1.0 && n <= u64::MAX as f64 && n.fract() == 0.0 {
+            return Some(n as u64);
+        }
+    }
+    if let Some(s) = value.as_str() {
+        if let Ok(n) = s.trim().parse::<u64>() {
+            return (n > 0).then_some(n);
+        }
+    }
+    None
+}
+
+fn sanitize_pi_input_modalities(value: Option<&Value>) -> Option<Vec<String>> {
+    let arr = value?.as_array()?;
+    let mut has_text = false;
+    let mut has_image = false;
+    for entry in arr {
+        let Some(raw) = entry.as_str() else { continue };
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "text" => has_text = true,
+            "image" => has_image = true,
+            _ => {}
+        }
+    }
+    if has_image {
+        Some(vec!["text".into(), "image".into()])
+    } else if has_text {
+        Some(vec!["text".into()])
+    } else {
+        None
+    }
+}
+
+fn sanitize_pi_input_slice(values: &[String]) -> Option<Vec<String>> {
+    let mut has_text = false;
+    let mut has_image = false;
+    for raw in values {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "text" => has_text = true,
+            "image" => has_image = true,
+            _ => {}
+        }
+    }
+    if has_image {
+        Some(vec!["text".into(), "image".into()])
+    } else if has_text {
+        Some(vec!["text".into()])
+    } else {
+        None
+    }
+}
+
+fn apply_pi_model_details(
+    model_obj: &mut serde_json::Map<String, Value>,
+    details: Option<&PiModelDetails>,
+    sync_limits: bool,
+) {
+    if let Some(d) = details {
+        if let Some(name) = d.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            model_obj.insert("name".into(), Value::String(name.to_owned()));
+        }
+        match d.context_window {
+            Some(cw) if cw > 0 => {
+                model_obj.insert("contextWindow".into(), Value::from(cw));
+            }
+            None if sync_limits => {
+                model_obj.remove("contextWindow");
+            }
+            _ => {}
+        }
+        match d.max_tokens {
+            Some(mt) if mt > 0 => {
+                model_obj.insert("maxTokens".into(), Value::from(mt));
+            }
+            None if sync_limits => {
+                model_obj.remove("maxTokens");
+            }
+            _ => {}
+        }
+        if let Some(reasoning) = d.reasoning {
+            model_obj.insert("reasoning".into(), Value::Bool(reasoning));
+        }
+        if let Some(input) = d.input.as_deref().and_then(sanitize_pi_input_slice) {
+            model_obj.insert("input".into(), serde_json::json!(input));
+        }
+    } else if sync_limits {
+        model_obj.remove("contextWindow");
+        model_obj.remove("maxTokens");
+    }
+}
+
+fn build_pi_model_value(model_id: &str, details: Option<&PiModelDetails>) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("id".into(), Value::String(model_id.to_owned()));
+    apply_pi_model_details(&mut obj, details, false);
+    Value::Object(obj)
+}
+
+fn is_google_openai_compat(api: Option<&str>, base_url: Option<&str>) -> bool {
+    if api != Some("openai-completions") {
+        return false;
+    }
+    base_url
+        .and_then(|raw| url::Url::parse(raw).ok())
+        .and_then(|url| url.host_str().map(|host| host.eq_ignore_ascii_case("generativelanguage.googleapis.com")))
+        .unwrap_or(false)
+}
+
+fn apply_pi_provider_compat(obj: &mut serde_json::Map<String, Value>) {
+    let api = obj.get("api").and_then(Value::as_str);
+    let base_url = obj.get("baseUrl").and_then(Value::as_str);
+    if !is_google_openai_compat(api, base_url) {
+        return;
+    }
+    match obj.entry("compat") {
+        serde_json::map::Entry::Occupied(mut entry) => {
+            if let Some(compat) = entry.get_mut().as_object_mut() {
+                compat.entry("supportsStore").or_insert(Value::Bool(false));
+                compat.entry("supportsLongCacheRetention").or_insert(Value::Bool(false));
+            }
+        }
+        serde_json::map::Entry::Vacant(entry) => {
+            entry.insert(serde_json::json!({
+                "supportsStore": false,
+                "supportsLongCacheRetention": false,
+            }));
+        }
+    }
 }
 
 /// Insert one entry without reformatting the user's JSON or removing comments.
@@ -856,6 +1068,9 @@ fn replace_pi_provider(content: &mut String, update: &PiUpdateProvider) -> Resul
     }
 
     validate_pi_models(&update.models, true)?;
+    if let Some(details) = update.model_details.as_ref() {
+        validate_pi_model_details(details)?;
+    }
     if update.models.is_empty() {
         obj.remove("models");
     } else {
@@ -866,7 +1081,13 @@ fn replace_pi_provider(content: &mut String, update: &PiUpdateProvider) -> Resul
             .filter_map(|item| item.get("id").and_then(Value::as_str).map(|m| (m.to_owned(), item.clone())))
             .collect();
         let next_models = update.models.iter().map(|model_id| {
-            existing_models.remove(model_id).unwrap_or_else(|| serde_json::json!({ "id": model_id }))
+            let mut value = existing_models.remove(model_id).unwrap_or_else(|| serde_json::json!({ "id": model_id }));
+            if let Some(details_map) = update.model_details.as_ref() {
+                if let Some(map) = value.as_object_mut() {
+                    apply_pi_model_details(map, details_map.get(model_id), true);
+                }
+            }
+            value
         }).collect();
         obj.insert("models".into(), Value::Array(next_models));
     }
@@ -888,6 +1109,8 @@ fn replace_pi_provider(content: &mut String, update: &PiUpdateProvider) -> Resul
             obj.remove("apiKey");
         }
     }
+
+    apply_pi_provider_compat(&mut obj);
 
     let start = bom_len + (existing.get().as_ptr() as usize - masked.as_ptr() as usize);
     let end = start + existing.get().len();
@@ -1025,6 +1248,7 @@ pub async fn pi_add_provider(cwd: String, agent_dir: Option<String>, pi_command:
     }
     let base_url = parse_pi_base_url(&provider.base_url)?;
     validate_pi_models(&provider.models, true)?;
+    validate_pi_model_details(&provider.model_details)?;
     let dir = pi_agent_dir(&cwd, agent_dir).await?;
     let dirname = dir.to_str().ok_or_else(unavailable)?;
     let executable = pi_executable(pi_command);
@@ -1047,8 +1271,14 @@ pub async fn pi_add_provider(cwd: String, agent_dir: Option<String>, pi_command:
         "api": provider.api,
         "baseUrl": base_url,
     });
+    if let Some(obj) = config.as_object_mut() {
+        apply_pi_provider_compat(obj);
+    }
     if !provider.models.is_empty() {
-        config["models"] = provider.models.iter().map(|id| serde_json::json!({ "id": id })).collect::<Vec<_>>().into();
+        config["models"] = provider.models.iter()
+            .map(|model_id| build_pi_model_value(model_id, provider.model_details.get(model_id)))
+            .collect::<Vec<_>>()
+            .into();
     }
     match provider.auth {
         PiProviderAuth::Profile => config["apiKey"] = pi_default_env_key(id).into(),
@@ -1060,31 +1290,113 @@ pub async fn pi_add_provider(cwd: String, agent_dir: Option<String>, pi_command:
         .await.map_err(|_| unavailable())?
 }
 
-fn extract_pi_model_ids(body: &Value) -> Vec<String> {
+fn extract_pi_context_window(item: &Value) -> Option<u64> {
+    [
+        item.get("contextWindow"),
+        item.get("context_window"),
+        item.get("context_length"),
+        item.get("contextLength"),
+        item.get("inputTokenLimit"),
+        item.get("input_token_limit"),
+        item.get("max_input_tokens"),
+        item.get("maxInputTokens"),
+        item.get("max_model_len"),
+        item.get("max_context_length"),
+        item.get("max_context_tokens"),
+        item.get("n_ctx"),
+        item.get("top_provider").and_then(|v| v.get("context_length")),
+        item.get("limit").and_then(|v| v.get("context")),
+        item.get("limits").and_then(|v| v.get("context")),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(parse_positive_u64)
+}
+
+fn extract_pi_max_tokens(item: &Value) -> Option<u64> {
+    [
+        item.get("maxTokens"),
+        item.get("max_tokens"),
+        item.get("max_output_tokens"),
+        item.get("maxOutputTokens"),
+        item.get("outputTokenLimit"),
+        item.get("output_token_limit"),
+        item.get("max_completion_tokens"),
+        item.get("maxCompletionTokens"),
+        item.get("top_provider").and_then(|v| v.get("max_completion_tokens")),
+        item.get("limit").and_then(|v| v.get("output")),
+        item.get("limits").and_then(|v| v.get("output")),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(parse_positive_u64)
+}
+
+fn extract_pi_reasoning(item: &Value) -> Option<bool> {
+    if let Some(b) = item.get("reasoning").and_then(Value::as_bool) {
+        return Some(b);
+    }
+    if let Some(b) = item.get("thinking").and_then(Value::as_bool) {
+        return Some(b);
+    }
+    if item.get("supported_reasoning_levels").and_then(Value::as_array).is_some_and(|a| !a.is_empty()) {
+        return Some(true);
+    }
+    None
+}
+
+fn extract_pi_input_modalities(item: &Value) -> Option<Vec<String>> {
+    let raw = item.get("input")
+        .or_else(|| item.get("modalities").and_then(|v| v.get("input")))
+        .or_else(|| item.get("architecture").and_then(|v| v.get("input_modalities")));
+    let modalities = sanitize_pi_input_modalities(raw)?;
+    // Only emit when image input is supported; Pi defaults to ["text"].
+    modalities.iter().any(|m| m == "image").then_some(modalities)
+}
+
+fn extract_pi_model_name(item: &Value, id: &str) -> Option<String> {
+    let candidate = item.get("displayName").and_then(Value::as_str)
+        .or_else(|| {
+            if item.get("id").and_then(Value::as_str).is_some() {
+                item.get("name").and_then(Value::as_str)
+            } else {
+                None
+            }
+        });
+    candidate
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && *name != id)
+        .map(str::to_owned)
+}
+
+fn extract_pi_models(body: &Value) -> Vec<PiFetchedModel> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let mut push = |raw: &str| {
-        let trimmed = raw.trim();
-        let id = trimmed.strip_prefix("models/").unwrap_or(trimmed);
-        if !id.is_empty()
-            && !id.starts_with('-')
-            && !id.chars().any(|c| c.is_whitespace() || c.is_control())
-            && seen.insert(id.to_owned())
-        {
-            out.push(id.to_owned());
-        }
-    };
     let items = body.get("data").and_then(Value::as_array)
         .or_else(|| body.get("models").and_then(Value::as_array))
         .or_else(|| body.as_array());
     for item in items.into_iter().flatten() {
-        if let Some(id) = item.as_str() {
-            push(id);
-        } else if let Some(id) = item.get("id").and_then(Value::as_str) {
-            push(id);
-        } else if let Some(name) = item.get("name").and_then(Value::as_str) {
-            push(name);
+        let raw_id = item.as_str()
+            .or_else(|| item.get("id").and_then(Value::as_str))
+            .or_else(|| item.get("name").and_then(Value::as_str));
+        let Some(raw) = raw_id else { continue };
+        let trimmed = raw.trim();
+        let id = trimmed.strip_prefix("models/").unwrap_or(trimmed);
+        if id.is_empty()
+            || id.starts_with('-')
+            || id.chars().any(|c| c.is_whitespace() || c.is_control())
+            || !seen.insert(id.to_owned())
+        {
+            continue;
         }
+        out.push(PiFetchedModel {
+            id: id.to_owned(),
+            name: extract_pi_model_name(item, id),
+            context_window: extract_pi_context_window(item),
+            max_tokens: extract_pi_max_tokens(item),
+            reasoning: extract_pi_reasoning(item),
+            input: extract_pi_input_modalities(item),
+        });
     }
     out
 }
@@ -1098,16 +1410,21 @@ fn append_url_segments(base: &url::Url, segments: &[&str]) -> Option<url::Url> {
     Some(url)
 }
 
-fn pi_models_endpoints(base: &url::Url, is_anthropic: bool) -> Vec<url::Url> {
-    let ends_with_v1 = base.path_segments()
-        .and_then(|mut segments| segments.rfind(|seg| !seg.is_empty()))
-        .is_some_and(|last| last == "v1");
-    let paths: &[&[&str]] = if is_anthropic {
-        if ends_with_v1 { &[&["models"]] } else { &[&["v1", "models"], &["models"]] }
-    } else if ends_with_v1 {
-        &[&["models"]]
-    } else {
-        &[&["models"], &["v1", "models"], &["api", "tags"]]
+fn pi_models_endpoints(base: &url::Url, api: Option<&str>) -> Vec<url::Url> {
+    let last_segment = base.path_segments()
+        .and_then(|mut segments| segments.rfind(|seg| !seg.is_empty()));
+    let ends_with_v1 = last_segment == Some("v1");
+    let ends_with_google_version = matches!(last_segment, Some("v1" | "v1beta"));
+    let paths: &[&[&str]] = match api {
+        Some("anthropic-messages") => {
+            if ends_with_v1 { &[&["models"]] } else { &[&["v1", "models"], &["models"]] }
+        }
+        Some("google-generative-ai") => {
+            if ends_with_google_version { &[&["models"]] } else { &[&["v1beta", "models"], &["models"]] }
+        }
+        _ => {
+            if ends_with_v1 { &[&["models"]] } else { &[&["models"], &["v1", "models"], &["api", "tags"]] }
+        }
     };
     paths.iter().filter_map(|segments| append_url_segments(base, segments)).collect()
 }
@@ -1148,13 +1465,14 @@ async fn fetch_pi_models_http(
     base_url: &str,
     api: Option<&str>,
     api_key: Option<&str>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<PiFetchedModel>, String> {
     use reqwest::{redirect::Policy, StatusCode};
     const MAX_MODELS_BYTES: usize = 4 * 1024 * 1024;
     let parsed_url = url::Url::parse(&parse_pi_base_url(base_url)?)
         .map_err(|_| tr("URL dasar provider tidak valid.", "The provider base URL is invalid.").to_owned())?;
     let is_anthropic = api == Some("anthropic-messages");
-    let endpoints = pi_models_endpoints(&parsed_url, is_anthropic);
+    let is_google = api == Some("google-generative-ai");
+    let endpoints = pi_models_endpoints(&parsed_url, api);
     if endpoints.is_empty() {
         return Err(tr("URL dasar provider tidak valid.", "The provider base URL is invalid.").into());
     }
@@ -1171,6 +1489,10 @@ async fn fetch_pi_models_http(
             request = request.header("anthropic-version", "2023-06-01");
             if let Some(key) = api_key {
                 request = request.header("x-api-key", key);
+            }
+        } else if is_google {
+            if let Some(key) = api_key {
+                request = request.header("x-goog-api-key", key);
             }
         } else if let Some(key) = api_key {
             request = request.bearer_auth(key);
@@ -1201,7 +1523,42 @@ async fn fetch_pi_models_http(
                 "Format respons daftar model tidak dikenali.",
                 "Unrecognized model list response format.",
             ).to_owned())?;
-            return Ok(extract_pi_model_ids(&json));
+            let mut models = extract_pi_models(&json);
+            if is_google_openai_compat(api, Some(base_url)) && models.iter().any(|m| m.context_window.is_none()) {
+                let mut native_req = client.get("https://generativelanguage.googleapis.com/v1beta/models");
+                if let Some(key) = api_key {
+                    native_req = native_req.header("x-goog-api-key", key);
+                }
+                if let Ok(mut native_res) = native_req.send().await {
+                    if native_res.status().is_success() {
+                        let mut native_body = Vec::new();
+                        let mut ok = true;
+                        while let Ok(Some(chunk)) = native_res.chunk().await {
+                            if chunk.len() > MAX_MODELS_BYTES.saturating_sub(native_body.len()) {
+                                ok = false;
+                                break;
+                            }
+                            native_body.extend_from_slice(&chunk);
+                        }
+                        if ok {
+                            if let Ok(native_json) = serde_json::from_slice::<Value>(&native_body) {
+                                let native_map: HashMap<String, PiFetchedModel> = extract_pi_models(&native_json)
+                                    .into_iter()
+                                    .map(|m| (m.id.clone(), m))
+                                    .collect();
+                                for model in &mut models {
+                                    if let Some(native) = native_map.get(&model.id) {
+                                        if model.context_window.is_none() { model.context_window = native.context_window; }
+                                        if model.max_tokens.is_none() { model.max_tokens = native.max_tokens; }
+                                        if model.name.is_none() { model.name = native.name.clone(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(models);
         }
         last_status = Some(status);
         let can_fallback = matches!(status, StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED)
@@ -1241,7 +1598,7 @@ pub async fn pi_fetch_provider_models(
     api: Option<String>,
     base_url: String,
     api_key: Option<String>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<PiFetchedModel>, String> {
     let provided_key = api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()).map(str::to_owned);
     let resolved_key = match provided_key {
         Some(key) => Some(key),
@@ -1854,11 +2211,13 @@ mod tests {
             api: Some("anthropic-messages".into()),
             base_url: Some("https://api.example.test/".into()),
             models: vec!["m1".into(), "m2".into()],
+            model_details: None,
             auth: PiUpdateProviderAuth::Keep,
         }).unwrap();
         assert_eq!(updated_cfg.providers["kenari"].api.as_deref(), Some("anthropic-messages"));
         assert_eq!(updated_cfg.providers["kenari"].base_url.as_deref(), Some("https://api.example.test"));
         assert_eq!(updated_cfg.providers["kenari"].models, ["m1", "m2"]);
+        assert_eq!(updated_cfg.providers["kenari"].model_details.get("m1").and_then(|d| d.context_window), Some(64000));
         assert_eq!(updated_cfg.providers["kenari"].auth, "custom");
 
         let raw = std::fs::read_to_string(&path).unwrap();
@@ -1869,15 +2228,27 @@ mod tests {
         assert!(raw.contains("\"X-Test\":\"1\""));
         assert!(raw.contains("\"contextWindow\":64000"));
 
+        let mut google_details = HashMap::new();
+        google_details.insert("gemini-2.5-pro".into(), PiModelDetails {
+            context_window: Some(1_048_576),
+            max_tokens: Some(65_536),
+            reasoning: Some(true),
+            input: Some(vec!["text".into(), "image".into(), "pdf".into()]),
+            ..Default::default()
+        });
         let google_cfg = update_pi_provider(root.path().to_owned(), PiUpdateProvider {
             id: "google".into(),
             api: None,
             base_url: None,
             models: vec!["gemini-2.5-pro".into(), "gemini-2.5-flash".into()],
+            model_details: Some(google_details),
             auth: PiUpdateProviderAuth::Profile,
         }).unwrap();
         assert_eq!(google_cfg.providers["google"].api_key_env.as_deref(), Some("GEMINI_API_KEY"));
         assert_eq!(google_cfg.providers["google"].models, ["gemini-2.5-pro", "gemini-2.5-flash"]);
+        assert_eq!(google_cfg.providers["google"].model_details["gemini-2.5-pro"].context_window, Some(1_048_576));
+        assert_eq!(google_cfg.providers["google"].model_details["gemini-2.5-pro"].max_tokens, Some(65_536));
+        assert_eq!(google_cfg.providers["google"].model_details["gemini-2.5-pro"].input.as_deref(), Some(&["text".to_owned(), "image".to_owned()][..]));
 
         let after_remove = delete_pi_provider(root.path().to_owned(), "kenari").unwrap();
         assert!(!after_remove.providers.contains_key("kenari"));
@@ -1891,19 +2262,45 @@ mod tests {
     }
 
     #[test]
-    fn extracts_model_ids_from_common_provider_formats() {
-        assert_eq!(
-            extract_pi_model_ids(&serde_json::json!({
-                "data": [{ "id": "llama3.2" }, { "id": "qwen2.5-coder:7b" }, { "id": "llama3.2" }, { "id": "bad id" }]
-            })),
-            vec!["llama3.2", "qwen2.5-coder:7b"]
-        );
-        assert_eq!(
-            extract_pi_model_ids(&serde_json::json!({
-                "models": [{ "name": "models/gemini-2.5-pro" }, { "name": "gemma3:4b" }]
-            })),
-            vec!["gemini-2.5-pro", "gemma3:4b"]
-        );
+    fn extracts_model_ids_and_metadata_from_common_provider_formats() {
+        let openai = extract_pi_models(&serde_json::json!({
+            "data": [
+                {
+                    "id": "deepseek-v4-1-flash-1214",
+                    "name": "DeepSeek V4.1 Flash 1214",
+                    "context_length": 1_000_000,
+                    "max_output_tokens": 384_000,
+                    "reasoning": true,
+                    "modalities": { "input": ["text", "image", "file"] }
+                },
+                { "id": "qwen2.5-coder:7b", "top_provider": { "context_length": 131_072, "max_completion_tokens": 8192 } },
+                { "id": "deepseek-v4-1-flash-1214" },
+                { "id": "bad id" }
+            ]
+        }));
+        assert_eq!(openai.len(), 2);
+        assert_eq!(openai[0].id, "deepseek-v4-1-flash-1214");
+        assert_eq!(openai[0].name.as_deref(), Some("DeepSeek V4.1 Flash 1214"));
+        assert_eq!(openai[0].context_window, Some(1_000_000));
+        assert_eq!(openai[0].max_tokens, Some(384_000));
+        assert_eq!(openai[0].reasoning, Some(true));
+        assert_eq!(openai[0].input.as_deref(), Some(&["text".to_owned(), "image".to_owned()][..]));
+        assert_eq!(openai[1].id, "qwen2.5-coder:7b");
+        assert_eq!(openai[1].context_window, Some(131_072));
+        assert_eq!(openai[1].max_tokens, Some(8192));
+
+        let google = extract_pi_models(&serde_json::json!({
+            "models": [
+                { "name": "models/gemini-2.5-pro", "displayName": "Gemini 2.5 Pro", "inputTokenLimit": 1_048_576, "outputTokenLimit": 65_536 },
+                { "name": "gemma3:4b" }
+            ]
+        }));
+        assert_eq!(google.len(), 2);
+        assert_eq!(google[0].id, "gemini-2.5-pro");
+        assert_eq!(google[0].name.as_deref(), Some("Gemini 2.5 Pro"));
+        assert_eq!(google[0].context_window, Some(1_048_576));
+        assert_eq!(google[0].max_tokens, Some(65_536));
+        assert_eq!(google[1].id, "gemma3:4b");
     }
 
     #[tokio::test]
@@ -1915,8 +2312,9 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             for (expected_path, expected_header, body) in [
-                ("/v1/models", "authorization: bearer sk-openai", r#"{"data":[{"id":"gpt-4o"},{"id":"llama3.2"}]}"#),
-                ("/v1/models", "x-api-key: sk-anth", r#"{"data":[{"id":"claude-sonnet-4-5"}]}"#),
+                ("/v1/models", "authorization: bearer sk-openai", r#"{"data":[{"id":"gpt-4o","context_length":128000},{"id":"llama3.2"}]}"#),
+                ("/v1/models", "x-api-key: sk-anth", r#"{"data":[{"id":"claude-sonnet-4-5","max_input_tokens":200000,"max_tokens":64000}]}"#),
+                ("/v1beta/models", "x-goog-api-key: sk-goog", r#"{"models":[{"name":"models/gemini-2.5-pro","inputTokenLimit":1048576,"outputTokenLimit":65536}]}"#),
             ] {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -1947,15 +2345,47 @@ mod tests {
             Some("openai-completions"),
             Some("sk-openai"),
         ).await.unwrap();
-        assert_eq!(openai_models, vec!["gpt-4o", "llama3.2"]);
+        assert_eq!(openai_models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["gpt-4o", "llama3.2"]);
+        assert_eq!(openai_models[0].context_window, Some(128_000));
 
         let anthropic_models = fetch_pi_models_http(
             &format!("http://{addr}"),
             Some("anthropic-messages"),
             Some("sk-anth"),
         ).await.unwrap();
-        assert_eq!(anthropic_models, vec!["claude-sonnet-4-5"]);
+        assert_eq!(anthropic_models[0].id, "claude-sonnet-4-5");
+        assert_eq!(anthropic_models[0].context_window, Some(200_000));
+        assert_eq!(anthropic_models[0].max_tokens, Some(64_000));
+
+        let google_models = fetch_pi_models_http(
+            &format!("http://{addr}/v1beta"),
+            Some("google-generative-ai"),
+            Some("sk-goog"),
+        ).await.unwrap();
+        assert_eq!(google_models[0].id, "gemini-2.5-pro");
+        assert_eq!(google_models[0].context_window, Some(1_048_576));
+        assert_eq!(google_models[0].max_tokens, Some(65_536));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn google_openai_compat_sets_supports_store_false() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("models.json");
+        std::fs::write(&path, r#"{"providers":{"google":{"api":"openai-completions","baseUrl":"https://generativelanguage.googleapis.com/v1beta/openai","apiKey":"$GEMINI_API_KEY"}}}"#).unwrap();
+
+        update_pi_provider(root.path().to_owned(), PiUpdateProvider {
+            id: "google".into(),
+            api: Some("openai-completions".into()),
+            base_url: Some("https://generativelanguage.googleapis.com/v1beta/openai".into()),
+            models: vec!["gemini-2.5-pro".into()],
+            model_details: None,
+            auth: PiUpdateProviderAuth::Profile,
+        }).unwrap();
+
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["providers"]["google"]["compat"]["supportsStore"], Value::Bool(false));
+        assert_eq!(saved["providers"]["google"]["compat"]["supportsLongCacheRetention"], Value::Bool(false));
     }
 
     #[test]

@@ -9,6 +9,7 @@ mod acp;
 mod agent_providers;
 mod jcode;
 mod opencode;
+mod pi_mcp;
 mod activity_log;
 mod agent_versions;
 mod browser;
@@ -74,9 +75,12 @@ use tauri::Manager;
 // can then leave multi-MiB buffers resident in each worker's heap.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn configure_desktop_allocator() {
-    // SAFETY: glibc accepts this positive byte threshold. Set it before
+    // SAFETY: glibc accepts these positive byte thresholds. Set them before
     // starting GTK and Tauri workers, only in the desktop process.
-    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 512 * 1024); }
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 512 * 1024);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 128 * 1024);
+    }
 }
 
 fn main() {
@@ -125,6 +129,8 @@ fn main() {
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     configure_desktop_allocator();
+    #[cfg(target_os = "linux")]
+    desktop::configure_webview_env();
 
     let context = tauri::generate_context!();
     #[cfg(target_os = "linux")]

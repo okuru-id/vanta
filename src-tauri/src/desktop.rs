@@ -2,6 +2,63 @@
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
 
+#[cfg(target_os = "linux")]
+static INJECTED_WEBVIEW_ENV: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+
+/// Setel batas memori JSC dan glibc untuk proses anak WebKitGTK sebelum thread lain dimulai.
+/// Variabel yang disuntikkan Vanta dilepas kembali saat menjalankan terminal atau agent CLI.
+#[cfg(target_os = "linux")]
+pub(crate) fn configure_webview_env() {
+    const DEFAULTS: [(&str, &str); 5] = [
+        // JSC menskalakan ambang GC dari total RAM fisik; batasi agar GC lebih cepat bekerja
+        // tanpa terlalu agresif memicu jeda main-thread saat streaming.
+        ("JSC_forceRAMSize", "536870912"),
+        ("JSC_aggressiveHeapThresholdInMB", "256"),
+        // Batasi arena dan ambang mmap/trim glibc pada WebKitWebProcess & WebKitNetworkProcess.
+        ("MALLOC_ARENA_MAX", "2"),
+        ("MALLOC_MMAP_THRESHOLD_", "524288"),
+        ("MALLOC_TRIM_THRESHOLD_", "131072"),
+    ];
+    let _ = INJECTED_WEBVIEW_ENV.get_or_init(|| {
+        let mut injected = Vec::new();
+        for (key, value) in DEFAULTS {
+            if std::env::var_os(key).is_none() {
+                std::env::set_var(key, value);
+                injected.push(key);
+            }
+        }
+        injected
+    });
+}
+
+/// Hapus variabel env WebView yang disuntikkan Vanta agar tidak diwariskan ke shell/agent user.
+#[cfg(target_os = "linux")]
+pub(crate) fn strip_webview_env(cmd: &mut std::process::Command) {
+    if let Some(keys) = INJECTED_WEBVIEW_ENV.get() {
+        for key in keys {
+            cmd.env_remove(key);
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn strip_webview_env(_cmd: &mut std::process::Command) {}
+
+#[cfg(target_os = "linux")]
+fn configure_memory_pressure() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        use webkit2gtk::{MemoryPressureSettings, WebsiteDataManager};
+        let mut settings = MemoryPressureSettings::new();
+        settings.set_memory_limit(512);
+        settings.set_conservative_threshold(0.65);
+        settings.set_strict_threshold(0.85);
+        settings.set_kill_threshold(0.0);
+        settings.set_poll_interval(30.0);
+        WebsiteDataManager::set_memory_pressure_settings(&mut settings);
+    });
+}
+
 #[derive(Default)]
 pub(crate) struct Desktop(Mutex<Lifecycle>);
 
@@ -49,6 +106,15 @@ impl Lifecycle {
 
 pub(crate) fn hidden(app: &AppHandle) {
     app.state::<Desktop>().0.lock().unwrap().hidden = true;
+    #[cfg(target_os = "linux")]
+    if let Some(window) = app.get_webview_window("main") {
+        use webkit2gtk::{WebContextExt, WebViewExt};
+        let _ = window.with_webview(|v| {
+            if let Some(ctx) = v.inner().context() {
+                ctx.clear_cache();
+            }
+        });
+    }
 }
 
 pub(crate) fn loading(app: &AppHandle) {
@@ -65,6 +131,7 @@ pub(crate) fn show(app: &AppHandle) -> tauri::Result<()> {
         Some(window) => window,
         #[cfg(target_os = "linux")]
         None => {
+            configure_memory_pressure();
             let config = app
                 .config()
                 .app
@@ -190,12 +257,20 @@ fn configure(app: &tauri::AppHandle, w: &tauri::WebviewWindow) {
     // jendela transparan tanpa bingkai menghilang.
     {
         use gtk::prelude::ObjectExt;
-        use webkit2gtk::{CacheModel, WebContextExt, WebProcessTerminationReason, WebViewExt};
+        use webkit2gtk::{CacheModel, SettingsExt, WebContextExt, WebProcessTerminationReason, WebViewExt};
         let app_handle = app.clone();
         if let Err(err) = w.with_webview(move |v| {
             let webview = v.inner();
             if let Some(ctx) = webview.context() {
                 ctx.set_cache_model(CacheModel::DocumentViewer);
+            }
+            if let Some(settings) = webview.settings() {
+                settings.set_enable_page_cache(false);
+                settings.set_enable_offline_web_application_cache(false);
+                settings.set_enable_dns_prefetching(false);
+                settings.set_enable_webgl(false);
+                settings.set_enable_media(false);
+                settings.set_enable_mediasource(false);
             }
             let recovery = std::cell::RefCell::new(WebProcessRecovery::new());
             webview.connect_web_process_terminated(move |view, reason| {

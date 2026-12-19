@@ -51,7 +51,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { dbGet, dbSet } from "@/lib/db";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { isPi, piProvider, rememberPiModel, type PiConfiguredProvider, type PiProviderConfig, type PiProviders } from "@/lib/piProviders";
+import { formatPiContextWindow, isPi, piProvider, rememberPiModel, type PiConfiguredProvider, type PiFetchedModel, type PiModelDetails, type PiProviderConfig, type PiProviders } from "@/lib/piProviders";
 import { posixQuote, psQuote } from "@/lib/agentCommands";
 import { isWindows } from "@/lib/os";
 import { isJcode, isOpenCode, providerBaseUrl, providerKey as customProviderKey, providerModels, type AgentProvider, type AgentProviderDraft } from "@/lib/agentProviders";
@@ -117,6 +117,7 @@ interface PiProviderFormState {
   api: string;
   baseUrl: string;
   models: string;
+  modelDetails: Record<string, PiModelDetails>;
   auth: "profile" | "piLogin" | "none" | "keep";
   apiKey: string;
   hadBaseUrl: boolean;
@@ -129,6 +130,7 @@ const piProviderForm = ref<PiProviderFormState>({
   api: "openai-completions",
   baseUrl: "",
   models: "",
+  modelDetails: {},
   auth: "profile",
   apiKey: "",
   hadBaseUrl: false,
@@ -136,8 +138,11 @@ const piProviderForm = ref<PiProviderFormState>({
   hadCustomAuth: false,
   originalApi: null,
 });
-const piProviderUrlPlaceholder = computed(() => piProviderForm.value.api === "anthropic-messages"
-  ? "https://api.example.com" : "https://api.example.com/v1");
+const piProviderUrlPlaceholder = computed(() => {
+  if (piProviderForm.value.api === "anthropic-messages") return "https://api.example.com";
+  if (piProviderForm.value.api === "google-generative-ai") return "https://generativelanguage.googleapis.com/v1beta";
+  return "https://api.example.com/v1";
+});
 const piProviderApiOptions = computed(() => {
   const options: { value: string; label: string }[] = [];
   if (piProviderFormMode.value === "edit" && !piProviderForm.value.originalApi && !piProviderForm.value.hadBaseUrl) {
@@ -146,6 +151,7 @@ const piProviderApiOptions = computed(() => {
   options.push(
     { value: "openai-completions", label: "OpenAI Chat Completions" },
     { value: "anthropic-messages", label: "Anthropic Messages" },
+    { value: "google-generative-ai", label: "Google Generative AI" },
   );
   const extra = piProviderForm.value.originalApi;
   if (extra && !options.some((option) => option.value === extra)) {
@@ -158,8 +164,9 @@ const savingPiProvider = ref(false);
 const removingPiProviderId = ref("");
 const piProviderFormError = ref("");
 const fetchingPiModels = ref(false);
-const fetchedPiModels = ref<string[]>([]);
+const fetchedPiModels = ref<PiFetchedModel[]>([]);
 const piModelSearch = ref("");
+const piSelectedModelSearch = ref("");
 const piFetchError = ref("");
 const piFetchNotice = ref("");
 const editingPi = computed(() => !!draft.value && isPi(draft.value.command));
@@ -185,17 +192,56 @@ function setDraftEnvVar(key: string, value: string) {
   else if (index >= 0 && !value) env.splice(index, 1);
   else if (index >= 0) env[index]!.value = value;
 }
-const piFormSelectedModels = computed(() => new Set(providerModels(piProviderForm.value.models)));
+const piFormSelectedModelList = computed(() => providerModels(piProviderForm.value.models));
+const piFormSelectedModels = computed(() => new Set(piFormSelectedModelList.value));
+const filteredSelectedPiModels = computed(() => {
+  const q = piSelectedModelSearch.value.trim().toLowerCase();
+  if (!q) return piFormSelectedModelList.value;
+  return piFormSelectedModelList.value.filter(id => id.toLowerCase().includes(q));
+});
 const filteredFetchedPiModels = computed(() => {
   const q = piModelSearch.value.trim().toLowerCase();
   if (!q) return fetchedPiModels.value;
-  return fetchedPiModels.value.filter(id => id.toLowerCase().includes(q));
+  return fetchedPiModels.value.filter(model =>
+    model.id.toLowerCase().includes(q) || !!model.name?.toLowerCase().includes(q),
+  );
 });
 function resetPiModelFetch() {
   fetchedPiModels.value = [];
   piModelSearch.value = "";
+  piSelectedModelSearch.value = "";
   piFetchError.value = "";
   piFetchNotice.value = "";
+}
+function clonePiModelDetails(source?: Record<string, PiModelDetails>): Record<string, PiModelDetails> {
+  const copy: Record<string, PiModelDetails> = {};
+  for (const [id, detail] of Object.entries(source ?? {})) {
+    copy[id] = { ...detail, ...(detail.input ? { input: [...detail.input] } : {}) };
+  }
+  return copy;
+}
+function setPiModelLimit(modelId: string, field: "contextWindow" | "maxTokens", value: string | number) {
+  const digits = String(value).replace(/[^\d]/g, "");
+  const current = { ...(piProviderForm.value.modelDetails[modelId] ?? {}) };
+  if (!digits) {
+    delete current[field];
+  } else {
+    const parsed = Number.parseInt(digits, 10);
+    if (Number.isSafeInteger(parsed) && parsed > 0) current[field] = parsed;
+    else delete current[field];
+  }
+  piProviderForm.value.modelDetails = { ...piProviderForm.value.modelDetails, [modelId]: current };
+}
+function piModelTooltip(item: PiConfiguredProvider, modelId: string) {
+  const details = item.modelDetails?.[modelId];
+  const parts = [t("Jadikan model default", "Set as default model")];
+  if (details?.contextWindow) {
+    parts.push(`${t("Konteks", "Context")}: ${details.contextWindow.toLocaleString()}`);
+  }
+  if (details?.maxTokens) {
+    parts.push(`${t("Maks output", "Max output")}: ${details.maxTokens.toLocaleString()}`);
+  }
+  return parts.join(" · ");
 }
 watch(editingPi, (active) => {
   if (active && activeTab.value === "model") activeTab.value = "pi-providers";
@@ -250,6 +296,7 @@ function configurePiAuth(id: string) {
 function piApiLabel(api: string | null) {
   if (api === "openai-completions") return "OpenAI";
   if (api === "anthropic-messages") return "Anthropic";
+  if (api === "google-generative-ai") return "Google";
   return api || "";
 }
 function piAuthLabel(item: PiConfiguredProvider) {
@@ -264,6 +311,7 @@ function openAddPiProviderForm() {
     api: "openai-completions",
     baseUrl: "",
     models: "",
+    modelDetails: {},
     auth: "profile",
     apiKey: "",
     hadBaseUrl: false,
@@ -285,6 +333,7 @@ function openEditPiProviderForm(id: string) {
     api: existing.api || (existing.baseUrl ? "openai-completions" : PI_API_DEFAULT),
     baseUrl: existing.baseUrl ?? "",
     models: existing.models.join("\n"),
+    modelDetails: clonePiModelDetails(existing.modelDetails),
     auth: existing.auth === "custom" ? "keep" : existing.auth,
     apiKey: draft.value?.env.find(e => e.key.trim() === envKey)?.value ?? "",
     hadBaseUrl: !!existing.baseUrl,
@@ -311,7 +360,7 @@ function toggleFetchedPiModel(modelId: string) {
   piProviderForm.value.models = next.join("\n");
 }
 function selectAllFetchedPiModels() {
-  const merged = [...new Set([...providerModels(piProviderForm.value.models), ...filteredFetchedPiModels.value])];
+  const merged = [...new Set([...providerModels(piProviderForm.value.models), ...filteredFetchedPiModels.value.map(m => m.id)])];
   piProviderForm.value.models = merged.join("\n");
 }
 function clearPiFormModels() {
@@ -334,7 +383,7 @@ async function fetchPiProviderModels() {
   piFetchError.value = "";
   piFetchNotice.value = "";
   try {
-    const models = await invoke<string[]>("pi_fetch_provider_models", {
+    const models = await invoke<PiFetchedModel[]>("pi_fetch_provider_models", {
       cwd,
       agentDir,
       providerId: row.id.trim() || null,
@@ -348,12 +397,33 @@ async function fetchPiProviderModels() {
       piFetchError.value = t("API tidak mengembalikan daftar model.", "The API did not return any models.");
       return;
     }
+    const nextDetails = { ...row.modelDetails };
+    let detectedContextCount = 0;
+    for (const model of models) {
+      const prev = nextDetails[model.id] ?? {};
+      const merged: PiModelDetails = {
+        ...prev,
+        ...(model.name ? { name: model.name } : {}),
+        ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
+        ...(model.maxTokens ? { maxTokens: model.maxTokens } : {}),
+        ...(model.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
+        ...(model.input?.length ? { input: [...model.input] } : {}),
+      };
+      if (model.contextWindow) detectedContextCount += 1;
+      if (Object.keys(merged).length) nextDetails[model.id] = merged;
+    }
+    row.modelDetails = nextDetails;
     fetchedPiModels.value = models;
     piModelSearch.value = "";
     if (!providerModels(row.models).length && models.length <= 20) {
-      row.models = models.join("\n");
+      row.models = models.map(m => m.id).join("\n");
     }
-    piFetchNotice.value = t(`${models.length} model ditemukan dari API.`, `${models.length} models found from API.`);
+    piFetchNotice.value = detectedContextCount > 0
+      ? t(
+        `${models.length} model ditemukan (${detectedContextCount} dengan info context window).`,
+        `${models.length} models found (${detectedContextCount} with context window metadata).`,
+      )
+      : t(`${models.length} model ditemukan dari API.`, `${models.length} models found from API.`);
   } catch (error) {
     if (piProviderForm.value === row) piFetchError.value = String(error);
   } finally {
@@ -391,6 +461,18 @@ async function savePiProviderForm() {
     piProviderFormError.value = t("URL dasar provider tidak valid.", "The provider base URL is invalid.");
     return;
   }
+  const modelDetails: Record<string, PiModelDetails> = {};
+  for (const modelId of models) {
+    const entry = row.modelDetails[modelId];
+    if (!entry) continue;
+    const cleaned: PiModelDetails = {};
+    if (entry.name?.trim()) cleaned.name = entry.name.trim();
+    if (entry.contextWindow && entry.contextWindow > 0) cleaned.contextWindow = entry.contextWindow;
+    if (entry.maxTokens && entry.maxTokens > 0) cleaned.maxTokens = entry.maxTokens;
+    if (entry.reasoning !== undefined) cleaned.reasoning = entry.reasoning;
+    if (entry.input?.length) cleaned.input = entry.input;
+    if (Object.keys(cleaned).length) modelDetails[modelId] = cleaned;
+  }
   const cwd = d.cwd;
   const configuredDir = draftEnv.value.PI_CODING_AGENT_DIR ?? null;
   const agentDir = configuredDir ?? piConfig.value?.agentDir ?? null;
@@ -402,7 +484,7 @@ async function savePiProviderForm() {
         cwd,
         agentDir,
         piCommand: draftEnv.value.PI_ACP_PI_COMMAND ?? null,
-        provider: { id, baseUrl, models, api: row.api, auth: row.auth },
+        provider: { id, baseUrl, models, modelDetails, api: row.api, auth: row.auth },
       })
       : await invoke<PiProviderConfig>("pi_update_provider", {
         cwd,
@@ -412,6 +494,7 @@ async function savePiProviderForm() {
           api: row.api === PI_API_DEFAULT ? null : row.api,
           baseUrl: baseUrl || null,
           models,
+          modelDetails,
           auth: row.auth,
         },
       });
@@ -1343,18 +1426,66 @@ watch(highlighted, (id) => {
                         />
                         <div class="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto overscroll-contain pr-0.5">
                           <Button
-                            v-for="modelId in filteredFetchedPiModels"
-                            :key="modelId"
+                            v-for="model in filteredFetchedPiModels"
+                            :key="model.id"
                             type="button"
                             size="xs"
-                            :variant="piFormSelectedModels.has(modelId) ? 'default' : 'outline'"
+                            :variant="piFormSelectedModels.has(model.id) ? 'default' : 'outline'"
                             class="h-6 max-w-full gap-1 px-2 font-mono text-[11px]"
-                            @click="toggleFetchedPiModel(modelId)"
+                            :title="model.contextWindow ? `${model.id} · ${t('Konteks', 'Context')}: ${model.contextWindow.toLocaleString()}` : model.id"
+                            @click="toggleFetchedPiModel(model.id)"
                           >
-                            <Check v-if="piFormSelectedModels.has(modelId)" class="size-3 shrink-0" aria-hidden="true" />
-                            <span class="truncate">{{ modelId }}</span>
+                            <Check v-if="piFormSelectedModels.has(model.id)" class="size-3 shrink-0" aria-hidden="true" />
+                            <span class="truncate">{{ model.id }}</span>
+                            <span v-if="model.contextWindow" class="shrink-0 opacity-70">{{ formatPiContextWindow(model.contextWindow) }}</span>
                           </Button>
                         </div>
+                      </div>
+                      <div v-if="piFormSelectedModelList.length" class="space-y-2 rounded-md border bg-muted/15 p-2.5">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                          <span class="text-xs font-medium text-muted-foreground">
+                            {{ t("Context window & max output per model", "Context window & max output per model") }}
+                          </span>
+                          <Input
+                            v-if="piFormSelectedModelList.length > 6"
+                            v-model="piSelectedModelSearch"
+                            class="h-7 w-44 text-xs"
+                            :placeholder="t('Filter model terpilih…', 'Filter selected models…')"
+                            @keydown.enter.prevent
+                          />
+                        </div>
+                        <div class="max-h-44 space-y-1.5 overflow-y-auto overscroll-contain pr-0.5">
+                          <div
+                            v-for="modelId in filteredSelectedPiModels"
+                            :key="modelId"
+                            class="grid grid-cols-[minmax(0,1fr)_6.5rem_6rem] items-center gap-2"
+                          >
+                            <span class="truncate font-mono text-xs" :title="modelId">{{ modelId }}</span>
+                            <Input
+                              :model-value="piProviderForm.modelDetails[modelId]?.contextWindow ?? ''"
+                              type="text"
+                              inputmode="numeric"
+                              class="h-7 px-2 font-mono text-xs tabular-nums"
+                              placeholder="128000"
+                              :aria-label="t(`Context window untuk ${modelId}`, `Context window for ${modelId}`)"
+                              @update:model-value="setPiModelLimit(modelId, 'contextWindow', $event)"
+                              @keydown.enter.prevent
+                            />
+                            <Input
+                              :model-value="piProviderForm.modelDetails[modelId]?.maxTokens ?? ''"
+                              type="text"
+                              inputmode="numeric"
+                              class="h-7 px-2 font-mono text-xs tabular-nums"
+                              placeholder="16384"
+                              :aria-label="t(`Max output token untuk ${modelId}`, `Max output tokens for ${modelId}`)"
+                              @update:model-value="setPiModelLimit(modelId, 'maxTokens', $event)"
+                              @keydown.enter.prevent
+                            />
+                          </div>
+                        </div>
+                        <p class="text-[11px] text-muted-foreground">
+                          {{ t("Kolom kiri: context window (default Pi 128000), kolom kanan: max output tokens (default Pi 16384). Otomatis terisi saat Ambil model dari API jika server menyertakannya.", "Left: context window (Pi default 128000), right: max output tokens (Pi default 16384). Auto-filled by Fetch models from API when provided by the server.") }}
+                        </p>
                       </div>
                     </Field>
                   </div>
@@ -1482,11 +1613,14 @@ watch(highlighted, (id) => {
                           type="button"
                           size="xs"
                           :variant="draft.defaultModel.trim() === `${item.id}/${modelId}` ? 'default' : 'secondary'"
-                          class="h-5 max-w-full px-1.5 font-mono text-[11px] font-normal"
-                          :title="t('Jadikan model default', 'Set as default model')"
+                          class="h-5 max-w-full gap-1 px-1.5 font-mono text-[11px] font-normal"
+                          :title="piModelTooltip(item, modelId)"
                           @click="usePiProvider(item.id, modelId)"
                         >
                           <span class="truncate">{{ modelId }}</span>
+                          <span v-if="item.modelDetails?.[modelId]?.contextWindow" class="shrink-0 opacity-65">
+                            {{ formatPiContextWindow(item.modelDetails[modelId]!.contextWindow) }}
+                          </span>
                         </Button>
                         <Badge
                           v-if="item.models.length > 10"

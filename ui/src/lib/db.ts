@@ -352,36 +352,3 @@ export function useThreadChat<Proposal>(id: string, onSaveError: (e: unknown) =>
 
   return { entries, appendEntries, historyChanged, ensureCards, compactSaved, proposal, loaded, load, release };
 }
-
-/** Store immutable batches outside the startup prefix so opening the app doesn't load
- * every raw stream. Register writes with flushDb for window lock and thread deletion. */
-export function eventJournal(thread: string, onError: (e: unknown) => void) {
-  const prefix = `acp-events/${thread}/${Date.now()}-${crypto.randomUUID()}/`;
-  let sequence = 0;
-  let batch: { events: unknown[]; flush: () => Promise<void> } | undefined;
-  function startBatch() {
-    const key = prefix + String(sequence++).padStart(10, "0");
-    const events: unknown[] = [];
-    const timer = setTimeout(() => void flush(), 250);
-    async function flush() {
-      clearTimeout(timer);
-      if (batch?.events === events) batch = undefined;
-      pending.delete(key);
-      const write = invoke<void>("kv_set", { key, value: JSON.stringify(events) })
-        .catch(e => {
-          pending.set(key, flush);
-          onError(e);
-        })
-        .finally(() => writing.delete(key));
-      writing.set(key, write);
-      await write;
-    }
-    pending.set(key, flush);
-    return { events, flush };
-  }
-  return (event: unknown) => {
-    batch ??= startBatch();
-    batch.events.push(event);
-    if (batch.events.length >= 128) void batch.flush();
-  };
-}

@@ -12,17 +12,18 @@ import AgentToolImages from "./AgentToolImages.vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { isPi, piProvider, piThinking, rememberPiModel } from "@/lib/piProviders";
+import { buildOfflineModelOption } from "@/lib/agentPicker";
 import { agentProfiles, knownAgentModels, launchSpec, nextRun, readAgentEnv, readDelegation, rememberAgentModels, selectableProfiles, updateClaudeQuota, validateDelegation, workflowNode, workflowTaskError, type AgentThread, type AgentEntry, type AgentProfile, type AgentQuote, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
 import { delegationInstructions, profileFallback, profileRequest, taskInstructions, teamContext, workerPrefix } from "@/lib/agentPrompt";
 import { flushTokenUsage, readPromptUsage, readUsage, trackTokenSession, fullTokens, type ContextUsage, type TurnUsage } from "@/lib/tokenUsage";
 import { createReusableTemplate, useDebouncedRefHistory, useIntersectionObserver, useResizeObserver, useSpeechRecognition } from "@vueuse/core";
-import { eventJournal, useThreadChat } from "@/lib/db";
+import { useThreadChat } from "@/lib/db";
 import { ArrowDown, ArrowRight, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Circle, CircleCheck, Coins, Copy, FileText, Crosshair, FolderOpen, GitBranch, LoaderCircle, MessageSquareQuote, Mic, Minimize2, Plug, Plus, ListTodo, OctagonX, Reply, ShieldAlert, Square, Workflow, X } from "@lucide/vue";
 import AgentOption from "@/components/AgentOption.vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import type { BrowserPick } from "@/components/AgentBrowser.vue";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import AgentTurnActivity from "./AgentTurnActivity.vue";
 import AgentExecutionSummary from "./AgentExecutionSummary.vue";
 import { conversationRows, historyWindowEnd, historyWindowStart, normalizeResponse, turnMarks, turnSegments, turnStartFor, upsertTool } from "@/lib/acpTimeline";
@@ -42,6 +43,7 @@ const emit = defineEmits<{
   state: [state: ThreadState];
   failure: [];
   title: [title: string];
+  model: [modelId: string, label?: string];
   delegate: [tasks: DelegatedTask[], cwd: string];
   startSession: [];
   switchMode: [value: string, modelId?: string];
@@ -65,9 +67,17 @@ const info = ref<AcpInfo | null>(null);
 const options = ref<AcpOption[]>([]);
 const selects = computed(() => options.value.filter((o) => o.type === "select" && o.options?.length && (!managedPolicy.value || !permissionOption(o))));
 const modelSelect = computed(() => selects.value.find(isModelOption));
+const offlineModelOption = computed<AcpOption>(() => buildOfflineModelOption({
+  name: t("Model", "Model"),
+  workerModelId: props.thread.workerModelId,
+  threadModelId: props.thread.lastModel,
+  threadModelLabel: props.thread.lastModelLabel,
+  defaultModelId: live.value.defaultModel,
+  knownModels: knownAgentModels.value[live.value.id],
+}));
 /** Satu chip untuk semua pengaturan sesi; saat sesi belum jalan, opsi model sintetis
- *  agar popup tetap bisa dibuka untuk ganti provider/agent. */
-const pickerOption = computed<AcpOption>(() => modelSelect.value ?? selects.value[0] ?? { id: "", name: t("Model", "Model"), category: "model", type: "select", currentValue: "", options: [] });
+ *  tetap menampilkan model terakhir thread/profil dan daftar model cache. */
+const pickerOption = computed<AcpOption>(() => modelSelect.value ?? selects.value[0] ?? offlineModelOption.value);
 const switcher = computed(() => {
   const teams = teamChoices.value.map(team => ({ value: team.value, name: team.name, team: true }));
   const agents = agentChoices.value.map(p => ({
@@ -458,9 +468,6 @@ const body = ref<HTMLElement | null>(null);
 const rail = ref<HTMLElement | null>(null);
 const content = ref<HTMLElement | null>(null);
 const startedAt = ref(0);
-const recordEvent = eventJournal(props.thread.id, () => {
-  error.value = t("Riwayat event ACP gagal disimpan.", "Could not save ACP event history.");
-});
 const noPermissions = new Set<string>();
 const permissionIds = computed(() => new Set(requests.value.map(r => r.tool.toolCallId)));
 /** Start index of the turn being worked on, or -1. Turn rows are keyed by it, so it must be reactive. */
@@ -1031,7 +1038,6 @@ function recordCompletion(status: "done" | "failed" | "cancelled", turn = active
 }
 function handle(e: AcpEvent) {
   if (e.run !== run || !run) return;
-  recordEvent(e);
   if (e.kind === "update" && connecting.value && !info.value) {
     earlyEvents.push(e);
     return;
@@ -1136,10 +1142,31 @@ function isModelOption(option: AcpOption) {
   return option.type === "select" && (option.category ?? option.id) === "model";
 }
 
+function modelOptionLabel(option: AcpOption, value: string) {
+  const items = (option.options ?? []).flatMap((item) => ("options" in item ? item.options : [item]));
+  return items.find((item) => item.value === value)?.name;
+}
+
+function rememberThreadModel(option?: AcpOption) {
+  if (!option || (sessionProfile.value && sessionProfile.value.id !== props.thread.profile.id)) return;
+  const value = option.currentValue?.trim();
+  if (!value) return;
+  const label = modelOptionLabel(option, value)?.trim() || undefined;
+  if (props.thread.lastModel === value && (props.thread.lastModelLabel?.trim() || undefined) === label) return;
+  emit("model", value, label);
+}
+
 function setConfigOptions(next: AcpOption[], legacy = options.value.find((o) => o.id === "") ?? legacyModelOption(info.value?.models)) {
   options.value = legacy && !next.some(isModelOption) ? [...next, legacy] : next;
   const model = options.value.find(isModelOption);
-  if (model) rememberAgentModels(live.value.id, (model.options ?? []).flatMap(item => ("options" in item ? item.options : [item])).map(({ value, name }) => ({ id: value, label: name })));
+  if (model) {
+    rememberAgentModels(
+      live.value.id,
+      (model.options ?? []).flatMap(item => ("options" in item ? item.options : [item])).map(({ value, name }) => ({ id: value, label: name })),
+      model.currentValue,
+    );
+    if (running.value) rememberThreadModel(model);
+  }
 }
 
 function toggleDefaultModel(value: string) {
@@ -1178,7 +1205,10 @@ async function changeOption(option: AcpOption, value: string, quiet = false) {
     if (mine !== run) return;
     // Agent membalas dengan seluruh daftar, karena pilihan lain bisa ikut berubah.
     if (list) setConfigOptions(list, option.id === "" ? { ...option, currentValue: value } : undefined);
-    else options.value = options.value.map((o) => (o.id === option.id ? { ...o, currentValue: value } : o));
+    else {
+      options.value = options.value.map((o) => (o.id === option.id ? { ...o, currentValue: value } : o));
+      if (running.value && isModelOption(option)) rememberThreadModel(options.value.find(isModelOption));
+    }
     // Pilihan pengguna di picker menjadi default per-provider (profil aktif).
     // Pengetikan dari applyDefault*/fullAccess (quiet) dan sesi worker tidak menulis default.
     if (!quiet && !props.workflowWorker) {
@@ -1219,20 +1249,42 @@ function rememberDefaultOption(option: AcpOption, value: string) {
 }
 
 async function applyDefaultModel() {
-  const model = live.value.defaultModel;
-  if (!model) return;
+  const threadModel = props.thread.lastModel?.trim();
+  const defaultModel = live.value.defaultModel?.trim();
+  const candidates = [threadModel, defaultModel].filter((m, i, list): m is string => !!m && list.indexOf(m) === i);
+  if (!candidates.length) return;
   const mine = run;
-  const option = options.value.find(isModelOption);
-  if (option?.currentValue === model) return;
-  const offered = (option?.options ?? []).flatMap((item) => ("options" in item ? item.options : [item]));
-  if (option && (!offered.length || offered.some(({ value }) => value === model))) {
-    await changeOption(option, model, true);
+  for (const model of candidates) {
+    const option = options.value.find(isModelOption);
+    if (!option) return;
+    if (option.currentValue !== model) {
+      const offered = (option.options ?? []).flatMap((item) => ("options" in item ? item.options : [item]));
+      if (!offered.length || offered.some(({ value }) => value === model)) {
+        await changeOption(option, model, true);
+        if (mine !== run) return;
+      }
+    }
+    if (options.value.find(isModelOption)?.currentValue === model) {
+      if (threadModel && model !== threadModel) {
+        note(t(
+          `Model sebelumnya ${threadModel} tidak tersedia. Sesi memakai model default ${model}.`,
+          `Previous model ${threadModel} is unavailable. This session uses default model ${model}.`,
+        ));
+      }
+      return;
+    }
   }
-  if (mine !== run || options.value.find(isModelOption)?.currentValue === model) return;
-  note(t(
-    `Gagal memakai model default ${model}. Sesi memakai model dari agent.`,
-    `Could not use the default model ${model}. This session uses the agent's model.`,
-  ));
+  if (mine !== run) return;
+  const target = candidates[0];
+  note(target === threadModel
+    ? t(
+      `Gagal memakai model sebelumnya ${target}. Sesi memakai model dari agent.`,
+      `Could not use the previous model ${target}. This session uses the agent's model.`,
+    )
+    : t(
+      `Gagal memakai model default ${target}. Sesi memakai model dari agent.`,
+      `Could not use the default model ${target}. This session uses the agent's model.`,
+    ));
 }
 
 /** Terapkan default opsi sesi profil aktif (mode, reasoning, dll.) ke sesi baru. */
@@ -1375,7 +1427,7 @@ async function start(approved?: ApprovedWorkerProfile, historyLimit?: number) {
       jcode: isJcode(launch.command) && live.value.jcodeProviders?.length ? {
         providers: live.value.jcodeProviders,
         defaultProvider: live.value.jcodeDefaultProvider ?? "",
-        defaultModel: requiredWorkerModel ?? live.value.defaultModel ?? "",
+        defaultModel: requiredWorkerModel ?? props.thread.lastModel ?? live.value.defaultModel ?? "",
       } : undefined,
     }).catch((error: unknown) => {
       if (mine === run && approved) startupQuota = providerLimit(error);
@@ -1408,6 +1460,7 @@ async function start(approved?: ApprovedWorkerProfile, historyLimit?: number) {
     if (!props.workflowWorker) await applyDefaultOptions();
     if (mine !== run) return false;
     running.value = true;
+    rememberThreadModel(options.value.find(isModelOption));
     await nextTick();
     if (props.visible) composer.value?.$el.focus();
     return true;
@@ -1470,13 +1523,23 @@ type WorkerOutcome = { status: "succeeded" | "failed" | "cancelled"; text: strin
 type PrerequisiteOutput = { worker: string; output: string };
 type WorkerInput = { prerequisites: PrerequisiteOutput[]; finish: (outcome: WorkerOutcome) => void };
 
+const NOTHING_TO_COMPACT_RE = /(?:not enough messages to compact|nothing to compact|compact failed:.*session too small)/i;
+
+function nothingToCompactMessage() {
+  return t(
+    "Sesi agent ini masih pendek, jadi belum ada yang perlu diringkas.",
+    "This agent session is still short, so there's nothing to compact yet.",
+  );
+}
+
 async function send(text = draft.value.trim(), report = false, files: Attachment[] = [], task?: TaskRef, worker?: WorkerInput, referenced: AgentQuote[] = [], shots: string[] = [], remote = false, posted = false): Promise<string> {
   if (!text || busy.value || !running.value || !sessionUsage) {
     if (posted) liveTurn.value = -1;
     return "";
   }
+  const isCompactCommand = !report && !worker && /^\/compact\b/.test(text);
   // Sesi thread lama masih kosong (riwayat ikut pesan pertama dalam bentuk ringkas), jadi /compact agent pasti gagal.
-  if (!report && restoredContext && /^\/compact\b/.test(text)) {
+  if (restoredContext && isCompactCommand) {
     const notice: AgentEntry = { role: "agent", text: t("Riwayat thread ini sudah diringkas otomatis dan dikirim bersama pesan berikutnya, jadi tidak perlu /compact.", "This thread's history is already compacted and sent with your next message, so /compact isn't needed.") };
     if (posted) {
       appendEntries(notice);
@@ -1587,10 +1650,10 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
     if (stopReason === "cancelled") interrupt();
     paused = stopReason === "cancelled";
     const newEntries = entries.value.slice(firstReply);
-    // Sesi baru dari thread lama masih pendek, jadi /compact agent ditolak; ganti dengan penjelasan.
+    // Sesi baru masih pendek, jadi /compact agent ditolak; ganti dengan penjelasan.
     for (const [offset, e] of newEntries.entries()) {
-      if (e.role !== "agent" || !/Not enough messages to compact/i.test(e.text)) continue;
-      e.text = t("Sesi agent ini masih pendek, jadi belum ada yang perlu diringkas. Riwayat thread lama sudah dikirim ke agent dalam bentuk ringkas.", "This agent session is still short, so there's nothing to compact yet. The old thread history was already sent to the agent in compacted form.");
+      if (e.role !== "agent" || !NOTHING_TO_COMPACT_RE.test(e.text)) continue;
+      e.text = nothingToCompactMessage();
       historyChanged(firstReply + offset);
     }
     const replies = newEntries.filter(e => e.role === "agent");
@@ -1625,6 +1688,11 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
     }
     return reason || answer || t("Giliran selesai tanpa pesan teks.", "Turn completed without a text reply.");
   } catch (e) {
+    if (mine === run && isCompactCommand && NOTHING_TO_COMPACT_RE.test(String(e))) {
+      const notice = nothingToCompactMessage();
+      appendEntries({ role: "agent", text: notice });
+      return notice;
+    }
     if (mine === run && !(worker && turn.cancelled)) {
       [status, taskNote] = ["failed", String(e)];
       error.value = String(e);
@@ -2485,7 +2553,7 @@ onUnmounted(() => {
             </Button>
           </div>
           <template v-for="row in rows" :key="row.key">
-            <AgentTurnActivity v-if="row.kind === 'turn'" :turn="row.turn" :permissions="row.turn.live ? permissionIds : noPermissions" :started-at="startedAt" :cwd="directory" :connecting="row.turn.live && connecting" />
+            <AgentTurnActivity v-if="row.kind === 'turn'" :turn="row.turn" :permissions="row.turn.live ? permissionIds : noPermissions" :started-at="startedAt" :cwd="directory" :connecting="row.turn.live && connecting" :visible="visible" />
             <template v-else-if="!systemRepeatOf.hidden.has(row.i)" v-for="{entry, i, turn: rowTurn} in [row]" :key="i">
             <div v-if="entry.role === 'user'" :data-entry="i" class="max-w-[85%] scroll-mt-4 self-end rounded-2xl rounded-br-md bg-accent px-4 py-2.5 text-sm break-words text-accent-foreground">
               <div v-if="entry.quotes?.length" class="mb-2 flex flex-col gap-1">
@@ -2535,7 +2603,7 @@ onUnmounted(() => {
               </div><AgentMarkdown :text="splitPicks(entry.text).text" :cwd="info?.cwd || thread.cwd" :mentionable="!workflowWorker" @preview="openImagePreview($event, i)" @mention-image="mentionImage($event, i)" @open-file="openMarkdownFile($event, i)" /></div>
 
             <div v-else-if="entry.role === 'agent'" v-show="entry.text" :data-entry="i" class="group scroll-mt-4">
-              <AgentMarkdown :streaming="busy && i === entries.length - 1 && !searchTerm" :text="entry.text" :cwd="directory" :search="responseHighlights.get(i)" :mentionable="!workflowWorker" @preview="openImagePreview($event, i)" @mention-image="mentionImage($event, i)" @open-file="openMarkdownFile($event, i)" />
+              <AgentMarkdown :streaming="busy && i === entries.length - 1 && !searchTerm" :animate="busy && i === entries.length - 1 && !searchTerm" :visible="visible" :text="entry.text" :cwd="directory" :search="responseHighlights.get(i)" :mentionable="!workflowWorker" @preview="openImagePreview($event, i)" @mention-image="mentionImage($event, i)" @open-file="openMarkdownFile($event, i)" />
               <div v-if="!busy || i !== entries.length - 1" class="mt-1.5 flex flex-wrap items-center gap-1">
                 <AppTooltip v-if="entry.promptTokens !== undefined" :text="entry.promptTokens === null
                   ? t('Agent tidak melaporkan jumlah token.', 'The agent did not report a token count.')
@@ -3200,9 +3268,7 @@ onUnmounted(() => {
         </div>
 
         <DialogFooter class="m-0! gap-2 px-6! py-3.5!">
-          <DialogClose as-child>
-            <Button type="button" variant="outline" size="sm" class="min-h-8!">{{ t("Batal", "Cancel") }}</Button>
-          </DialogClose>
+          <Button type="button" variant="outline" size="sm" class="min-h-8!" @click="confirmCompactOpen = false">{{ t("Batal", "Cancel") }}</Button>
           <Button type="button" size="sm" class="min-h-8!" :disabled="compactDisabled" @click="confirmCompact">
             <Minimize2 class="size-3.5" aria-hidden="true" />
             {{ t("Ringkas konteks", "Compact context") }}

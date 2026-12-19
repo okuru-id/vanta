@@ -2,9 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildAllProviderSections,
+  buildOfflineModelOption,
   findProviderForValue,
   formatAccountLabel,
   groupSwitcherProviders,
+  normalizeKnownModels,
   providerIdentity,
 } from "../src/lib/agentPicker.ts";
 
@@ -105,4 +107,45 @@ test("builds All providers sections with live active models, deduplicated cached
     query: "opus",
   });
   assert.deepEqual(byModel.map((s) => s.provider.key), ["claude", "antigravity"]);
+});
+
+test("normalizeKnownModels keeps large Pi catalogs and always preserves the active pinned model", () => {
+  const many = Array.from({ length: 180 }, (_, i) => ({
+    id: i < 80 ? `google/model-${i}` : `kenari/model-${i}`,
+    label: i < 80 ? `google/Model ${i}` : `kenari/Model ${i}`,
+  }));
+  const all = normalizeKnownModels(many, "kenari/model-179");
+  assert.equal(all.length, 180);
+  assert.equal(all.at(-1)?.id, "kenari/model-179");
+
+  const capped = normalizeKnownModels(many, "kenari/model-179", 50);
+  assert.equal(capped.length, 50);
+  assert.ok(capped.some((m) => m.id === "kenari/model-179" && m.label === "kenari/Model 179"));
+});
+
+test("buildOfflineModelOption shows previously used thread model and cached models before reconnect", () => {
+  const cached = [
+    { id: "google/gemini-2.5-pro", label: "google/Gemini 2.5 Pro" },
+    { id: "kenari/deepseek-v4-1-flash", label: "kenari/DeepSeek V4.1 Flash" },
+  ];
+
+  const fromThread = buildOfflineModelOption({
+    name: "Model",
+    threadModelId: "kenari/claude-opus-4-7",
+    threadModelLabel: "kenari/Claude Opus 4.7",
+    defaultModelId: "google/gemini-2.5-pro",
+    knownModels: cached,
+  });
+  assert.equal(fromThread.currentValue, "kenari/claude-opus-4-7");
+  assert.equal(fromThread.options[0].value, "kenari/claude-opus-4-7");
+  assert.equal(fromThread.options[0].name, "kenari/Claude Opus 4.7");
+  assert.equal(fromThread.options.length, 3);
+
+  const fromDefault = buildOfflineModelOption({
+    name: "Model",
+    defaultModelId: "kenari/deepseek-v4-1-flash",
+    knownModels: cached,
+  });
+  assert.equal(fromDefault.currentValue, "kenari/deepseek-v4-1-flash");
+  assert.equal(fromDefault.options.length, 2);
 });

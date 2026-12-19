@@ -1,6 +1,6 @@
 [package]
 name = "vanta"
-version = "0.3.0"
+version = "0.3.1"
 description = "GUI client for FortiGate SSL VPN (openfortivpn)"
 edition = "2021"
 
@@ -56,7 +56,7 @@ unicode-width = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 # Versi yang sama dengan milik tauri (untuk with_webview dan event GDK).
-webkit2gtk = "2"
+webkit2gtk = { version = "2", features = ["v2_34"] }
 gtk = "0.18"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]

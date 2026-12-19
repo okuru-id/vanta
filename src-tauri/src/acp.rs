@@ -281,6 +281,7 @@ fn unix_shell(flags: &str, script: &str) -> Command {
     use std::os::unix::process::CommandExt;
     let shell = std::env::var_os("SHELL").filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
     let mut cmd = platform::command(&shell.to_string_lossy());
+    crate::desktop::strip_webview_env(&mut cmd);
     // Keep the login profile for tools such as nvm, but skip Conda's implicit activation.
     cmd.args([flags, script])
         .env("CONDA_AUTO_ACTIVATE", "false")
@@ -819,6 +820,7 @@ pub async fn acp_start(
         Some(jcode) => jcode.prepare(&command, &mut env)?,
         None => (command, None),
     };
+    crate::pi_mcp::prepare(&command, &dir, &scope, thread.as_deref(), &mut env).await;
     let custom_model_providers = jcode_runtime.as_ref().map(|runtime| {
         runtime.provider.models.iter().map(|model| {
             (model.clone(), vec![runtime.provider.id.clone()])
