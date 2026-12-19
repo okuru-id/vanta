@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="Item">
-import { ChevronLeft, ChevronRight } from "@lucide/vue";
+import { ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight } from "@lucide/vue";
 import { computed, ref, watch } from "vue";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -12,14 +12,17 @@ const props = defineProps<{
   caption: string;
   columns: string[];
   filterKey?: string;
+  sort?: { column: number; descending: boolean; count: number };
 }>();
+const emit = defineEmits<{ sort: [column: number] }>();
 defineSlots<{
   default(props: { items: readonly Item[] }): unknown;
+  toolbar?(): unknown;
   empty(): unknown;
 }>();
 const page = defineModel<number>({ required: true });
 const pageSizes = [5, 10, 25, 50];
-const pageSize = ref(pageSizes[0]);
+const pageSize = ref(10);
 const pages = computed(() => Math.max(1, Math.ceil(props.items.length / pageSize.value)));
 const start = computed(() => (page.value - 1) * pageSize.value);
 const pageItems = computed(() => props.items.slice(start.value, start.value + pageSize.value));
@@ -31,12 +34,22 @@ watch(pages, (lastPage) => { page.value = Math.min(page.value, lastPage); });
 
 <template>
   <div class="workspace-table">
+    <div v-if="$slots.toolbar" class="workspace-table-toolbar"><slot name="toolbar" /></div>
     <Table>
       <TableCaption class="sr-only">{{ caption }}</TableCaption>
       <TableHeader>
         <TableRow>
-          <TableHead v-for="(column, index) in columns" :key="column" scope="col" :class="index === columns.length - 1 && 'text-right'">
-            {{ column }}
+          <TableHead v-for="(column, index) in columns" :key="column" scope="col"
+            :aria-sort="sort?.column === index ? (sort.descending ? 'descending' : 'ascending') : undefined"
+            :class="index === columns.length - 1 && 'text-right'">
+            <Button v-if="sort && index < sort.count" variant="ghost" size="sm" type="button"
+              class="max-w-full gap-1 text-[11px] font-bold tracking-[1px] uppercase has-[>svg]:px-0"
+              :title="column" @click="emit('sort', index)">
+              <span class="truncate">{{ column }}</span>
+              <component :is="sort.column !== index ? ArrowDownUp : sort.descending ? ArrowDown : ArrowUp"
+                class="size-3.5" :class="sort.column !== index && 'text-muted-foreground'" aria-hidden="true" />
+            </Button>
+            <template v-else>{{ column }}</template>
           </TableHead>
         </TableRow>
       </TableHeader>

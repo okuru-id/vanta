@@ -59,6 +59,8 @@ const DEFAULT_SHORTCUTS = {
 };
 export type TerminalShortcutKey = keyof typeof DEFAULT_SHORTCUTS;
 
+export const TERMINAL_FONT_SIZES = [10, 11, 12, 13, 14, 15, 16, 18, 20, 24];
+
 const DEFAULT_SETTINGS = {
   theme: "vanta",
   /** Kosong = font monospace sistem. */

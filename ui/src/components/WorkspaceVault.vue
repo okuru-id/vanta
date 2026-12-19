@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import type { SearchTarget } from "@/lib/global-search/types";
+import TableSearch from "@/components/TableSearch.vue";
+import { useTableSearch } from "@/lib/tableSearch";
 import { useSearchTarget } from "@/lib/global-search/target";
 import PaginatedTable from "@/components/PaginatedTable.vue";
 import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
 import { TableCell, TableRow } from "@/components/ui/table";
-import { useVaultEntries, type VaultEntry } from "@/lib/vault";
-import { ref, watch } from "vue";
+import { useVaultEntries, type VaultEntry, type VaultRequest } from "@/lib/vault";
+import { computed, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { Eye, EyeOff, LockKeyhole, Pencil, Plus, Trash2 } from "@lucide/vue";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -16,8 +18,10 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { t } from "@/lib/i18n";
-import { confirm } from "@/lib/confirm";
+import { locked } from "@/lib/master";
+import { confirm, question } from "@/lib/confirm";
 const emit = defineEmits<{ handled: [] }>();
+const { query, matches } = useTableSearch();
 const props = defineProps<{ target?: SearchTarget; hideSeconds: number }>();
 const entries = useVaultEntries();
 const page = ref(1);
@@ -45,6 +49,21 @@ function startEdit(row?: VaultEntry) {
   value.value = shown.value = revealed.value = error.value = "";
   adding.value = true;
 }
+function openRequest(request: VaultRequest) {
+  if (busy.value || adding.value || question.value) throw new Error("Vault sedang digunakan.");
+  if (request.name === "vault_add") {
+    startEdit();
+    name.value = request.args.name.trim();
+    kind.value = request.args.kind ?? "Password";
+    return;
+  }
+  const row = entries.value.find(item => item.id === request.args.id);
+  if (!row) throw new Error("Entri Vault tidak ditemukan.");
+  shown.value = revealed.value = "";
+  void action("delete", row);
+}
+defineExpose({ openRequest });
+
 async function action(mode: "write" | "read" | "delete", row?: VaultEntry) {
   if (busy.value) return;
   const id = row?.id || edit.value || crypto.randomUUID();
@@ -58,6 +77,7 @@ async function action(mode: "write" | "read" | "delete", row?: VaultEntry) {
     }))
   )
     return;
+  if (locked.value || (mode === "delete" && !entries.value.includes(row!))) return;
   busy.value = true;
   error.value = "";
   shown.value = revealed.value = "";
@@ -86,7 +106,9 @@ async function action(mode: "write" | "read" | "delete", row?: VaultEntry) {
     busy.value = false;
   }
 }
+const filteredRows = computed(() => entries.value.filter(row => matches(row.name, row.kind, new Date(row.updated).toLocaleDateString())));
 const { list, highlighted } = useSearchTarget(props, () => emit("handled"), target => {
+  query.value = "";
   const index = entries.value.findIndex(item => item.id === target.id);
   const row = entries.value[index];
   if (row && target.operation === "edit") startEdit(row);
@@ -143,20 +165,21 @@ const { list, highlighted } = useSearchTarget(props, () => emit("handled"), targ
     </Dialog>
 
     <!-- Daftar rahasia -->
-    <div class="workspace-actions">
-      <Button class="ms-auto" @click="startEdit()"><Plus />{{ t("Tambah rahasia", "Add secret") }}</Button>
-    </div>
     <Alert v-if="error && !adding" variant="destructive"><AlertDescription>{{ error }}</AlertDescription></Alert>
-    <PaginatedTable ref="list" v-model="page" :items="entries" :label="t('Halaman Vault', 'Vault pages')" :caption="t('Daftar rahasia', 'Secrets list')"
+    <PaginatedTable ref="list" v-model="page" :items="filteredRows" :filter-key="query" :label="t('Halaman Vault', 'Vault pages')" :caption="t('Daftar rahasia', 'Secrets list')"
       :columns="[t('Nama', 'Name'), t('Jenis', 'Type'), t('Diperbarui', 'Updated'), t('Aksi', 'Actions')]">
+      <template #toolbar>
+        <TableSearch v-model="query" :label="t('Cari rahasia', 'Search secrets')" />
+        <Button class="ms-auto" @click="startEdit()"><Plus />{{ t("Tambah rahasia", "Add secret") }}</Button>
+      </template>
       <template #default="{ items }">
         <TableRow v-for="row in items" :key="row.id" :data-search-destination="highlighted === row.id || undefined"
           tabindex="-1" :class="highlighted === row.id && 'bg-accent/50'">
-          <TableCell>
+          <TableCell class="w-full max-w-0">
             <div class="flex items-center gap-3">
               <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><LockKeyhole class="size-4" /></span>
               <div class="grid min-w-0 gap-0.5">
-                <strong class="max-w-48 truncate sm:max-w-64">{{ row.name }}</strong>
+                <strong class="truncate" :title="row.name">{{ row.name }}</strong>
                 <code v-if="shown === row.id" class="max-w-48 rounded-md bg-muted px-2 py-1 text-xs break-all whitespace-pre-wrap sm:max-w-64">{{ revealed }}</code>
               </div>
             </div>
@@ -175,7 +198,8 @@ const { list, highlighted } = useSearchTarget(props, () => emit("handled"), targ
         </TableRow>
       </template>
       <template #empty>
-        <div class="grid justify-items-center gap-1.5 px-4 py-8 text-center">
+        <p v-if="entries.length" class="py-8">{{ t("Tidak ditemukan", "No matches") }}</p>
+        <div v-else class="grid justify-items-center gap-1.5 px-4 py-8 text-center">
           <span class="grid size-12 place-items-center rounded-xl bg-secondary text-muted-foreground"><LockKeyhole /></span>
           <p class="font-semibold">{{ t("Belum ada rahasia", "No secrets yet") }}</p>
           <p class="text-sm text-muted-foreground">

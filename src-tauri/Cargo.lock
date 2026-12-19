@@ -6051,7 +6051,7 @@ dependencies = [
 
 [[package]]
 name = "vanta"
-version = "0.2.4"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "argon2",
@@ -6092,7 +6092,9 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "tempfile",
  "tokio",
+ "toml 1.2.2+spec-1.1.0",
  "tui-textarea",
  "unicode-width 0.2.0",
  "url",

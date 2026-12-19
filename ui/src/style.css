@@ -197,6 +197,7 @@ html[data-window-border="on"]:not(.maximized) body::after {
 .banner-stats dt { font-size: .75rem; color: var(--muted-foreground); }
 .banner-stats dd { font-size: .875rem; font-weight: 700; }
 .workspace-actions { @apply flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2; }
+.workspace-table-toolbar { @apply flex min-w-0 flex-wrap items-center gap-2 border-b p-3; }
 .workspace-table { @apply min-w-0 overflow-hidden rounded-[15px] border bg-card; }
 .workspace-pagination { @apply flex flex-wrap items-center gap-2 border-t px-5 py-3 text-xs text-muted-foreground tabular-nums; }
 .workspace-table :where([data-slot=table-header]) { @apply bg-muted; }
@@ -263,6 +264,40 @@ html[data-window-border="on"]:not(.maximized) body::after {
 /* Modal: kartu bersudut lebih bulat, latar digelapkan tanpa backdrop-filter
    (blur latar memaksa WebKitGTK membuat offscreen layer tambahan dan memakan RAM/GPU). */
 [data-slot="dialog-overlay"] { background: rgb(0 0 0 / .55); }
+/* Dialog khusus seperti editor dan pencarian tetap mengatur gulirnya sendiri. */
+@layer components {
+  [data-slot="dialog-content"] {
+    max-height: calc(100dvh - 2rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+[data-slot="dialog-content"], [role="alertdialog"], [role="alert"], [data-sonner-toast] {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+[data-slot="dialog-content"], [data-slot="dialog-content"] > form {
+  grid-template-columns: minmax(0, 1fr);
+}
+[data-slot="dialog-content"] > form > *,
+[data-slot="dialog-header"], [data-slot="alert"] > :not(svg) {
+  min-width: 0;
+}
+[data-slot="dialog-title"], [data-slot="dialog-description"], [data-slot="alert-description"] {
+  overflow-wrap: anywhere;
+}
+:is([data-slot="dialog-content"], [role="alertdialog"]):has([data-slot="dialog-footer"]) {
+  padding-bottom: 0;
+  scroll-padding-bottom: 5rem;
+}
+:is([data-slot="dialog-footer"], [role="alert"]) > [data-slot="button"],
+[role="alert"] .flex-wrap > [data-slot="button"] {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+[data-slot="dialog-footer"] > [data-slot="button"] { min-height: 2.25rem; }
 [data-slot="dialog-content"] {
   background: var(--card); color: var(--card-foreground); border-radius: 16px;
   box-shadow: 0 24px 64px -16px rgb(0 0 0 / .45), 0 0 0 1px rgb(0 0 0 / .02);
@@ -274,9 +309,10 @@ html[data-window-border="on"]:not(.maximized) body::after {
   border-radius: 999px; opacity: .6;
 }
 [data-slot="dialog-close"]:hover { background: var(--accent); opacity: 1; }
-[data-slot="dialog-content"] [data-slot="dialog-footer"] {
-  margin: .25rem -1.5rem -1.5rem; padding: .9rem 1.5rem; border-top: 1px solid var(--border);
-  border-radius: 0 0 16px 16px; background: color-mix(in oklab, var(--muted) 50%, transparent);
+:is([data-slot="dialog-content"], [role="alertdialog"]) [data-slot="dialog-footer"] {
+  position: sticky; bottom: 0; z-index: 1; flex-wrap: wrap;
+  margin: .25rem -1.5rem 0; padding: .9rem 1.5rem; border-top: 1px solid var(--border);
+  border-radius: 0 0 16px 16px; background: color-mix(in oklab, var(--muted) 50%, var(--card));
 }
 
 /* Jendela tersembunyi atau tidak fokus: hentikan animasi CSS agar WebKit tidak menggambar terus.
@@ -284,3 +320,14 @@ html[data-window-border="on"]:not(.maximized) body::after {
    agar animationend/unmount tidak macet saat tooltip, menu, popover, atau dialog ditutup saat tidak fokus. */
 html.idle *, html.idle *::before, html.idle *::after { animation-play-state: paused !important; }
 html.idle [data-state] { animation: none !important; }
+
+/* WebKit mengatur kapan indikator Caps Lock muncul pada kolom password. */
+input[type="password"]::-webkit-caps-lock-indicator {
+  content: "";
+  align-self: center;
+  width: 16px;
+  height: 16px;
+  margin-inline-start: 6px;
+  background-color: var(--foreground);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1 1 8h4v3h6V8h4zM5 13h6v2H5z'/%3E%3C/svg%3E") center / contain no-repeat;
+}

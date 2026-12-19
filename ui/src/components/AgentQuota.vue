@@ -7,7 +7,7 @@ import { toast } from "vue-sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { QUOTA_INTERVAL, quotas, requestQuota, resetAt, quotaLeft, quotaCountdown } from "@/lib/agentQuota";
-import { type AgentProfile, type AgentQuota, agentQuotaSource, agyVerificationUrl, checkClaudeAuth, claudeAuthStatus, claudeQuota, isClaude, verifyAgyAccount } from "@/lib/agentThreads";
+import { type AgentProfile, type AgentQuota, agentQuotaSource, agyVerificationUrl, checkClaudeAuth, claudeAuthStatus, claudeQuotaLoading, reloadClaudeQuota, claudeQuota, isClaude, verifyAgyAccount } from "@/lib/agentThreads";
 import { t } from "@/lib/i18n";
 
 const props = defineProps<{ profile: AgentProfile; busy?: boolean; refresh?: unknown; dash?: boolean; embedded?: boolean }>();
@@ -16,7 +16,8 @@ const verifying = ref(false);
 const key = computed(() => agentQuotaSource(props.profile)?.key);
 const reading = computed(() => key.value ? quotas.get(key.value) : undefined);
 const failed = computed(() => reading.value?.failed ?? "");
-const loading = computed(() => reading.value?.loading ?? false);
+const claude = computed(() => isClaude(props.profile.command));
+const loading = computed(() => claude.value ? claudeQuotaLoading.has(props.profile.id) : !!reading.value?.loading);
 const verifyUrl = computed(() => agyVerificationUrl(failed.value));
 const list = computed(() => {
   if (isClaude(props.profile.command)) return claudeQuota(props.profile.id);
@@ -34,6 +35,25 @@ watch(() => [props.profile.id, props.refresh] as [string, unknown], ([, refresh]
 
 function load(force = false) {
   return key.value ? requestQuota(props.profile, key.value, force) : Promise.resolve();
+}
+
+async function reload() {
+  if (claude.value) {
+    const profile = props.profile;
+    try {
+      const count = await reloadClaudeQuota(profile);
+      if (count === 0 && profile.id === props.profile.id) {
+        toast.info(t("Claude Code tidak menyediakan kuota paket untuk akun ini.", "Claude Code has no plan quota available for this account."));
+      }
+    } catch (error) {
+      if (profile.id === props.profile.id) toast.error(String(error));
+    }
+    return;
+  }
+  const account = key.value;
+  await load(true);
+  const error = account && quotas.get(account)?.failed;
+  if (error && account === key.value) toast.error(error);
 }
 
 async function verifyNow() {
@@ -120,15 +140,15 @@ const groups = computed<QuotaGroup[]>(() => {
   <AppTooltip v-if="list.length" :text="[profile.name, ...list.map((q) => `${q.label}: ${Math.round(left(q) * 100)}% ${t('tersisa', 'left')}, ${until(q)}`), ...(failed ? [t('Pembaruan kuota terakhir gagal.', 'The last quota refresh failed.')] : [])].join('\n')">
     <span
       class="inline-flex shrink-0 items-center text-xs text-secondary-foreground"
-      :class="embedded ? (list.length > 2 ? 'gap-1.5 px-1.5 xl:gap-2.5' : 'gap-2.5 px-1.5') : 'gap-2.5 rounded-md bg-secondary px-2 py-0.5'"
+      :class="dash ? 'max-w-full flex-wrap gap-x-2 gap-y-1' : embedded ? (list.length > 2 ? 'gap-1.5 px-1.5 xl:gap-2.5' : 'gap-2.5 px-1.5') : 'gap-2.5 rounded-md bg-secondary px-2 py-0.5'"
     >
-      <AgentLogo :name="profile.name" :command="profile.command" class="size-3.5 shrink-0" />
+      <AgentLogo v-if="!dash" :name="profile.name" :command="profile.command" class="size-3.5 shrink-0" />
       <span
         v-for="(group, gi) in groups"
         :key="group.name || gi"
         class="inline-flex items-center"
         :class="[
-          embedded && list.length > 2 ? 'gap-1.5 xl:gap-2.5' : 'gap-2.5',
+          dash ? 'max-w-full flex-wrap gap-x-3 gap-y-1' : embedded && list.length > 2 ? 'gap-1.5 xl:gap-2.5' : 'gap-2.5',
           gi > 0 && (embedded && list.length > 2 ? 'border-l border-border/70 pl-1.5 xl:pl-2.5' : 'border-l border-border/70 pl-2.5'),
         ]"
       >
@@ -154,7 +174,7 @@ const groups = computed<QuotaGroup[]>(() => {
           >↻ {{ short(q) }}</span>
         </span>
       </span>
-      <AppTooltip v-if="key" :text="t('Muat ulang kuota', 'Reload quota')">
+      <AppTooltip v-if="key || claude" :text="t('Muat ulang kuota', 'Reload quota')">
         <Button
           type="button"
           variant="ghost"
@@ -162,7 +182,7 @@ const groups = computed<QuotaGroup[]>(() => {
           class="-mr-1 size-5 shrink-0 text-muted-foreground hover:text-foreground"
           :disabled="loading"
           :aria-label="t('Muat ulang kuota', 'Reload quota')"
-          @click="load(true)"
+          @click="reload"
         >
           <RefreshCw :class="loading && 'animate-spin'" />
         </Button>
@@ -193,10 +213,10 @@ const groups = computed<QuotaGroup[]>(() => {
       {{ t("Verifikasi", "Verify") }}
     </Button>
   </AppTooltip>
-  <AppTooltip v-else-if="failed || dash" :text="failed || (signedOut ? t('Claude belum login, jadi sisa kuota tidak ditampilkan', 'Claude is not signed in, so no quota is shown') : isClaude(profile.command) ? t('Kuota Claude muncul setelah sesi pertama berjalan', 'Claude quota appears after the first session runs') : t('Agent ini tidak menyediakan info kuota', 'This agent does not report quota'))">
+  <AppTooltip v-else-if="failed || dash || claude" :text="failed || (signedOut ? t('Claude belum login, jadi sisa kuota tidak ditampilkan', 'Claude is not signed in, so no quota is shown') : isClaude(profile.command) ? t('Tekan muat ulang untuk membaca kuota Claude', 'Reload to read Claude quota') : t('Agent ini tidak menyediakan info kuota', 'This agent does not report quota'))">
     <span class="inline-flex items-center gap-1">
       <span class="text-muted-foreground">—</span>
-      <AppTooltip v-if="key && failed" :text="t('Muat ulang kuota', 'Reload quota')">
+      <AppTooltip v-if="(key && failed) || claude" :text="t('Muat ulang kuota', 'Reload quota')">
         <Button
           type="button"
           variant="ghost"
@@ -204,7 +224,7 @@ const groups = computed<QuotaGroup[]>(() => {
           class="size-5 shrink-0 text-muted-foreground hover:text-foreground"
           :disabled="loading"
           :aria-label="t('Muat ulang kuota', 'Reload quota')"
-          @click="load(true)"
+          @click="reload"
         >
           <RefreshCw :class="loading && 'animate-spin'" />
         </Button>

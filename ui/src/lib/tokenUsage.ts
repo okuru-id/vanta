@@ -125,6 +125,7 @@ export function trackTokenSession(thread: string, agent: string) {
       usage.contextUsed = used;
       usage.contextSize = size;
       usage.contextUpdated = Date.now();
+      return size > 0 ? used / size : 0;
     },
 
     startTurn() {

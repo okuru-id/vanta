@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { terminalThread } from "@/lib/terminalAgent";
 import {
   chooseTelegramAgent, clearTelegramAccess, remoteSharedIds, remoteWrites,
   telegramAllThreads, telegramProfile, telegramProfileId, telegramSharedIds, telegramWrites, type RemoteAction,
@@ -14,7 +15,7 @@ import { idleCandidates } from "@/lib/agentIdle";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, shallowReactive, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { until, createReusableTemplate, useElementSize, useEventListener, useTimeoutFn } from "@vueuse/core";
+import { until, createReusableTemplate, useElementSize, useEventListener } from "@vueuse/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
 import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Ellipsis, ChevronDown, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, Globe, GripHorizontal, GripVertical, History, Layers3, Minus, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
@@ -42,13 +43,14 @@ const AgentThreadFiles = defineAsyncComponent(() => import("./AgentThreadFiles.v
 const AgentBrowser = defineAsyncComponent(() => import("./AgentBrowser.vue"));
 const AgentMap = defineAsyncComponent(() => import("./AgentMap.vue"));
 
-const props = defineProps<{ tasksOpen: boolean; active: boolean; inTray: boolean; traySleep: "awake" | "light" | "deep"; sidebarMini?: boolean }>();
+const props = defineProps<{ floating?: boolean; tasksOpen: boolean; active: boolean; inTray: boolean; traySleep: "awake" | "light" | "deep"; sidebarMini?: boolean }>();
 const threadSectionOpen = defineModel<boolean>("threadSectionOpen", { required: true });
 const emit = defineEmits<{
   state: [running: boolean, busy: boolean, count: number, waiting: boolean];
   failure: [];
   activate: [];
   manageAgents: [];
+  showTerminalAgent: [];
 }>();
 const storageError = ref(false);
 const storageOptions = { onError: () => { storageError.value = true; } };
@@ -163,62 +165,6 @@ const browserOpen = computed({
   get: () => !!current.value && !!browserSessions.value?.[current.value.id]?.open,
   set: (open: boolean) => { if (current.value) setBrowserOpen(current.value.id, open); },
 });
-const threadListMode = ref<"hover" | "pinned" | null>(null);
-const threadListOpen = computed(() => threadListMode.value !== null);
-const { start: scheduleThreadListClose, stop: cancelThreadListClose } = useTimeoutFn(() => {
-  if (threadListMode.value === "hover" && !archiveOpen.value) closeThreadList();
-}, 180, { immediate: false });
-
-function closeThreadList(restoreFocus = false) {
-  cancelThreadListClose();
-  threadListMode.value = null;
-  if (restoreFocus) document.getElementById("agent-thread-list-trigger")?.focus();
-}
-
-function pinThreadList() {
-  cancelThreadListClose();
-  threadListMode.value = "pinned";
-}
-function toggleThreadList() {
-  if (threadListMode.value === "pinned") closeThreadList();
-  else pinThreadList();
-}
-
-function hoverThreadList() {
-  cancelThreadListClose();
-  if (!threadListOpen.value) threadListMode.value = "hover";
-}
-
-function leaveThreadList() {
-  if (threadListMode.value === "hover") scheduleThreadListClose();
-}
-
-function dismissThreadList(event: KeyboardEvent) {
-  if (threadListOpen.value) dismissByKey(event, () => closeThreadList(true));
-}
-
-function dismissPinnedThreadList() {
-  if (threadListMode.value === "pinned" && !archiveOpen.value) closeThreadList();
-}
-
-useEventListener(window, "click", (event: MouseEvent) => {
-  if (threadListMode.value !== "pinned") return;
-  const inside = event.composedPath().some(node => node instanceof Element &&
-    node.matches("#agent-thread-list, #agent-thread-list-trigger, .agent-thread-list-menu"));
-  if (!inside) dismissPinnedThreadList();
-}, { capture: true });
-
-useEventListener(window, "blur", () => {
-  if (threadListMode.value !== "pinned") return;
-  // Klik di dalam iframe tidak mengirim event click ke jendela induk.
-  window.setTimeout(() => {
-    if (document.activeElement instanceof HTMLIFrameElement) dismissPinnedThreadList();
-  }, 0);
-});
-
-watch(() => props.sidebarMini, (mini) => {
-  if (!mini) closeThreadList();
-});
 const threadEditors = new Map<string, ThreadFileTabs>();
 function editorTabs(id: string) {
   let workspace = threadEditors.get(id);
@@ -242,7 +188,7 @@ function warnUnsavedFiles(event: BeforeUnloadEvent) {
 onMounted(() => window.addEventListener("beforeunload", warnUnsavedFiles));
 onUnmounted(() => window.removeEventListener("beforeunload", warnUnsavedFiles));
 
-const filesShown = computed(() => props.active && !!filePanel.value && !filePanel.value.behindBrowser);
+const filesShown = computed(() => props.active && !props.floating && !!filePanel.value && !filePanel.value.behindBrowser);
 const editorOpen = computed(() => !!filePanel.value && !historyParent.value);
 /** Cukup lebar untuk menaruh chat dan panel Thread files berdampingan (bukan bertumpuk). */
 const wideQuery = window.matchMedia("(min-width: 768px)");
@@ -252,12 +198,13 @@ wideQuery.addEventListener("change", onWideLayout);
 onUnmounted(() => wideQuery.removeEventListener("change", onWideLayout));
 /** Chat berada di panel kiri selama panel Thread files terbuka. */
 const chatDocked = computed(() => filesShown.value && wideLayout.value);
-const browserShown = computed(() => browserOpen.value && !filesShown.value);
+const browserShown = computed(() => !props.floating && browserOpen.value && !filesShown.value);
 const fileWorkspace = computed(() => {
   const thread = current.value;
   return thread ? chats.get(thread.id)?.getWorkspaceDir() || thread.cwd : "";
 });
 function togglePanel(side: FileSide) {
+  if (props.floating) emit("activate");
   const fromHistory = dismissHistory();
   if (!fromHistory && filesShown.value && filePanel.value?.side === side) return void closeFiles();
   if (current.value) filePanels.set(current.value.id, { side, behindBrowser: false });
@@ -265,12 +212,13 @@ function togglePanel(side: FileSide) {
 function toggleBrowser() {
   const fromHistory = dismissHistory();
   const visible = props.active && !fromHistory && browserShown.value;
-  if (!props.active) emit("activate");
+  if (!props.active || props.floating) emit("activate");
   if (!visible && filePanel.value) filePanel.value.behindBrowser = true;
   browserOpen.value = !visible;
 }
 let fileOpenSeq = 0;
 function openChatFile(thread: AgentThread, target: LocalFileLink) {
+  if (props.floating) emit("activate");
   dismissHistory();
   if (selected.value !== thread.id) selected.value = thread.id;
   filePanels.set(thread.id, { side: "files", behindBrowser: false });
@@ -291,7 +239,7 @@ function canSleep() {
     !filePanels.size && !hasFileDrafts(threadEditors.keys()) &&
     ![...threadEditors.values()].some(editor => editor.tabs.length || editor.pendingOpen);
 }
-defineExpose({ canSleep, current, editorOpen, runningIds, activeThreads, footer, compose, pinThreadList, threadListOpen, toggleThreadList, hoverThreadList, leaveThreadList, dismissThreadList, selectThreadById });
+defineExpose({ askFromTerminal, canSleep, current, editorOpen, runningIds, activeThreads, footer, compose, selectThreadById });
 const gitBranchSeqs = new Map<string, number>();
 let nextGitBranchSeq = 0;
 let gitBranchLoading = false;
@@ -841,12 +789,32 @@ const busy = computed(() => activeStates.value.some(state => state.busy));
 watch([activeCount, busy, chatStatus],
   ([count, working, status]) => emit("state", count > 0, working, count, status === "ask"), { immediate: true });
 
-function compose(dir?: string, separate?: boolean, agent?: string) {
-  emit("activate");
+const terminalDialog = ref(false);
+async function askFromTerminal(text: string, cwd: string, home: string) {
+  const match = terminalThread(activeThreads.value, selected.value, cwd, home,
+    id => !(flowStates.has(id) && inActiveBatch(id)));
+  if (!match) {
+    compose(cwd, false, undefined, true);
+    task.value = text;
+    return;
+  }
+  const { id } = match;
+  emit("showTerminalAgent");
+  selectThread(match);
+  chatHidden.value = false;
+  if (!text) return;
+  await nextTick();
+  await until(() => chats.has(id) || !opened.has(id)).toBe(true);
+  chats.get(id)?.appendDraft(text);
+}
+
+function compose(dir?: string, separate?: boolean, agent?: string, fromTerminal = false) {
+  terminalDialog.value = fromTerminal;
+  if (!props.floating && !fromTerminal) emit("activate");
   if (separate !== undefined) worktree.value = separate;
   const currentTeam = teamOptions.value.find(option => option.orchestrator.id === current.value?.orchestrator?.id);
   profileId.value = agent || (currentTeam && !isSignedOut(currentTeam.coordinator) ? currentTeam.value : "");
-  folder.value = dir || current.value?.cwd || "";
+  folder.value = dir ?? current.value?.cwd ?? "";
   task.value = "";
   dialog.value = true;
 }
@@ -987,7 +955,7 @@ async function browse() {
 }
 
 function selectThreadProfile(id: unknown) {
-  if (current.value) return;
+  if (terminalDialog.value || current.value) return;
   folder.value = teamOptions.value.find(option => option.value === id)?.coordinator.cwd
     ?? profiles.value.find(profile => profile.id === id)?.cwd ?? "";
 }
@@ -1027,6 +995,7 @@ async function createThread(profileKey: string, cwd: string, initialTask: string
   }
   if (team) thread.orchestrator = snapshotTeam(team.orchestrator);
   threads.value.unshift(thread);
+  if (terminalDialog.value) emit("showTerminalAgent");
   selectThread(thread);
   dialog.value = false;
   await nextTick();
@@ -1576,20 +1545,14 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
     </Teleport>
     <p v-if="storageError" role="alert" class="px-4 py-2 text-sm text-destructive">{{ t("Penyimpanan lokal penuh atau tidak tersedia.", "Local storage is full or unavailable.") }}</p>
     <Teleport defer to="#app-thread-sidebar">
-      <div
-        :class="sidebarMini ? 'flex shrink-0' : 'flex min-h-0 flex-1'"
-        @mouseenter="cancelThreadListClose()"
-        @mouseleave="leaveThreadList"
-        @keydown="dismissThreadList"
-      >
+      <div class="flex min-h-0 flex-1">
         <Collapsible
-          v-if="sidebarReady && (!sidebarMini || threadListOpen)"
+          v-if="sidebarReady"
           id="agent-thread-list"
           as="section"
           :open="sidebarMini || threadSectionOpen"
           aria-labelledby="agent-thread-list-title"
           class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ps-2 pt-1"
-          :class="sidebarMini && 'absolute inset-y-0 left-full z-20 w-[min(max(280px,var(--thread-panel-width)),calc(100vw-76px))] rounded-r-xl border bg-sidebar py-2 shadow-lg'"
           @update:open="(open) => { if (!sidebarMini) threadSectionOpen = open }"
         >
           <div class="flex shrink-0 items-center gap-1 pe-2" :class="sidebarMini && 'ps-2'">
@@ -1818,7 +1781,10 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
       <section
         v-show="!(fullBrowser && chatHidden) && (!filesShown || chatDocked)"
         class="flex min-h-0 min-w-0 flex-col"
-        :class="fullBrowser ? 'absolute z-20 overflow-hidden rounded-xl border bg-card shadow-2xl' : filesShown ? 'flex-1 md:w-[var(--agent-chat-dock-w)] md:flex-none md:shrink-0 md:border-r' : 'flex-1'"
+        :class="[
+          fullBrowser ? 'absolute z-20 overflow-hidden rounded-xl border bg-card shadow-2xl' : filesShown ? 'flex-1 md:w-[var(--agent-chat-dock-w)] md:flex-none md:shrink-0 md:border-r' : 'flex-1',
+          (browserShown || chatDocked) && '[--pet-corner-width:0rem]',
+        ]"
         :style="fullBrowser ? { left: `${floatRect.x}px`, top: `${floatRect.y}px`, width: `${floatRect.w}px`, height: `${floatRect.h}px` } : undefined"
       >
         <AppTooltip v-if="fullBrowser" :text="t('Geser untuk memindah · Klik 2x ke pojok kanan bawah', 'Drag to move · Double-click to dock bottom-right')">
@@ -1856,7 +1822,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
         />
         <AgentChat v-for="item in mountedThreads" v-show="selected === item.id" :key="item.id"
           :ref="el => { if (el) chats.set(item.id, el as InstanceType<typeof AgentChat>); else chats.delete(item.id); }"
-          :thread="item" :profiles="profiles" :branch="gitBranches[item.cwd]" :visible="active && selected === item.id && !historyParent && (!filesShown || chatDocked)" :can-find="searchableThread === item.id" :compact="fullBrowser" :tasks-open="tasksOpen"
+          :thread="item" :profiles="profiles" :branch="gitBranches[item.cwd]" :visible="active && selected === item.id && !historyParent && (!filesShown || chatDocked)" :can-find="searchableThread === item.id" :floating="floating" :compact="floating || fullBrowser" :tasks-open="tasksOpen"
           :file-panel="filesShown && !historyParent ? filePanel?.side : undefined"
           :workers="teamWorkers(item.orchestrator)" :teams="teamChoices" :delegating="batches.has(item.id)" :workflow-worker="flowStates.has(item.id) && inActiveBatch(item.id)" :waiting-for-prerequisites="flowStates.get(item.id) === 'waiting'"
           @start-session="startThread(item)" @title="item.title = $event" @state="states[item.id] = $event" @failure="emit('failure')"
@@ -1912,7 +1878,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
         />
       </AppTooltip>
       <AgentThreadFiles
-        v-if="active && current && filePanel"
+        v-if="active && !floating && current && filePanel"
         :key="current.id"
         :visible="filesShown && !historyParent"
         :cwd="fileWorkspace"
@@ -2018,7 +1984,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
           </Field>
           <DialogFooter>
             <Button type="button" variant="outline" @click="dialog = false">{{ t("Batal", "Cancel") }}</Button>
-            <Button type="submit" :disabled="!profileId">{{ t("Mulai thread", "Start thread") }}</Button>
+            <Button type="submit" :disabled="!profileId || (terminalDialog && !folder.trim())">{{ t("Mulai thread", "Start thread") }}</Button>
           </DialogFooter>
         </form>
       </DialogContent>

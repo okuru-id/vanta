@@ -610,6 +610,84 @@ pub(crate) async fn quota_output(command: &str) -> Result<std::process::Output, 
     run_output(shell(command), Duration::from_secs(30)).await
 }
 
+#[tauri::command]
+pub async fn pi_test_connection(model: String, env: HashMap<String, String>) -> Result<(), String> {
+    let Some((provider, id)) = model.trim().split_once('/').filter(|(provider, id)| {
+        !provider.is_empty() && !id.is_empty() && !provider.starts_with('-') && !id.starts_with('-')
+    }) else {
+        return Err(tr("Isi model Pi dengan format provider/model.", "Enter a Pi model in provider/model format.").into());
+    };
+    let executable = env.get("PI_ACP_PI_COMMAND").cloned()
+        .or_else(|| std::env::var("PI_ACP_PI_COMMAND").ok())
+        .unwrap_or_else(|| if cfg!(windows) { "pi.cmd" } else { "pi" }.into());
+    let args = [
+        "--mode", "json", "--no-session", "--no-tools", "--no-extensions", "--no-mcp",
+        "--no-skills", "--no-context-files", "--no-prompt-templates", "--no-approve",
+        "--system-prompt", "This is a connection test.", "--thinking", "off",
+        "--provider", provider, "--model", id, "--", "Reply with OK.",
+    ];
+    #[cfg(unix)]
+    let mut process = {
+        use crate::acp::quote_shell_word;
+        let command = std::iter::once(executable.as_str()).chain(args)
+            .map(quote_shell_word).collect::<Vec<_>>().join(" ");
+        shell(&command)
+    };
+    #[cfg(windows)]
+    let mut process = {
+        let mut cmd = crate::platform::command(&executable);
+        crate::acp::agent_windows_path::refresh(&mut cmd);
+        cmd.args(args);
+        cmd
+    };
+    process.envs(env);
+    if let Some(home) = dirs::home_dir() {
+        process.current_dir(home);
+    }
+    let output = run_output(process, Duration::from_secs(45)).await.map_err(|error| {
+        // Keep the localized timeout message, but don't return command or environment details.
+        if error == agent_command_timeout() { error } else {
+            tr("Pi gagal dijalankan. Periksa instalasi CLI Pi.", "Could not start Pi. Check the Pi CLI installation.").into()
+        }
+    })?;
+    pi_connection_result(&output, provider, id)
+}
+
+fn pi_connection_result(output: &std::process::Output, provider: &str, model: &str) -> Result<(), String> {
+    let message = String::from_utf8_lossy(&output.stdout).lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["type"] == "message_end" && event["message"]["role"] == "assistant")
+        .last().map(|mut event| event["message"].take()).unwrap_or_default();
+    if output.status.success() && matches!(message["stopReason"].as_str(), Some("stop" | "length")) {
+        return if message["provider"] == provider && message["model"] == model {
+            Ok(())
+        } else {
+            Err(tr("Pi merespons dengan model lain. Periksa ID model.", "Pi responded with a different model. Check the model ID.").into())
+        };
+    }
+    // Providers can echo credentials in errors. Classify locally and return fixed messages.
+    let detail = format!("{}\n{}", message["errorMessage"].as_str().unwrap_or_default(),
+        String::from_utf8_lossy(&output.stderr)).to_ascii_lowercase();
+    let error = if detail.contains("command not found") {
+        tr("CLI Pi tidak ditemukan.", "The Pi CLI was not found.")
+    } else if ["unknown provider", "model not found", "no models available", "unknown model"]
+        .iter().any(|pattern| detail.contains(pattern)) {
+        tr("Provider atau model tidak ditemukan di Pi.", "Pi could not find the provider or model.")
+    } else if ["401", "403", "api key", "unauthorized", "authentication", "not logged in", "invalid_api_key"]
+        .iter().any(|pattern| detail.contains(pattern)) {
+        tr("Autentikasi gagal. Periksa API key atau login Pi.", "Authentication failed. Check the API key or Pi sign-in.")
+    } else if ["429", "rate limit", "quota"].iter().any(|pattern| detail.contains(pattern)) {
+        tr("Provider membatasi permintaan atau kuota habis.", "The provider rate-limited the request or quota was exhausted.")
+    } else {
+        tr("Pi gagal mendapat respons model. Periksa koneksi dan konfigurasi provider.", "Pi did not get a model response. Check the connection and provider configuration.")
+    };
+    Err(error.into())
+}
+
+fn agent_command_timeout() -> &'static str {
+    tr("Waktu tunggu perintah agent habis.", "The agent command timed out.")
+}
+
 async fn run_output(process: std::process::Command, limit: Duration) -> Result<std::process::Output, String> {
     let child = Command::from(process)
         .kill_on_drop(true)
@@ -630,11 +708,7 @@ async fn run_output(process: std::process::Command, limit: Duration) -> Result<s
                     libc::kill(-(pid as i32), libc::SIGKILL);
                 }
             }
-            return Err(tr(
-                "Waktu tunggu perintah agent habis.",
-                "The agent command timed out.",
-            )
-            .into());
+            Err(agent_command_timeout().into())
         }
     }
 }
@@ -836,6 +910,31 @@ pub async fn agent_install_update(app: AppHandle, command: String) -> Result<Ver
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn pi_connection_requires_a_successful_response_from_the_requested_model() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let output = |reason, error| std::process::Output {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: serde_json::json!({
+                "type": "message_end",
+                "message": {
+                    "role": "assistant", "provider": "custom", "model": "vendor/model",
+                    "stopReason": reason, "errorMessage": error,
+                }
+            }).to_string().into_bytes(),
+            stderr: Vec::new(),
+        };
+        let success = output("stop", "");
+        assert!(pi_connection_result(&success, "custom", "vendor/model").is_ok());
+        assert!(pi_connection_result(&success, "custom", "other-model").is_err());
+        let failure = output("error", "401 Unauthorized: fake-secret");
+        let error = pi_connection_result(&failure, "custom", "vendor/model").unwrap_err();
+        assert!(error.contains("API key"));
+        assert!(!error.contains("fake-secret"));
+    }
 
     #[test]
     fn active_exit_does_not_launch_qoder_cli_for_metadata() {

@@ -430,24 +430,6 @@ const downloadTitle = computed(() => transferTitle("remote", false));
     <WorkspacePagePanel :title="t('File', 'Files')"
       :description="t('Kelola file lokal dan transfer ke server lewat SFTP.', 'Manage local files and transfer them to a server over SFTP.')" />
     <WorkspaceFileEditor v-if="editor" :path="editor.path" :name="editor.name" @close="closeEditor" @saved="fileSaved" />
-    <div class="workspace-actions">
-      <Select v-model="server" :disabled="!hosts.length">
-        <SelectTrigger class="w-72 max-w-full" :aria-label="t('Server tujuan', 'Server')">
-          <SelectValue :placeholder="t('Pilih server SSH', 'Choose an SSH server')" />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem v-for="p in hosts" :key="p.id" :value="p.id">{{ p.name }}</SelectItem>
-        </SelectContent>
-      </Select>
-      <Button v-if="panes.remote.listing || panes.remote.loading" variant="outline" @click="reset('remote')">
-        <Unplug /> {{ t("Putuskan", "Disconnect") }}
-      </Button>
-      <Button v-else :disabled="!server" @click="browse('remote')"><Plug /> {{ t("Sambungkan", "Connect") }}</Button>
-    </div>
-    <p v-if="!hosts.length" class="text-sm text-muted-foreground">
-      {{ t("Tambahkan profil SSH untuk membuka file server.", "Add an SSH profile to browse server files.") }}
-    </p>
-
     <div class="files-panes grid gap-2">
       <template v-for="(side, n) in sides" :key="side">
         <!-- Rel tengah: tombol transfer di antara dua panel. -->
@@ -529,6 +511,23 @@ const downloadTitle = computed(() => transferTitle("remote", false));
           </header>
 
           <!-- Remah roti path + naik satu folder. -->
+          <div v-if="side === 'remote'" class="workspace-table-toolbar">
+            <Select v-model="server" :disabled="!hosts.length">
+              <SelectTrigger class="min-w-0 max-w-full flex-1" :aria-label="t('Server tujuan', 'Server')">
+                <SelectValue :placeholder="t('Pilih server SSH', 'Choose an SSH server')" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="p in hosts" :key="p.id" :value="p.id">{{ p.name }}</SelectItem>
+              </SelectContent>
+            </Select>
+            <Button v-if="panes.remote.listing || panes.remote.loading" variant="outline" @click="reset('remote')">
+              <Unplug /> {{ t("Putuskan", "Disconnect") }}
+            </Button>
+            <Button v-else :disabled="!server" @click="browse('remote')"><Plug /> {{ t("Sambungkan", "Connect") }}</Button>
+          </div>
+          <p v-if="side === 'remote' && !hosts.length" class="border-b p-3 text-sm text-muted-foreground">
+            {{ t("Tambahkan profil SSH untuk membuka file server.", "Add an SSH profile to browse server files.") }}
+          </p>
           <nav class="flex min-h-9 items-center gap-0.5 border-b px-2 font-mono text-xs" :aria-label="t('Lokasi', 'Location')">
             <AppTooltip :text="withShortcut(t('Folder induk', 'Parent folder'), 'filesParent')">
               <Button
@@ -649,7 +648,7 @@ const downloadTitle = computed(() => transferTitle("remote", false));
                         </div>
                       </div>
                     </TableCell>
-                    <TableCell class="py-1.5 text-right font-mono text-xs text-muted-foreground tabular-nums">{{ item.directory ? "" : size(item.size) }}</TableCell>
+                    <TableCell class="truncate py-1.5 text-right font-mono text-xs text-muted-foreground tabular-nums">{{ item.directory ? "" : size(item.size) }}</TableCell>
                     <TableCell class="truncate py-1.5 text-xs text-muted-foreground tabular-nums max-sm:hidden">{{ when(item.modified) }}</TableCell>
                   </TableRow>
                 </AppTooltip>

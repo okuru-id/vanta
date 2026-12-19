@@ -6,6 +6,9 @@
 #[macro_use]
 mod i18n;
 mod acp;
+mod agent_providers;
+mod jcode;
+mod opencode;
 mod activity_log;
 mod agent_versions;
 mod browser;
@@ -13,6 +16,7 @@ mod browser;
 #[cfg_attr(not(any(target_os = "linux", windows)), path = "daemon_stub.rs")]
 mod daemon;
 mod db;
+mod docker;
 mod file_editor;
 mod thread_line_blame;
 mod thread_git;
@@ -21,6 +25,7 @@ mod helper;
 mod install;
 mod mcp_vpn;
 mod mcp_workspace;
+mod mcp_operations;
 mod netbird;
 mod openvpn;
 mod orchestrator;
@@ -274,6 +279,7 @@ fn main() {
             session::connect,
             session::disconnect,
             session::statuses,
+            docker::docker_run,
             ssh::ssh_open,
             ssh::shell_open,
             ssh::shell_cwd,
@@ -314,13 +320,17 @@ fn main() {
             acp::acp_set_option,
             acp::acp_stop,
             acp::agent_quota,
+            acp::claude_usage,
             acp::prepare_agent_account,
             agent_versions::agent_version,
             agent_versions::command_available,
             agent_versions::agent_install_update,
             agent_versions::agent_auth_status,
+            agent_versions::pi_test_connection,
+            agent_providers::agent_provider_test_connection,
             acp::agent_files, acp::agent_project_icon,
             acp::agent_skills,
+            acp::agent_ssh_dir,
             acp::agent_git,
             acp::agent_worktree,
             acp::agent_worktree_remove,
@@ -373,6 +383,7 @@ fn main() {
                 remote_access::disable(&app.state::<remote_access::RemoteAccess>());
                 app.state::<telegram_remote::TelegramRemote>().disable();
                 app.state::<os_password::ActivePrompt>().cancel(None);
+                mcp_operations::stop_all();
                 acp::stop_all(app);
                 activity_log::ActivityLog::stop(app);
             }

@@ -13,5 +13,6 @@ defineProps<{ title: string; description?: string }>();
     <dl v-if="$slots.default" class="banner-stats">
       <slot />
     </dl>
+    <slot name="tabs" />
   </Card>
 </template>

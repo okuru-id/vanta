@@ -7,7 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import SettingRow from "@/components/SettingRow.vue";
 import { lang, t } from "@/lib/i18n";
-import { THEMES, fontFamily, resetTermSettings, termConfig as c } from "@/lib/terminal";
+import { TERMINAL_FONT_SIZES, THEMES, fontFamily, resetTermSettings, termConfig as c } from "@/lib/terminal";
 
 const fonts = ref<string[]>([]);
 invoke<string[]>("mono_fonts").then((v) => (fonts.value = v)).catch(() => {});
@@ -71,7 +71,7 @@ const section = "rounded-[15px] border bg-card p-6";
         <Select v-model="c.fontSize">
           <SelectTrigger id="t-size" class="w-full"><SelectValue /></SelectTrigger>
           <SelectContent>
-            <SelectItem v-for="n in [10, 11, 12, 13, 14, 15, 16, 18, 20, 24]" :key="n" :value="n">{{ n }} px</SelectItem>
+            <SelectItem v-for="n in TERMINAL_FONT_SIZES" :key="n" :value="n">{{ n }} px</SelectItem>
           </SelectContent>
         </Select>
       </SettingRow>

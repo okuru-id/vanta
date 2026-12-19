@@ -1,5 +1,9 @@
 <script setup lang="ts">
+import TableFilters from "@/components/TableFilters.vue";
+import { useFavoriteFilter, useFilter } from "@/lib/tableFilters";
 import type { SearchTarget } from "@/lib/global-search/types";
+import TableSearch from "@/components/TableSearch.vue";
+import { useTableSearch } from "@/lib/tableSearch";
 import { useSearchTarget } from "@/lib/global-search/target";
 import AppTooltip from "@/components/AppTooltip.vue";
 import PaginatedTable from "@/components/PaginatedTable.vue";
@@ -19,6 +23,7 @@ import { t } from "@/lib/i18n";
 import { locked } from "@/lib/master";
 import { confirm } from "@/lib/confirm";
 import { tabTitle, type TermTab } from "@/lib/split";
+const { query, matches } = useTableSearch();
 const props = defineProps<{ target?: SearchTarget; tabs: TermTab[] }>();
 const emit = defineEmits<{ handled: []; run: [tab: number, command: string] }>();
 const snippets = useSnippets();
@@ -28,8 +33,6 @@ const editorOpen = ref(false);
 const newSnippetButton = useTemplateRef<InstanceType<typeof Button>>("newSnippetButton");
 let editorOpener: HTMLElement | null = null;
 const draft = ref(empty()),
-  tag = ref(""),
-  stars = ref(false),
   selected = ref<Snippet>(),
   target = ref(0);
 // Bila agent mengganti atau menghapus item, pertahankan draf tanpa menimpa versi baru.
@@ -39,10 +42,10 @@ watch(snippets, items => {
   if (selected.value && !items.includes(selected.value)) selected.value = undefined;
 });
 const card = "rounded-[15px] border bg-card";
-/** Pilihan dropdown tidak boleh kosong, jadi "semua tag" diberi nilai sendiri. */
-const ALL = "\u0000all";
-const tagFilter = computed({ get: () => tag.value || ALL, set: (v: string) => (tag.value = v === ALL ? "" : v) });
-const filterKey = computed(() => JSON.stringify([tag.value, stars.value]));
+const stars = useFavoriteFilter();
+const tag = useFilter(() => "Tag", () =>
+  [...new Set(snippets.value.map(s => s.tag).filter(Boolean))].map(value => ({ value, label: value })));
+const filterKey = computed(() => JSON.stringify([tag.selected, stars.selected, query.value]));
 const values = ref<Record<string, string>>({});
 const variables = computed(() => [
   ...new Set([...(selected.value?.command.matchAll(/\{\{(\w+)\}\}/g) || [])].map((m) => m[1])),
@@ -52,8 +55,9 @@ watch(selected, () => (values.value = {}));
 const rows = computed(() =>
   snippets.value.filter(
     (s) =>
-      (!stars.value || s.favorite) &&
-      (!tag.value || tag.value === s.tag),
+      matches(s.name, s.tag, s.command) &&
+      (!stars.selected.length || s.favorite) &&
+      tag.matches(s.tag),
   ),
 );
 function openEditor(event: MouseEvent | undefined, snippet?: Snippet) {
@@ -99,10 +103,11 @@ async function confirmRun() {
   if (!locked.value && selected.value === snippet && text === command.value && key === target.value) emit("run", key, text);
 }
 const { list, highlighted } = useSearchTarget(props, () => emit("handled"), target => {
+  query.value = "";
   const row = snippets.value.find(item => item.id === target.id);
   if (!row) return -1;
-  if (tag.value && tag.value !== row.tag) tag.value = "";
-  if (stars.value && !row.favorite) stars.value = false;
+  if (!tag.matches(row.tag)) tag.reset();
+  if (!row.favorite) stars.reset();
   selected.value = target.operation === "run" ? row : undefined;
   if (row && target.operation === "edit") openEditor(undefined, row);
   return rows.value.indexOf(row);
@@ -114,8 +119,8 @@ const { list, highlighted } = useSearchTarget(props, () => emit("handled"), targ
       <div><Braces aria-hidden="true" /><dt>{{ t("Tersimpan", "Saved") }}</dt><dd>{{ snippets.length }}</dd></div>
     </WorkspacePagePanel>
     <Dialog v-model:open="editorOpen">
-      <DialogContent class="max-h-[calc(100dvh-2rem)] overflow-y-auto" @close-auto-focus="restoreEditorFocus">
-        <form class="grid gap-4" @submit.prevent="save">
+      <DialogContent class="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl" @close-auto-focus="restoreEditorFocus">
+        <form class="grid min-w-0 gap-4" @submit.prevent="save">
           <DialogHeader>
             <DialogTitle>{{ draft.id ? t("Edit snippet", "Edit snippet") : t("Tambah snippet", "New snippet") }}</DialogTitle>
             <DialogDescription>
@@ -134,7 +139,12 @@ const { list, highlighted } = useSearchTarget(props, () => emit("handled"), targ
             </Field>
             <Field class="gap-1.5 sm:col-span-2">
               <FieldLabel for="snippet-command">{{ t("Perintah", "Command") }}</FieldLabel>
-              <Textarea id="snippet-command" v-model="draft.command" required class="font-mono" spellcheck="false" placeholder="df -h {{path}}" />
+              <div class="relative">
+                <span aria-hidden="true" class="pointer-events-none absolute top-4 left-4 font-mono text-sm leading-6 font-bold text-emerald-400">$</span>
+                <Textarea id="snippet-command" v-model="draft.command" required dir="ltr"
+                  class="h-[clamp(12rem,36dvh,24rem)] field-sizing-fixed resize-y border-slate-700 bg-slate-950 py-4 pr-4 pl-9 font-mono text-sm leading-6 text-slate-100 caret-emerald-400 placeholder:text-slate-400 focus-visible:border-emerald-500 focus-visible:ring-emerald-500/25 md:leading-6 dark:bg-slate-950"
+                  spellcheck="false" autocapitalize="off" autocorrect="off" placeholder="df -h {{path}}" />
+              </div>
             </Field>
           </div>
           <p v-if="stale" role="alert" class="text-sm text-destructive">{{ t("Snippet sudah berubah. Buka lagi dari daftar.", "Snippet changed. Reopen it from the list.") }}</p>
@@ -175,36 +185,30 @@ const { list, highlighted } = useSearchTarget(props, () => emit("handled"), targ
     </section>
 
     <!-- Daftar snippet -->
-    <div class="workspace-actions">
-      <Select v-model="tagFilter">
-        <SelectTrigger class="w-36" aria-label="Tag"><SelectValue /></SelectTrigger>
-        <SelectContent>
-          <SelectItem :value="ALL">{{ t("Semua tag", "All tags") }}</SelectItem>
-          <SelectItem v-for="v in new Set(snippets.map((s) => s.tag).filter(Boolean))" :key="v" :value="v">{{ v }}</SelectItem>
-        </SelectContent>
-      </Select>
-      <Button variant="outline" :aria-pressed="stars" @click="stars = !stars">
-        <Star :class="stars && 'fill-current text-warning'" />{{ t("Favorit", "Favorites") }}
-      </Button>
-      <Button ref="newSnippetButton" class="ms-auto" type="button" @click="openEditor($event)">
-        <Plus />{{ t("Tambah snippet", "New snippet") }}
-      </Button>
-    </div>
     <PaginatedTable ref="list" v-model="page" :items="rows" :filter-key="filterKey" :label="t('Halaman snippet', 'Snippet pages')" caption="Snippets"
       :columns="[t('Snippet', 'Snippet'), 'Tag', t('Aksi', 'Actions')]">
+      <template #toolbar>
+        <TableSearch v-model="query" :label="t('Cari snippet', 'Search snippets')" />
+        <div class="ms-auto flex flex-wrap items-center justify-end gap-2">
+          <TableFilters :filters="[stars, tag]" />
+          <Button ref="newSnippetButton" type="button" @click="openEditor($event)">
+            <Plus />{{ t("Tambah snippet", "New snippet") }}
+          </Button>
+        </div>
+      </template>
       <template #default="{ items }">
         <TableRow v-for="s in items" :key="s.id" :data-search-destination="highlighted === s.id || undefined"
           tabindex="-1" :class="highlighted === s.id && 'bg-accent/50'">
-          <TableCell>
+          <TableCell class="w-full max-w-0">
             <div class="flex items-center gap-3">
               <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><Braces class="size-4" /></span>
               <div class="grid min-w-0 gap-0.5">
-                <strong class="max-w-48 truncate sm:max-w-64">{{ s.name }}</strong>
-                <AppTooltip :text="s.command"><code class="max-w-48 truncate text-xs text-muted-foreground sm:max-w-72">{{ s.command }}</code></AppTooltip>
+                <strong class="truncate" :title="s.name">{{ s.name }}</strong>
+                <AppTooltip :text="s.command"><code class="truncate text-xs text-muted-foreground">{{ s.command }}</code></AppTooltip>
               </div>
             </div>
           </TableCell>
-          <TableCell><Badge v-if="s.tag" variant="outline" class="max-w-32 truncate">{{ s.tag }}</Badge><span v-else class="text-muted-foreground">—</span></TableCell>
+          <TableCell><Badge v-if="s.tag" variant="outline" class="max-w-[min(8rem,14vw)]"><span class="truncate" :title="s.tag">{{ s.tag }}</span></Badge><span v-else class="text-muted-foreground">—</span></TableCell>
           <TableCell>
             <div class="flex justify-end gap-1.5">
               <Button variant="outline" size="sm" @click="selected = s"><Play />{{ t("Siapkan", "Prepare") }}</Button>

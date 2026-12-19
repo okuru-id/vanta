@@ -4,12 +4,14 @@ import AppTooltip from "@/components/AppTooltip.vue";
 import { matchesShortcut, withShortcut } from "@/lib/shortcuts";
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, toRaw, watch, watchEffect } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import { isJcode, isOpenCode } from "@/lib/agentProviders";
 import { subscribeRun } from "@/lib/acpEvents";
 import { textStream } from "@/lib/acpStream";
 import { provideChatDetails } from "@/lib/chatDetails";
 import AgentToolImages from "./AgentToolImages.vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { isPi, piProvider, piThinking, rememberPiModel } from "@/lib/piProviders";
 import { agentProfiles, knownAgentModels, launchSpec, nextRun, readAgentEnv, readDelegation, rememberAgentModels, selectableProfiles, updateClaudeQuota, validateDelegation, workflowNode, workflowTaskError, type AgentThread, type AgentEntry, type AgentProfile, type AgentQuote, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
 import { delegationInstructions, profileFallback, profileRequest, taskInstructions, teamContext, workerPrefix } from "@/lib/agentPrompt";
 import { flushTokenUsage, readPromptUsage, readUsage, trackTokenSession, fullTokens, type TurnUsage } from "@/lib/tokenUsage";
@@ -35,7 +37,7 @@ import { literalSearch, textMatches, type ResponseHighlights, type TextMatch } f
 import type { AcpCommand, AcpEvent, AcpInfo, AcpOption, AcpPermissionOption, AcpPlanEntry, AcpPromptResult, AcpToolCall, AgentSkill, AgentTask, AgentTaskStatus } from "@/types";
 
 /** `compact`: tampilan rapat untuk chat yang melayang di atas browser. */
-const props = defineProps<{ thread: AgentThread; profiles: AgentProfile[]; workers?: AgentProfile[]; teams?: { value: string; name: string; signedOut?: boolean }[]; delegating?: boolean; workflowWorker?: boolean; waitingForPrerequisites?: boolean; visible: boolean; canFind?: boolean; compact?: boolean; branch?: string; filePanel?: "files" | "git"; tasksOpen?: boolean }>();
+const props = defineProps<{ thread: AgentThread; profiles: AgentProfile[]; workers?: AgentProfile[]; teams?: { value: string; name: string; signedOut?: boolean }[]; delegating?: boolean; workflowWorker?: boolean; waitingForPrerequisites?: boolean; visible: boolean; canFind?: boolean; floating?: boolean; compact?: boolean; branch?: string; filePanel?: "files" | "git"; tasksOpen?: boolean }>();
 const emit = defineEmits<{
   state: [state: ThreadState];
   failure: [];
@@ -468,6 +470,10 @@ watch(busy, (b) => { if (!b) liveTurn.value = -1; }, { flush: "sync" });
 const stick = ref(true);
 /** Nomor agent yang sedang dipakai; kejadian dan jawaban milik nomor lain diabaikan. */
 let run = 0;
+const contextRatio = ref(0);
+const contextDismissed = ref(false);
+const contextHigh = computed(() => contextRatio.value >= 0.8);
+const contextPercent = computed(() => Math.floor(contextRatio.value * 100));
 let sessionUsage: ReturnType<typeof trackTokenSession> | undefined;
 let unlisten: (() => void) | null = null;
 let unmounted = false;
@@ -1035,8 +1041,14 @@ function applyEvent(e: AcpEvent) {
   }
   if (response) return stream.push(response.role, response.text, response.id);
   switch (update?.sessionUpdate) {
-    case "usage_update":
-      return sessionUsage?.recordContext(update);
+    case "usage_update": {
+      const ratio = sessionUsage?.recordContext(update);
+      if (ratio !== undefined) {
+        contextRatio.value = ratio;
+        if (!contextHigh.value) contextDismissed.value = false;
+      }
+      return;
+    }
     case "plan":
       return updatePlan(update.entries ?? []);
     case "available_commands_update":
@@ -1069,7 +1081,10 @@ function toggleDefaultModel(value: string) {
   const profile = savedProfile.value;
   if (!profile || !value) return;
   if (profile.defaultModel === value) delete profile.defaultModel;
-  else profile.defaultModel = value;
+  else {
+    profile.defaultModel = value;
+    if (isPi(profile.command)) profile.piProviders = rememberPiModel(profile.piProviders, value);
+  }
 }
 
 /** Nilai pengaturan sesi yang berarti akses penuh: Claude & MiniMax Code (bypassPermissions),
@@ -1101,7 +1116,10 @@ async function changeOption(option: AcpOption, value: string, quiet = false) {
     else options.value = options.value.map((o) => (o.id === option.id ? { ...o, currentValue: value } : o));
     // Pilihan pengguna di picker menjadi default per-provider (profil aktif).
     // Pengetikan dari applyDefault*/fullAccess (quiet) dan sesi worker tidak menulis default.
-    if (!quiet && !props.workflowWorker) rememberDefaultOption(option, value);
+    if (!quiet && !props.workflowWorker) {
+      rememberDefaultOption(option, value);
+      if (isModelOption(option) && isPi(live.value.command)) await applyDefaultOptions(true);
+    }
   } catch (e) {
     if (mine === run && !quiet) error.value = String(e);
   } finally {
@@ -1115,12 +1133,23 @@ function rememberDefaultOption(option: AcpOption, value: string) {
   // Model legacy (id "") juga masuk defaultModel, sama seperti toggleDefaultModel.
   if (isModelOption(option)) {
     const profile = savedProfile.value;
-    if (profile) profile.defaultModel = value;
+    if (profile) {
+      profile.defaultModel = value;
+      if (isPi(profile.command)) profile.piProviders = rememberPiModel(profile.piProviders, value);
+    }
     return;
   }
   if (!option.id) return;
   const profile = savedProfile.value;
   if (!profile) return;
+  const provider = piProvider(options.value.find(isModelOption)?.currentValue);
+  if (isPi(profile.command) && provider && option.id === "thought_level") {
+    profile.piProviders = {
+      ...profile.piProviders,
+      [provider]: { ...profile.piProviders?.[provider], thinking: value },
+    };
+    return;
+  }
   profile.defaultOptions = { ...(profile.defaultOptions ?? {}), [option.id]: value };
 }
 
@@ -1142,8 +1171,13 @@ async function applyDefaultModel() {
 }
 
 /** Terapkan default opsi sesi profil aktif (mode, reasoning, dll.) ke sesi baru. */
-async function applyDefaultOptions() {
-  const defaults = live.value.defaultOptions;
+async function applyDefaultOptions(thinkingOnly = false) {
+  const profile = live.value;
+  const thinking = isPi(profile.command)
+    ? piThinking(profile.piProviders, options.value.find(isModelOption)?.currentValue) ?? profile.defaultOptions?.thought_level
+    : undefined;
+  const defaults = thinking ? { ...(!thinkingOnly && profile.defaultOptions), thought_level: thinking }
+    : thinkingOnly ? undefined : profile.defaultOptions;
   if (!defaults || !Object.keys(defaults).length) return;
   const mine = run;
   // Beberapa putaran: mengganti model bisa memunculkan opsi baru (mis. effort hanya
@@ -1237,6 +1271,8 @@ async function start(approved?: ApprovedWorkerProfile, historyLimit?: number) {
   }
   requiredWorkerModel = approved ? approved.modelId : props.thread.workerModelId;
   sessionProfile.value = approved?.profile;
+  contextRatio.value = 0;
+  contextDismissed.value = false;
   sessionUsage = trackTokenSession(props.thread.id, live.value.id);
   sentRole = "";
   error.value = "";
@@ -1270,6 +1306,12 @@ async function start(approved?: ApprovedWorkerProfile, historyLimit?: number) {
       cwd: props.thread.cwd,
       env,
       thread: String(props.thread.id),
+      openCodeProviders: isOpenCode(launch.command) ? live.value.openCodeProviders : undefined,
+      jcode: isJcode(launch.command) && live.value.jcodeProviders?.length ? {
+        providers: live.value.jcodeProviders,
+        defaultProvider: live.value.jcodeDefaultProvider ?? "",
+        defaultModel: requiredWorkerModel ?? live.value.defaultModel ?? "",
+      } : undefined,
     }).catch((error: unknown) => {
       if (mine === run && approved) startupQuota = providerLimit(error);
       throw error;
@@ -1376,7 +1418,6 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
       liveTurn.value = -1;
     } else {
       appendEntries({ role: "user", text }, notice);
-      setDraft("");
     }
     return "";
   }
@@ -1395,7 +1436,6 @@ async function send(text = draft.value.trim(), report = false, files: Attachment
   if (!report && !posted) {
     if (!entries.value.some(e => e.role === "user")) emit("title", text.split("\n")[0].slice(0, 72));
     appendEntries({ role: "user", text, ...(files.length && { files: files.map(f => f.path) }), ...(shots.some(Boolean) && { picks: shots, pickIndex: "raw" }), ...(referenced.length && { quotes: referenced }) });
-    if (!remote) setDraft("");
   }
   turnStart = entries.value.length;
   const firstReply = turnStart;
@@ -1708,13 +1748,13 @@ async function submit() {
       if (liveTurn.value === pendingTurn) liveTurn.value = -1;
       return;
     }
+    setDraft("");
     if (!queueing.value) return void send(item.text, false, item.files, undefined, undefined, item.quotes, item.shots);
     const task = addTask(item.text, "queued");
     queue.value.push({ ...item, task });
     const pushed = queue.value.at(-1)!;
     void task.then((saved) => saved && (pushed.id = saved.id));
     paused = false;
-    setDraft("");
   } finally {
     submitting = false;
   }
@@ -2062,7 +2102,7 @@ function canReleaseIdle() {
     queue.value.length || sendNext.value || reports.length || waitingForWorkers.value || props.thread.pendingTask ||
     draft.value || pendingAttachments || attachments.value.length || quotes.value.length || picks.value.length || isListening.value);
 }
-defineExpose({ canReleaseIdle, remoteSnapshot, telegramReply, remoteReply, remoteDecide, remoteCancel, start, stop, send, sendWorker, deliver, note, loadHistory, getStartupQuota: () => startupQuota, getError: () => historyFailed.value ? historyError() : error.value, getWorkspaceDir: () => info.value?.cwd || props.thread.cwd, attach, footer, openSearch, focusFilePanelButton });
+defineExpose({ appendDraft, canReleaseIdle, remoteSnapshot, telegramReply, remoteReply, remoteDecide, remoteCancel, start, stop, send, sendWorker, deliver, note, loadHistory, getStartupQuota: () => startupQuota, getError: () => historyFailed.value ? historyError() : error.value, getWorkspaceDir: () => info.value?.cwd || props.thread.cwd, attach, footer, openSearch, focusFilePanelButton });
 async function cancelTurn() {
   reports.length = 0;
   interrupt();
@@ -2210,6 +2250,14 @@ function onKey(event: KeyboardEvent) {
   }
 }
 
+async function appendDraft(text: string) {
+  setDraft(draft.value ? draft.value + "\n\n" + text : text);
+  await nextTick();
+  const input = composer.value?.$el as HTMLTextAreaElement | undefined;
+  input?.setSelectionRange(draft.value.length, draft.value.length);
+  syncCaret();
+}
+
 function setDraft(text: string) {
   draft.value = text;
   if (props.visible) composer.value?.$el.focus();
@@ -2251,7 +2299,7 @@ onUnmounted(() => {
   <!-- Keep the session and draft in setup while releasing hidden controls and portals. -->
   <div v-if="visible" class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
     <!-- Detail thread aktif ditampilkan di satu toolbar Vanta. -->
-    <Teleport defer to="#agent-thread-header">
+    <Teleport defer :to="floating ? '#terminal-agent-header' : '#agent-thread-header'">
     <div class="flex min-w-0 flex-1 items-center gap-2" data-tauri-drag-region>
       <span class="h-4 w-px shrink-0 bg-border" aria-hidden="true" />
       <AppTooltip :text="[agentName, info?.agent?.version, running ? t('berjalan', 'running') : t('berhenti', 'stopped')].filter(Boolean).join(' · ')">
@@ -2628,6 +2676,28 @@ onUnmounted(() => {
             {{ t("Tolak", "Reject") }}
           </Button>
         </div>
+      </div>
+
+      <div
+        v-if="running && contextHigh && !contextDismissed"
+        role="status"
+        class="flex flex-wrap items-center gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-xs"
+      >
+        <span class="min-w-0 flex-1 basis-36">
+          {{ t(`Konteks terpakai ${contextPercent}%.`, `Context ${contextPercent}% used.`) }}
+          {{ nativeCommandNames.has("compact")
+            ? t("Ringkas percakapan agar ada ruang untuk pesan berikutnya.", "Compact the conversation to make room for new messages.")
+            : t("Pertimbangkan memulai chat baru.", "Consider starting a new chat.") }}
+        </span>
+        <Button
+          v-if="nativeCommandNames.has('compact')"
+          size="xs" variant="outline"
+          :disabled="queueing || connecting || workflowWorker || !!request"
+          @click="send('/compact')"
+        >Compact</Button>
+        <Button size="icon-xs" variant="ghost" :aria-label="t('Tutup pengingat konteks', 'Dismiss context reminder')" @click="contextDismissed = true">
+          <X />
+        </Button>
       </div>
 
       <ul

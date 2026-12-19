@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import TableFilters from "@/components/TableFilters.vue";
+import { useFilter } from "@/lib/tableFilters";
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { listen } from "@tauri-apps/api/event";
 import { AlertTriangle, ArrowDownToLine, Check, Copy, ScrollText, Search, Trash2 } from "@lucide/vue";
@@ -9,7 +11,7 @@ import { confirm } from "@/lib/confirm";
 import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+
 import { activityLogEntries, sourceName } from "@/lib/activityLogEntries";
 import { useSearchTarget } from "@/lib/global-search/target";
 import type { SearchTarget } from "@/lib/global-search/types";
@@ -21,9 +23,6 @@ const events = ref<ActivityLogRow[]>([]);
 const loading = ref(true);
 const storageError = ref(false);
 const filterText = ref("");
-const level = ref<"all" | LogLevel>("all");
-const source = ref("all");
-const connection = ref("all");
 const logEl = ref<HTMLElement | null>(null);
 const atBottom = ref(true);
 const copied = ref(false);
@@ -62,6 +61,12 @@ const connections = computed(() => {
   const ids = new Set(entries.value.map(row => row.profileId));
   return props.profiles.filter(profile => ids.has(profile.id));
 });
+const level = useFilter(() => "Level", () =>
+  Object.entries(levels).map(([value, label]) => ({ value, label: label() })));
+const source = useFilter(() => t("Sumber", "Source"), () =>
+  sources.value.map(value => ({ value, label: sourceName(value) })));
+const connection = useFilter(() => t("Koneksi", "Connection"), () =>
+  connections.value.map(p => ({ value: p.id, label: p.name })));
 const activeSearch = computed(() => (filterText.value || props.query || "").trim().toLocaleLowerCase());
 const matchesSearch = (row: { label: string; text: string }, q: string) =>
   !q || `${row.label} ${row.text}`.toLocaleLowerCase().includes(q);
@@ -69,9 +74,9 @@ const matchesSearch = (row: { label: string; text: string }, q: string) =>
 const visible = computed(() => {
   const search = activeSearch.value;
   return entries.value.filter(row =>
-    (level.value === "all" || level.value === row.level)
-    && (source.value === "all" || source.value === row.source)
-    && (connection.value === "all" || connection.value === row.profileId)
+    level.matches(row.level)
+    && source.matches(row.source)
+    && connection.matches(row.profileId)
     && matchesSearch(row, search)
   );
 });
@@ -80,19 +85,12 @@ const { highlighted } = useSearchTarget(props, () => emit("handled"), target => 
   if (storageError.value) return;
   const row = entries.value.find(entry => entry.key === target.id);
   if (!row) return -1;
-  if (level.value !== "all" && level.value !== row.level) level.value = "all";
-  if (source.value !== "all" && source.value !== row.source) source.value = "all";
-  if (connection.value !== "all" && connection.value !== row.profileId) connection.value = "all";
+  if (!level.matches(row.level)) level.reset();
+  if (!source.matches(row.source)) source.reset();
+  if (!connection.matches(row.profileId)) connection.reset();
   if (filterText.value && !matchesSearch(row, filterText.value.trim().toLocaleLowerCase())) filterText.value = "";
   return visible.value.indexOf(row);
 }, { root: () => logEl.value, ready: () => !loading.value });
-
-watch(sources, current => {
-  if (source.value !== "all" && !current.includes(source.value)) source.value = "all";
-});
-watch(connections, current => {
-  if (connection.value !== "all" && !current.some(profile => profile.id === connection.value)) connection.value = "all";
-});
 
 function formatTimestamp(ms: number) {
   const d = new Date(ms);
@@ -218,29 +216,8 @@ async function clearLogs() {
             :placeholder="t('Filter log…', 'Filter logs…')"
           />
         </div>
-        <Select v-model="level">
-          <SelectTrigger size="sm" :aria-label="t('Filter level log', 'Filter log level')"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{{ t("Semua level", "All levels") }}</SelectItem>
-            <SelectItem v-for="(label, value) in levels" :key="value" :value="value">{{ label() }}</SelectItem>
-          </SelectContent>
-        </Select>
-        <Select v-if="!profileId" v-model="source">
-          <SelectTrigger size="sm" :aria-label="t('Filter sumber log', 'Filter log source')"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{{ t("Semua sumber", "All sources") }}</SelectItem>
-            <SelectItem v-for="item in sources" :key="item" :value="item">{{ sourceName(item) }}</SelectItem>
-          </SelectContent>
-        </Select>
-        <Select v-if="!profileId && connections.length" v-model="connection">
-          <SelectTrigger size="sm" :aria-label="t('Filter koneksi log', 'Filter logs by connection')"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{{ t("Semua koneksi", "All connections") }}</SelectItem>
-            <SelectItem v-for="item in connections" :key="item.id" :value="item.id">{{ item.name }}</SelectItem>
-          </SelectContent>
-        </Select>
 
-        <div class="ms-auto flex items-center gap-1.5">
+        <div class="ms-auto flex flex-wrap items-center justify-end gap-1.5">
           <span v-if="visible.length !== entries.length" class="px-1 font-mono text-[11px] text-muted-foreground tabular-nums">
             {{ visible.length }}/{{ entries.length }}
           </span>
@@ -255,6 +232,7 @@ async function clearLogs() {
           <Button type="button" size="sm" variant="outline" class="h-8" :disabled="!entries.length" @click="clearLogs">
             <Trash2 class="size-3.5" />{{ t("Bersihkan", "Clear") }}
           </Button>
+          <TableFilters :filters="profileId ? [level] : [level, source, connection]" />
         </div>
       </div>
 

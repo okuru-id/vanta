@@ -3,6 +3,7 @@ import { delegationInstructions, fallbackPrefix, profileRequest, teamPrefix, wor
 // Preview di browser (`npm run dev:ui`): backend Tauri simulasi, semua data hanya ada di memori halaman.
 // Tidak aktif di dalam aplikasi (Tauri menyisipkan __TAURI_INTERNALS__ lebih dulu) dan dibuang dari build.
 if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
+  const dockerStates = new Map();
   let mockProxyExit = null;
   const mockProxyFetched = new Set();
   const ssh = (id, name, host, user, auth, kind = "ssh") => ({ id, name, auto_reconnect: true, group: id === "web" || id === "db" ? "Produksi" : "", kind, host, user, port: 22, auth, key_path: "" });
@@ -286,6 +287,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     autostart_enabled: () => false,
     check_update: () => "9.9.9",
     agent_quota: () => [],
+    claude_usage: () => localStorage.getItem("mock-claude-logged-in") === "0" ? {} : { five_hour: { utilization: 0.25 } },
     task_list: ({ scope }) => structuredClone(tasks.get(scope) ?? []),
     task_list_all: () => [...tasks].map(([scope, list]) => ({ scope, tasks: structuredClone(list) })),
     task_footer: ({ scope }) => {
@@ -450,6 +452,8 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       await sleep(200);
       return agentVersion(command);
     },
+    pi_test_connection: async () => { await sleep(400); },
+    agent_provider_test_connection: async () => { await sleep(400); },
     agent_install_update: async ({ command }) => {
       await sleep(700);
       const version = agentVersion(command);
@@ -463,6 +467,33 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       }
       await sleep(1000);
       throw "Simulasi: pembaruan tidak dipasang";
+    },
+    docker_run: ({ host, action, id }) => {
+      const name = (host || "local") + "-demo";
+      if (!dockerStates.has(host)) dockerStates.set(host, {
+        state: "running",
+        images: [{ ID: "sha256:" + "b".repeat(64), Repository: "nginx", Tag: "alpine", Size: "55 MB", CreatedSince: "3 days ago" }],
+        volumes: [{ Name: name + "-data", Driver: "local", Scope: "local", Mountpoint: "/var/lib/docker/volumes/demo" }],
+        networks: [{ ID: "c".repeat(64), Name: "bridge", Driver: "bridge", Scope: "local" }],
+      });
+      const data = dockerStates.get(host);
+      const State = data.state;
+      const lines = rows => rows.map(row => JSON.stringify(row)).join("\n");
+      switch (action) {
+        case "list": return State === "removed" ? "" : JSON.stringify({ ID: "a".repeat(64), Names: name, Image: "nginx:alpine",
+          Ports: "127.0.0.1:8080->80/tcp, 0.0.0.0:8443->443/tcp, [::]:8443->443/tcp, 443/udp", State, Status: { running: "Up 2 minutes", paused: "Paused", exited: "Exited (0)" }[State] });
+        case "stats": return State === "running" ? JSON.stringify({ Name: name, CPUPerc: "1.2%", MemUsage: "8 MiB / 2 GiB", MemPerc: "0.39%", NetIO: "1 kB / 2 kB", BlockIO: "0 B / 0 B", PIDs: "2" }) : "";
+        case "logs": return name + " ready";
+        case "images": case "volumes": case "networks": return lines(data[action]);
+        case "pull": data.images.push({ ID: crypto.randomUUID(), Repository: id, CreatedSince: "now" }); break;
+        case "createVolume": data.volumes.push({ Name: id, Scope: "local", Driver: "local" }); break;
+        case "createNetwork": data.networks.push({ Name: id, ID: crypto.randomUUID(), Scope: "local", Driver: "bridge" }); break;
+        case "removeImage": data.images = data.images.filter(r => r.ID !== id); break;
+        case "removeNetwork": data.networks = data.networks.filter(r => r.ID !== id); break;
+        case "removeVolume": data.volumes = data.volumes.filter(r => r.Name !== id); break;
+        default: data.state = ({ remove: "removed", pause: "paused", stop: "exited" })[action] || "running";
+      }
+      return "";
     },
     ssh_open: ({ id, cols, rows, transfer }) => {
       const p = profiles.find((x) => x.id === id), n = next++;
@@ -485,7 +516,8 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       push(s, `\x1b[33mTerminal simulasi, bukan shell asli. Ketik help.\x1b[0m\r\n${s.prompt}`);
       return n;
     },
-    shell_cwd: () => null,
+    shell_cwd: () => "/home/contoh",
+    agent_ssh_dir: () => "/home/contoh/.local/share/id.okuru.vanta/SSH",
     scp_run: () => new Promise((r) => setTimeout(r, 800)),
     ssh_read: async ({ session }) => {
       const s = sessions[session];

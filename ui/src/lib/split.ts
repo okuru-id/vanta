@@ -57,10 +57,10 @@ export function newTab(id: string, name: string, transfer?: Transfer): TermTab {
   return { key: ++last, id, name, root: pane, pane, apps: {}, transfer };
 }
 
-/** Mengikuti app di panel yang aktif. Nama server tetap tampil, supaya tab SSH tidak tertukar. */
+/** Nama tab tetap terlihat saat panel aktif menjalankan aplikasi. */
 export function tabTitle(tab: TermTab) {
   const app = tab.apps[tab.pane];
-  return !app ? tab.name : tab.id ? `${app} · ${tab.name}` : app;
+  return app ? `${tab.name} - ${app}` : tab.name;
 }
 
 /** Ganti satu panel. `null` = hapus, dan tetangganya mengisi tempatnya. */
@@ -74,7 +74,7 @@ function replace(node: Layout, pane: number, to: Layout | null): Layout | null {
   return node;
 }
 
-function panes(node: Layout): number[] {
+export function panes(node: Layout): number[] {
   return typeof node === "number" ? [node] : [...panes(node.a), ...panes(node.b)];
 }
 

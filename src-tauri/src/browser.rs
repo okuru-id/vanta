@@ -711,7 +711,11 @@ mod tests {
                 assert!(names.insert(name), "duplicate tool name");
             }
         }
-        for name in ["task_list", "resource_usage", "vpn_list", "ssh_list", "ssh_ubuntu_upgrade", "ssh_ubuntu_upgrade_status", "proxy_list", "snippet_list", "logs_list", "browser_status"] {
+        for name in ["terminal_list", "terminal_open", "terminal_read", "terminal_command", "ssh_command",
+            "terminal_split", "terminal_rename", "terminal_close", "sftp_list", "sftp_upload", "sftp_download",
+            "sftp_mkdir", "sftp_rename", "sftp_delete", "tunnel_open", "tunnel_list", "tunnel_close",
+            "database_connect", "database_query", "settings_get", "settings_set",
+            "task_list", "resource_usage", "vpn_list", "ssh_list", "ssh_ubuntu_upgrade", "ssh_ubuntu_upgrade_status", "proxy_list", "snippet_list", "vault_list", "vault_add", "vault_delete", "logs_list", "browser_status"] {
             assert!(names.contains(name), "missing {name}");
         }
         assert!(!session_targets("project", None).into_iter().any(|target| matches!(target, McpTarget::Browser(_))));

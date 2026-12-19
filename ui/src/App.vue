@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { homeDir } from "@tauri-apps/api/path";
+import TableFilters from "@/components/TableFilters.vue";
+import { useFavoriteFilter, useFilter, useGroupFilter } from "@/lib/tableFilters";
 import AppLogo from "@/components/AppLogo.vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import GlobalSearchTrigger from "@/components/global-search/GlobalSearchTrigger.vue";
@@ -18,12 +21,12 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
 import { notify } from "@/lib/notify";
 import {
-  Folder, Braces, LockKeyhole, KeyRound,
+  Folder, Container, Braces, LockKeyhole, KeyRound,
   ArrowLeft,
   ArrowUp,
   ArrowDown,
   ArrowDownToLine,
-  Search, Server, Star, ArrowUpRight,
+  Search, Server, ArrowUpRight,
   ArrowUpDown,
   Check,
   Columns2,
@@ -31,7 +34,6 @@ import {
   FileDown,
   LoaderCircle,
   LayoutGrid,
-  MessagesSquare,
   Monitor,
   Moon,
   ChevronDown,
@@ -85,6 +87,7 @@ import { listenWorkspaceTools } from "@/lib/workspaceTools";
 import ContextActions from "@/components/ContextActions.vue";
 import ConnectionTable from "@/components/ConnectionTable.vue";
 import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
+import TabStrip from "@/components/TabStrip.vue";
 import WorkspaceSidebarSections from "@/components/WorkspaceSidebarSections.vue";
 import GroupPicker from "@/components/GroupPicker.vue";
 import { manualPlaces } from "@/lib/geo";
@@ -100,7 +103,7 @@ import TransferForm from "@/components/TransferForm.vue";
 import WireguardForm from "@/components/WireguardForm.vue";
 import OpenvpnForm from "@/components/OpenvpnForm.vue";
 import NetbirdForm from "@/components/NetbirdForm.vue";
-import { createReusableTemplate, useDocumentVisibility, useElementSize, useEventListener, useTimeoutFn } from "@vueuse/core";
+import { createReusableTemplate, until, useDocumentVisibility, useElementSize, useEventListener, useTimeoutFn } from "@vueuse/core";
 import TerminalPasswordDialog from "@/components/TerminalPasswordDialog.vue";
 import WindowControls from "@/components/WindowControls.vue";
 import TerminalSshMenu from "@/components/TerminalSshMenu.vue";
@@ -114,7 +117,7 @@ import { isLinux, isMac } from "@/lib/os";
 const isDevBuild = ref(import.meta.env.DEV);
 const appName = computed(() => isDevBuild.value ? "Vanta Dev" : "Vanta");
 import ConnectionKindPicker from "@/components/ConnectionKindPicker.vue";
-import { closePane, newTab, restoreTab, saveLocalTabs, tabTitle, splitPane, type SavedTab, type TermTab } from "@/lib/split";
+import { closePane, paneSessions, newTab, restoreTab, saveLocalTabs, tabTitle, splitPane, type SavedTab, type TermTab } from "@/lib/split";
 import { proxyAgentNames, type ProxyAgentLaunch } from "@/lib/proxy-apps";
 import { ACCENTS, BACKGROUNDS, backgroundLabel, FONT_SIZES, WINDOW_RADII, accent, background, fontLigatures, fontSize, setFontLigatures, setFontSize, type FontSize, isDark, isMonoFont, mode, setAccent, setBackground, setMode, setWindowBorder, setWindowRadius, windowBorder, windowRadius, type Accent, type Background, type Mode, type WindowRadius } from "@/lib/theme";
 import { THEMES, termConfig } from "@/lib/terminal";
@@ -161,7 +164,7 @@ interface RequiredApp {
   installed: boolean;
 }
 
-type View = "proxy" | "vpn" | "files" | "snippets" | "vault" | "keys" | "preferences" | "overview" | "connections" | "ssh" | "local" | "agent" | "orchestrators" | "logs" | "detail" | "terminal" | "transfer";
+type View = "docker" | "proxy" | "vpn" | "files" | "snippets" | "vault" | "keys" | "preferences" | "overview" | "connections" | "ssh" | "local" | "agent" | "orchestrators" | "logs" | "detail" | "terminal" | "transfer";
 
 const CONNECTION_LOG_LIMIT = 500;
 const ACTIVE: Phase[] = ["connecting", "connected", "reconnecting", "disconnecting"];
@@ -172,6 +175,7 @@ const workspaceTools = [
   { view: "connections", icon: Network },
   { view: "vpn", icon: ShieldCheck },
   { view: "ssh", icon: SquareTerminal },
+  { view: "docker", icon: Container },
   { view: "proxy", icon: Route },
   { view: "local", icon: Terminal },
   { view: "files", icon: Folder },
@@ -186,6 +190,7 @@ const AgentSettings = defineAsyncComponent(() => import("@/components/AgentSetti
 const AgentOrchestratorSettings = defineAsyncComponent(() => import("@/components/AgentOrchestratorSettings.vue"));
 const ActivityLogPanel = defineAsyncComponent(() => import("@/components/ActivityLogPanel.vue"));
 const OverviewDashboard = defineAsyncComponent(() => import("@/components/OverviewDashboard.vue"));
+const WorkspaceDocker = defineAsyncComponent(() => import("@/components/WorkspaceDocker.vue"));
 const WorkspaceFiles = defineAsyncComponent(() => import("@/components/WorkspaceFiles.vue"));
 const WorkspaceVault = defineAsyncComponent(() => import("@/components/WorkspaceVault.vue"));
 const WorkspaceKeys = defineAsyncComponent(() => import("@/components/WorkspaceKeys.vue"));
@@ -210,7 +215,7 @@ const taskNotificationSound = useDb("vanta-task-notification-sound", true);
 function title(v: View) {
   if (v === "detail") v = listView.value;
   return {
-    proxy: "Proxy", vpn: "VPN", files: t("File", "Files"), snippets:"Snippets", vault:"Vault", keys:t("Kunci SSH","SSH keys"), preferences:t("Pengaturan","Settings"),
+    docker: "Docker", proxy: "Proxy", vpn: "VPN", files: t("File", "Files"), snippets:"Snippets", vault:"Vault", keys:t("Kunci SSH","SSH keys"), preferences:t("Pengaturan","Settings"),
     overview: t("Ringkasan", "Overview"),
     connections: t("Koneksi", "Connections"),
     ssh: "SSH",
@@ -258,7 +263,6 @@ onMounted(async () => {
   if (typeof visible === "boolean") inTray.value = !visible;
 });
 useEventListener(window, "focus", () => { inTray.value = false; });
-const [DefineConnectionActions, ConnectionActions] = createReusableTemplate();
 const searchScope = ref<Scope>("all");
 const searchFolder = shallowRef<FileSearchFolder>();
 const searchTargetRow = ref<SearchTarget>();
@@ -278,9 +282,6 @@ watch(locked, active => {
   searchFolder.value = undefined;
   searchTargetRow.value = fileTarget.value = undefined;
 });
-const group = ref<"all" | "ssh" | "vpn" | "favorites">("all");
-/** Filter grup buatan pengguna: "all", "none" (tanpa grup), atau "g:<nama>". */
-const folder = ref("all");
 const lastUsed = useDb<Record<string, number>>("vanta-last-used", {});
 const favorites = useDb<string[]>("vanta-favorites", []);
 function toggleFavorite(id: string) {
@@ -366,6 +367,7 @@ const termKey = computed({
 const shownTerm = computed(() => terms.value.find((x) => x.key === termKey.value));
 const agentWorkspace = ref<{
   $el: HTMLElement;
+  askFromTerminal: (text: string, cwd: string, home: string) => void;
   canSleep: () => boolean;
   activeThreads: AgentThread[];
   footer: InstanceType<typeof AgentWorkspace>["footer"];
@@ -373,12 +375,6 @@ const agentWorkspace = ref<{
   current?: AgentThread;
   editorOpen: boolean;
   runningIds: string[];
-  pinThreadList: () => void;
-  threadListOpen: boolean;
-  toggleThreadList: () => void;
-  hoverThreadList: () => void;
-  leaveThreadList: () => void;
-  dismissThreadList: (event: KeyboardEvent) => void;
   selectThreadById: (id: string, revealChat?: boolean) => void;
 } | null>(null);
 const tasksOpen = ref(false);
@@ -439,6 +435,41 @@ const displayedPetSheet = computed(() => petSheetUrl.value || (robotPet.value ? 
 /** Server untuk halaman transfer file. */
 const transferHost = ref<Profile | null>(null);
 const showTerm = computed(() => termKey.value !== 0);
+const floatingAgent = ref(false);
+let terminalFocus: HTMLElement | null = null;
+watch(termKey, () => {
+  floatingAgent.value = false;
+  terminalFocus = null;
+});
+const agentPanelLabel = computed(() => floatingAgent.value
+  ? t("Sembunyikan panel Agent", "Hide Agent panel")
+  : t("Tampilkan panel Agent", "Show Agent panel"));
+let terminalRequest = 0;
+async function askFromTerminal(text = "", pane = shownTerm.value?.pane) {
+  const tab = shownTerm.value;
+  if (!tab || pane == null) return;
+  const request = ++terminalRequest;
+  const session = paneSessions.get(pane);
+  if (!floatingAgent.value) terminalFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  try {
+    const [cwd, home] = await Promise.all([
+      tab.id ? invoke<string>("agent_ssh_dir")
+        : session != null ? invoke<string | null>("shell_cwd", { session }) : null,
+      homeDir(),
+    ]);
+    if (request !== terminalRequest || tab !== shownTerm.value || (!tab.id && session !== paneSessions.get(pane))) return;
+    if (!cwd) toast.warning(t("Folder terminal tidak terbaca. Pilih folder kerja.", "Terminal folder unavailable. Choose a working folder."));
+    agentWorkspace.value?.askFromTerminal(text, cwd ?? "", home);
+  } catch (err) {
+    toast.error(t("Gagal menyiapkan folder Agent", "Could not prepare the Agent folder"), { description: String(err) });
+  }
+}
+function closeFloatingAgent() {
+  terminalRequest++;
+  floatingAgent.value = false;
+  terminalFocus?.focus({ preventScroll: true });
+  terminalFocus = null;
+}
 
 const snaps = ref<Record<string, Snapshot>>({});
 const tsStatus = ref<TsStatus | null>(null);
@@ -643,23 +674,19 @@ function messageOf(p: Profile): string {
   return [st.dns_name, st.current_exit && "exit: " + st.current_exit].filter(Boolean).join(" · ");
 }
 
-const listedConnections = computed(() => {
-  return profiles.value.filter(p => {
-    if (group.value === "favorites" && !favorites.value.includes(p.id)) return false;
-    if (group.value === "ssh" && p.kind !== "ssh") return false;
-    if (group.value === "vpn" && p.kind === "ssh") return false;
-    if (folder.value !== "all" && folder.value !== (p.group ? "g:" + p.group : "none")) return false;
-    return true;
-  });
-});
-const connectionFilters = computed(() => [
-  { key: "all", label: t("Semua", "All"), icon: LayoutGrid },
-  { key: "ssh", label: "SSH", icon: SquareTerminal },
-  { key: "vpn", label: "VPN", icon: ShieldCheck },
-  { key: "favorites", label: t("Favorit", "Favorites"), icon: Star },
-] as const);
 /** Grup yang sudah dipakai, untuk saran di form. */
 const groups = computed(() => [...new Set(profiles.value.map((p) => p.group?.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b)));
+const connectionType = useFilter(() => t("Tipe", "Type"), () => [
+  { value: "ssh", label: "SSH" }, { value: "vpn", label: "VPN" },
+]);
+const favoriteFilter = useFavoriteFilter();
+const folder = useGroupFilter(() => groups.value);
+const connectionFilters = [connectionType, favoriteFilter, folder];
+const listedConnections = computed(() => profiles.value.filter(p =>
+  connectionType.matches(p.kind === "ssh" ? "ssh" : "vpn") &&
+  (!favoriteFilter.selected.length || favorites.value.includes(p.id)) &&
+  folder.matches(p.group?.trim())
+));
 const vpns = computed(() => profiles.value.filter((p) => p.kind !== "ssh"));
 const sshHosts = computed(() => profiles.value.filter((p) => p.kind === "ssh"));
 /** Server untuk tab terminal yang tampil; tidak ada bila sudah dihapus. */
@@ -1261,7 +1288,6 @@ function tabMenu(x: TermTab): MenuEntry[] {
   return [
     { label: t("Duplikat", "Duplicate"), icon: CopyPlus, disabled: !!(x.transfer || x.proxyAgent), action: () => (x.id ? showTab(newTab(x.id, x.name)) : openLocal()) },
     { label: t("Ganti nama", "Rename"), icon: Pencil, action: () => {
-      if (sidebarMini.value) toggleSidebar();
       oldName = x.name;
       renaming.value = x.key;
     } },
@@ -1332,7 +1358,18 @@ watch(() => uiVisible.value && (view.value === "vpn" || view.value === "overview
 useEventListener(document, "visibilitychange", () => { if (!document.hidden) void meshPoll(); });
 
 // Perubahan lewat MCP tidak memindahkan tampilan atau menimpa draf dan rahasia di form.
-const unlistenWorkspace = listenWorkspaceTools(terms, closeTerm);
+const vaultPanel = shallowRef<InstanceType<typeof WorkspaceVault>>();
+const unlistenWorkspace = listenWorkspaceTools(terms, closeTerm, {
+  current: pickedTerm, notifications: taskNotifications, sound: taskNotificationSound,
+}, async request => {
+  if (document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')) {
+    throw new Error("Tutup dialog aktif terlebih dahulu.");
+  }
+  openMenu("vault");
+  await until(vaultPanel).toBeTruthy({ timeout: 5000 });
+  if (locked.value || view.value !== "vault" || !vaultPanel.value) throw new Error("Vault tidak tersedia.");
+  vaultPanel.value.openRequest(request);
+});
 onUnmounted(() => void unlistenWorkspace.then((unlisten) => unlisten()));
 
 const unlistenProfile = listen<string>("mcp-profile-changed", async ({ payload: id }) => {
@@ -1395,6 +1432,10 @@ const {
   start: startSidebarResize, move: moveSidebarResize, finish: finishSidebarResize, keydown: keySidebarResize,
 } = useWorkspaceSidebarWidth();
 const threadSectionOpen = useDb("vanta-agent-thread-section-open", true);
+const sidebarGroups = ref<InstanceType<typeof WorkspaceSidebarSections> | null>(null);
+const termTab = "flex h-6 shrink-0 items-center rounded-md border border-transparent text-xs font-medium transition-colors";
+const inactiveTab = "opacity-60 hover:bg-current/10 hover:opacity-100";
+const [DefineSessions, Sessions] = createReusableTemplate();
 const sidebarSection = ref("agent");
 const sidebarTools = workspaceTools.filter(item => !["agent", "local", "files"].includes(item.view));
 watch(menu, (page) => {
@@ -1403,7 +1444,7 @@ watch(menu, (page) => {
 
 watch([pickedTerm, sidebarSection, sidebarMini], ([key, section]) => {
   if (section === "local" && key) {
-    document.getElementById(`terminal-session-${key}`)?.scrollIntoView({ block: "nearest" });
+    document.getElementById(`terminal-session-${key}`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 }, { flush: "post" });
 
@@ -1506,27 +1547,45 @@ async function installUpdate() {
 </script>
 
 <template>
-  <DefineConnectionActions>
-    <div class="flex flex-wrap gap-2">
-      <DropdownMenu v-if="!isMac">
-        <DropdownMenuTrigger as-child>
-          <Button variant="outline">
-            <FileDown class="size-4" /> {{ t("Impor config", "Import config") }} <ChevronDown class="size-4 opacity-60" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" :side-offset="6" class="min-w-52">
-          <DropdownMenuItem v-for="k in IMPORT_KINDS" :key="k.kind" class="py-2" @select="onImport(k.kind)">
-            <KindIcon :kind="k.kind" />
-            <span class="font-medium">{{ k.label }}</span>
-            <span class="ml-auto text-xs text-muted-foreground">{{ k.hint }}</span>
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <Button @click="group === 'ssh' && view === 'connections' ? addSsh() : startAdd()">
-        <Plus class="size-4" /> {{ t("Tambah koneksi", "Add connection") }}
-      </Button>
-    </div>
-  </DefineConnectionActions>
+  <DefineSessions>
+    <Button v-if="!sidebarMini" variant="secondary" size="sm" :aria-label="t('Terminal baru', 'New terminal')"
+      class="w-full justify-start" @click="openLocal">
+      <Plus /><span>{{ t("Terminal baru", "New terminal") }}</span>
+    </Button>
+    <ContextActions v-for="tab in terms" :key="tab.key" :items="() => tabMenu(tab)" :disabled="renaming === tab.key">
+      <div :id="`terminal-session-${tab.key}`" :data-active="pickedTerm === tab.key"
+        :class="sidebarMini
+          ? [termTab, pickedTerm === tab.key ? 'bg-current/15' : inactiveTab]
+          : ['group flex shrink-0 items-center rounded-md hover:bg-accent', pickedTerm === tab.key && 'bg-accent text-accent-foreground']" @pointerenter="dragOver(tab)">
+        <Input v-if="renaming === tab.key" v-model="tab.name" :class="sidebarMini ? 'ml-2 h-5 w-36 bg-background px-1 text-xs text-foreground' : 'h-8 px-2 text-xs'"
+          :aria-label="t('Nama terminal', 'Terminal name')"
+          @vue:mounted="({ el }) => nextTick(() => el?.select())"
+          @keydown="renameTabKey($event, tab)"
+          @blur="renaming === tab.key && renameTab(tab)" />
+        <template v-else>
+          <AppTooltip :text="tabTitle(tab)" :side="sidebarMini ? 'bottom' : 'right'">
+            <Button variant="ghost" size="sm" :class="sidebarMini
+              ? 'h-full gap-1.5 rounded-none py-0 has-[>svg]:pl-2 has-[>svg]:pr-0 text-xs hover:bg-transparent hover:text-current dark:hover:bg-transparent [&_svg]:size-3'
+              : 'min-w-0 flex-1 justify-start pr-1 text-xs'" :aria-label="tabTitle(tab)"
+              :aria-current="pickedTerm === tab.key ? 'true' : undefined"
+              @pointerdown.left="dragging = tab" @click="openTab(tab.key)">
+              <component :is="!tab.id ? Terminal : !tab.transfer ? SquareTerminal : tab.transfer.upload ? Upload : Download" />
+              <span class="truncate" :class="sidebarMini && 'max-w-40'">{{ tabTitle(tab) }}</span>
+            </Button>
+          </AppTooltip>
+          <AppTooltip :text="t('Tutup terminal', 'Close terminal')" :side="sidebarMini ? 'bottom' : 'right'">
+            <Button variant="ghost" size="icon-xs" :class="sidebarMini
+              ? 'mx-0.5 size-5 rounded hover:bg-current/10 hover:text-current dark:hover:bg-current/10 [&_svg]:size-3'
+              : 'mr-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100'"
+              :aria-label="`${t('Tutup terminal', 'Close terminal')} ${tabTitle(tab)}`"
+              @mousedown.prevent @click="closeTerm(tab.key)">
+              <X />
+            </Button>
+          </AppTooltip>
+        </template>
+      </div>
+    </ContextActions>
+  </DefineSessions>
   <Toaster />
   <ConfirmDialog />
   <TerminalPasswordDialog />
@@ -1588,133 +1647,61 @@ async function installUpdate() {
         </AppTooltip>
       </div>
 
-      <WorkspaceSidebarSections v-model="sidebarSection" :mini="sidebarMini">
-        <template #agent>
-          <div class="flex shrink-0 flex-col" :class="sidebarMini ? 'w-full' : 'px-2'">
-            <AppTooltip :text="t('Thread baru', 'New thread')" side="right">
-              <Button
-                variant="secondary"
-                class="shrink-0 text-[13px]"
-                :class="sidebarMini ? 'mx-auto size-9 justify-center rounded-[9px] px-0' : 'min-h-9 w-full justify-start gap-2.5 px-3'"
-                :aria-label="t('Thread baru', 'New thread')"
-                @click="agentWorkspace?.compose()"
-              >
-                <Pencil class="size-4" aria-hidden="true" />
-                <span v-if="!sidebarMini">{{ t("Thread baru", "New thread") }}</span>
-              </Button>
-            </AppTooltip>
-          </div>
-          <AppTooltip v-if="sidebarMini" :text="t('Thread Agent', 'Agent threads')" side="right">
-            <Button id="agent-thread-list-trigger" variant="ghost" size="icon" class="mx-auto mt-1 size-9"
-              :aria-label="t('Thread Agent', 'Agent threads')"
-              :aria-expanded="!!agentWorkspace?.threadListOpen"
-              :aria-controls="agentWorkspace?.threadListOpen ? 'agent-thread-list' : undefined"
-              @mouseenter="agentWorkspace?.hoverThreadList()"
-              @mouseleave="agentWorkspace?.leaveThreadList()"
-              @keydown="agentWorkspace?.dismissThreadList($event)"
-              @click="agentWorkspace?.toggleThreadList()">
-              <MessagesSquare class="size-[18px]" />
+      <WorkspaceSidebarSections ref="sidebarGroups" v-model="sidebarSection" :mini="sidebarMini" @terminal="openMenu('local')">
+        <template #agent="{ close }">
+          <div class="shrink-0 px-2">
+            <Button variant="secondary" class="min-h-9 w-full justify-start gap-2.5 px-3 text-[13px]"
+              @click="close(); agentWorkspace?.compose()">
+              <Pencil class="size-4" aria-hidden="true" />
+              {{ t("Thread baru", "New thread") }}
             </Button>
-          </AppTooltip>
-          <div id="app-thread-sidebar" class="mt-2 flex min-h-0 flex-col" :class="!sidebarMini && threadSectionOpen ? 'flex-1 overflow-hidden' : 'shrink-0'" />
+          </div>
+          <div id="app-thread-sidebar" class="mt-2 flex min-h-0 flex-col"
+            :class="sidebarMini || threadSectionOpen ? 'flex-1 overflow-hidden' : 'shrink-0'" />
         </template>
-        <template #tools>
-          <nav :aria-label="t('Alat ruang kerja', 'Workspace tools')" class="min-h-0 flex-1 overflow-y-auto overscroll-contain"
-            :class="sidebarMini ? 'w-14 [scrollbar-width:thin] [scrollbar-color:var(--border)_transparent]' : 'overlay-scroll px-2'">
-            <ul class="grid list-none py-1" :class="sidebarMini ? 'grid-cols-1 gap-1' : 'gap-0.5 ps-1'">
-              <li v-for="n in sidebarTools" :key="n.view" class="flex justify-center">
-                <AppTooltip :text="title(n.view)" side="right">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    class="min-w-0 text-[13px] leading-5"
-                    :class="[
-                      sidebarMini ? 'h-9 w-9 justify-center rounded-[9px] px-0' : 'h-8 w-full justify-start gap-2.5 px-2.5 text-left',
-                      menu === n.view
-                        ? sidebarMini
-                          ? 'relative isolate text-accent-foreground hover:bg-transparent before:pointer-events-none before:absolute before:top-1/2 before:left-0 before:h-4 before:w-1 before:-translate-y-1/2 before:rounded-r-full before:bg-primary after:pointer-events-none after:absolute after:inset-y-0 after:left-1/2 after:w-9 after:-translate-x-1/2 after:rounded-[9px] after:bg-accent after:-z-10'
-                          : 'bg-accent/65 text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]'
-                        : 'text-foreground/85 hover:text-foreground',
-                    ]"
-                    :aria-label="title(n.view)"
-                    @click="openMenu(n.view)"
-                    :aria-current="menu === n.view ? 'page' : undefined"
-                  >
-                    <component :is="n.icon" class="shrink-0" :class="sidebarMini ? 'size-[18px]' : 'size-4'" aria-hidden="true" />
-                    <span v-if="!sidebarMini" class="min-w-0 flex-1 truncate">{{ title(n.view) }}</span>
-                  </Button>
-                </AppTooltip>
+        <template #tools="{ close }">
+          <h2 v-if="sidebarMini" class="px-4 py-2 text-xs font-semibold uppercase text-label">Tools</h2>
+          <nav :aria-label="t('Alat ruang kerja', 'Workspace tools')" class="overlay-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-2">
+            <ul class="grid list-none gap-0.5 py-1">
+              <li v-for="n in sidebarTools" :key="n.view">
+                <Button variant="ghost" size="sm" class="h-8 w-full justify-start gap-2.5 px-2.5 text-[13px]"
+                  :class="menu === n.view ? 'bg-accent/65 text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]' : 'text-foreground/85'"
+                  :aria-current="menu === n.view ? 'page' : undefined" @click="close(); openMenu(n.view)">
+                  <component :is="n.icon" class="size-4" aria-hidden="true" />
+                  <span class="truncate">{{ title(n.view) }}</span>
+                </Button>
               </li>
             </ul>
           </nav>
         </template>
         <template #terminal>
-          <AppTooltip :text="sidebarMini ? t('Terminal baru', 'New terminal') : undefined" side="right">
-            <Button variant="secondary" size="sm" :aria-label="t('Terminal baru', 'New terminal')"
-              :class="sidebarMini ? 'size-9 p-0' : 'w-full justify-start'" @click="openLocal">
-              <Plus /><span v-if="!sidebarMini">{{ t("Terminal baru", "New terminal") }}</span>
-            </Button>
-          </AppTooltip>
-          <ContextActions v-for="tab in terms" :key="tab.key" :items="() => tabMenu(tab)" :disabled="renaming === tab.key">
-            <div :id="`terminal-session-${tab.key}`" class="group flex shrink-0 items-center rounded-md hover:bg-accent"
-              :class="pickedTerm === tab.key && 'bg-accent'" @pointerenter="dragOver(tab)">
-              <Input v-if="renaming === tab.key" v-model="tab.name" class="h-8 px-2 text-xs"
-                :aria-label="t('Nama terminal', 'Terminal name')"
-                @vue:mounted="({ el }) => nextTick(() => el?.select())"
-                @keydown="renameTabKey($event, tab)"
-                @blur="renaming === tab.key && renameTab(tab)" />
-              <template v-else>
-                <AppTooltip :text="tabTitle(tab)" side="right">
-                  <Button variant="ghost" size="sm" class="min-w-0 text-xs" :aria-label="tabTitle(tab)"
-                    :class="sidebarMini ? 'size-9 p-0' : 'flex-1 justify-start pr-1'"
-                    :aria-current="pickedTerm === tab.key ? 'true' : undefined"
-                    @pointerdown.left="dragging = tab" @click="openTab(tab.key)">
-                    <component :is="!tab.id ? Terminal : !tab.transfer ? SquareTerminal : tab.transfer.upload ? Upload : Download" />
-                    <span v-if="!sidebarMini" class="truncate">{{ tabTitle(tab) }}</span>
-                  </Button>
-                </AppTooltip>
-                <AppTooltip v-if="!sidebarMini" :text="t('Tutup terminal', 'Close terminal')" side="right">
-                  <Button variant="ghost" size="icon-xs" class="mr-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                    :aria-label="`${t('Tutup terminal', 'Close terminal')} ${tabTitle(tab)}`"
-                    @mousedown.prevent @click="closeTerm(tab.key)">
-                    <X />
-                  </Button>
-                </AppTooltip>
-              </template>
-            </div>
-          </ContextActions>
+          <Sessions v-if="!sidebarMini" />
         </template>
       </WorkspaceSidebarSections>
 
-      <AppTooltip :text="sidebarMini ? (connectedCount ? t(`${connectedCount} VPN aktif`, `${connectedCount} VPN active`) : t('Tidak ada VPN aktif', 'No active VPN')) : undefined">
-        <div
-          class="mt-auto flex shrink-0 items-center gap-1.5 border-t px-2 py-1 text-[11px] text-muted-foreground"
-          :class="sidebarMini && 'w-full flex-col py-2'"
-        >
-          <component
-            :is="connectedCount ? ShieldCheck : ShieldOff"
-            class="size-4 shrink-0"
-            :class="connectedCount ? 'text-success' : undefined"
-            aria-hidden="true"
-          />
-          <span :class="sidebarMini ? 'sr-only' : 'min-w-0 flex-1 truncate'" role="status">
-            {{ connectedCount ? t(`${connectedCount} VPN aktif`, `${connectedCount} VPN active`) : t("Tidak ada VPN aktif", "No active VPN") }}
-          </span>
-          <span v-if="!sidebarMini" class="shrink-0 tabular-nums">v{{ appVersion }}</span>
-          <AppTooltip :text="t('Cek pembaruan', 'Check for updates')">
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              :disabled="checking || updating !== null"
-              :aria-label="t('Cek pembaruan', 'Check for updates')"
-              @click="manualCheck"
-            >
-              <RefreshCw :class="checking && 'animate-spin'" />
-            </Button>
-          </AppTooltip>
-        </div>
-      </AppTooltip>
+      <div v-if="!sidebarMini" class="mt-auto flex shrink-0 items-center gap-1.5 border-t px-2 py-1 text-[11px] text-muted-foreground">
+        <component
+          :is="connectedCount ? ShieldCheck : ShieldOff"
+          class="size-4 shrink-0"
+          :class="connectedCount ? 'text-success' : undefined"
+          aria-hidden="true"
+        />
+        <span class="min-w-0 flex-1 truncate" role="status">
+          {{ connectedCount ? t(`${connectedCount} VPN aktif`, `${connectedCount} VPN active`) : t("Tidak ada VPN aktif", "No active VPN") }}
+        </span>
+        <span class="shrink-0 tabular-nums">v{{ appVersion }}</span>
+        <AppTooltip :text="t('Cek pembaruan', 'Check for updates')">
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            :disabled="checking || updating !== null"
+            :aria-label="t('Cek pembaruan', 'Check for updates')"
+            @click="manualCheck"
+          >
+            <RefreshCw :class="checking && 'animate-spin'" />
+          </Button>
+        </AppTooltip>
+      </div>
     </aside>
 
     <div
@@ -1740,7 +1727,7 @@ async function installUpdate() {
     <!-- Shared inset surface: contextual toolbar and page content stay in one panel. -->
     <main
       id="vanta-workspace-inset"
-      class="col-start-2 row-start-1 flex min-h-0 min-w-0 flex-col overflow-clip rounded-t-xl bg-background"
+      class="relative col-start-2 row-start-1 flex min-h-0 min-w-0 flex-col overflow-clip rounded-t-xl bg-background"
     >
       <!-- Jendela tanpa frame bawaan: header ini jadi area geser + tombol jendela. -->
       <header
@@ -1815,11 +1802,33 @@ async function installUpdate() {
         :class="showTerm ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'contents'"
         :style="showTerm ? { background: THEMES[termConfig.theme].colors.background, color: THEMES[termConfig.theme].colors.foreground } : undefined"
       >
+      <nav v-if="sidebarMini && showTerm" aria-label="Terminal" class="flex shrink-0 items-center gap-1 border-b border-current/10 p-1">
+        <TabStrip :active="pickedTerm">
+          <Sessions />
+        </TabStrip>
+        <AppTooltip :text="t('Tab baru', 'New tab')">
+          <Button variant="ghost" size="icon-xs" :class="[termTab, inactiveTab, 'w-6 hover:text-current dark:hover:bg-current/10']"
+            :aria-label="t('Tab baru', 'New tab')" @click="openLocal">
+            <Plus class="size-3" />
+          </Button>
+        </AppTooltip>
+      </nav>
       <!-- v-show, bukan v-if: terminal tetap hidup saat tidak tampil. -->
       <div v-show="showTerm" class="relative min-h-0 flex-1">
         <div role="group" :aria-label="t('Kontrol terminal', 'Terminal controls')"
           class="absolute right-3 top-1 z-10 flex items-center rounded-md border bg-background/85 text-foreground shadow-sm backdrop-blur-sm hover:bg-background focus-within:bg-background"
           @mousedown.prevent>
+          <AppTooltip :text="agentPanelLabel">
+            <Button type="button" size="icon-sm" class="size-7"
+              :variant="floatingAgent ? 'secondary' : 'ghost'"
+              :aria-label="agentPanelLabel"
+              :aria-expanded="floatingAgent"
+              aria-controls="agent-workspace-panel"
+              @click="floatingAgent ? closeFloatingAgent() : askFromTerminal()"
+            >
+              <Sparkles class="size-4" aria-hidden="true" />
+            </Button>
+          </AppTooltip>
           <TerminalSshMenu :hosts="sshHosts" trigger-class="h-7" @connect="openTerm" @manage="openMenu('ssh')" />
           <AppTooltip v-if="shownHost" :text="t('Transfer file (SCP)', 'Transfer files (SCP)')">
             <Button variant="ghost" size="icon-sm" class="size-7"
@@ -1875,6 +1884,7 @@ async function installUpdate() {
           :key="x.key"
           :tab="x"
           :active="showTerm && termKey === x.key"
+          @ask-agent="askFromTerminal"
           @close="closeTerm(x.key)"
           @activate="openTab(x.key)"
         />
@@ -1882,20 +1892,42 @@ async function installUpdate() {
       </div>
 
       <!-- v-show, bukan v-if: agent tetap hidup saat pindah menu. -->
-      <AgentWorkspace
-        ref="agentWorkspace"
-        v-show="view === 'agent'"
-        v-model:thread-section-open="threadSectionOpen"
-        :active="desktopReady && view === 'agent' && uiVisible"
-        :in-tray="inTray"
-        :tray-sleep="traySleep"
-        :tasks-open="tasksOpen"
-        :sidebar-mini="sidebarMini"
-        @state="(running, busy, count, waiting) => Object.assign(agent, { running, busy, count, waiting })"
-        @failure="reactToPetFailure"
-        @activate="openMenu('agent')"
-        @manage-agents="preferenceTab = 'agent'; openMenu('preferences')"
-      />
+      <div
+        id="agent-workspace-panel"
+        v-show="view === 'agent' || floatingAgent"
+        class="flex min-h-0 flex-col"
+        :class="floatingAgent
+          ? 'absolute right-3 bottom-3 z-20 h-[min(42rem,calc(100%-6rem))] w-[min(28rem,calc(100%-1.5rem))] overflow-hidden rounded-xl border bg-card shadow-2xl'
+          : 'flex-1'"
+      >
+        <div v-show="floatingAgent" class="flex h-10 shrink-0 items-center gap-1 border-b pr-1.5 pl-3">
+          <Sparkles class="size-4 text-muted-foreground" />
+          <div id="terminal-agent-header" class="flex min-w-0 flex-1 items-center">
+            <strong v-if="!agentWorkspace?.current" class="ml-2 text-sm">Agent</strong>
+          </div>
+          <AppTooltip :text="t('Buka halaman Agent', 'Open Agent page')">
+            <Button variant="ghost" size="icon-sm" :aria-label="t('Buka halaman Agent', 'Open Agent page')" @click="openMenu('agent')"><ArrowUpRight /></Button>
+          </AppTooltip>
+          <AppTooltip :text="t('Tutup panel Agent', 'Close Agent panel')">
+            <Button variant="ghost" size="icon-sm" :aria-label="t('Tutup panel Agent', 'Close Agent panel')" @click="closeFloatingAgent"><X /></Button>
+          </AppTooltip>
+        </div>
+        <AgentWorkspace
+          ref="agentWorkspace"
+          :floating="floatingAgent"
+          @show-terminal-agent="floatingAgent = showTerm"
+          v-model:thread-section-open="threadSectionOpen"
+          :active="desktopReady && (view === 'agent' || floatingAgent) && uiVisible"
+          :in-tray="inTray"
+          :tray-sleep="traySleep"
+          :tasks-open="tasksOpen"
+          :sidebar-mini="sidebarMini"
+          @state="(running, busy, count, waiting) => Object.assign(agent, { running, busy, count, waiting })"
+          @failure="reactToPetFailure"
+          @activate="sidebarGroups?.close(); openMenu('agent')"
+          @manage-agents="preferenceTab = 'agent'; openMenu('preferences')"
+        />
+      </div>
 
       <!-- Hanya isi halaman yang di-scroll; header tetap di luar. -->
       <div v-show="!showTerm && view !== 'agent'" class="min-h-0 flex-1 overflow-auto px-4">
@@ -1942,25 +1974,6 @@ async function installUpdate() {
           @go="(v) => openMenu(v as View)" @detail="openDetail" @tab="openTab"
         />
 
-        <div v-if="view === 'connections'" class="workspace-actions justify-between">
-          <div class="workspace-actions">
-            <Tabs v-model="group" class="min-w-0">
-              <AnimatedTabsList class="h-auto flex-wrap justify-start">
-                <TabsTrigger v-for="f in connectionFilters" :key="f.key" :value="f.key"><component :is="f.icon" />{{ f.label }}</TabsTrigger>
-              </AnimatedTabsList>
-            </Tabs>
-            <Select v-if="groups.length" v-model="folder">
-              <SelectTrigger class="min-w-40" :aria-label="t('Filter grup', 'Filter group')"><Folder class="size-4" /><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">{{ t("Semua grup", "All groups") }}</SelectItem>
-                <SelectItem v-for="g in groups" :key="g" :value="'g:' + g">{{ g }}</SelectItem>
-                <SelectItem value="none">{{ t("Tanpa grup", "No group") }}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <ConnectionActions />
-        </div>
-
         <div v-if="view === 'local'" class="workspace-actions justify-end">
           <Button variant="outline" @click="openTermSettings">
             <Settings2 class="size-4" /> {{ t("Pengaturan terminal", "Terminal settings") }}
@@ -1977,7 +1990,7 @@ async function installUpdate() {
             @handled="searchTargetRow = undefined"
             :key="view"
             :workspace="view === 'connections'"
-            :filtered="view === 'connections' && (group !== 'all' || folder !== 'all')"
+            :filtered="view === 'connections' && connectionFilters.some(f => f.selected.length)"
             :favorites="favorites"
             :last-used="lastUsed"
             @favorite="toggleFavorite"
@@ -1990,14 +2003,31 @@ async function installUpdate() {
             @delete="removeProfile"
             @disconnect="disconnect"
           >
-            <template v-if="view === 'vpn'" #actions>
-              <div class="workspace-actions justify-end">
-                <template v-if="hero">
-                  <Button variant="outline" @click="openDetail(hero)">{{ t("Lihat detail", "View details") }}</Button>
-                  <Button variant="secondary" @click="disconnect(hero)">Disconnect</Button>
-                </template>
-                <ConnectionActions />
-              </div>
+            <template v-if="view === 'connections'" #filters><TableFilters :filters="connectionFilters" /></template>
+            <template #actions>
+              <template v-if="view === 'vpn' && hero">
+                <Button variant="outline" @click="openDetail(hero)">{{ t("Lihat detail", "View details") }}</Button>
+                <Button variant="secondary" @click="disconnect(hero)">Disconnect</Button>
+              </template>
+              <DropdownMenu v-if="!isMac">
+                <DropdownMenuTrigger as-child>
+                  <Button variant="outline">
+                    <FileDown class="size-4" /> {{ t("Impor config", "Import config") }} <ChevronDown class="size-4 opacity-60" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" :side-offset="6" class="min-w-52">
+                  <DropdownMenuItem v-for="k in IMPORT_KINDS" :key="k.kind" class="py-2" @select="onImport(k.kind)">
+                    <KindIcon :kind="k.kind" />
+                    <span class="font-medium">{{ k.label }}</span>
+                    <span class="ml-auto text-xs text-muted-foreground">{{ k.hint }}</span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </template>
+            <template #add>
+              <Button @click="connectionType.selected.length === 1 && connectionType.selected[0] === 'ssh' && view === 'connections' ? addSsh() : startAdd()">
+                <Plus class="size-4" /> {{ t("Tambah koneksi", "Add connection") }}
+              </Button>
             </template>
           </ConnectionTable>
         </template>
@@ -2021,24 +2051,25 @@ async function installUpdate() {
           @delete="removeProfile"
         >
           <template #actions>
-            <div class="workspace-actions justify-end">
               <Button variant="outline" @click="openTermSettings">
                 <Settings2 class="size-4" /> {{ t("Pengaturan terminal", "Terminal settings") }}
               </Button>
+          </template>
+          <template #add>
               <Button @click="addSsh">
                 <Plus class="size-4" /> {{ t("Tambah SSH", "Add SSH") }}
               </Button>
-            </div>
           </template>
         </ConnectionTable>
 
         <KeepAlive>
           <WorkspaceProxy @needs-ui="proxyNeedsUi = $event" v-if="view === 'proxy'" :target="searchTargetRow" @handled="searchTargetRow = undefined" @open-agent="openProxyAgent" />
         </KeepAlive>
+        <WorkspaceDocker v-if="view === 'docker'" :hosts="sshHosts" />
         <WorkspaceFiles ref="filesWorkspace" :target="fileTarget" @handled="fileTarget = undefined" v-if="view === 'files'" :hosts="sshHosts"
           @search="folder => openSearch('files', folder)" />
         <WorkspaceKeys :target="searchTargetRow" @handled="searchTargetRow = undefined" v-if="view === 'keys'" :hosts="sshHosts" />
-        <WorkspaceVault :target="searchTargetRow" @handled="searchTargetRow = undefined" v-if="view === 'vault'" :hide-seconds="vaultTimeout" />
+        <WorkspaceVault ref="vaultPanel" :target="searchTargetRow" @handled="searchTargetRow = undefined" v-if="view === 'vault'" :hide-seconds="vaultTimeout" />
         <WorkspaceSnippets :target="searchTargetRow" @handled="searchTargetRow = undefined" v-if="view === 'snippets'" :tabs="terms" @run="runSnippet" />
         <KeepAlive>
           <AgentOrchestratorSettings @needs-ui="orchestratorNeedsUi = $event" v-if="view === 'orchestrators'" :target="searchTargetRow" @handled="searchTargetRow = undefined" />
@@ -2055,7 +2086,7 @@ async function installUpdate() {
               <TerminalSettings />
             </div>
             <ShortcutSettings v-else-if="preferenceTab === 'shortcuts'" key="shortcuts" />
-            <AgentSettings :target="searchTargetRow" @handled="searchTargetRow = undefined" v-else-if="preferenceTab === 'agent'" key="agent" @open="openMenu('agent')" @run="(command) => runSnippet(0, command)" />
+            <AgentSettings :target="searchTargetRow" @handled="searchTargetRow = undefined" v-else-if="preferenceTab === 'agent'" key="agent" @run="(command) => runSnippet(0, command)" />
             <template v-else-if="preferenceTab === 'remote'">
               <RemoteAccessSettings v-if="!locked" key="remote" v-model="remoteTab" />
             </template>

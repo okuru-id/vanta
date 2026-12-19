@@ -25,6 +25,19 @@ struct Profile {
     account: String,
     default_model: String,
     default_options: HashMap<String, String>,
+    open_code_providers: Vec<crate::agent_providers::Provider>,
+    jcode_providers: Vec<crate::agent_providers::Provider>,
+    jcode_default_provider: String,
+}
+
+impl Profile {
+    fn jcode_launch(&self, env: &mut HashMap<String, String>) -> Result<(String, Option<crate::jcode::Runtime>), String> {
+        crate::jcode::Providers {
+            providers: self.jcode_providers.clone(),
+            default_provider: self.jcode_default_provider.clone(),
+            default_model: self.default_model.clone(),
+        }.prepare(&self.command, env)
+    }
 }
 
 #[derive(Clone)]
@@ -178,7 +191,8 @@ pub(super) fn execute(args: &[String]) -> Result<(), String> {
         return Err(format!("Interactive terminal required.\n{HELP}"));
     }
     let profile = find_profile(&profiles, &args[1])?;
-    let env = environment(profile)?;
+    let mut env = environment(profile)?;
+    let (command, jcode_runtime) = profile.jcode_launch(&mut env)?;
     let dir = if profile.cwd.trim().is_empty() {
         std::env::current_dir()
             .map_err(|e| e.to_string())?
@@ -187,7 +201,7 @@ pub(super) fn execute(args: &[String]) -> Result<(), String> {
     } else {
         workdir(&profile.cwd)?
     };
-    let agent = Agent::spawn(Terminal, &profile.command, &dir, &env)?;
+    let agent = Agent::spawn(Terminal, &command, &dir, &env, jcode_runtime)?;
     // Ctrl+C can wake the prompt loop as soon as the child closes stdout.
     // Serialize both exit paths until the child is reaped and exit 130 is issued.
     let shutdown = Arc::new(Mutex::new(()));
@@ -312,6 +326,7 @@ fn environment(profile: &Profile) -> Result<HashMap<String, String>, String> {
             env.insert("VIBE_TEST_DISABLE_KEYRING".into(), "1".into());
         }
     }
+    crate::opencode::apply_providers(&mut env, &profile.open_code_providers)?;
     Ok(env)
 }
 

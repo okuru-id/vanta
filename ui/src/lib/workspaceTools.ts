@@ -1,3 +1,4 @@
+import { approveOperation, runOperation, type Operation, type OperationContext } from "@/lib/operations";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { nextTick, type Ref } from "vue";
@@ -6,6 +7,7 @@ import { locked } from "@/lib/master";
 import { newTab, paneSessions, type TermTab } from "@/lib/split";
 import { passwordRequests } from "@/lib/terminalPassword";
 import { t } from "@/lib/i18n";
+import { useVaultEntries, type VaultRequest } from "@/lib/vault";
 import { SNIPPETS_KEY, useSnippets, type Snippet } from "@/lib/snippets";
 import {
   CHECKS_KEY, ENDPOINTS_KEY, MAX_ENDPOINTS, proxyBusy, proxyEndpointUrl, proxyExitStatus,
@@ -14,6 +16,9 @@ import {
 
 // Rust memeriksa skema dan izin server sebelum mengirim event ke webview utama.
 type Request =
+  | { name: "operation" | "operation_approve"; args: Operation }
+  | VaultRequest
+  | { name: "vault_list"; args: Record<string, never> }
   | { name: "ssh_connect" | "ssh_disconnect" | "ssh_sessions" | "ssh_require_closed" | "ssh_ubuntu_upgrade" | "ssh_ubuntu_upgrade_status"; args: { id: string; name: string; tab: number } }
   | { name: "snippet_list" | "snippet_add" | "snippet_edit" | "snippet_delete"; args: Partial<Snippet> }
   | { name: "proxy_list" | "proxy_add" | "proxy_edit" | "proxy_delete" | "proxy_check" | "proxy_connect" | "proxy_disconnect"; args: { url: string; new_url: string } };
@@ -121,10 +126,13 @@ async function proxyTool(name: string, { url, new_url }: { url: string; new_url:
   }
 }
 
-export function listenWorkspaceTools(terms: Ref<TermTab[]>, closeTerm: (key: number) => void) {
-  function execute({ name, args }: Request) {
+export function listenWorkspaceTools(terms: Ref<TermTab[]>, closeTerm: (key: number) => void, context: OperationContext, openVault: (request: VaultRequest) => Promise<void>) {
+  async function execute(request: Request) {
+    const { name, args } = request;
     requireUnlocked();
     switch (name) {
+      case "operation_approve": return approveOperation(args);
+      case "operation": return runOperation(args, terms.value, closeTerm, context);
       case "ssh_sessions":
         return terms.value.filter(tab => tab.id && !tab.transfer).map(tab => ({ id: tab.id, tab: tab.key, name: tab.name }));
       case "ssh_require_closed":
@@ -157,6 +165,12 @@ export function listenWorkspaceTools(terms: Ref<TermTab[]>, closeTerm: (key: num
         closeTerm(tab.key);
         return { id: args.id, tab: tab.key, closed: true };
       }
+      case "vault_list":
+        return useVaultEntries().value.map(({ id, name, kind }) => ({ id, name, kind }));
+      case "vault_add":
+      case "vault_delete":
+        await openVault(request);
+        return { status: "pending_user_action", message: "Dialog dibuka. Menunggu tindakan pengguna di Vanta." };
       case "snippet_list":
       case "snippet_add":
       case "snippet_edit":

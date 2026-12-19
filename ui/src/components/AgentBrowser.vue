@@ -414,6 +414,20 @@ onBeforeUnmount(() => {
           <Plus />
         </Button>
       </AppTooltip>
+      <div class="ml-auto flex shrink-0 items-center gap-0.5 border-l pl-1" role="group" :aria-label="t('Mode pointing', 'Pointing mode')">
+        <AppTooltip :text="pointMode === 'select' ? withShortcut(t('Batalkan pilih elemen', 'Cancel picking'), 'browserCancel') : t('Pilih elemen untuk dikirim ke agent', 'Pick an element to send to the agent')">
+          <Button type="button" size="icon-xs" :variant="pointMode === 'select' ? 'default' : 'ghost'" class="size-7" :disabled="!tab.src" :aria-pressed="pointMode === 'select'" :aria-label="t('Pilih elemen', 'Pick element')" @click="togglePick('select')"><MousePointer2 class="size-4" /></Button>
+        </AppTooltip>
+        <AppTooltip :text="pointMode === 'region' ? withShortcut(t('Batalkan pilih wilayah', 'Cancel region picking'), 'browserCancel') : t('Seret kotak untuk menandai wilayah', 'Drag a box to mark a region')">
+          <Button type="button" size="icon-xs" :variant="pointMode === 'region' ? 'default' : 'ghost'" class="size-7" :disabled="!tab.src" :aria-pressed="pointMode === 'region'" :aria-label="t('Pilih wilayah', 'Pick region')" @click="togglePick('region')"><SquareDashed class="size-4" /></Button>
+        </AppTooltip>
+        <AppTooltip :text="pointMode === 'draw' ? withShortcut(t('Batalkan gambar', 'Cancel drawing'), 'browserCancel') : t('Gambar bebas di atas halaman untuk ditunjuk ke agent', 'Draw freely on the page to point the agent at it')">
+          <Button type="button" size="icon-xs" :variant="pointMode === 'draw' ? 'default' : 'ghost'" class="size-7" :disabled="!tab.src" :aria-pressed="pointMode === 'draw'" :aria-label="t('Gambar di halaman', 'Draw on the page')" @click="togglePick('draw')"><PenLine class="size-4" /></Button>
+        </AppTooltip>
+        <AppTooltip :text="pointMode === 'erase' ? withShortcut(t('Selesai menghapus anotasi', 'Done erasing annotations'), 'browserCancel') : t('Hapus coretan/wilayah yang sudah dibuat', 'Erase strokes/regions already drawn')">
+          <Button type="button" size="icon-xs" :variant="pointMode === 'erase' ? 'default' : 'ghost'" class="size-7" :disabled="!tab.src" :aria-pressed="pointMode === 'erase'" :aria-label="t('Hapus anotasi', 'Erase annotations')" @click="togglePick('erase')"><Eraser class="size-4" /></Button>
+        </AppTooltip>
+      </div>
     </div>
     <form class="flex items-center gap-1 border-b px-2 py-1.5" @submit.prevent="go()">
       <AppTooltip :text="t('Kembali', 'Back')">
@@ -458,7 +472,7 @@ onBeforeUnmount(() => {
     </form>
     <p v-if="tab.error" role="alert" class="border-b px-3 py-2 text-xs text-destructive">{{ tab.error }}</p>
     <!-- Petunjuk mode pointing melayang di atas halaman, tidak mendorong konten. -->
-    <p v-if="picking" class="pointer-events-none absolute inset-x-3 top-2 z-20 mx-auto w-fit max-w-full truncate rounded-full bg-accent px-3 py-1.5 text-center text-xs text-accent-foreground shadow-md">
+    <p v-if="picking" class="pointer-events-none absolute top-1 right-36 left-2 z-20 mx-auto w-fit max-w-[calc(100%-9.5rem)] truncate rounded-full bg-accent px-3 py-1.5 text-center text-xs text-accent-foreground shadow-md">
       {{ pointMode === 'region'
         ? t("Seret kotak di halaman untuk menandai wilayah. Esc untuk batal.", "Drag a box on the page to mark a region. Esc to cancel.")
         : pointMode === 'draw'
@@ -467,25 +481,6 @@ onBeforeUnmount(() => {
             ? t("Klik coretan atau kotak wilayah untuk menghapusnya dari halaman. Esc untuk selesai.", "Click a stroke or region box to erase it from the page. Esc to finish.")
             : t("Klik elemen di halaman untuk dikirim ke agent. Esc untuk batal.", "Click an element on the page to send it to the agent. Esc to cancel.") }}
     </p>
-    <!-- Toolbar pointing melayang di atas halaman (pojok bawah-tengah). -->
-    <div class="absolute inset-x-0 bottom-3 z-20 flex justify-center" role="group" :aria-label="t('Mode pointing', 'Pointing mode')">
-      <AppTooltip :text="t('Pilih mode pointing: elemen, wilayah, gambar, atau hapus anotasi', 'Choose a pointing mode: element, region, draw, or erase annotations')">
-        <div class="flex items-center gap-0.5 rounded-full border bg-card p-1 shadow-lg" :class="picking && 'ring-1 ring-primary/40'">
-          <AppTooltip :text="pointMode === 'select' ? withShortcut(t('Batalkan pilih elemen', 'Cancel picking'), 'browserCancel') : t('Pilih elemen untuk dikirim ke agent', 'Pick an element to send to the agent')">
-            <Button type="button" size="icon-xs" :variant="pointMode === 'select' ? 'default' : 'ghost'" class="size-8 rounded-full" :disabled="!tab.src" :aria-pressed="pointMode === 'select'" :aria-label="t('Pilih elemen', 'Pick element')" @click="togglePick('select')"><MousePointer2 class="size-4" /></Button>
-          </AppTooltip>
-          <AppTooltip :text="pointMode === 'region' ? withShortcut(t('Batalkan pilih wilayah', 'Cancel region picking'), 'browserCancel') : t('Seret kotak untuk menandai wilayah', 'Drag a box to mark a region')">
-            <Button type="button" size="icon-xs" :variant="pointMode === 'region' ? 'default' : 'ghost'" class="size-8 rounded-full" :disabled="!tab.src" :aria-pressed="pointMode === 'region'" :aria-label="t('Pilih wilayah', 'Pick region')" @click="togglePick('region')"><SquareDashed class="size-4" /></Button>
-          </AppTooltip>
-          <AppTooltip :text="pointMode === 'draw' ? withShortcut(t('Batalkan gambar', 'Cancel drawing'), 'browserCancel') : t('Gambar bebas di atas halaman untuk ditunjuk ke agent', 'Draw freely on the page to point the agent at it')">
-            <Button type="button" size="icon-xs" :variant="pointMode === 'draw' ? 'default' : 'ghost'" class="size-8 rounded-full" :disabled="!tab.src" :aria-pressed="pointMode === 'draw'" :aria-label="t('Gambar di halaman', 'Draw on the page')" @click="togglePick('draw')"><PenLine class="size-4" /></Button>
-          </AppTooltip>
-          <AppTooltip :text="pointMode === 'erase' ? withShortcut(t('Selesai menghapus anotasi', 'Done erasing annotations'), 'browserCancel') : t('Hapus coretan/wilayah yang sudah dibuat', 'Erase strokes/regions already drawn')">
-            <Button type="button" size="icon-xs" :variant="pointMode === 'erase' ? 'default' : 'ghost'" class="size-8 rounded-full" :disabled="!tab.src" :aria-pressed="pointMode === 'erase'" :aria-label="t('Hapus anotasi', 'Erase annotations')" @click="togglePick('erase')"><Eraser class="size-4" /></Button>
-          </AppTooltip>
-        </div>
-      </AppTooltip>
-    </div>
     <iframe
       v-if="tab.src"
       :key="tab.id + ':' + tab.key"

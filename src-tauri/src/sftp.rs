@@ -71,11 +71,15 @@ impl<W: Write, R: Read> Client<W, R> {
         Ok(response)
     }
     fn request(&mut self, op: u8, arg: &[u8], expected: u8) -> Result<Option<Vec<u8>>, String> {
+        self.request_with_tail(op, arg, expected, &[])
+    }
+    fn request_with_tail(&mut self, op: u8, arg: &[u8], expected: u8, tail: &[u8]) -> Result<Option<Vec<u8>>, String> {
         self.sequence += 1;
         let mut payload = vec![op];
         payload.extend(self.sequence.to_be_bytes());
         payload.extend((arg.len() as u32).to_be_bytes());
         payload.extend(arg);
+        payload.extend(tail);
         let response = self.packet(&payload)?;
         let mut data = &response[1..];
         if number(&mut data)? != self.sequence {
@@ -83,7 +87,7 @@ impl<W: Write, R: Read> Client<W, R> {
         }
         if response[0] == 101 {
             let code = number(&mut data)?;
-            if code == 1 && op == 12 {
+            if (code == 0 && expected == 101) || (code == 1 && op == 12) {
                 return Ok(None);
             }
             return Err(format!(
@@ -218,4 +222,35 @@ pub fn browse(cmd: Command, path: &str) -> Result<Listing, String> {
 }
 pub fn search(cmd: Command, path: &str, query: &str) -> Result<Vec<FileItem>, String> {
     session(cmd, |c| c.search(if path.is_empty() { "." } else { path }, query))
+}
+
+pub fn modify(cmd: Command, op: &str, path: &str, destination: &str, directory: bool) -> Result<(), String> {
+    let (opcode, tail) = match op {
+        "sftp_mkdir" => (14, vec![0; 4]), // empty ATTRS
+        "sftp_delete" => (if directory { 15 } else { 13 }, Vec::new()),
+        "sftp_rename" => {
+            let mut tail = (destination.len() as u32).to_be_bytes().to_vec();
+            tail.extend(destination.as_bytes());
+            (18, tail)
+        }
+        _ => return Err("Invalid SFTP operation".into()),
+    };
+    session(cmd, |c| c.request_with_tail(opcode, path.as_bytes(), 101, &tail).map(|_| ()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rename_encodes_both_names_and_checks_status() {
+        for code in [0u32, 3] {
+            let mut reply = vec![0,0,0,13,101,0,0,0,1];
+            reply.extend(code.to_be_bytes());
+            reply.extend([0;4]);
+            let mut client = Client {input:Vec::new(),output:reply.as_slice(),sequence:0};
+            let status = client.request_with_tail(18, b"a", 101, &[0,0,0,1,b'b']);
+            assert_eq!(status.is_ok(),code==0);
+            assert_eq!(client.input, [0,0,0,15,18,0,0,0,1,0,0,0,1,b'a',0,0,0,1,b'b']);
+        }
+    }
 }

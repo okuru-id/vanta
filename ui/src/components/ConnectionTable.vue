@@ -2,7 +2,7 @@
 // Batas baris per halaman: berlaku untuk semua tabel dan diingat di perangkat ini.
 const PAGE_SIZES = [5, 10, 25, 50];
 const KEY = "vanta-page-size";
-const pageSize = ref(PAGE_SIZES[0]);
+const pageSize = ref(10);
 try {
   const saved = Number(dbGet(KEY));
   if (PAGE_SIZES.includes(saved)) pageSize.value = saved;
@@ -35,6 +35,8 @@ watch(folded, (v) => {
 </script>
 
 <script setup lang="ts">
+import TableFilters from "@/components/TableFilters.vue";
+import { useFilter, useGroupFilter } from "@/lib/tableFilters";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { dbGet, dbSet, useDb } from "@/lib/db";
 import { computed, ref, watch } from "vue";
@@ -43,6 +45,8 @@ import { ArrowUpDown, ChevronLeft, ChevronRight, Copy, CopyPlus, Eye, EyeOff, Fo
 import ContextActions from "@/components/ContextActions.vue";
 import KindIcon from "@/components/KindIcon.vue";
 import type { MenuEntry } from "@/lib/context-menu";
+import TableSearch from "@/components/TableSearch.vue";
+import { useTableSearch } from "@/lib/tableSearch";
 import { useSearchTarget } from "@/lib/global-search/target";
 import type { SearchTarget } from "@/lib/global-search/types";
 import { Badge } from "@/components/ui/badge";
@@ -50,8 +54,9 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { lang, t } from "@/lib/i18n";
-import { KINDS, PHASE_TEXT, VPN_KINDS, endpoint, profileConfig, subtitle, type Kind, type Phase, type Profile } from "@/types";
+import { KINDS, PHASE_TEXT, VPN_KINDS, endpoint, profileConfig, subtitle, type Phase, type Profile } from "@/types";
 
+const { query, matches } = useTableSearch();
 const props = defineProps<{
   profiles: Profile[];
   target?: SearchTarget;
@@ -75,16 +80,16 @@ const emit = defineEmits<{
   delete: [p: Profile];
 }>();
 
-const kind = ref<"all" | Kind>("all");
-/** "all", "none" (tanpa grup), atau "g:<nama>". */
-const folder = ref("all");
-const matchesFolder = (p: Profile) => folder.value === "all" || folder.value === (p.group ? "g:" + p.group : "none");
+const kind = useFilter(() => t("Tipe", "Type"), () =>
+  props.workspace || props.ssh ? [] : VPN_KINDS.map(value => ({ value, label: KINDS[value].label })));
 const groupNames = computed(() => [...new Set(props.profiles.map((p) => p.group).filter(Boolean))].sort((a, b) => a.localeCompare(b)));
 
+const folder = useGroupFilter(() => groupNames.value);
 const rows = computed(() => {
   const list = props.profiles.filter(
     (p) =>
-      (kind.value === "all" || p.kind === kind.value) && matchesFolder(p),
+      kind.matches(p.kind) && folder.matches(p.group) &&
+      (matches(p.name, p.group, KINDS[p.kind].label) || (!hideEndpoints.value && matches(subtitle(p), endpoint(p)))),
   );
   // Urut per grup (tanpa grup paling bawah); urutan di dalam grup tetap.
   return grouped.value ? list.sort((a, b) => groupOrder(a).localeCompare(groupOrder(b))) : list;
@@ -114,14 +119,15 @@ const pages = computed(() => Math.max(1, Math.ceil(items.value.length / pageSize
 const page = computed(() => Math.min(wanted.value, pages.value));
 const start = computed(() => (page.value - 1) * pageSize.value);
 const pageRows = computed(() => items.value.slice(start.value, start.value + pageSize.value));
-watch([kind, folder, pageSize], () => (wanted.value = 1));
+watch([query, () => kind.selected, () => folder.selected, pageSize], () => (wanted.value = 1));
 
 const tableRoot = ref<HTMLElement | null>(null);
 const { highlighted } = useSearchTarget(props, () => emit("handled"), target => {
+  query.value = "";
   const profile = props.profiles.find(p => p.id === target.id);
   if (!profile) return -1;
-  if (kind.value !== "all" && kind.value !== profile.kind) kind.value = "all";
-  if (!matchesFolder(profile)) folder.value = "all";
+  if (!kind.matches(profile.kind)) kind.reset();
+  if (!folder.matches(profile.group)) folder.reset();
   if (folded.value.includes(profile.group)) toggleGroup(profile.group);
   return items.value.findIndex(item => "id" in item && item.id === target.id);
 }, {
@@ -183,30 +189,16 @@ function rowMenu(p: Profile): MenuEntry[] {
 
 <template>
   <div class="grid min-w-0 gap-5">
-    <div
-      v-if="!workspace"
-      class="workspace-actions"
-    >
-      <Select v-if="!ssh" v-model="kind">
-        <SelectTrigger :aria-label="t('Filter tipe', 'Filter type')"><SelectValue /></SelectTrigger>
-        <SelectContent>
-          <SelectItem value="all">{{ t("Semua tipe", "All types") }}</SelectItem>
-          <SelectItem v-for="k in VPN_KINDS" :key="k" :value="k">{{ KINDS[k].label }}</SelectItem>
-        </SelectContent>
-      </Select>
-      <Select v-if="groupNames.length" v-model="folder">
-        <SelectTrigger :aria-label="t('Filter grup', 'Filter group')"><Folder /><SelectValue /></SelectTrigger>
-        <SelectContent>
-          <SelectItem value="all">{{ t("Semua grup", "All groups") }}</SelectItem>
-          <SelectItem v-for="g in groupNames" :key="g" :value="'g:' + g">{{ g }}</SelectItem>
-          <SelectItem value="none">{{ t("Tanpa grup", "No group") }}</SelectItem>
-        </SelectContent>
-      </Select>
-      <span class="text-xs text-muted-foreground" :class="!$slots.actions && 'ml-auto'">{{ rows.length }} {{ t("koneksi", rows.length === 1 ? "connection" : "connections") }}</span>
-      <div v-if="$slots.actions" class="ms-auto min-w-0"><slot name="actions" /></div>
-    </div>
-
-    <div ref="tableRoot" class="workspace-table">
+    <div ref="tableRoot" class="workspace-table @container">
+      <div class="workspace-table-toolbar">
+        <TableSearch v-model="query" :label="t('Cari koneksi', 'Search connections')" />
+        <div class="ms-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-2">
+          <slot name="actions" />
+          <TableFilters v-if="!workspace" :filters="[kind, folder]" />
+          <slot name="filters" />
+          <slot name="add" />
+        </div>
+      </div>
       <Table>
         <TableHeader>
           <TableRow>
@@ -254,13 +246,13 @@ function rowMenu(p: Profile): MenuEntry[] {
           <ContextActions v-if="'id' in p" :items="() => rowMenu(p)">
           <TableRow class="group/row cursor-pointer" :class="highlighted === p.id && 'bg-accent/50'"
             :data-search-destination="highlighted === p.id || undefined" tabindex="-1" @click="emit('open', p)">
-            <TableCell>
+            <TableCell class="w-1/3 max-w-0">
               <div class="flex items-center gap-3">
-                <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground">
+                <span class="hidden @3xl:grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground">
                   <KindIcon :kind="p.kind" class="size-4" />
                 </span>
                 <span class="grid min-w-0 gap-0.5">
-                  <span class="truncate font-semibold">{{ p.name }}</span>
+                  <span class="truncate font-semibold" :title="p.name">{{ p.name }}</span>
                   <span class="truncate text-xs text-muted-foreground" :class="hideEndpoints && 'tracking-widest select-none'">{{ hideEndpoints ? MASK : subtitle(p) }}</span>
                 </span>
               </div>
@@ -268,9 +260,9 @@ function rowMenu(p: Profile): MenuEntry[] {
             <TableCell v-if="!ssh">
               <Badge variant="outline" :class="p.kind === 'ssh' ? 'text-violet-500 dark:text-violet-300 bg-violet-500/10' : 'text-success bg-success/10'">{{ KINDS[p.kind].label }}</Badge>
             </TableCell>
-            <TableCell class="hidden max-w-56 text-muted-foreground md:table-cell">
+            <TableCell class="hidden w-1/4 max-w-0 text-muted-foreground md:table-cell">
               <div class="flex items-center gap-1">
-                <span class="truncate" :class="hideEndpoints && 'tracking-widest select-none'">{{ hideEndpoints ? MASK : endpoint(p) || "—" }}</span>
+                <span class="truncate" :title="hideEndpoints ? undefined : endpoint(p)" :class="hideEndpoints && 'tracking-widest select-none'">{{ hideEndpoints ? MASK : endpoint(p) || "—" }}</span>
                 <AppTooltip :text="t('Salin konfigurasi', 'Copy config')">
                   <Button
                     variant="ghost"
@@ -284,10 +276,10 @@ function rowMenu(p: Profile): MenuEntry[] {
                 </AppTooltip>
               </div>
             </TableCell>
-            <TableCell v-if="!ssh" class="text-xs" :class="STATUS_TEXT[phaseOf(p)]">{{ p.kind === "ssh" ? "—" : "● " + PHASE_TEXT[phaseOf(p)] }}</TableCell>
-            <TableCell v-if="workspace" class="hidden text-xs text-muted-foreground xl:table-cell">{{ lastUsed?.[p.id] ? dateFormat.format(lastUsed[p.id]) : "—" }}</TableCell>
+            <TableCell v-if="!ssh" class="w-[14%] max-w-0 truncate text-xs" :title="p.kind === 'ssh' ? undefined : PHASE_TEXT[phaseOf(p)]" :class="STATUS_TEXT[phaseOf(p)]">{{ p.kind === "ssh" ? "—" : "● " + PHASE_TEXT[phaseOf(p)] }}</TableCell>
+            <TableCell v-if="workspace" class="hidden w-[13%] max-w-0 truncate text-xs text-muted-foreground xl:table-cell">{{ lastUsed?.[p.id] ? dateFormat.format(lastUsed[p.id]) : "—" }}</TableCell>
             <TableCell>
-              <div class="flex items-center justify-end gap-1.5" @click.stop>
+              <div class="flex items-center justify-end gap-0 @3xl:gap-1.5" @click.stop>
                 <Button v-if="p.kind !== 'ssh' && running(p)" size="sm" variant="secondary" :disabled="busy" @click="emit('disconnect', p)">
                   Disconnect
                 </Button>

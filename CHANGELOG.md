@@ -4,6 +4,22 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-19
+
+### Ditambahkan
+
+- Profil Pi menyimpan API key, model default, dan tingkat berpikir per provider. Tombol **Uji koneksi** memakai pengaturan yang sedang diedit.
+- Profil OpenCode dan Jcode mendukung beberapa provider kustom yang kompatibel dengan OpenAI Chat Completions. Setiap provider dapat memiliki URL dasar, API key yang disimpan di vault, dan daftar model sendiri. Pilih model default dan uji koneksi dari formulir profil.
+- Halaman **Docker** mengelola container, image, jaringan, dan volume di mesin lokal atau host SSH. Lihat log, statistik, dan pemetaan port container dari halaman ini.
+- MCP Vanta menyediakan operasi terminal, SSH, SFTP, tunnel, SQLite, dan pengaturan workspace. Tindakan seperti mengirim perintah atau membaca output terminal meminta konfirmasi.
+- Panel Agent dapat dibuka dari terminal dan memilih thread berdasarkan folder kerja. Browser Agent menyediakan kontrol pemilihan elemen, wilayah, dan anotasi.
+
+### Diubah
+
+- Menu **Snippets** di terminal membuka dialog dengan pencarian nama, tag, dan isi perintah. Snippet favorit tampil di atas, dan hasil dijalankan di panel yang membuka dialog.
+- Daftar workspace memakai pencarian dan filter yang konsisten. Navigasi sidebar, daftar sesi terminal, dan panel pengelolaan proxy juga diperbarui.
+- Kuota Codex di desktop dibaca untuk akun profil yang dipilih. Tombol muat ulang mengambil data terbaru.
+
 ## [0.2.4] - 2026-12-17
 
 ### Ditambahkan
@@ -320,6 +336,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.3.0]: https://github.com/okuru-id/vanta/compare/v0.2.4...v0.3.0
 [0.2.4]: https://github.com/okuru-id/vanta/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/okuru-id/vanta/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/okuru-id/vanta/compare/v0.2.1...v0.2.2

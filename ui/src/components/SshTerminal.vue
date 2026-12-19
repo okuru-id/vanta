@@ -6,17 +6,18 @@ import { toast } from "vue-sonner";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { Braces, ClipboardPaste, Columns2, Copy, Eraser, Rows2, Star, TextSelect } from "@lucide/vue";
+import { Braces, ClipboardPaste, Columns2, Copy, Eraser, Rows2, Sparkles, TextSelect } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import ContextActions from "@/components/ContextActions.vue";
+import TerminalSnippetDialog from "@/components/TerminalSnippetDialog.vue";
 import type { MenuEntry } from "@/lib/context-menu";
 import VimHelp from "@/components/VimHelp.vue";
 import { dismissPasswordRequest, passwordRequests, terminalPasswordPrompt, type TerminalPasswordRequest } from "@/lib/terminalPassword";
 import { locked } from "@/lib/master";
 import { atPrompt, startedApp } from "@/lib/app-name";
 import { t } from "@/lib/i18n";
-import { useDb } from "@/lib/db";
-import { THEMES, combo, termConfig, termOptions } from "@/lib/terminal";
+import { TERMINAL_FONT_SIZES, THEMES, combo, termConfig, termOptions } from "@/lib/terminal";
+import { terminalBuffers } from "@/lib/operations";
 import { paneDirs, paneSessions, type UbuntuUpgradeStatus } from "@/lib/split";
 import { runsVim, showsVim } from "@/lib/vim";
 import type { Transfer } from "@/types";
@@ -39,7 +40,7 @@ const props = defineProps<{
   /** Nomor panel; shell lokal memakainya untuk mewarisi folder saat dibagi. */
   pane?: number;
 }>();
-const emit = defineEmits<{ close: []; split: [row: boolean]; next: []; app: [name: string]; consumed: []; activate: []; ubuntuUpgradeStatus: [status: UbuntuUpgradeStatus] }>();
+const emit = defineEmits<{ askAgent: [text: string]; close: []; split: [row: boolean]; next: []; app: [name: string]; consumed: []; activate: []; ubuntuUpgradeStatus: [status: UbuntuUpgradeStatus] }>();
 
 const root = ref<HTMLElement | null>(null);
 const el = ref<HTMLElement | null>(null);
@@ -95,7 +96,30 @@ async function start() {
     if (props.ubuntuUpgrade) emit("ubuntuUpgradeStatus", { state: "running" });
     lastPrompt = "";
     hasPassword = !!props.id && !props.transfer && (await invoke<boolean>("ssh_has_password", { id: props.id }).catch(() => false));
-    if (props.pane) paneSessions.set(props.pane, s);
+    if (disposed) return;
+    if (props.pane) {
+      paneSessions.set(props.pane, s);
+      terminalBuffers.set(props.pane, {
+        read(lines) {
+          const buffer = term.buffer.active;
+          const end = Math.min(buffer.length, buffer.baseY + buffer.cursorY + 1);
+          const output = [];
+          for (let i = Math.max(0, end - lines); i < end; i++) output.push(buffer.getLine(i)?.translateToString(true) ?? "");
+          return output.join("\n").slice(-65536);
+        },
+        send(command) {
+          const send = writes.then(async () => {
+            if (disposed || locked.value || session !== s || pendingPassword || terminalPasswordPrompt(term.buffer.active)) {
+              throw new Error("Sesi tidak siap atau sedang meminta password.");
+            }
+            entered = true;
+            await invoke("ssh_write", { session: s, data: command + "\r" });
+          });
+          writes = send.catch(() => {});
+          return send;
+        },
+      });
+    }
     resize(); // ukuran bisa berubah selama sesi dibuka
     writes = Promise.resolve();
     for (;;) {
@@ -118,6 +142,7 @@ async function start() {
     term.write(`\x1b[31m${String(err).replace(/\n/g, "\r\n")}\x1b[0m\r\n`);
   }
   clearPassword();
+  if (props.pane) { paneSessions.delete(props.pane); terminalBuffers.delete(props.pane); }
   session = 0;
   app.value = "";
   if (props.ubuntuUpgrade) {
@@ -184,6 +209,14 @@ term.attachCustomKeyEventHandler((e) => {
     if (down && !e.repeat) emit("split", key === termConfig.splitRightKey);
   } else if (key === termConfig.nextPaneKey) {
     if (down) emit("next");
+  } else if (key === "Ctrl++" || key === "Ctrl+Shift++" || key === "Ctrl+=" || key === "Ctrl+-") {
+    if (down) {
+      const size = termConfig.fontSize;
+      const next = key === "Ctrl+-"
+        ? [...TERMINAL_FONT_SIZES].reverse().find(n => n < size)
+        : TERMINAL_FONT_SIZES.find(n => n > size);
+      if (next !== undefined) termConfig.fontSize = next;
+    }
   } else {
     return true;
   }
@@ -271,33 +304,50 @@ term.onWriteParsed(() => {
   // Hanya di awal, supaya teks di dalam app lain tidak dikira Vim. Lewat SSH bisa agak lama.
   if (!vim.value && fullScreenAt && Date.now() - fullScreenAt < 3000) vim.value = showsVim(term.buffer.active, term.rows);
 });
+const hasSelection = ref(false);
+const pasteOnRightClick = computed(() => termConfig.rightClickPaste && !hasSelection.value);
 term.onSelectionChange(() => {
+  hasSelection.value = term.hasSelection();
   if (termConfig.copyOnSelect) copy();
 });
 function onContextMenu(e: MouseEvent) {
-  if (!termConfig.rightClickPaste) return;
+  if (!pasteOnRightClick.value) return;
   e.preventDefault();
   paste();
 }
-/** Snippet dari halaman Snippets (ref yang sama), favorit di atas. */
-const snippets = useDb<{ name: string; command: string; favorite: boolean }[]>("vanta-snippets", []);
-function snippetMenu(): MenuEntry[] {
-  const list = [...snippets.value].sort((a, b) => Number(b.favorite) - Number(a.favorite));
-  if (!list.length) return [{ label: t("Belum ada snippet", "No snippets yet"), disabled: true }];
-  return list.map((s) => ({
-    label: s.name || s.command,
-    icon: s.favorite ? Star : undefined,
-    shortcut: s.command,
-    disabled: ended.value,
-    action: () => term.input(s.command.replace(/\r?\n/g, "\r") + "\r", true),
-  }));
+const snippetDialogOpen = ref(false);
+watch(() => props.active && !ended.value && !locked.value, (available) => {
+  if (!available) snippetDialogOpen.value = false;
+});
+function runTerminalSnippet(command: string) {
+  snippetDialogOpen.value = false;
+  if (session && props.active && !ended.value && !locked.value) {
+    term.input(command.replace(/\r?\n/g, "\r") + "\r", true);
+  }
+}
+function restoreSnippetFocus(event: Event) {
+  if (!disposed && props.active && props.focused && !locked.value) {
+    event.preventDefault();
+    term.focus();
+  }
+}
+function askAgentItem(): MenuEntry {
+  const selection = term.getSelection();
+  const source = props.id ? "SSH" : "Terminal";
+  return {
+    label: t("Tanya Agent", "Ask to Agent"),
+    icon: Sparkles,
+    disabled: !selection.trim(),
+    action: () => emit("askAgent", source + " · " + props.terminalName + "\n> " + selection.replace(/\r?\n/g, "\n> ") + "\n\n"),
+  };
 }
 const menu = (): MenuEntry[] => [
+  askAgentItem(),
   { label: t("Salin", "Copy"), icon: Copy, shortcut: termConfig.copyKey, disabled: !term.hasSelection(), action: copy },
   { label: t("Tempel", "Paste"), icon: ClipboardPaste, shortcut: termConfig.pasteKey, disabled: ended.value, action: paste },
   { label: t("Pilih semua", "Select all"), icon: TextSelect, action: () => term.selectAll() },
   { label: t("Bersihkan layar", "Clear screen"), icon: Eraser, action: () => term.clear() },
-  ...(!props.proxyAgent ? [{ label: "Snippets", icon: Braces, children: snippetMenu() }] : []),
+  ...(!props.proxyAgent ? [{ label: "Snippets", icon: Braces, disabled: ended.value, action: () => { snippetDialogOpen.value = true; } }] : []),
   "-",
   { label: t("Bagi ke kanan", "Split right"), icon: Columns2, shortcut: termConfig.splitRightKey, disabled: !!(props.transfer || props.proxyAgent), action: () => emit("split", true) },
   { label: t("Bagi ke bawah", "Split down"), icon: Rows2, shortcut: termConfig.splitDownKey, disabled: !!(props.transfer || props.proxyAgent), action: () => emit("split", false) },
@@ -325,6 +375,7 @@ onUnmounted(() => {
   clearPassword();
   if (props.pane) {
     paneSessions.delete(props.pane);
+    terminalBuffers.delete(props.pane);
     paneDirs.delete(props.pane);
   }
   observer.disconnect();
@@ -332,6 +383,11 @@ onUnmounted(() => {
   clearTimeout(titleTimer);
   if (session) invoke("ssh_close", { session });
   term.dispose();
+});
+watch(() => termConfig.fontSize, (size) => {
+  if (!props.active || !term.element) return;
+  term.options.fontSize = size;
+  fit.fit();
 });
 // Pengaturan diubah saat terminal tersembunyi, sedangkan ukuran huruf hanya bisa diukur saat tampil.
 watch(
@@ -350,7 +406,7 @@ watch(
     if (!v) return;
     await nextTick();
     // Jangan rebut fokus dari tombol di panel ini.
-    if (!root.value?.contains(document.activeElement)) term.focus();
+    if (!snippetDialogOpen.value && !root.value?.contains(document.activeElement)) term.focus();
   },
 );
 </script>
@@ -358,7 +414,7 @@ watch(
 <template>
   <div ref="root" class="flex h-full flex-col">
     <!-- Padding di pembungkus luar agar elemen xterm tetap tanpa padding untuk FitAddon. -->
-    <ContextActions :items="menu" :disabled="termConfig.rightClickPaste">
+    <ContextActions :items="menu" :disabled="pasteOnRightClick">
       <div
         class="flex min-h-0 flex-1 cursor-text px-3 py-2"
         @contextmenu="onContextMenu"
@@ -367,6 +423,8 @@ watch(
         <div ref="el" class="min-h-0 min-w-0 flex-1 overflow-hidden" />
       </div>
     </ContextActions>
+    <TerminalSnippetDialog v-if="!proxyAgent" v-model:open="snippetDialogOpen"
+      @select="runTerminalSnippet" @close-auto-focus="restoreSnippetFocus" />
     <VimHelp v-if="vim && !ended && termConfig.vimHelp" />
     <div v-if="ended" class="flex flex-wrap items-center gap-2 border-t border-current/10 px-3 py-2">
       <span class="mr-auto text-sm" :style="{ color: THEMES[termConfig.theme].colors.foreground }">{{

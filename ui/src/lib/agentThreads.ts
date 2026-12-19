@@ -4,7 +4,7 @@ import { dbGet, flushDb, useDb } from "@/lib/db";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { appDataDir, join } from "@tauri-apps/api/path";
-import { computed, nextTick, ref } from "vue";
+import { computed, nextTick, reactive, ref } from "vue";
 import { isLinux, isMac, isWindows } from "@/lib/os";
 import {
   buildAgentLaunchSpec,
@@ -30,6 +30,10 @@ export interface AgentProfile {
   cwd: string;
   /** ID model ACP untuk sesi baru profil ini. */
   defaultModel?: string;
+  piProviders?: import("./piProviders").PiProviders;
+  openCodeProviders?: import("./agentProviders").AgentProvider[];
+  jcodeProviders?: import("./agentProviders").AgentProvider[];
+  jcodeDefaultProvider?: string;
   /** Nilai default opsi sesi ACP lain (mode, reasoning, …) per id opsi; diterapkan ke sesi baru profil ini. */
   defaultOptions?: Record<string, string>;
   /** Nama variabel lingkungan; nilainya disimpan di keyring (lihat `readAgentEnv`). */
@@ -452,6 +456,26 @@ export const selectableProfiles = (list: AgentProfile[], keep?: string) =>
 /** Perintah terminal untuk login langganan Claude. */
 export const claudeLoginCommand = () => buildClaudeLoginCommand(isWindows);
 
+async function claudeAuthEnv(profileId: string) {
+  const saved = await readAgentEnv(profileId);
+  return Object.fromEntries(Object.entries(saved).filter(([key, value]) =>
+    value && (/^(ANTHROPIC_|CLAUDE_CODE_)/.test(key) || key === "CLAUDE_CONFIG_DIR")));
+}
+
+export const claudeQuotaLoading = reactive(new Set<string>());
+export async function reloadClaudeQuota(p: AgentProfile) {
+  if (claudeQuotaLoading.has(p.id)) return;
+  claudeQuotaLoading.add(p.id);
+  try {
+    await checkClaudeAuth(p, true);
+    const windows = await invoke<Record<string, ClaudeRateLimitWindow>>("claude_usage", { env: await claudeAuthEnv(p.id) });
+    claudeWindows.value = { ...claudeWindows.value, [p.id]: windows };
+    return Object.keys(windows).length;
+  } finally {
+    claudeQuotaLoading.delete(p.id);
+  }
+}
+
 /** Cek status login Claude. Kuota dari sesi lama dihapus bila ternyata belum login, supaya angka
  *  lama tidak ditampilkan sebagai sisa kuota. */
 export function checkClaudeAuth(p: AgentProfile, force = false): Promise<void> {
@@ -461,9 +485,7 @@ export function checkClaudeAuth(p: AgentProfile, force = false): Promise<void> {
   if (running && !force) return running;
   const request = (async () => {
     try {
-      const saved = await readAgentEnv(p.id);
-      // Hanya variabel yang menentukan cara login yang diteruskan ke pengecekan.
-      const env = Object.fromEntries(Object.entries(saved).filter(([key, value]) => value && /^(ANTHROPIC_|CLAUDE_CODE_)/.test(key)));
+      const env = await claudeAuthEnv(p.id);
       const status = await invoke<AgentAuthStatus | null>("agent_auth_status", { bin: "claude", env });
       if (!status) return;
       claudeAuth.value = { ...claudeAuth.value, [p.id]: status };

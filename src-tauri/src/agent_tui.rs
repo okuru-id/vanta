@@ -634,9 +634,10 @@ impl App {
         let raw =
             crate::db::kv_get(format!("vanta-agent-history-{id}"))?.unwrap_or_else(|| "[]".into());
         let history: Vec<Value> = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-        let env = environment(&profile)?;
+        let mut env = environment(&profile)?;
+        let (command, jcode_home) = profile.jcode_launch(&mut env)?;
         let (tx, rx) = channel();
-        let agent = Agent::spawn(Stream(tx.clone()), &profile.command, &self.dir, &env)?;
+        let agent = Agent::spawn(Stream(tx.clone()), &command, &self.dir, &env, jcode_home)?;
         // Coalesce refreshes while a log scan or agy subprocess is running.
         let source = quota::Source::new(&profile, &env);
         let (quota_tx, requests) = std::sync::mpsc::sync_channel(1);

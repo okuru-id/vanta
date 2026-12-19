@@ -57,7 +57,7 @@ Di luar thread terpilih dan induknya, workspace menyimpan paling banyak dua chat
 
 Di Linux dengan glibc, proses desktop menetapkan ambang `mmap` sebesar 512 KiB sebelum GTK dan Tauri berjalan. Ini mengurangi memori yang tertahan di heap setiap pekerja setelah membaca riwayat besar. Ambang ini berlaku untuk semua alokasi glibc dalam proses desktop. Daemon, CLI, dan proses WebKit terpisah tetap memakai pengaturan masing-masing.
 
-Saat menyusun indeks riwayat, Rust hanya memeriksa keberadaan gambar pada entri tool besar yang formatnya dikenali. Detail lengkap tetap tersedia saat dibuka. Pemeriksaan versi CLI, autentikasi, dan kuota agy di desktop berbagi satu antrean agar proses pemeriksaan berat berjalan bergiliran. Pembacaan kuota Codex memakai 64 KiB terakhir log terlebih dahulu, lalu membaca per baris bila diperlukan.
+Saat menyusun indeks riwayat, Rust hanya memeriksa keberadaan gambar pada entri tool besar yang formatnya dikenali. Detail lengkap tetap tersedia saat dibuka. Pemeriksaan versi CLI, autentikasi, dan kuota agy di desktop berbagi satu antrean agar proses pemeriksaan berat berjalan bergiliran. UI desktop membaca kuota melalui `account/rateLimits/read` pada `codex app-server` dengan akun profil yang dipilih. Tombol muat ulang melewati cache UI. Klien terminal membaca kuota Codex dari log sesi.
 
 ## 3. Arsitektur Target
 
@@ -268,3 +268,14 @@ Catatan code signing:
 - Di luar store, tanda tangan tetap diperlukan agar tidak muncul peringatan. Di store, store yang menandatangani; di luar store, kita sendiri.
 - Akun Apple Individual tidak butuh D-U-N-S, tetapi nama penerbit yang tampil adalah nama pribadi, bukan "okuru.id". Nama "okuru.id" hanya bisa tampil bila okuru.id berbadan hukum (akun Organization + D-U-N-S, atau sertifikat Windows OV/EV atas nama badan usaha).
 - Tanpa notarisasi, macOS 15+ mengharuskan user membuka System Settings → Privacy & Security → "Open Anyway", dan LaunchDaemon (`SMAppService`) kemungkinan tidak bisa dipasang. Perlu diuji di tahap 4.
+
+## Operasi MCP pada workspace
+
+Server `vanta` mendaftarkan operasi dari `src-tauri/src/mcp_workspace.rs`. Rust memeriksa status kunci dan skema argumen. `mcp_operations.rs` mengirim permintaan ke jendela utama. `ui/src/lib/operations.ts` memakai dialog konfirmasi untuk satu tindakan, dengan batas waktu 40 detik. Daftar tab, daftar tunnel dan pembacaan pengaturan tidak memerlukan dialog. Output terminal dan hasil SQL yang dibagikan dapat memuat data sensitif.
+
+- `terminal_list` mengembalikan nomor tab dan panel. `terminal_open` membuat tab lokal di latar belakang. Gunakan `ssh_connect` untuk membuat tab SSH. `terminal_split`, `terminal_rename`, dan `terminal_close` bekerja pada tab yang dipilih berdasarkan nomor.
+- `terminal_command` dan `ssh_command` mengirim satu baris dan Enter ke proses yang menerima input di panel. Periksa prompt sebelum menyetujui. Hasil `sent` hanya menandakan input sudah dikirim. Gunakan `terminal_read` untuk mengambil hingga 200 baris dari buffer xterm. Perubahan sesi saat dialog terbuka membatalkan permintaan.
+- `sftp_list` menampilkan hingga 500 item. `sftp_mkdir`, `sftp_rename` dan `sftp_delete` memakai protokol SFTP v3. Penghapusan direktori hanya berlaku untuk direktori kosong. `sftp_upload` dan `sftp_download` memakai klien scp yang sama dengan halaman File. Tujuan adalah direktori dan file yang ada dapat tertimpa.
+- `tunnel_open` memulai proses OpenSSH dengan penerusan lokal di 127.0.0.1. Status `starting` menunjukkan proses dimulai. `tunnel_list` menampilkan proses MCP yang masih hidup tanpa menguji tujuan. `tunnel_close` menghentikan satu proses berdasarkan port lokal. Aplikasi menghentikan semua tunnel MCP saat keluar.
+- `database_connect` menguji file SQLite yang sudah ada. `database_query` membuka koneksi baru untuk satu pernyataan dan mengembalikan hingga 200 baris. Mode bawaan hanya baca. Perubahan memerlukan `write=true`. Database internal Vanta, ATTACH, PRAGMA, dan transaksi lintas panggilan diblokir.
+- `settings_get` dan `settings_set` mencakup mode warna, ukuran font aplikasi dan terminal, notifikasi tugas, dan suara notifikasi tugas.

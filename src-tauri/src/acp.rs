@@ -61,12 +61,13 @@ struct Agent {
     stdin: Mutex<ChildStdin>,
     next_id: AtomicU64,
     shared: Arc<Shared>,
+    jcode_runtime: Mutex<Option<crate::jcode::Runtime>>,
 }
 
 impl Agent {
     /// Jalankan `command` di `cwd`, lalu sambungkan pipa JSON-RPC-nya.
     /// `env` = variabel lingkungan tambahan dari profil (mis. API key), di atas lingkungan aplikasi.
-    fn spawn<A: Notify>(app: A, command: &str, cwd: &str, env: &HashMap<String, String>) -> Result<Arc<Self>, String> {
+    fn spawn<A: Notify>(app: A, command: &str, cwd: &str, env: &HashMap<String, String>, jcode_runtime: Option<crate::jcode::Runtime>) -> Result<Arc<Self>, String> {
         let command = command.trim();
         if command.is_empty() {
             return Err(tr("Perintah agent masih kosong.", "The agent command is empty.").into());
@@ -88,6 +89,7 @@ impl Agent {
             stdin: Mutex::new(stdin),
             next_id: AtomicU64::new(0),
             shared: shared.clone(),
+            jcode_runtime: Mutex::new(jcode_runtime),
         });
 
         // stdout: satu pesan JSON-RPC per baris. Habisnya stdout = prosesnya berhenti.
@@ -174,6 +176,7 @@ impl Agent {
         let _ = platform::command("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()]).output();
         let _ = child.kill();
         let _ = child.wait();
+        self.jcode_runtime.lock().unwrap().take();
         true
     }
 }
@@ -236,7 +239,7 @@ fn npx_adapter_command(_: &str, _: &HashMap<String, String>) -> Option<String> {
 }
 
 #[cfg(unix)]
-fn quote_shell_word(word: &str) -> String {
+pub(crate) fn quote_shell_word(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }
 
@@ -409,12 +412,12 @@ impl Acp {
         self.0.try_lock().map_or(true, |state| !state.is_empty())
     }
 
-    fn start<A: Notify>(&self, run: u64, ui: A, command: &str, dir: &str, env: &HashMap<String, String>) -> Result<Arc<Agent>, String> {
+    fn start<A: Notify>(&self, run: u64, ui: A, command: &str, dir: &str, env: &HashMap<String, String>, jcode_runtime: Option<crate::jcode::Runtime>) -> Result<Arc<Agent>, String> {
         let mut runs = self.0.lock().unwrap();
         let Entry::Vacant(slot) = runs.entry(run) else {
             return Err(tr("Run sudah aktif.", "This run is already active.").into());
         };
-        let agent = Agent::spawn(ui, command, dir, env)?;
+        let agent = Agent::spawn(ui, command, dir, env, jcode_runtime)?;
         slot.insert(agent.clone());
         Ok(agent)
     }
@@ -430,6 +433,14 @@ impl Acp {
             agent.stop();
         }
     }
+}
+
+/// Folder lokal bersama untuk pertanyaan SSH, terpisah dari repositori pengguna.
+#[tauri::command(async)]
+pub fn agent_ssh_dir(app: AppHandle) -> Result<String, String> {
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("SSH");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.to_string_lossy().into_owned())
 }
 
 /// Panel Git: tanpa `path` hasil `git status` (porcelain, dengan baris branch);
@@ -730,6 +741,16 @@ fn handshake(agent: &Agent, dir: &str, scope: &str, thread: Option<&str>) -> Res
 /// tidak mengirimnya. `id` kosong = cara lama yang hanya bisa mengganti model (mis. Gemini CLI).
 fn set_option(agent: &Agent, id: &str, value: &str) -> Result<Value, String> {
     let session = agent.shared.session.lock().unwrap().clone().ok_or_else(no_session)?;
+    if matches!(id, "" | "model")
+        && agent.jcode_runtime.lock().unwrap().as_ref().is_some_and(|runtime| {
+            !runtime.provider.models.iter().any(|model| model == value)
+        })
+    {
+        return Err(tr(
+            "Model tidak tersedia di provider Jcode untuk sesi ini.",
+            "The model is unavailable on this session's Jcode provider.",
+        ).into());
+    }
     let (method, params) = match id {
         "" => ("session/set_model", json!({ "sessionId": session, "modelId": value })),
         _ => ("session/set_config_option", json!({ "sessionId": session, "configId": id, "value": value })),
@@ -786,11 +807,23 @@ pub async fn acp_start(
     cwd: String,
     env: Option<HashMap<String, String>>,
     thread: Option<String>,
+    open_code_providers: Option<Vec<crate::agent_providers::Provider>>,
+    jcode: Option<crate::jcode::Providers>,
 ) -> Result<Value, String> {
     let dir = workdir(&cwd)?;
     // Task dipisah per thread: thread lain di folder yang sama punya daftar sendiri.
     let scope = thread.as_deref().map_or_else(|| dir.clone(), |t| format!("{dir}#{t}"));
-    let env = env.unwrap_or_default();
+    let mut env = env.unwrap_or_default();
+    crate::opencode::apply_providers(&mut env, &open_code_providers.unwrap_or_default())?;
+    let (command, jcode_runtime) = match jcode {
+        Some(jcode) => jcode.prepare(&command, &mut env)?,
+        None => (command, None),
+    };
+    let custom_model_providers = jcode_runtime.as_ref().map(|runtime| {
+        runtime.provider.models.iter().map(|model| {
+            (model.clone(), vec![runtime.provider.id.clone()])
+        }).collect::<HashMap<_, _>>()
+    });
     for (var, kind) in [("CODEX_HOME", "codex"), ("VIBE_HOME", "vibe")] {
         if let Some(account_dir) = env.get(var).map(|v| v.trim()).filter(|v| !v.is_empty()) {
             if let Ok(cfg) = default_account_config(kind) {
@@ -798,7 +831,7 @@ pub async fn acp_start(
             }
         }
     }
-    let agent = state.start(run, Ui { app, run }, &command, &dir, &env)?;
+    let agent = state.start(run, Ui { app, run }, &command, &dir, &env, jcode_runtime)?;
     let connecting = agent.clone();
     let session_dir = dir.clone();
     let result = tauri::async_runtime::spawn_blocking(move || handshake(&connecting, &session_dir, &scope, thread.as_deref()))
@@ -808,7 +841,9 @@ pub async fn acp_start(
     match result {
         Ok(mut info) => {
             let mut words = command.split_ascii_whitespace();
-            if info["agent"]["name"].as_str() == Some("jcode")
+            if let Some(providers) = custom_model_providers {
+                info["modelProviders"] = json!(providers);
+            } else if info["agent"]["name"].as_str() == Some("jcode")
                 && words.next() == Some("jcode") && words.next() == Some("acp")
             {
                 if let Some(providers) = read_jcode_model_providers(&dir, &env).await {
@@ -903,7 +938,7 @@ pub fn acp_cancel(state: State<'_, Acp>, run: u64) -> Result<(), String> {
 }
 
 /// Sisa kuota akun agent: `[{label, remaining (0..1), resets}]`. `resets` = waktu reset (ISO
-/// atau detik unix). Hanya agy (`agy usage --json`) dan Codex (log sesi `home`, bawaan ~/.codex) yang
+/// atau detik unix). Hanya agy (`agy usage --json`) dan Codex (account/rateLimits/read) yang
 /// menyediakannya; agent lain menghasilkan daftar kosong.
 #[tauri::command]
 pub async fn agent_quota(kind: String, command: Option<String>, home: Option<String>) -> Result<Value, String> {
@@ -912,8 +947,7 @@ pub async fn agent_quota(kind: String, command: Option<String>, home: Option<Str
             let out = crate::agent_versions::quota_output(command.as_deref().unwrap_or("agy usage --json")).await?;
             parse_agy_quota(&out.stdout, &out.stderr)
         }
-        "codex" => tauri::async_runtime::spawn_blocking(move || codex_quota(home))
-            .await.map_err(|e| e.to_string()),
+        "codex" => read_live_codex_quota(home.as_deref()).await,
         _ => Ok(json!([])),
     }
 }
@@ -994,7 +1028,113 @@ fn parse_agy_quota(stdout: &[u8], stderr: &[u8]) -> Result<Value, String> {
     Ok(Value::Array(list))
 }
 
-/// Codex menulis `rate_limits` di event `token_count` log sesinya; ambil yang terbaru.
+/// Read Claude Code's structured /usage reply without starting a model turn.
+#[tauri::command]
+pub async fn claude_usage(env: HashMap<String, String>) -> Result<Value, String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut command = shell("claude -p --input-format stream-json --output-format stream-json --verbose --no-session-persistence --strict-mcp-config --setting-sources user");
+    command.current_dir(std::env::temp_dir()).envs(env.into_iter().filter(|(k, _)| {
+        k.starts_with("ANTHROPIC_") || k.starts_with("CLAUDE_CODE_") || k == "CLAUDE_CONFIG_DIR"
+    }));
+    let mut child = tokio::process::Command::from(command)
+        .kill_on_drop(true).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().map_err(|e| e.to_string())?;
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    let reply = tokio::time::timeout(Duration::from_secs(30), async {
+        let request = json!({"type":"control_request","request_id":"quota","request":{"subtype":"get_usage","skip_behaviors":true}});
+        input.write_all(format!("{request}\n").as_bytes()).await.map_err(|e| e.to_string())?;
+        while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
+            let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+            let response = &message["response"];
+            if message["type"] == "control_response" && response["request_id"] == "quota" {
+                return claude_usage_windows(response);
+            }
+        }
+        Err(tr("Claude Code berhenti sebelum mengirim kuota.", "Claude Code exited before reporting quota.").into())
+    }).await;
+    drop(input);
+    let _ = child.kill().await;
+    reply.map_err(|_| tr("Waktu permintaan kuota Claude habis.", "Claude quota request timed out.").to_string())?
+}
+
+fn claude_usage_windows(reply: &Value) -> Result<Value, String> {
+    let data = &reply["response"];
+    if reply["subtype"] != "success" || !data["rate_limits_available"].is_boolean() {
+        return Err(tr("Permintaan kuota gagal. Pastikan Claude Code mendukung get_usage.", "Quota request failed. Check that Claude Code supports get_usage.").into());
+    }
+    let mut windows = serde_json::Map::new();
+    if data["rate_limits_available"] == true {
+        for (key, value) in data["rate_limits"].as_object().into_iter().flatten() {
+            if let Some(percent) = value["utilization"].as_f64() {
+                let reset = value["resets_at"].as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+                windows.insert(key.clone(), json!({"utilization":percent.clamp(0.0, 100.0) / 100.0, "resetsAt":reset.map(|t| t.timestamp())}));
+            }
+        }
+    }
+    Ok(Value::Object(windows))
+}
+
+async fn read_live_codex_quota(home: Option<&str>) -> Result<Value, String> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut command = shell("codex app-server");
+    if let Some(home) = home {
+        command.env("CODEX_HOME", home);
+    }
+    let mut child = tokio::process::Command::from(command)
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn().map_err(|e| e.to_string())?;
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    let response = tokio::time::timeout(Duration::from_secs(30), async {
+        for (id, message) in [
+            (1, json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"vanta","version":env!("CARGO_PKG_VERSION")}}})),
+            (2, json!({"id":2,"method":"account/rateLimits/read","params":{}})),
+        ] {
+            if id == 2 {
+                input.write_all(b"{\"method\":\"initialized\"}\n").await.map_err(|e| e.to_string())?;
+            }
+            input.write_all(format!("{message}\n").as_bytes()).await.map_err(|e| e.to_string())?;
+            loop {
+                let line = lines.next_line().await.map_err(|e| e.to_string())?
+                    .ok_or_else(|| tr("Codex berhenti sebelum mengirim kuota.", "Codex exited before reporting quota.").to_string())?;
+                let Ok(reply) = serde_json::from_str::<Value>(&line) else { continue };
+                if reply["id"].as_i64() != Some(id) { continue }
+                if let Some(error) = reply.get("error") { return Err(error_text(error)) }
+                if id == 2 { return codex_live_windows(&reply["result"]["rateLimits"]) }
+                break;
+            }
+        }
+        unreachable!()
+    }).await;
+    drop(input);
+    let _ = child.kill().await;
+    response.map_err(|_| tr("Waktu permintaan kuota Codex habis.", "Codex quota request timed out.").to_string())?
+}
+
+fn codex_live_windows(limits: &Value) -> Result<Value, String> {
+    let mut rows = Vec::new();
+    for key in ["primary", "secondary"] {
+        let window = &limits[key];
+        let Some(used) = window["usedPercent"].as_f64() else { continue };
+        let label = match window["windowDurationMins"].as_u64() {
+            Some(m) if m > 0 && m % 1440 == 0 => format!("{}d", m / 1440),
+            Some(m) if m > 0 && m % 60 == 0 => format!("{}h", m / 60),
+            Some(m) if m > 0 => format!("{m}m"),
+            _ => key.into(),
+        };
+        rows.push(json!({"label":label, "remaining":(1.0 - used / 100.0).clamp(0.0, 1.0), "resets":window["resetsAt"]}));
+    }
+    if rows.is_empty() {
+        return Err(tr("Codex belum menyediakan kuota untuk akun ini.", "Codex has no quota data for this account.").into());
+    }
+    Ok(Value::Array(rows))
+}
+
+/// Baca kuota terakhir dari event token_count untuk klien terminal.
 fn codex_quota(home: Option<String>) -> Value {
     let Some(root) = home.map(std::path::PathBuf::from).or_else(|| dirs::home_dir().map(|h| h.join(".codex"))).map(|h| h.join("sessions")) else { return json!([]) };
     let mut files = vec![];
@@ -1239,7 +1379,7 @@ done
         std::fs::set_permissions(&script, perms).unwrap();
 
         let events = Collector::default();
-        let agent = Agent::spawn(events.clone(), script.to_str().unwrap(), dir.to_str().unwrap(), &HashMap::new()).unwrap();
+        let agent = Agent::spawn(events.clone(), script.to_str().unwrap(), dir.to_str().unwrap(), &HashMap::new(), None).unwrap();
 
         let init = agent.request("initialize", json!({ "protocolVersion": 1 }), Duration::from_secs(30)).unwrap();
         assert_eq!(init["protocolVersion"], 1);
@@ -1305,11 +1445,11 @@ done
             std::fs::create_dir_all(&cwd).unwrap();
             std::fs::write(cwd.join("fake.sh"), FAKE).unwrap();
             let path = cwd.to_str().unwrap();
-            let agent = registry.start(run, Collector::default(), "bash fake.sh", path, &HashMap::new()).unwrap();
+            let agent = registry.start(run, Collector::default(), "bash fake.sh", path, &HashMap::new(), None).unwrap();
             handshake(&agent, path, path, None).unwrap();
             clients.push(agent);
         }
-        assert!(registry.start(2, Collector::default(), "bash fake.sh", "/", &HashMap::new()).is_err());
+        assert!(registry.start(2, Collector::default(), "bash fake.sh", "/", &HashMap::new(), None).is_err());
         registry.stop(1);
         assert!(registry.current(1).is_err());
         let survivor = registry.current(2).unwrap();
@@ -1338,6 +1478,25 @@ done
         );
         assert_eq!(error_text(&json!({ "code": 429, "message": "Rate limited" })), "Rate limited");
         assert!(error_text(&json!({ "code": -32000, "message": "Authentication required" })).contains('\n'));
+    }
+
+    #[test]
+    fn claude_usage_converts_percent_and_reset_time() {
+        let reply = json!({"subtype":"success","response":{"rate_limits_available":true,
+            "rate_limits":{"five_hour":{"utilization":1,"resets_at":"1970-01-01T00:02:03Z"},"seven_day":null}}});
+        assert_eq!(claude_usage_windows(&reply).unwrap(), json!({"five_hour":{"utilization":0.01,"resetsAt":123}}));
+        assert_eq!(claude_usage_windows(&json!({"subtype":"success","response":{"rate_limits_available":false}})).unwrap(), json!({}));
+        assert!(claude_usage_windows(&json!({"subtype":"error"})).is_err());
+    }
+
+    #[test]
+    fn codex_quota_parses_live_response() {
+        let limits = json!({"primary":{"usedPercent":25,"windowDurationMins":300,"resetsAt":123},
+                            "secondary":{"usedPercent":50,"windowDurationMins":10080}});
+        assert_eq!(codex_live_windows(&limits).unwrap(), json!([
+            {"label":"5h","remaining":0.75,"resets":123}, {"label":"7d","remaining":0.5,"resets":null}
+        ]));
+        assert!(codex_live_windows(&Value::Null).is_err());
     }
 
     #[test]

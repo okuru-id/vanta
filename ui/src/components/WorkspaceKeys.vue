@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import type { SearchTarget } from "@/lib/global-search/types";
+import TableSearch from "@/components/TableSearch.vue";
+import { useTableSearch } from "@/lib/tableSearch";
 import { useSearchTarget } from "@/lib/global-search/target";
 import AppTooltip from "@/components/AppTooltip.vue";
 import PaginatedTable from "@/components/PaginatedTable.vue";
 import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
 import { TableCell, TableRow } from "@/components/ui/table";
 import { useDb } from "@/lib/db";
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { homeDir, join } from "@tauri-apps/api/path";
@@ -24,6 +26,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { Profile } from "@/types";
 const emit = defineEmits<{ handled: [] }>();
+const { query, matches } = useTableSearch();
 const props = defineProps<{ target?: SearchTarget; hosts: Profile[] }>();
 interface PublicKey {
   label?: string;
@@ -108,7 +111,9 @@ function saveLabel() {
   if (editingLabel.value && keys.value.includes(editingLabel.value)) editingLabel.value.label = keyLabel.value.trim();
   editingLabel.value = undefined;
 }
+const filteredRows = computed(() => keys.value.filter(row => matches(row.label, row.path, row.fingerprint)));
 const { list, highlighted } = useSearchTarget(props, () => emit("handled"), target => {
+  query.value = "";
   const index = keys.value.findIndex(item => item.path === target.id);
   const row = keys.value[index];
   if (row && target.operation === "edit") {
@@ -162,32 +167,33 @@ const { list, highlighted } = useSearchTarget(props, () => emit("handled"), targ
       </DialogContent>
     </Dialog>
     <!-- Daftar key -->
-    <div class="workspace-actions">
-      <Select v-model="server" :disabled="!hosts.length">
-        <SelectTrigger class="w-64 max-w-full" :aria-label="t('Server untuk pemasangan', 'Deployment server')">
-          <Server class="text-muted-foreground" /><SelectValue class="flex-1 text-left" :placeholder="t('Pilih server tujuan', 'Choose target server')" />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem v-for="p in hosts" :key="p.id" :value="p.id">{{ p.name }}</SelectItem>
-        </SelectContent>
-      </Select>
-      <Button class="ms-auto" @click="(message = ''), (adding = true)"><Plus />{{ t("Tambah key", "Add key") }}</Button>
-    </div>
     <Alert v-if="message && !adding"><AlertDescription>{{ message }}</AlertDescription></Alert>
-    <PaginatedTable ref="list" v-model="page" :items="keys" :label="t('Halaman SSH Keys', 'SSH key pages')" :caption="t('Daftar public key', 'Public keys list')"
+    <PaginatedTable ref="list" v-model="page" :items="filteredRows" :filter-key="query" :label="t('Halaman SSH Keys', 'SSH key pages')" :caption="t('Daftar public key', 'Public keys list')"
       :columns="[t('Public key', 'Public key'), t('Aksi', 'Actions')]">
+      <template #toolbar>
+        <TableSearch v-model="query" :label="t('Cari kunci SSH', 'Search SSH keys')" />
+        <Select v-model="server" :disabled="!hosts.length">
+          <SelectTrigger class="w-64 max-w-full" :aria-label="t('Server untuk pemasangan', 'Deployment server')">
+            <Server class="text-muted-foreground" /><SelectValue class="flex-1 text-left" :placeholder="t('Pilih server tujuan', 'Choose target server')" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem v-for="p in hosts" :key="p.id" :value="p.id">{{ p.name }}</SelectItem>
+          </SelectContent>
+        </Select>
+        <Button class="ms-auto" @click="(message = ''), (adding = true)"><Plus />{{ t("Tambah key", "Add key") }}</Button>
+      </template>
       <template #default="{ items }">
         <TableRow v-for="k in items" :key="k.path" :data-search-destination="highlighted === k.path || undefined"
           tabindex="-1" :class="highlighted === k.path && 'bg-accent/50'">
-          <TableCell>
+          <TableCell class="w-full max-w-0">
             <div class="flex items-center gap-3">
               <span class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground"><KeyRound class="size-4" /></span>
               <div class="grid min-w-0 gap-0.5">
                 <span class="flex items-center gap-2">
-                  <strong class="max-w-48 truncate">{{ k.label || k.path.split(/[\\/]/).pop() }}</strong>
+                  <strong class="min-w-0 truncate" :title="k.label || k.path.split(/[\\/]/).pop()">{{ k.label || k.path.split(/[\\/]/).pop() }}</strong>
                   <Badge v-if="preferred === k.path" variant="outline" class="bg-success/10 text-success">Default</Badge>
                 </span>
-                <AppTooltip :text="k.fingerprint"><code class="max-w-48 truncate text-xs text-muted-foreground sm:max-w-64">{{ k.fingerprint }}</code></AppTooltip>
+                <AppTooltip :text="k.fingerprint"><code class="truncate text-xs text-muted-foreground">{{ k.fingerprint }}</code></AppTooltip>
               </div>
             </div>
           </TableCell>
@@ -220,7 +226,8 @@ const { list, highlighted } = useSearchTarget(props, () => emit("handled"), targ
         </TableRow>
       </template>
       <template #empty>
-        <div class="grid justify-items-center gap-1.5 px-4 py-8 text-center">
+        <p v-if="keys.length" class="py-8">{{ t("Tidak ditemukan", "No matches") }}</p>
+        <div v-else class="grid justify-items-center gap-1.5 px-4 py-8 text-center">
           <span class="grid size-12 place-items-center rounded-xl bg-secondary text-muted-foreground"><KeyRound /></span>
           <p class="font-semibold">{{ t("Belum ada public key", "No public keys yet") }}</p>
           <p class="text-sm text-muted-foreground">{{ t("Klik Tambah key untuk membuat atau mengimpor key.", "Click Add key to generate or import a key.") }}</p>

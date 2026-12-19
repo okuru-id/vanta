@@ -24,7 +24,8 @@ export function requestQuota(profile: AgentProfile, key: string, force = false):
     reading = reactive({ list: [], failed: "", loading: false, requestedAt: 0 });
     quotas.set(key, reading);
   }
-  if (!force && Date.now() - reading.requestedAt < QUOTA_INTERVAL) return Promise.resolve();
+  const interval = key === "codex" || key.startsWith("codex:") ? 60_000 : QUOTA_INTERVAL;
+  if (!force && Date.now() - reading.requestedAt < interval) return Promise.resolve();
   const target = reading;
   target.requestedAt = Date.now();
   target.loading = true;

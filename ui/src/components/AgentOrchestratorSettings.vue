@@ -17,11 +17,14 @@ import { Table, TableBody, TableCaption, TableCell, TableEmpty, TableHead, Table
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { agentProfiles as profiles, knownAgentModels, orchestratorRows as rows, removeAgentOrchestrator, saveAgentOrchestrator, workflowHasCycle, workflowNode, type AgentOrchestrator, type OrchestratorWorkflowNode } from "@/lib/agentThreads";
 import { confirm } from "@/lib/confirm";
+import TableSearch from "@/components/TableSearch.vue";
+import { useTableSearch } from "@/lib/tableSearch";
 import { useSearchTarget } from "@/lib/global-search/target";
 import type { SearchTarget } from "@/lib/global-search/types";
 import { locked } from "@/lib/master";
 import { lang, t } from "@/lib/i18n";
 
+const { query, matches } = useTableSearch();
 const props = defineProps<{ target?: SearchTarget }>();
 const emit = defineEmits<{ handled: []; needsUi: [active: boolean] }>();
 const draft = ref<AgentOrchestrator | null>(null);
@@ -171,7 +174,10 @@ function sortValue(row: TeamRow) {
   if (sortKey.value === "workers") return row.workers.map(worker => worker.name).join(", ");
   return row.orchestrator.name;
 }
-const sortedRows = computed(() => [...rows.value].sort((a, b) => (descending.value ? -1 : 1)
+watch(query, () => { tablePage.value = 1; });
+const sortedRows = computed(() => rows.value
+  .filter(row => matches(row.orchestrator.name, row.coordinator?.name, ...row.workers.map(worker => worker.name)))
+  .sort((a, b) => (descending.value ? -1 : 1)
   * (collator.value.compare(sortValue(a), sortValue(b)) || collator.value.compare(a.orchestrator.name, b.orchestrator.name))));
 const totalPages = computed(() => Math.max(1, Math.ceil(sortedRows.value.length / PAGE_SIZE)));
 const pageLimit = computed(() => Math.min(tablePage.value, totalPages.value));
@@ -179,6 +185,7 @@ const firstTeam = computed(() => (pageLimit.value - 1) * PAGE_SIZE);
 const visibleRows = computed(() => sortedRows.value.slice(firstTeam.value, firstTeam.value + PAGE_SIZE));
 watch(totalPages, count => { tablePage.value = Math.min(tablePage.value, count); });
 const { highlighted } = useSearchTarget(props, () => emit("handled"), async target => {
+  query.value = "";
   if (!rows.value.some(row => row.orchestrator.id === target.id)) return -1;
   if (draft.value) {
     if (saving.value) return;
@@ -289,11 +296,11 @@ async function remove(orchestrator: AgentOrchestrator) {
         :description="t('Susun tim agent dan pilih tim saat memulai thread proyek.', 'Configure agent teams and select one when starting a project thread.')">
         <div><UsersRound aria-hidden="true" /><dt>{{ t("Tim", "Teams") }}</dt><dd>{{ rows.length }}</dd></div>
       </WorkspacePagePanel>
-      <div class="workspace-actions justify-end">
-        <Button type="button" :disabled="profiles.length < 2 || deleting" data-team-id="" data-team-action="add" @click="edit()"><Plus />{{ t("Tambah orkestrator", "Add orchestrator") }}</Button>
-      </div>
-
       <div class="workspace-table">
+        <div class="workspace-table-toolbar justify-between">
+          <TableSearch v-model="query" :label="t('Cari tim', 'Search teams')" />
+          <Button type="button" :disabled="profiles.length < 2 || deleting" data-team-id="" data-team-action="add" @click="edit()"><Plus />{{ t("Tambah orkestrator", "Add orchestrator") }}</Button>
+        </div>
         <Table>
           <TableCaption class="sr-only">{{ t("Daftar tim orkestrator", "Orchestrator teams list") }}</TableCaption>
           <TableHeader>
@@ -311,12 +318,12 @@ async function remove(orchestrator: AgentOrchestrator) {
             <TableRow v-for="{ orchestrator, coordinator, workers } in visibleRows" :key="orchestrator.id"
               :data-search-destination="highlighted === orchestrator.id || undefined" tabindex="-1"
               :class="highlighted === orchestrator.id && 'bg-accent/50'">
-              <TableCell class="font-medium">{{ orchestrator.name }}</TableCell>
-              <TableCell>
-                <span v-if="coordinator" class="flex items-center gap-2"><AgentLogo :name="coordinator.name" :command="coordinator.command" class="size-4" />{{ coordinator.name }}</span>
+              <TableCell class="w-1/4 max-w-0 truncate font-medium" :title="orchestrator.name">{{ orchestrator.name }}</TableCell>
+              <TableCell class="w-1/4 max-w-0 truncate">
+                <span v-if="coordinator" class="flex items-center gap-2"><AgentLogo :name="coordinator.name" :command="coordinator.command" class="size-4" /><span class="truncate" :title="coordinator.name">{{ coordinator.name }}</span></span>
                 <span v-else class="text-muted-foreground">{{ t("Profil tidak tersedia", "Profile unavailable") }}</span>
               </TableCell>
-              <TableCell class="max-w-72 whitespace-normal text-muted-foreground">
+              <TableCell class="w-1/3 max-w-0 truncate text-muted-foreground" :title="workers.map(worker => worker.name).join(', ')">
                 {{ workers.map(worker => worker.name).join(", ") || t("Profil tidak tersedia", "Profiles unavailable") }}
               </TableCell>
               <TableCell>
@@ -326,14 +333,15 @@ async function remove(orchestrator: AgentOrchestrator) {
                 </div>
               </TableCell>
             </TableRow>
-            <TableEmpty v-if="!rows.length" :colspan="4" class="text-center whitespace-normal text-muted-foreground">
+            <TableEmpty v-if="rows.length && !sortedRows.length" :colspan="4">{{ t("Tidak ditemukan", "No matches") }}</TableEmpty>
+            <TableEmpty v-else-if="!rows.length" :colspan="4" class="text-center whitespace-normal text-muted-foreground">
               {{ profiles.length < 2
                 ? t("Tambahkan minimal dua profil agent untuk membuat tim.", "Add at least two agent profiles to create a team.")
                 : t("Belum ada tim. Klik Tambah orkestrator untuk mulai.", "No teams yet. Click Add orchestrator to start.") }}
             </TableEmpty>
           </TableBody>
         </Table>
-        <div v-if="rows.length" class="workspace-pagination justify-between">
+        <div v-if="sortedRows.length" class="workspace-pagination justify-between">
           <p aria-live="polite">{{ t(
             `${firstTeam + 1}–${firstTeam + visibleRows.length} dari ${sortedRows.length} tim`,
             `${firstTeam + 1}–${firstTeam + visibleRows.length} of ${sortedRows.length} teams`,

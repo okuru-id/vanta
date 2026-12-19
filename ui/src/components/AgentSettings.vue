@@ -19,7 +19,11 @@ const updating = ref("");
 </script>
 
 <script setup lang="ts">
+import TableFilters from "@/components/TableFilters.vue";
+import { useGroupFilter } from "@/lib/tableFilters";
 import type { SearchTarget } from "@/lib/global-search/types";
+import TableSearch from "@/components/TableSearch.vue";
+import { useTableSearch } from "@/lib/tableSearch";
 import { useSearchTarget } from "@/lib/global-search/target";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, watch } from "vue";
@@ -27,10 +31,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEventListener } from "@vueuse/core";
 import { toast } from "vue-sonner";
-import { ArrowUp, ChevronDown, ChevronRight, Download, CircleUser, Folder, FolderOpen, KeyRound, LoaderCircle, LogIn, Pencil, RefreshCw, ShieldAlert, ShieldOff, Plus, Sparkles, Star, Trash2, X } from "@lucide/vue";
+import { ArrowUp, ChevronDown, ChevronRight, Download, Ellipsis, CircleUser, Folder, FolderOpen, KeyRound, LoaderCircle, LogIn, Pencil, RefreshCw, ShieldAlert, ShieldOff, Plus, Star, Trash2, X } from "@lucide/vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import AgentQuota from "@/components/AgentQuota.vue";
 import GroupPicker from "@/components/GroupPicker.vue";
+import AgentProviderFields from "@/components/AgentProviderFields.vue";
 import SwitchField from "@/components/SwitchField.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -38,15 +43,21 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+
 import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { dbGet, dbSet } from "@/lib/db";
-import { agentProfiles as profiles, agyLoginCommand, agyNamedAccountMessage, agyNamedAccountsSupported, catalog, checkClaudeAuth, checkCommandAvailable, claudeAuthStatus, claudeLoginCommand, codexLoginCommand, isAgy, isClaude, isCodex, isDefaultMcode, isVibe, mcodeLoginCommand, readAgentEnv, vibeLoginCommand, verifyAgyAccount, writeAgentEnv, type AgentProfile } from "@/lib/agentThreads";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { isPi, piApiKeys, piProvider, rememberPiModel, type PiProviders } from "@/lib/piProviders";
+import { isJcode, isOpenCode, providerBaseUrl, providerKey as customProviderKey, providerModels, type AgentProvider, type AgentProviderDraft } from "@/lib/agentProviders";
+import { knownAgentModels, agentProfiles as profiles, agyLoginCommand, agyNamedAccountMessage, agyNamedAccountsSupported, catalog, checkClaudeAuth, checkCommandAvailable, claudeAuthStatus, claudeLoginCommand, codexLoginCommand, isAgy, isClaude, isCodex, isDefaultMcode, isVibe, mcodeLoginCommand, readAgentEnv, vibeLoginCommand, verifyAgyAccount, writeAgentEnv, type AgentProfile } from "@/lib/agentThreads";
 import { confirm } from "@/lib/confirm";
 import { lang, t } from "@/lib/i18n";
 
+const { query, matches } = useTableSearch();
 const props = defineProps<{ target?: SearchTarget }>();
-const emit = defineEmits<{ handled: []; open: []; run: [command: string] }>();
+const emit = defineEmits<{ handled: []; run: [command: string] }>();
+
+type ProviderAgent = "OPENCODE" | "JCODE";
 
 interface Draft {
   id: string;
@@ -54,20 +65,98 @@ interface Draft {
   command: string;
   cwd: string;
   defaultModel: string;
+  piProviders: PiProviders;
+  customProviders: Record<ProviderAgent, AgentProviderDraft[]>;
+  jcodeDefaultRow: string;
   account: string;
   group: string;
   bypass: boolean;
   env: { key: string; value: string }[];
 }
 const draft = ref<Draft | null>(null);
+const providerAgent = computed(() => {
+  const command = draft.value?.command ?? "";
+  return isOpenCode(command) ? "OPENCODE" : isJcode(command) ? "JCODE" : null;
+});
+const customProviderRows = computed(() => providerAgent.value && draft.value
+  ? draft.value.customProviders[providerAgent.value] : []);
+const testingPi = ref(false);
+const piTestResult = ref<{ ok: boolean; text: string } | null>(null);
+const piTestModel = computed(() => {
+  const model = draft.value?.defaultModel.trim() ?? "";
+  const provider = piProvider(model);
+  return provider && model.slice(provider.length + 1).trim() ? model : "";
+});
+const draftEnv = computed(() => Object.fromEntries(
+  draft.value?.env.filter((e) => e.key.trim()).map((e) => [e.key.trim(), e.value]) ?? [],
+));
+let piTestRevision = 0;
+watch([draft, () => draft.value?.command, piTestModel, draftEnv], () => {
+  piTestRevision++;
+  piTestResult.value = null;
+}, { flush: "sync" });
+
+async function testPiConnection() {
+  if (!piTestModel.value || testingPi.value) return;
+  const revision = piTestRevision;
+  testingPi.value = true;
+  piTestResult.value = null;
+  try {
+    await invoke("pi_test_connection", { model: piTestModel.value, env: draftEnv.value });
+    if (piTestRevision === revision) {
+      piTestResult.value = { ok: true, text: t("Koneksi berhasil.", "Connection successful.") };
+    }
+  } catch (error) {
+    if (piTestRevision === revision) {
+      piTestResult.value = { ok: false, text: String(error) };
+    }
+  } finally {
+    testingPi.value = false;
+  }
+}
+
+const provider = computed(() => piProvider(draft.value?.defaultModel.trim()));
+const providerChoices = computed(() => {
+  const d = draft.value;
+  if (!d) return [];
+  return [...new Set([
+    ...piApiKeys.keys(), ...Object.keys(d.piProviders), piProvider(d.defaultModel),
+    ...(knownAgentModels.value[d.id] ?? []).map(m => piProvider(m.id)),
+  ])].filter(Boolean).sort();
+});
+const providerKey = computed(() => piApiKeys.get(provider.value));
+const apiKey = computed({
+  get: () => draft.value?.env.find(e => e.key === providerKey.value)?.value ?? "",
+  set(value: string) {
+    const key = providerKey.value;
+    const env = draft.value?.env;
+    if (!env || !key) return;
+    const index = env.findIndex(e => e.key === key);
+    if (index < 0 && value) env.push({ key, value });
+    else if (index >= 0 && !value) env.splice(index, 1);
+    else if (index >= 0) env[index]!.value = value;
+  },
+});
+function chooseProvider(value: unknown) {
+  const d = draft.value;
+  if (!d || typeof value !== "string" || !value) return;
+  d.piProviders = rememberPiModel(d.piProviders, d.defaultModel.trim());
+  d.defaultModel = value + "/" + (d.piProviders[value]?.model ?? "");
+}
+const thinking = computed({
+  get: () => draft.value?.piProviders[provider.value]?.thinking || "auto",
+  set(value: string) {
+    if (!draft.value || !provider.value) return;
+    const configs = draft.value.piProviders;
+    draft.value.piProviders = { ...configs, [provider.value]: { ...configs[provider.value], thinking: value === "auto" ? undefined : value } };
+  },
+});
 const isNew = ref(false);
 const busy = ref(false);
 const verifying = ref("");
 const verifyUrls = reactive<Record<string, string>>({});
 const refreshKey = reactive<Record<string, number>>({});
 const pendingRefresh = new Set<string>();
-// Filter grup: "all", "none" (tanpa grup), atau "g:<nama>".
-const folder = ref("all");
 // Grup yang dilipat; key "" berarti "Tanpa grup".
 const foldedGroups = ref<string[]>([]);
 try {
@@ -107,10 +196,12 @@ const effectiveGroup = (p: AgentProfile) => {
 };
 const groupNames = computed(() => [...new Set(profiles.value.map((p) => effectiveGroup(p)).filter(Boolean))]
   .sort((a, b) => a.localeCompare(b, lang.value, { numeric: true })));
+const folder = useGroupFilter(() => groupNames.value);
 const manualGroupCount = (value: string) => profiles.value.filter((p) => p.group?.trim() === value).length;
 const autoFamily = (value: string) => !manualGroupCount(value) && (value === "Antigravity" || value === "Codex" || value === "Vibe");
 const groupedRows = computed(() => rows.value
-  .filter(({ p }) => folder.value === "all" || folder.value === (effectiveGroup(p) ? "g:" + effectiveGroup(p) : "none"))
+  .filter(({ p }) => matches(p.name, p.command, p.cwd, p.defaultModel, p.account, effectiveGroup(p)))
+  .filter(({ p }) => folder.matches(effectiveGroup(p)))
   .map((row) => ({ ...row, grp: effectiveGroup(row.p) }))
   .sort((a, b) => groupOrder(a.grp).localeCompare(groupOrder(b.grp)) || a.p.name.localeCompare(b.p.name, lang.value)));
 const hasGroups = computed(() => groupNames.value.length > 0);
@@ -206,7 +297,17 @@ useEventListener(window, "focus", () => {
 async function edit(p?: AgentProfile, preset?: (typeof catalog)[number], account = "") {
   isNew.value = !p;
   const saved = p ? await readAgentEnv(p.id) : {};
+  const rows = (agent: ProviderAgent, providers: AgentProvider[] = []) => providers.map(provider => {
+    const key = customProviderKey(agent, provider.id);
+    const apiKey = saved[key] ?? "";
+    delete saved[key];
+    return { ...provider, rowId: crypto.randomUUID(), models: provider.models.join("\n"), apiKey };
+  });
+  const jcodeRows = rows("JCODE", p?.jcodeProviders);
   draft.value = {
+    piProviders: { ...p?.piProviders },
+    customProviders: { OPENCODE: rows("OPENCODE", p?.openCodeProviders), JCODE: jcodeRows },
+    jcodeDefaultRow: jcodeRows.find(row => row.id === p?.jcodeDefaultProvider)?.rowId ?? "",
     id: p?.id || crypto.randomUUID(),
     name: p?.name || preset?.name || "",
     command: p?.command || preset?.command || "",
@@ -224,6 +325,35 @@ async function pickFolder() {
   if (dir && draft.value) draft.value.cwd = dir;
 }
 
+function addCustomProvider() {
+  customProviderRows.value.push({ rowId: crypto.randomUUID(), id: "", baseUrl: "", models: "", apiKey: "" });
+}
+
+function setCustomDefault(row: AgentProviderDraft, model: string) {
+  const d = draft.value;
+  if (!d) return;
+  if (providerAgent.value === "JCODE") {
+    d.jcodeDefaultRow = row.rowId;
+    d.defaultModel = model;
+  } else {
+    d.defaultModel = `${row.id.trim()}/${model}`;
+  }
+}
+
+function removeCustomProvider(index: number) {
+  const d = draft.value;
+  const [row] = customProviderRows.value.splice(index, 1);
+  if (!d || !row) return;
+  const id = row.id.trim();
+  if (providerAgent.value === "JCODE" && d.jcodeDefaultRow === row.rowId) {
+    d.jcodeDefaultRow = "";
+    if (providerModels(row.models).includes(d.defaultModel.trim())) d.defaultModel = "";
+  } else if (providerAgent.value === "OPENCODE"
+    && providerModels(row.models).some(model => `${id}/${model}` === d.defaultModel.trim())) {
+    d.defaultModel = "";
+  }
+}
+
 async function save() {
   const d = draft.value;
   if (!d || !d.name.trim() || !d.command.trim()) return;
@@ -231,8 +361,47 @@ async function save() {
     toast.error(agyNamedAccountMessage());
     return;
   }
-  const env = Object.fromEntries(d.env.filter((e) => e.key.trim()).map((e) => [e.key.trim(), e.value]));
-  const defaultModel = d.defaultModel.trim();
+  const env = { ...draftEnv.value };
+  let defaultModel = d.defaultModel.trim();
+  const providerKind = providerAgent.value;
+  const providers = customProviderRows.value.map(row => ({
+    id: row.id.trim(),
+    baseUrl: providerBaseUrl(row.baseUrl),
+    models: providerModels(row.models),
+  }));
+  if (providers.some(provider => !/^[a-z0-9][a-z0-9-]*$/.test(provider.id) || !provider.baseUrl || !provider.models.length)) {
+    toast.error(t(
+      "Isi setiap provider dengan ID huruf kecil, angka atau tanda hubung, URL dasar HTTP(S), dan minimal satu model.",
+      "Enter a lowercase provider ID using letters, numbers or hyphens, an HTTP(S) base URL, and at least one model.",
+    ));
+    return;
+  }
+  if (new Set(providers.map(provider => provider.id)).size !== providers.length) {
+    toast.error(t("ID provider harus unik.", "Provider IDs must be unique."));
+    return;
+  }
+  if (providerKind) {
+    for (const row of customProviderRows.value) {
+      const key = row.apiKey.trim();
+      if (key) env[customProviderKey(providerKind, row.id.trim())] = key;
+    }
+  }
+  if (isOpenCode(d.command)) {
+    const oldProfile = profiles.value.find(profile => profile.id === d.id);
+    const hadModel = oldProfile?.openCodeProviders?.some(provider =>
+      provider.models.some(model => `${provider.id}/${model}` === defaultModel));
+    const retainsModel = providers.some(provider =>
+      provider.models.some(model => `${provider.id}/${model}` === defaultModel));
+    if (hadModel && !retainsModel && defaultModel === oldProfile?.defaultModel) defaultModel = "";
+  }
+  const jcodeDefaultProvider = providerKind === "JCODE"
+    ? customProviderRows.value.find(row => row.rowId === d.jcodeDefaultRow
+      && providerModels(row.models).includes(defaultModel))?.id.trim()
+    : undefined;
+  if (isPi(d.command) && defaultModel.endsWith("/")) {
+    toast.error(t("Lengkapi ID model Pi atau kosongkan model default.", "Complete the Pi model ID or clear the default model."));
+    return;
+  }
   busy.value = true;
   try {
     await writeAgentEnv(d.id, env);
@@ -243,6 +412,11 @@ async function save() {
       command: d.command.trim(),
       cwd: d.cwd.trim(),
       envKeys: Object.keys(env),
+      defaultOptions: profiles.value.find(p => p.id === d.id && p.command === d.command.trim())?.defaultOptions,
+      ...(isPi(d.command) && { piProviders: rememberPiModel(d.piProviders, defaultModel) }),
+      ...(providerKind === "OPENCODE" && providers.length && { openCodeProviders: providers }),
+      ...(providerKind === "JCODE" && providers.length && { jcodeProviders: providers }),
+      ...(jcodeDefaultProvider && { jcodeDefaultProvider }),
       ...(defaultModel && { defaultModel }),
       ...(account && { account }),
       ...(d.group.trim() && { group: groupName(d.group) }),
@@ -326,11 +500,8 @@ async function remove(p: AgentProfile) {
   profiles.value = profiles.value.filter((x) => x.id !== p.id);
   await writeAgentEnv(p.id, {}).catch(() => {});
 }
-watch(folder, (value) => {
-  if (value !== "all" && value !== "none" && !groupNames.value.includes(value.slice(2))) folder.value = "all";
-});
-
 const { highlighted } = useSearchTarget(props, () => emit("handled"), target => {
+  query.value = "";
   const index = profiles.value.findIndex(item => item.id === target.id);
   return index;
 });
@@ -341,80 +512,68 @@ watch(highlighted, (id) => {
   const p = profiles.value.find((x) => x.id === id);
   if (!p) return;
   const grp = effectiveGroup(p);
-  if (folder.value !== "all" && folder.value !== (grp ? "g:" + grp : "none")) folder.value = "all";
+  if (!folder.matches(grp)) folder.reset();
   if (foldedGroups.value.includes(grp)) toggleGroup(grp);
 });
 </script>
 
 <template>
   <section class="grid min-w-0 gap-5">
-    <div class="workspace-actions">
-      <div class="mr-auto grid">
-        <h2 class="text-sm font-semibold">
-          {{ t("Koneksi agent", "Agent connections") }} <span class="font-normal text-muted-foreground">· {{ profiles.length }}</span>
-        </h2>
-        <p class="text-xs text-muted-foreground">
-          {{ t("Perintah ACP, folder kerja, dan variabel lingkungan untuk tiap agent.", "ACP command, working folder, and environment variables for each agent.") }}
-        </p>
-      </div>
-      <Button variant="ghost" @click="emit('open')"><Sparkles />{{ t("Buka Agent", "Open Agent") }}</Button>
-      <AppTooltip v-if="profiles.length" :text="t('Cek pembaruan agent', 'Check for agent updates')">
-        <Button
-          variant="ghost"
-          size="icon"
-          :disabled="checkingVersions.size > 0 || !!updating"
-          :aria-label="t('Cek pembaruan agent', 'Check for agent updates')"
-          @click="refreshVersions"
-        ><RefreshCw :class="checkingVersions.size > 0 && 'animate-spin'" /></Button>
-      </AppTooltip>
-      <Select v-if="groupNames.length" v-model="folder">
-        <SelectTrigger :aria-label="t('Filter grup', 'Filter group')"><Folder /><SelectValue /></SelectTrigger>
-        <SelectContent>
-          <SelectItem value="all">{{ t("Semua grup", "All groups") }}</SelectItem>
-          <SelectItem v-for="g in groupNames" :key="g" :value="'g:' + g">{{ g }}</SelectItem>
-          <SelectItem value="none">{{ t("Tanpa grup", "No group") }}</SelectItem>
-        </SelectContent>
-      </Select>
-      <DropdownMenu>
-        <DropdownMenuTrigger as-child>
-          <Button variant="outline">{{ t("Dari preset", "From preset") }}<ChevronDown class="opacity-60" /></Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" class="min-w-56">
-          <DropdownMenuItem v-for="c in catalog" :key="c.name" @select="edit(undefined, c)">
-            <AgentLogo :name="c.name" :command="c.command" class="size-4" /><span class="font-medium">{{ c.name }}</span>
-            <span class="ml-auto max-w-40 truncate font-mono text-xs text-muted-foreground">{{ c.command }}</span>
-          </DropdownMenuItem>
-          <DropdownMenuItem v-if="agyNamedAccountsSupported" @select="addAccount('Antigravity', isAgy)">
-            <CircleUser /><span class="font-medium">{{ t("Antigravity — akun lain", "Antigravity — another account") }}</span>
-          </DropdownMenuItem>
-          <DropdownMenuItem @select="addAccount('Codex', isCodex)">
-            <CircleUser /><span class="font-medium">{{ t("Codex — akun lain", "Codex — another account") }}</span>
-          </DropdownMenuItem>
-          <DropdownMenuItem @select="addAccount('Vibe', isVibe)">
-            <CircleUser /><span class="font-medium">{{ t("Vibe — akun lain", "Vibe — another account") }}</span>
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <Button @click="edit()"><Plus />{{ t("Tambah agent", "Add agent") }}</Button>
-    </div>
     <div class="workspace-table">
-    <Table>
+      <div class="workspace-table-toolbar justify-between">
+        <div class="flex min-w-0 flex-wrap items-center gap-2">
+          <TableSearch v-model="query" :label="t('Cari agent', 'Search agents')" />
+        </div>
+        <div class="ms-auto flex flex-wrap items-center justify-end gap-2">
+          <AppTooltip v-if="profiles.length" :text="t('Cek pembaruan agent', 'Check for agent updates')">
+            <Button
+              variant="ghost"
+              size="icon"
+              :disabled="checkingVersions.size > 0 || !!updating"
+              :aria-label="t('Cek pembaruan agent', 'Check for agent updates')"
+              @click="refreshVersions"
+            ><RefreshCw :class="checkingVersions.size > 0 && 'animate-spin'" /></Button>
+          </AppTooltip>
+          <DropdownMenu>
+            <DropdownMenuTrigger as-child>
+              <Button variant="outline">{{ t("Dari preset", "From preset") }}<ChevronDown class="opacity-60" /></Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" class="min-w-56">
+              <DropdownMenuItem v-for="c in catalog" :key="c.name" @select="edit(undefined, c)">
+                <AgentLogo :name="c.name" :command="c.command" class="size-4" /><span class="font-medium">{{ c.name }}</span>
+                <span class="ml-auto max-w-40 truncate font-mono text-xs text-muted-foreground">{{ c.command }}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem v-if="agyNamedAccountsSupported" @select="addAccount('Antigravity', isAgy)">
+                <CircleUser /><span class="font-medium">{{ t("Antigravity — akun lain", "Antigravity — another account") }}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem @select="addAccount('Codex', isCodex)">
+                <CircleUser /><span class="font-medium">{{ t("Codex — akun lain", "Codex — another account") }}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem @select="addAccount('Vibe', isVibe)">
+                <CircleUser /><span class="font-medium">{{ t("Vibe — akun lain", "Vibe — another account") }}</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <TableFilters :filters="[folder]" />
+          <Button @click="edit()"><Plus />{{ t("Tambah agent", "Add agent") }}</Button>
+        </div>
+      </div>
+    <Table class="table-fixed">
       <TableHeader>
         <TableRow>
           <TableHead>{{ t("Agent", "Agent") }}</TableHead>
-          <TableHead>{{ t("Perintah", "Command") }}</TableHead>
-          <TableHead>{{ t("Versi", "Version") }}</TableHead>
-          <TableHead>{{ t("Sisa kuota", "Quota left") }}</TableHead>
-          <TableHead class="text-right">{{ t("Aksi", "Actions") }}</TableHead>
+          <TableHead class="w-[22%]">{{ t("Versi", "Version") }}</TableHead>
+          <TableHead class="w-[35%]">{{ t("Sisa kuota", "Quota left") }}</TableHead>
+          <TableHead class="w-16 text-right">{{ t("Aksi", "Actions") }}</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
         <template v-for="(item, i) in items" :key="'p' in item ? item.p.id : 'group:' + item.grp">
         <TableRow v-if="hasGroups && (i === 0 || items[i - 1].grp !== item.grp)" class="bg-muted/40 hover:bg-muted/40">
-          <TableCell colspan="5" class="p-0 text-xs font-semibold text-muted-foreground">
-            <button
-              type="button"
-              class="flex w-full items-center gap-2 py-2 pl-4 text-left hover:text-foreground"
+          <TableCell colspan="4" class="p-0 text-xs font-semibold text-muted-foreground">
+            <Button
+              variant="ghost" size="sm"
+              class="w-full justify-start gap-2 rounded-none pl-4 text-xs"
               :aria-expanded="!foldedGroups.includes(item.grp)"
               @click="toggleGroup(item.grp)"
             >
@@ -422,7 +581,7 @@ watch(highlighted, (id) => {
               <Folder class="size-3.5" />{{ item.grp || t("Tanpa grup", "No group") }}
               <span class="font-normal">· {{ countGroup(item.grp) }}</span>
               <span v-if="autoFamily(item.grp)" class="font-normal text-muted-foreground">{{ t("grup otomatis per akun", "auto group per account") }}</span>
-            </button>
+            </Button>
           </TableCell>
         </TableRow>
         <TableRow v-if="'p' in item" :data-search-destination="highlighted === item.p.id || undefined" tabindex="-1" :class="highlighted === item.p.id && 'bg-accent/50'">
@@ -430,7 +589,10 @@ watch(highlighted, (id) => {
             <span class="flex items-center gap-3">
               <AppTooltip :text="item.version && !item.version.installed ? t('Belum terpasang', 'Not installed') : undefined"><span class="grid size-8 shrink-0 place-items-center rounded-[10px] bg-secondary text-secondary-foreground" :class="{ 'opacity-50 grayscale': item.version && !item.version.installed }"><AgentLogo :name="item.p.name" :command="item.p.command" class="size-[18px]" /></span></AppTooltip>
               <span class="grid min-w-0 gap-1">
-                <strong class="truncate">{{ item.p.name }}</strong>
+                <strong class="truncate" :title="item.p.name">{{ item.p.name }}</strong>
+                <AppTooltip :text="item.p.command">
+                  <span class="truncate font-mono text-xs text-muted-foreground">{{ item.p.command }}</span>
+                </AppTooltip>
                 <AppTooltip v-if="item.p.cwd" :text="t('Folder kerja', 'Working folder') + ': ' + item.p.cwd">
                   <span class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
                     <FolderOpen class="size-3.5 shrink-0" /><span class="truncate font-mono">{{ item.p.cwd }}</span>
@@ -450,7 +612,6 @@ watch(highlighted, (id) => {
               </span>
             </span>
           </TableCell>
-          <AppTooltip :text="item.p.command"><TableCell class="max-w-64 truncate font-mono text-xs text-muted-foreground">{{ item.p.command }}</TableCell></AppTooltip>
           <TableCell>
             <div class="grid justify-items-start gap-1 text-xs" aria-live="polite">
               <span v-if="item.version?.installed" class="font-mono tabular-nums">{{ item.version.installed }}</span>
@@ -480,32 +641,28 @@ watch(highlighted, (id) => {
             </div>
           </TableCell>
           <TableCell><AgentQuota :profile="item.p" :refresh="refreshKey[item.p.id]" dash @verify="(url) => setVerify(item.p.id, url)" /></TableCell>
-          <TableCell>
-            <div class="flex justify-end gap-1">
-              <AppTooltip v-if="verifyUrls[item.p.id]" :text="t('Buka tautan verifikasi akun Google di browser', 'Open Google account verification link in browser')">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  class="border-amber-500/40 text-amber-600 hover:text-amber-700 dark:text-amber-400"
-                  :disabled="verifying === item.p.id"
-                  @click="verify(item.p)"
-                >
-                  <LoaderCircle v-if="verifying === item.p.id" class="animate-spin" />
-                  <ShieldAlert v-else />
-                  {{ t("Verifikasi", "Verify") }}
-                </Button>
-              </AppTooltip>
-              <Button v-if="isAgy(item.p.command) || (item.p.account && hasAccount(item.p.command)) || isVibe(item.p.command) || isDefaultMcode(item.command) || needsLogin(item.p)" variant="outline" size="sm"
-                :disabled="isDefaultMcode(item.command) && (!item.version?.installed || updating === item.command)"
-                :aria-label="t(`Login ${item.p.name}`, `Sign in to ${item.p.name}`)" @click="login(item.p)"><LogIn />Login</Button>
-              <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${item.p.name}`" @click="edit(item.p)"><Pencil /></Button>
-              <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${item.p.name}`, `Delete ${item.p.name}`)" @click="remove(item.p)"><Trash2 /></Button>
-            </div>
+          <TableCell class="text-right">
+            <DropdownMenu>
+              <DropdownMenuTrigger as-child>
+                <Button variant="ghost" size="icon-sm" :aria-label="t(`Aksi untuk ${item.p.name}`, `Actions for ${item.p.name}`)"><Ellipsis /></Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem @select="edit(item.p)"><Pencil />{{ t("Edit agent", "Edit agent") }}</DropdownMenuItem>
+                <DropdownMenuItem v-if="verifyUrls[item.p.id]" :disabled="verifying === item.p.id" @select="verify(item.p)">
+                  <ShieldAlert />{{ t("Verifikasi akun", "Verify account") }}
+                </DropdownMenuItem>
+                <DropdownMenuItem v-if="isAgy(item.p.command) || (item.p.account && hasAccount(item.p.command)) || isVibe(item.p.command) || isDefaultMcode(item.command) || needsLogin(item.p)"
+                  :disabled="isDefaultMcode(item.command) && (!item.version?.installed || updating === item.command)" @select="login(item.p)">
+                  <LogIn />{{ t("Masuk", "Sign in") }}
+                </DropdownMenuItem>
+                <DropdownMenuItem variant="destructive" @select="remove(item.p)"><Trash2 />{{ t("Hapus agent", "Delete agent") }}</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </TableCell>
         </TableRow>
         </template>
-        <TableEmpty v-if="!profiles.length" :colspan="5">{{ t("Belum ada agent. Tambahkan dari preset atau buat sendiri.", "No agents yet. Add one from a preset or create your own.") }}</TableEmpty>
-        <TableEmpty v-else-if="!items.length" :colspan="5">{{ t("Tidak ada agent di grup ini.", "No agents in this group.") }}</TableEmpty>
+        <TableEmpty v-if="!profiles.length" :colspan="4">{{ t("Belum ada agent. Tambahkan dari preset atau buat sendiri.", "No agents yet. Add one from a preset or create your own.") }}</TableEmpty>
+        <TableEmpty v-else-if="!items.length" :colspan="4">{{ t("Tidak ada agent yang cocok.", "No matching agents.") }}</TableEmpty>
       </TableBody>
     </Table>
     </div>
@@ -551,19 +708,87 @@ watch(highlighted, (id) => {
               <Button type="button" variant="outline" @click="pickFolder"><FolderOpen />{{ t("Pilih", "Browse") }}</Button>
             </div>
           </Field>
+          <div v-if="isPi(draft.command)" class="grid gap-3 rounded-md border p-3">
+            <Field class="gap-1.5">
+              <FieldLabel for="pi-provider">Provider Pi</FieldLabel>
+              <Select :model-value="provider" @update:model-value="chooseProvider">
+                <SelectTrigger id="pi-provider" class="w-full"><SelectValue :placeholder="t('Pilih provider', 'Choose provider')" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem v-for="id in providerChoices" :key="id" :value="id">{{ id }}</SelectItem>
+                </SelectContent>
+              </Select>
+              <FieldDescription class="text-xs">{{ t("Provider yang dipilih menentukan model default sesi baru. Untuk provider lain, ketik provider/model di bawah.", "The selected provider sets the default model for new sessions. For another provider, enter provider/model below.") }}</FieldDescription>
+            </Field>
+            <Field v-if="provider && knownAgentModels[draft.id]?.some(m => piProvider(m.id) === provider)" class="gap-1.5">
+              <FieldLabel for="pi-model">{{ t("Model dari sesi sebelumnya", "Models from previous sessions") }}</FieldLabel>
+              <Select :model-value="draft.defaultModel" @update:model-value="v => { if (draft && typeof v === 'string' && v) draft.defaultModel = v }">
+                <SelectTrigger id="pi-model" class="w-full"><SelectValue :placeholder="t('Pilih model', 'Choose model')" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem v-for="m in knownAgentModels[draft.id]?.filter(m => piProvider(m.id) === provider)" :key="m.id" :value="m.id">{{ m.id }}</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+            <Field v-if="providerKey" class="gap-1.5">
+              <FieldLabel for="pi-key">{{ providerKey }}</FieldLabel>
+              <Input id="pi-key" v-model="apiKey" type="password" autocomplete="off" :placeholder="t('Opsional bila sudah login di Pi', 'Optional if signed in to Pi')" />
+            </Field>
+            <Field v-if="provider" class="gap-1.5">
+              <FieldLabel for="pi-thinking">{{ t("Tingkat berpikir", "Thinking level") }}</FieldLabel>
+              <Select v-model="thinking">
+                <SelectTrigger id="pi-thinking" class="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">{{ t("Ikuti bawaan", "Use default") }}</SelectItem>
+                  <SelectItem v-for="level in ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']" :key="level" :value="level">{{ level }}</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+          </div>
           <Field class="gap-1.5">
             <FieldLabel for="agent-default-model">{{ t("Model default", "Default model") }}</FieldLabel>
             <Input id="agent-default-model" v-model="draft.defaultModel" class="font-mono" spellcheck="false" aria-describedby="agent-default-model-help" :placeholder="t('Ikuti pilihan agent', 'Use the agent default')" />
             <FieldDescription id="agent-default-model-help" class="text-xs">
               {{ t("Masukkan ID model untuk sesi baru, atau pilih model dan klik bintang di chat.", "Enter a model ID for new sessions, or choose a model and click the star in chat.") }}
             </FieldDescription>
+            <div v-if="isPi(draft.command)" class="grid gap-1.5">
+              <Button type="button" size="sm" variant="outline" class="justify-self-start" :disabled="!piTestModel || testingPi" @click="testPiConnection">
+                <LoaderCircle v-if="testingPi" class="animate-spin" />
+                {{ testingPi ? t("Menguji koneksi…", "Testing connection…") : t("Uji koneksi", "Test Connection") }}
+              </Button>
+              <FieldDescription v-if="!piTestModel" class="text-xs">
+                {{ t("Isi model dengan format provider/model untuk menguji koneksi.", "Enter a model in provider/model format to test the connection.") }}
+              </FieldDescription>
+              <p v-if="piTestResult" role="status" class="text-sm" :class="piTestResult.ok ? 'text-muted-foreground' : 'text-destructive'">
+                {{ piTestResult.text }}
+              </p>
+            </div>
           </Field>
+          <div v-if="providerAgent" class="grid gap-3">
+            <div>
+              <p class="text-sm font-medium">
+                {{ providerAgent === "JCODE" ? t("Provider kustom Jcode", "Custom Jcode providers") : t("Provider kustom OpenCode", "Custom OpenCode providers") }}
+              </p>
+              <FieldDescription class="text-xs">{{ t("Tambahkan endpoint yang kompatibel dengan OpenAI Chat Completions.", "Add OpenAI Chat Completions-compatible endpoints.") }}</FieldDescription>
+              <FieldDescription v-if="providerAgent === 'JCODE' && customProviderRows.length" class="text-xs">
+                {{ t("Untuk berpindah provider, jadikan model provider tersebut sebagai default lalu buka ulang sesi.", "To switch providers, set a model from that provider as the default and restart the session.") }}
+              </FieldDescription>
+            </div>
+            <AgentProviderFields
+              v-for="(row, index) in customProviderRows" :key="row.rowId"
+              v-model="customProviderRows[index]!"
+              :default-model="providerAgent === 'JCODE' && draft.jcodeDefaultRow === row.rowId ? draft.defaultModel.trim() : undefined"
+              @remove="removeCustomProvider(index)"
+              @set-default="setCustomDefault(row, $event)"
+            />
+            <Button type="button" variant="outline" size="sm" class="justify-self-start" @click="addCustomProvider">
+              <Plus />{{ t("Tambah provider", "Add provider") }}
+            </Button>
+          </div>
           <Field class="gap-1.5">
             <FieldLabel>{{ t("Variabel lingkungan", "Environment variables") }}</FieldLabel>
             <FieldDescription class="text-xs">
               {{ t("Mis. API key atau base URL. Nilai disimpan di tabel rahasia vanta.db, terenkripsi bila master password dipasang.", "E.g. API keys or base URLs. Values are stored in the secrets table of vanta.db, encrypted when a master password is set.") }}
             </FieldDescription>
-            <div v-for="(e, i) in draft.env" :key="i" class="flex gap-2">
+            <div v-for="(e, i) in draft.env" v-show="!isPi(draft.command) || e.key !== providerKey" :key="i" class="flex gap-2">
               <Input v-model="e.key" class="w-2/5 font-mono" spellcheck="false" placeholder="API_KEY" :aria-label="t('Nama variabel', 'Variable name')" />
               <Input v-model="e.value" type="password" class="flex-1 font-mono" autocomplete="off" :aria-label="t('Nilai', 'Value')" />
               <Button type="button" variant="ghost" size="icon" :aria-label="t('Hapus variabel', 'Remove variable')" @click="draft.env.splice(i, 1)"><X /></Button>

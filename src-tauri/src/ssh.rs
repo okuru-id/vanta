@@ -845,11 +845,16 @@ pub fn scp_run(id: String, transfer: Transfer) -> Result<(), String> {
 }
 
 pub(crate) fn profile_client(id: &str, subsystem: bool) -> Result<Command, String> {
+    profile_command(id, subsystem, &[])
+}
+
+pub(crate) fn profile_command(id: &str, subsystem: bool, options: &[&str]) -> Result<Command, String> {
     let profile = profile::find(id)?;
     profile.validate()?;
     let server = ssh_config(&profile.config)?;
     let saved = profile::get_secret(id).is_some();
     let mut cmd = Command::new("ssh");
+    cmd.args(options);
     cmd.args(ssh_options(server, saved)).args(["-o", "ConnectTimeout=10", "-o",
         if saved { "BatchMode=no" } else { "BatchMode=yes" }]);
     if saved {

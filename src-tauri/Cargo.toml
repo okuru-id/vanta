@@ -1,6 +1,6 @@
 [package]
 name = "vanta"
-version = "0.2.4"
+version = "0.3.0"
 description = "GUI client for FortiGate SSL VPN (openfortivpn)"
 edition = "2021"
 
@@ -11,6 +11,8 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api", "unstable"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+tempfile = "3"
+toml = "1.2"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 libc = "0.2"
@@ -20,7 +22,7 @@ tauri-plugin-opener = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2.14"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.37", features = ["bundled", "hooks", "limits"] }
 # Master password: kunci dari Argon2id, data dienkripsi XChaCha20-Poly1305.
 argon2 = "0.5"
 chacha20poly1305 = "0.10"
