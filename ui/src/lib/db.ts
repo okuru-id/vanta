@@ -236,11 +236,12 @@ export function useThreadChat<Proposal>(id: string, onSaveError: (e: unknown) =>
   function isPreview(entry: AgentEntry) {
     return entry.role === "tool" ? entry.tool.pendingCard : "pendingContent" in entry && entry.pendingContent;
   }
-  function textPreview(entry: { text: string; promptTokens?: number | null }): AgentEntry {
+  function textPreview(entry: { text: string; promptTokens?: number | null; promptTokensEstimated?: boolean }): AgentEntry {
     return markRaw<AgentEntry>({
       role: "agent",
       text: entry.text.trim().slice(0, TEXT_PREVIEW_CHARS),
       promptTokens: entry.promptTokens,
+      ...(entry.promptTokensEstimated && { promptTokensEstimated: true }),
       pendingContent: true,
     });
   }

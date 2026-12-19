@@ -690,7 +690,7 @@ pub async fn agent_skills() -> Result<Vec<AgentSkill>, String> {
 }
 
 /// Direktori kerja absolut (syarat ACP): kosong = home; `~/proyek` dan `proyek` dihitung dari home.
-fn workdir(cwd: &str) -> Result<String, String> {
+pub(crate) fn workdir(cwd: &str) -> Result<String, String> {
     let home = dirs::home_dir().unwrap_or_else(|| "/".into());
     let cwd = cwd.trim();
     let dir = match cwd.strip_prefix('~') {

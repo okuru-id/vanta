@@ -116,7 +116,7 @@ export interface AgentQuote {
 
 export type AgentEntry =
   | { role: "execution"; start: number; duration: number; status: "done" | "failed" | "cancelled" }
-  | { role: "user" | "agent" | "thought" | "system" | "report"; text: string; promptTokens?: number | null; pendingContent?: boolean; id?: string; /** Path lampiran pesan user. */ files?: string[]; /** Pratinjau elemen browser per chip pesan user ("" = tanpa gambar). */ picks?: string[]; pickIndex?: "raw"; /** Respons AI yang di-mention oleh user pada pesan ini. */ quotes?: AgentQuote[]; /** Id profil asal dan tujuan saat ganti agent. */ switch?: [string, string]; /** Jumlah kemunculan note sistem sama yang digabung. */ repeat?: number }
+  | { role: "user" | "agent" | "thought" | "system" | "report"; text: string; promptTokens?: number | null; promptTokensEstimated?: boolean; pendingContent?: boolean; id?: string; /** Path lampiran pesan user. */ files?: string[]; /** Pratinjau elemen browser per chip pesan user ("" = tanpa gambar). */ picks?: string[]; pickIndex?: "raw"; /** Respons AI yang di-mention oleh user pada pesan ini. */ quotes?: AgentQuote[]; /** Id profil asal dan tujuan saat ganti agent. */ switch?: [string, string]; /** Jumlah kemunculan note sistem sama yang digabung. */ repeat?: number }
   | { role: "tool"; tool: AcpToolCall }
   | { role: "plan"; plan: AcpPlanEntry[] };
 

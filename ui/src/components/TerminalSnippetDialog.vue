@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { Star } from "@lucide/vue";
+import { Search, Star, Terminal } from "@lucide/vue";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { t } from "@/lib/i18n";
 import { useSnippets } from "@/lib/snippets";
 
@@ -11,8 +12,13 @@ const open = defineModel<boolean>("open", { required: true });
 const emit = defineEmits<{ select: [command: string]; closeAutoFocus: [event: Event] }>();
 const snippets = useSnippets();
 const search = ref("");
+const searchArea = ref<HTMLElement | null>(null);
+const resultList = ref<HTMLElement | null>(null);
 watch(open, (value) => {
   if (value) search.value = "";
+});
+watch(search, () => {
+  if (resultList.value) resultList.value.scrollTop = 0;
 });
 
 const results = computed(() => {
@@ -22,32 +28,79 @@ const results = computed(() => {
       .some((value) => value?.toLowerCase().includes(query)))
     .sort((a, b) => Number(b.favorite) - Number(a.favorite));
 });
+
+function moveFocus(event: KeyboardEvent) {
+  if (event.isComposing || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+  const buttons = Array.from(resultList.value?.querySelectorAll("button") ?? []);
+  if (!buttons.length) return;
+
+  event.preventDefault();
+  const index = buttons.findIndex((button) => button === event.target);
+  const next = index + (event.key === "ArrowDown" ? 1 : -1);
+  if (next === -1) searchArea.value?.querySelector("input")?.focus();
+  else buttons[next]?.focus();
+}
 </script>
 
 <template>
   <Dialog v-model:open="open">
-    <DialogContent class="max-h-[calc(100dvh-2rem)] grid-rows-[auto_auto_minmax(0,1fr)] sm:max-w-xl"
-      @close-auto-focus="emit('closeAutoFocus', $event)">
-      <DialogHeader>
+    <DialogContent
+      class="max-h-[calc(100dvh-var(--app-header-height)-2rem)] grid-rows-[auto_auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-2xl"
+      @close-auto-focus="emit('closeAutoFocus', $event)"
+    >
+      <DialogHeader class="gap-1 px-5 pt-5 pr-14 pb-4 text-left">
         <DialogTitle>Snippets</DialogTitle>
-        <DialogDescription>{{ t("Pilih snippet untuk dijalankan di terminal.", "Select a snippet to run in the terminal.") }}</DialogDescription>
+        <DialogDescription>{{ t("Pilih snippet untuk dijalankan di terminal aktif.", "Choose a snippet to run in the active terminal.") }}</DialogDescription>
       </DialogHeader>
-      <Input v-model="search" type="search" :aria-label="t('Cari snippet', 'Search snippets')"
-        :placeholder="t('Cari nama, tag, atau perintah…', 'Search name, tag, or command…')" />
-      <div class="-m-1 max-h-80 space-y-1 overflow-y-auto p-1">
-        <p v-if="!results.length" role="status" class="py-4 text-center text-sm text-muted-foreground">
-          {{ snippets.length ? t("Tidak ada snippet yang cocok.", "No matching snippets.") : t("Belum ada snippet.", "No snippets yet.") }}
-        </p>
+
+      <div ref="searchArea" class="border-b px-5 pb-3" @keydown="moveFocus">
+        <InputGroup class="h-10 bg-background/50">
+          <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
+          <InputGroupInput v-model="search" type="search" :aria-label="t('Cari snippet', 'Search snippets')"
+            :placeholder="t('Cari nama, tag, atau perintah…', 'Search name, tag, or command…')" />
+        </InputGroup>
+      </div>
+
+      <div ref="resultList" class="max-h-96 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain px-3 py-2" @keydown="moveFocus">
+        <div v-if="!results.length" role="status" class="grid justify-items-center gap-2 px-4 py-8 text-center">
+          <Search v-if="snippets.length" class="size-5 text-muted-foreground" aria-hidden="true" />
+          <Terminal v-else class="size-5 text-muted-foreground" aria-hidden="true" />
+          <p class="text-sm font-medium">
+            {{ snippets.length ? t("Tidak ada snippet yang cocok.", "No matching snippets.") : t("Belum ada snippet.", "No snippets yet.") }}
+          </p>
+          <Button v-if="snippets.length" variant="outline" size="sm" @click="search = ''; searchArea?.querySelector('input')?.focus()">
+            {{ t("Hapus pencarian", "Clear search") }}
+          </Button>
+        </div>
         <Button v-for="snippet in results" :key="snippet.id" type="button" variant="ghost"
-          class="h-auto w-full min-w-0 justify-start gap-2 px-2 py-2 text-left"
-          @click="emit('select', snippet.command)">
-          <Star v-if="snippet.favorite" class="text-primary" :aria-label="t('Favorit', 'Favorite')" />
-          <span class="grid min-w-0 flex-1 gap-1">
-            <span v-if="snippet.name" class="truncate">{{ snippet.name }}</span>
-            <code class="truncate text-xs text-muted-foreground" :title="snippet.command">{{ snippet.command }}</code>
+          class="grid h-auto w-full min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 rounded-md px-2 py-2 text-left hover:bg-accent focus-visible:bg-accent focus-visible:ring-inset"
+          @click="emit('select', snippet.command)"
+        >
+          <span class="grid size-8 place-items-center rounded-md bg-muted">
+            <Star v-if="snippet.favorite" class="fill-current text-primary" role="img" :aria-label="t('Favorit', 'Favorite')" />
+            <Terminal v-else class="text-muted-foreground" aria-hidden="true" />
           </span>
-          <span v-if="snippet.tag" class="max-w-24 truncate text-xs text-muted-foreground">{{ snippet.tag }}</span>
+          <span class="grid min-w-0 gap-0.5">
+            <span class="flex min-w-0 items-center justify-between gap-2">
+              <span class="truncate font-medium">{{ snippet.name || snippet.command }}</span>
+              <Badge v-if="snippet.tag" variant="secondary" class="max-w-[40%] shrink-0 px-1.5 py-0 text-[11px] font-normal">
+                <span class="truncate">{{ snippet.tag }}</span>
+              </Badge>
+            </span>
+            <code v-if="snippet.name" class="truncate text-xs font-normal text-muted-foreground" :title="snippet.command">{{ snippet.command }}</code>
+          </span>
         </Button>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t bg-muted/30 px-5 py-2 text-xs text-muted-foreground">
+        <span role="status">{{ results.length }} / {{ snippets.length }} snippet</span>
+        <span v-if="results.length">
+          <kbd class="rounded border bg-background px-1">↑</kbd>
+          <kbd class="ml-0.5 rounded border bg-background px-1">↓</kbd>
+          {{ t("Pilih", "Select") }}
+          <kbd class="ml-2 rounded border bg-background px-1">Enter</kbd>
+          {{ t("Jalankan", "Run") }}
+        </span>
       </div>
     </DialogContent>
   </Dialog>

@@ -18,7 +18,7 @@ import { listen } from "@tauri-apps/api/event";
 import { until, createReusableTemplate, useElementSize, useEventListener } from "@vueuse/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
-import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Ellipsis, ChevronDown, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, Globe, GripHorizontal, GripVertical, History, Layers3, Minus, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
+import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Ellipsis, ChevronDown, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, Globe, GripHorizontal, History, Layers3, Minus, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
 import type { LocalFileLink } from "./AgentMarkdown.vue";
 import ContextActions from "./ContextActions.vue";
 import AgentLogo from "./AgentLogo.vue";
@@ -712,7 +712,7 @@ function moveProjectBy(path: string, offset: -1 | 1) {
 }
 
 function startProjectDrag(event: PointerEvent, path: string) {
-  if (!event.isPrimary || event.button !== 0) return;
+  if (projects.value.size <= 1 || !event.isPrimary || event.button !== 0) return;
   suppressProjectClick = false;
   const { clientX: x, clientY: y, pointerId: id } = event;
   projectDrag = { path, id, startX: x, startY: y, x, y };
@@ -819,12 +819,20 @@ function compose(dir?: string, separate?: boolean, agent?: string, fromTerminal 
   dialog.value = true;
 }
 
-/** Menu klik kanan pada header project: thread baru langsung di folder itu. */
-function projectMenu(path: string): MenuEntry[] {
-  return [
+/** Menu klik kanan pada header project: thread baru langsung di folder itu dan urutan project. */
+function projectMenu(path: string, index: number): MenuEntry[] {
+  const items: MenuEntry[] = [
     { label: t("Thread baru di folder ini", "New thread in this folder"), icon: FolderPlus, action: () => compose(path, false) },
     { label: t("Thread baru di git worktree", "New thread in a git worktree"), icon: GitBranch, action: () => compose(path, true) },
   ];
+  if (projects.value.size > 1) {
+    items.push(
+      "-",
+      { label: t("Pindah ke atas", "Move up"), icon: ArrowUp, disabled: index === 0, action: () => moveProjectBy(path, -1) },
+      { label: t("Pindah ke bawah", "Move down"), icon: ArrowDown, disabled: index === projects.value.size - 1, action: () => moveProjectBy(path, 1) },
+    );
+  }
+  return items;
 }
 
 function selectNextThread() {
@@ -1652,28 +1660,42 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
                   }"
                   @update:open="toggle('p:' + path)"
                 >
-                  <ContextActions :items="() => projectMenu(path)" content-class="agent-thread-list-menu">
-                    <div class="flex min-w-0 items-center gap-0.5">
+                  <ContextActions :items="() => projectMenu(path, index)" content-class="agent-thread-list-menu">
+                    <div class="flex min-w-0 items-center">
                       <CollapsibleTrigger as-child>
                         <AppTooltip :text="path || '~'">
                           <Button
                             variant="ghost"
                             size="sm"
-                            class="min-h-8 min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left text-xs font-semibold text-foreground/90 hover:bg-accent/50 has-[>svg]:px-2"
+                            class="min-h-8 min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left text-xs font-semibold text-foreground/90 select-none hover:bg-accent/50 has-[>svg]:px-2"
+                            :class="[
+                              projects.size > 1 && 'touch-none',
+                              draggingProject === path && 'cursor-grabbing',
+                            ]"
+                            @pointerdown="startProjectDrag($event, path)"
+                            @pointermove="trackProjectDrag"
+                            @pointerup="finishProjectDrag($event, true)"
+                            @pointercancel="finishProjectDrag"
+                            @lostpointercapture="finishProjectDrag"
+                            @click.capture="preventClickAfterDrag"
                           >
-                            <img
-                              v-if="projectIcons.get(path)"
-                              :src="projectIcons.get(path) ?? undefined"
-                              alt=""
-                              class="pointer-events-none size-4 shrink-0 object-contain"
-                              @error="projectIcons.set(path, null)"
-                            />
-                            <component
-                              v-else
-                              :is="isOpen('p:' + path) ? FolderOpen : Folder"
-                              class="size-4 shrink-0 text-accent-foreground"
-                              aria-hidden="true"
-                            />
+                            <span class="pointer-events-none relative grid size-4 shrink-0 place-items-center" aria-hidden="true">
+                              <component
+                                :is="isOpen('p:' + path) ? FolderOpen : Folder"
+                                class="size-4 text-accent-foreground"
+                              />
+                              <span
+                                v-if="projectIcons.get(path)"
+                                class="absolute -right-0.5 -bottom-0.5 grid size-3 place-items-center rounded-[3px] bg-sidebar ring-1 ring-sidebar"
+                              >
+                                <img
+                                  :src="projectIcons.get(path) ?? undefined"
+                                  alt=""
+                                  class="size-2.5 rounded-[2px] object-contain"
+                                  @error="projectIcons.set(path, null)"
+                                />
+                              </span>
+                            </span>
                             <span class="min-w-0 flex-1 truncate text-[13px]">{{ projectName(path) }}</span>
                             <span class="ml-auto shrink-0 rounded bg-secondary/80 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
                               {{ projectCount(families) }}
@@ -1686,29 +1708,6 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
                           </Button>
                         </AppTooltip>
                       </CollapsibleTrigger>
-                      <DropdownMenu v-if="projects.size > 1">
-                        <DropdownMenuTrigger as-child>
-                          <AppTooltip :text="t('Seret atau klik untuk mengatur urutan', 'Drag or click to reorder')">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-xs"
-                              class="shrink-0 cursor-grab touch-none select-none text-muted-foreground active:cursor-grabbing"
-                              :aria-label="t(`Atur urutan ${projectName(path)}`, `Reorder ${projectName(path)}`)"
-                              @pointerdown="startProjectDrag($event, path)"
-                              @pointermove="trackProjectDrag"
-                              @pointerup="finishProjectDrag($event, true)"
-                              @pointercancel="finishProjectDrag"
-                              @lostpointercapture="finishProjectDrag"
-                              @click.capture="preventClickAfterDrag"
-                            ><GripVertical class="size-3.5" /></Button>
-                          </AppTooltip>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" class="agent-thread-list-menu">
-                          <DropdownMenuItem :disabled="index === 0" @select="moveProjectBy(path, -1)"><ArrowUp />{{ t("Pindah ke atas", "Move up") }}</DropdownMenuItem>
-                          <DropdownMenuItem :disabled="index === projects.size - 1" @select="moveProjectBy(path, 1)"><ArrowDown />{{ t("Pindah ke bawah", "Move down") }}</DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
                     </div>
                   </ContextActions>
                   <CollapsibleContent class="space-y-px" :style="{ paddingTop: offset + 'px' }">
@@ -1933,7 +1932,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
     </div>
 
     <Dialog v-model:open="dialog">
-      <DialogContent :aria-describedby="undefined" class="max-h-[85vh] overflow-auto">
+      <DialogContent :aria-describedby="undefined" class="max-h-[min(85dvh,calc(100dvh-var(--app-header-height)-2rem))] overflow-auto">
         <DialogHeader>
           <DialogTitle>{{ t("Thread baru", "New thread") }}</DialogTitle>
           <DialogDescription>

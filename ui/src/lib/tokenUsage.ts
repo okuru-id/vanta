@@ -104,12 +104,18 @@ const usageFields = ["total", "input", "output", "cacheRead", "cacheWrite", "tho
 export type TurnUsage = ReturnType<ReturnType<typeof trackTokenSession>["startTurn"]>;
 
 /** Setiap sesi ACP punya snapshot konteks dan biaya kumulatif sendiri. */
+export interface ContextUsage {
+  used?: number;
+  size: number;
+}
+
 export function trackTokenSession(thread: string, agent: string) {
-  let used = 0;
+  let used: number | undefined;
+  let contextUpdates = 0;
   let size = 0;
   let cost = 0;
   return {
-    recordContext(report: { used?: number; size?: number; cost?: { amount?: number; currency?: string } | null }) {
+    recordContext(report: { used?: number; size?: number; cost?: { amount?: number; currency?: string } | null }): ContextUsage | undefined {
       const usedNow = num(report.used);
       const sizeNow = num(report.size);
       const amount = report.cost?.amount;
@@ -120,23 +126,31 @@ export function trackTokenSession(thread: string, agent: string) {
       const usage = agentUsage(thread, agent);
       usage.cost += costDelta;
       if (usedNow === undefined && sizeNow === undefined) return;
-      used = usedNow ?? used;
+      if (usedNow !== undefined) {
+        used = usedNow;
+        contextUpdates += 1;
+      }
       size = sizeNow ?? size;
-      usage.contextUsed = used;
+      if (used !== undefined) usage.contextUsed = used;
       usage.contextSize = size;
       usage.contextUpdated = Date.now();
-      return size > 0 ? used / size : 0;
+      return { used, size };
     },
 
     startTurn() {
+      const startContextUsed = used ?? 0;
+      const startContextUpdates = contextUpdates;
       let snapshot: UsageReport = {};
       let completed = 0;
       let reported = false;
+      let estimated = false;
+      let finished = false;
       let previousTotal = 0;
       let recorded = 0;
       let recordedIn: AgentUsage | undefined;
       function record(report: UsageReport, final = false) {
         reported = true;
+        estimated = false;
         // Jika hasil akhir memuat kedua komponen, total sementara sudah kedaluwarsa.
         if (final && report.input !== undefined && report.output !== undefined) delete snapshot.total;
         for (const field of usageFields) {
@@ -158,9 +172,21 @@ export function trackTokenSession(thread: string, agent: string) {
         usage.tokens += recorded - before;
         usage.turns += Number(recorded > 0) - Number(before > 0);
       }
+      // Fallback bila agent hanya mengirim usage_update konteks tanpa usage per prompt.
+      function finish() {
+        if (finished || reported) return;
+        finished = true;
+        if (contextUpdates === startContextUpdates || used === undefined) return;
+        const delta = used - startContextUsed;
+        if (delta <= 0) return;
+        record({ total: delta }, true);
+        estimated = true;
+      }
       return {
         record,
+        finish,
         get tokens() { return reported ? previousTotal : null; },
+        get estimated() { return estimated; },
         // Permintaan lanjutan otomatis masih bagian dari prompt yang sama.
         continuePrompt() {
           completed = previousTotal;

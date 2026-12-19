@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { LoaderCircle, Trash2 } from "@lucide/vue";
+import { CircleAlert, CircleCheck, LoaderCircle, Trash2 } from "@lucide/vue";
+import PasswordInput from "@/components/PasswordInput.vue";
 import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -44,36 +45,49 @@ async function testConnection() {
 </script>
 
 <template>
-  <div class="grid gap-3 rounded-md border p-3">
-    <div class="flex items-end gap-2">
+  <div class="space-y-3 rounded-lg border bg-muted/20 p-4">
+    <div class="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
       <Field class="gap-1.5">
         <FieldLabel :for="`provider-id-${draft.rowId}`">{{ t("ID provider", "Provider ID") }}</FieldLabel>
-        <Input :id="`provider-id-${draft.rowId}`" v-model="draft.id" class="font-mono" placeholder="my-provider" spellcheck="false" />
+        <Input :id="`provider-id-${draft.rowId}`" v-model="draft.id" class="font-mono text-xs sm:text-sm" placeholder="my-provider" spellcheck="false" />
       </Field>
-      <Button type="button" variant="outline" size="icon" :aria-label="t('Hapus provider', 'Remove provider')" @click="emit('remove')"><Trash2 /></Button>
+      <Field class="gap-1.5">
+        <FieldLabel :for="`provider-key-${draft.rowId}`">API key</FieldLabel>
+        <PasswordInput :id="`provider-key-${draft.rowId}`" v-model="draft.apiKey" autocomplete="off" :placeholder="t('Opsional', 'Optional')" />
+      </Field>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        class="justify-self-end text-muted-foreground hover:text-destructive"
+        :aria-label="t('Hapus provider', 'Remove provider')"
+        @click="emit('remove')"
+      >
+        <Trash2 class="size-4" />
+      </Button>
     </div>
+
     <Field class="gap-1.5">
       <FieldLabel :for="`provider-url-${draft.rowId}`">{{ t("URL dasar", "Base URL") }}</FieldLabel>
-      <Input :id="`provider-url-${draft.rowId}`" v-model="draft.baseUrl" class="font-mono" placeholder="https://api.example.com/v1" spellcheck="false" />
+      <Input :id="`provider-url-${draft.rowId}`" v-model="draft.baseUrl" class="font-mono text-xs sm:text-sm" placeholder="https://api.example.com/v1" spellcheck="false" />
     </Field>
-    <Field class="gap-1.5">
-      <FieldLabel :for="`provider-key-${draft.rowId}`">API key</FieldLabel>
-      <Input :id="`provider-key-${draft.rowId}`" v-model="draft.apiKey" type="password" autocomplete="off" :placeholder="t('Opsional', 'Optional')" />
-    </Field>
+
     <Field class="gap-1.5">
       <FieldLabel :for="`provider-models-${draft.rowId}`">{{ t("ID model (satu per baris)", "Model IDs (one per line)") }}</FieldLabel>
-      <Textarea :id="`provider-models-${draft.rowId}`" v-model="draft.models" class="font-mono" rows="2" spellcheck="false" placeholder="vendor/model" />
+      <Textarea :id="`provider-models-${draft.rowId}`" v-model="draft.models" class="font-mono text-xs sm:text-sm" rows="2" spellcheck="false" placeholder="vendor/model" />
     </Field>
+
     <Field v-if="modelChoices.length > 1" class="gap-1.5">
       <FieldLabel :for="`provider-model-${draft.rowId}`">{{ t("Model untuk aksi di bawah", "Model for the actions below") }}</FieldLabel>
       <Select :model-value="model" @update:model-value="value => { if (typeof value === 'string') selectedModel = value }">
-        <SelectTrigger :id="`provider-model-${draft.rowId}`" class="w-full"><SelectValue /></SelectTrigger>
+        <SelectTrigger :id="`provider-model-${draft.rowId}`" class="w-full"><SelectValue class="block! min-w-0 truncate" /></SelectTrigger>
         <SelectContent>
           <SelectItem v-for="id in modelChoices" :key="id" :value="id">{{ id }}</SelectItem>
         </SelectContent>
       </Select>
     </Field>
-    <div class="flex flex-wrap gap-2">
+
+    <div class="flex flex-wrap items-center gap-2 pt-0.5">
       <Button type="button" variant="outline" size="sm" :disabled="!baseUrl || !model || testing" @click="testConnection">
         <LoaderCircle v-if="testing" class="animate-spin" />
         {{ testing ? t("Menguji koneksi…", "Testing connection…") : t("Uji koneksi", "Test Connection") }}
@@ -82,6 +96,16 @@ async function testConnection() {
         {{ model && model === defaultModel ? t("Model default", "Default model") : t("Jadikan model default", "Use as default model") }}
       </Button>
     </div>
-    <p v-if="result" role="status" class="text-sm" :class="result.ok ? 'text-muted-foreground' : 'text-destructive'">{{ result.text }}</p>
+
+    <p
+      v-if="result"
+      role="status"
+      class="flex items-center gap-1.5 text-xs"
+      :class="result.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive'"
+    >
+      <CircleCheck v-if="result.ok" class="size-3.5 shrink-0" aria-hidden="true" />
+      <CircleAlert v-else class="size-3.5 shrink-0" aria-hidden="true" />
+      <span>{{ result.text }}</span>
+    </p>
   </div>
 </template>

@@ -14,15 +14,15 @@ import { Textarea } from "@/components/ui/textarea";
 import { isPi, piProvider, piThinking, rememberPiModel } from "@/lib/piProviders";
 import { agentProfiles, knownAgentModels, launchSpec, nextRun, readAgentEnv, readDelegation, rememberAgentModels, selectableProfiles, updateClaudeQuota, validateDelegation, workflowNode, workflowTaskError, type AgentThread, type AgentEntry, type AgentProfile, type AgentQuote, type DelegatedTask, type ThreadState } from "@/lib/agentThreads";
 import { delegationInstructions, profileFallback, profileRequest, taskInstructions, teamContext, workerPrefix } from "@/lib/agentPrompt";
-import { flushTokenUsage, readPromptUsage, readUsage, trackTokenSession, fullTokens, type TurnUsage } from "@/lib/tokenUsage";
+import { flushTokenUsage, readPromptUsage, readUsage, trackTokenSession, fullTokens, type ContextUsage, type TurnUsage } from "@/lib/tokenUsage";
 import { createReusableTemplate, useDebouncedRefHistory, useIntersectionObserver, useResizeObserver, useSpeechRecognition } from "@vueuse/core";
 import { eventJournal, useThreadChat } from "@/lib/db";
-import { ArrowDown, ArrowRight, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Circle, CircleCheck, Coins, Copy, FileText, Crosshair, FolderOpen, GitBranch, LoaderCircle, MessageSquareQuote, Mic, Plug, Plus, ListTodo, OctagonX, Reply, ShieldAlert, Square, Workflow, X } from "@lucide/vue";
+import { ArrowDown, ArrowRight, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Circle, CircleCheck, Coins, Copy, FileText, Crosshair, FolderOpen, GitBranch, LoaderCircle, MessageSquareQuote, Mic, Minimize2, Plug, Plus, ListTodo, OctagonX, Reply, ShieldAlert, Square, Workflow, X } from "@lucide/vue";
 import AgentOption from "@/components/AgentOption.vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import type { BrowserPick } from "@/components/AgentBrowser.vue";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import AgentTurnActivity from "./AgentTurnActivity.vue";
 import AgentExecutionSummary from "./AgentExecutionSummary.vue";
 import { conversationRows, historyWindowEnd, historyWindowStart, normalizeResponse, turnMarks, turnSegments, turnStartFor, upsertTool } from "@/lib/acpTimeline";
@@ -470,10 +470,72 @@ watch(busy, (b) => { if (!b) liveTurn.value = -1; }, { flush: "sync" });
 const stick = ref(true);
 /** Nomor agent yang sedang dipakai; kejadian dan jawaban milik nomor lain diabaikan. */
 let run = 0;
-const contextRatio = ref(0);
+const contextUsage = ref<ContextUsage>();
 const contextDismissed = ref(false);
-const contextHigh = computed(() => contextRatio.value >= 0.8);
-const contextPercent = computed(() => Math.floor(contextRatio.value * 100));
+const contextRatio = computed(() => {
+  const usage = contextUsage.value;
+  return usage?.used !== undefined && usage.size > 0 ? usage.used / usage.size : null;
+});
+const contextHigh = computed(() => (contextRatio.value ?? 0) >= 0.8);
+const contextPercent = computed(() => contextRatio.value === null ? null : Math.floor(contextRatio.value * 100));
+const contextFillPercent = computed(() => {
+  if (contextRatio.value === null) return 0;
+  return Math.min(100, Math.max(contextRatio.value > 0 ? 2 : 0, Math.round(contextRatio.value * 100)));
+});
+const contextBarTone = computed(() => {
+  const ratio = contextRatio.value ?? 0;
+  return ratio >= 0.85 ? "bg-destructive" : ratio >= 0.6 ? "bg-amber-500" : "bg-success";
+});
+const contextUsedText = computed(() => {
+  const used = contextUsage.value?.used;
+  return used === undefined ? undefined : fullTokens(used, lang.value);
+});
+const contextSizeText = computed(() => {
+  const size = contextUsage.value?.size;
+  return size && size > 0 ? fullTokens(size, lang.value) : undefined;
+});
+const contextRemainingText = computed(() => {
+  const usage = contextUsage.value;
+  if (usage?.used === undefined || !(usage.size > 0)) return undefined;
+  return fullTokens(Math.max(0, usage.size - usage.used), lang.value);
+});
+const contextLabel = computed(() => {
+  const used = contextUsedText.value;
+  const size = contextSizeText.value;
+  if (used !== undefined && size !== undefined) {
+    return t(`Konteks ${used} / ${size} token (${contextPercent.value}%)`, `Context ${used} / ${size} tokens (${contextPercent.value}%)`);
+  }
+  if (used !== undefined) return t(`Konteks ${used} token terpakai`, `Context ${used} tokens used`);
+  if (size !== undefined) return t(`Konteks hingga ${size} token`, `Context limit ${size} tokens`);
+  return t("Konteks belum tersedia", "Context usage unavailable");
+});
+const compactAvailable = computed(() => running.value && nativeCommandNames.value.has("compact"));
+const compactDisabled = computed(() => !compactAvailable.value || busy.value || queueing.value || connecting.value || changing.value || props.workflowWorker || !!request.value);
+const confirmCompactOpen = ref(false);
+let compactTrigger: HTMLElement | null = null;
+watch(() => props.visible && compactAvailable.value, (available) => {
+  if (!available) confirmCompactOpen.value = false;
+}, { flush: "sync" });
+
+function openCompactConfirmation(event: MouseEvent) {
+  if (compactDisabled.value) return;
+  compactTrigger = event.currentTarget as HTMLElement;
+  confirmCompactOpen.value = true;
+}
+
+function restoreCompactFocus(event: Event) {
+  if (compactTrigger?.isConnected) {
+    event.preventDefault();
+    compactTrigger.focus();
+  }
+  compactTrigger = null;
+}
+
+function confirmCompact() {
+  if (!confirmCompactOpen.value || compactDisabled.value) return;
+  confirmCompactOpen.value = false;
+  void send("/compact");
+}
 let sessionUsage: ReturnType<typeof trackTokenSession> | undefined;
 let unlisten: (() => void) | null = null;
 let unmounted = false;
@@ -952,10 +1014,13 @@ function recordCompletion(status: "done" | "failed" | "cancelled", turn = active
   stream.flush();
   if (!busy.value) return;
   if (turn?.submitted) {
+    turn.usage.finish();
     for (let i = entries.value.length - 1; i >= turnStart; i--) {
       const entry = entries.value[i];
       if (entry.role !== "agent" || !entry.text.trim()) continue;
       entry.promptTokens = turn.usage.tokens;
+      if (turn.usage.estimated) entry.promptTokensEstimated = true;
+      else delete entry.promptTokensEstimated;
       historyChanged(i);
       break;
     }
@@ -1042,9 +1107,9 @@ function applyEvent(e: AcpEvent) {
   if (response) return stream.push(response.role, response.text, response.id);
   switch (update?.sessionUpdate) {
     case "usage_update": {
-      const ratio = sessionUsage?.recordContext(update);
-      if (ratio !== undefined) {
-        contextRatio.value = ratio;
+      const usage = sessionUsage?.recordContext(update);
+      if (usage) {
+        contextUsage.value = usage;
         if (!contextHigh.value) contextDismissed.value = false;
       }
       return;
@@ -1271,7 +1336,7 @@ async function start(approved?: ApprovedWorkerProfile, historyLimit?: number) {
   }
   requiredWorkerModel = approved ? approved.modelId : props.thread.workerModelId;
   sessionProfile.value = approved?.profile;
-  contextRatio.value = 0;
+  contextUsage.value = undefined;
   contextDismissed.value = false;
   sessionUsage = trackTokenSession(props.thread.id, live.value.id);
   sentRole = "";
@@ -2474,10 +2539,12 @@ onUnmounted(() => {
               <div v-if="!busy || i !== entries.length - 1" class="mt-1.5 flex flex-wrap items-center gap-1">
                 <AppTooltip v-if="entry.promptTokens !== undefined" :text="entry.promptTokens === null
                   ? t('Agent tidak melaporkan jumlah token.', 'The agent did not report a token count.')
-                  : t('Total token untuk prompt dan jawaban ini', 'Total tokens for this prompt and response')">
+                  : entry.promptTokensEstimated
+                    ? t('Estimasi dari pertambahan konteks (agent tidak melaporkan rincian token per prompt)', 'Estimated from context growth (the agent did not report per-prompt token usage)')
+                    : t('Total token untuk prompt dan jawaban ini', 'Total tokens for this prompt and response')">
                   <span class="mr-2 inline-flex items-center gap-1 text-xs text-muted-foreground tabular-nums">
                     <Coins aria-hidden="true" class="size-3.5" />
-                    {{ entry.promptTokens === null ? "—" : fullTokens(entry.promptTokens, lang) }} {{ t("token", "tokens") }}
+                    {{ entry.promptTokens === null ? "—" : `${entry.promptTokensEstimated ? "~" : ""}${fullTokens(entry.promptTokens, lang)}` }} {{ t("token", "tokens") }}
                   </span>
                 </AppTooltip>
                 <div class="flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
@@ -2692,8 +2759,9 @@ onUnmounted(() => {
         <Button
           v-if="nativeCommandNames.has('compact')"
           size="xs" variant="outline"
-          :disabled="queueing || connecting || workflowWorker || !!request"
-          @click="send('/compact')"
+          :disabled="compactDisabled"
+          aria-haspopup="dialog"
+          @click="openCompactConfirmation"
         >Compact</Button>
         <Button size="icon-xs" variant="ghost" :aria-label="t('Tutup pengingat konteks', 'Dismiss context reminder')" @click="contextDismissed = true">
           <X />
@@ -2953,10 +3021,10 @@ onUnmounted(() => {
       <div
         role="group"
         :aria-label="t('Konteks thread', 'Thread context')"
-        class="@container mx-3 -mt-3 flex min-w-0 items-center gap-2 bg-background px-2 pt-1 text-xs text-muted-foreground"
+        class="@container mx-3 -mt-3 grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(0,1fr)] items-center gap-2 bg-background px-2 pt-1 text-xs text-muted-foreground"
         :class="compact ? 'rounded-b-xl pb-0.5' : 'rounded-b-2xl pb-1'"
       >
-        <div class="mr-auto flex min-w-0 items-center gap-1">
+        <div class="flex min-w-0 items-center gap-1 @max-xs:col-start-1 @max-xs:row-start-1">
           <AppTooltip :text="directory || t('File folder kerja', 'Working folder files')">
             <Button
               ref="filePanelButton"
@@ -2979,8 +3047,87 @@ onUnmounted(() => {
             </Button>
           </AppTooltip>
         </div>
+        <AppTooltip :text="contextLabel" content-class="p-2.5 text-left">
+          <span class="inline-flex min-w-0 items-center justify-self-center @max-xs:col-span-full @max-xs:row-start-2">
+            <Button
+              v-if="compactAvailable"
+              variant="ghost"
+              size="xs"
+              class="h-6 min-w-0 gap-1.5 px-2 font-normal tabular-nums"
+              :class="{ 'text-warning': contextHigh }"
+              :aria-label="`${contextLabel} · ${t('Ringkas konteks', 'Compact context')}`"
+              aria-haspopup="dialog"
+              :disabled="compactDisabled"
+              @click="openCompactConfirmation"
+            >
+              <span class="text-muted-foreground">{{ t("Konteks", "Context") }}</span>
+              <span class="h-1.5 w-10 shrink-0 overflow-hidden rounded-full bg-secondary sm:w-12" aria-hidden="true">
+                <span
+                  v-if="contextRatio !== null"
+                  class="block h-full rounded-full transition-[width]"
+                  :class="contextBarTone"
+                  :style="{ width: `${contextFillPercent}%` }"
+                />
+              </span>
+              <span class="font-medium tabular-nums" :class="contextHigh ? 'text-warning' : 'text-foreground'">
+                {{ contextPercent !== null ? `${contextPercent}%` : (contextUsedText ?? "—") }}
+              </span>
+            </Button>
+            <span
+              v-else
+              class="inline-flex h-6 min-w-0 items-center gap-1.5 px-2 tabular-nums"
+              :class="{ 'text-warning': contextHigh }"
+            >
+              <span class="text-muted-foreground">{{ t("Konteks", "Context") }}</span>
+              <span class="h-1.5 w-10 shrink-0 overflow-hidden rounded-full bg-secondary sm:w-12" aria-hidden="true">
+                <span
+                  v-if="contextRatio !== null"
+                  class="block h-full rounded-full transition-[width]"
+                  :class="contextBarTone"
+                  :style="{ width: `${contextFillPercent}%` }"
+                />
+              </span>
+              <span class="font-medium tabular-nums" :class="contextHigh ? 'text-warning' : 'text-foreground'">
+                {{ contextPercent !== null ? `${contextPercent}%` : (contextUsedText ?? "—") }}
+              </span>
+            </span>
+          </span>
+          <template #content>
+            <div class="min-w-44 space-y-1.5 text-xs">
+              <div class="flex items-center justify-between gap-4">
+                <span class="font-semibold">{{ t("Penggunaan konteks", "Context usage") }}</span>
+                <span v-if="contextPercent !== null" class="font-semibold tabular-nums">{{ contextPercent }}%</span>
+              </div>
+              <div v-if="contextRatio !== null" class="h-1.5 w-full overflow-hidden rounded-full bg-background/20">
+                <div class="h-full rounded-full" :class="contextBarTone" :style="{ width: `${contextFillPercent}%` }" />
+              </div>
+              <div v-if="contextUsedText !== undefined || contextSizeText !== undefined" class="grid gap-0.5 tabular-nums">
+                <div v-if="contextUsedText !== undefined" class="flex items-center justify-between gap-4">
+                  <span class="text-background/70">{{ t("Terpakai", "Used") }}</span>
+                  <span class="font-medium">{{ contextUsedText }} {{ t("token", "tokens") }}</span>
+                </div>
+                <div v-if="contextSizeText !== undefined" class="flex items-center justify-between gap-4">
+                  <span class="text-background/70">{{ t("Kapasitas", "Capacity") }}</span>
+                  <span class="font-medium">{{ contextSizeText }} {{ t("token", "tokens") }}</span>
+                </div>
+                <div v-if="contextRemainingText !== undefined" class="flex items-center justify-between gap-4">
+                  <span class="text-background/70">{{ t("Tersisa", "Remaining") }}</span>
+                  <span class="font-medium">{{ contextRemainingText }} {{ t("token", "tokens") }}</span>
+                </div>
+              </div>
+              <p v-else class="text-background/75">
+                {{ t("Data penggunaan konteks belum tersedia.", "Context usage is not available yet.") }}
+              </p>
+              <p v-if="compactAvailable" class="border-t border-background/20 pt-1.5 text-[11px] text-background/75">
+                {{ busy
+                  ? t("Tunggu respons selesai untuk meringkas konteks.", "Wait for the response to finish to compact context.")
+                  : t("Klik untuk meringkas konteks (/compact).", "Click to compact context (/compact).") }}
+              </p>
+            </div>
+          </template>
+        </AppTooltip>
         <AppTooltip v-if="accessLabel" :text="accessLabel">
-          <span class="flex min-w-0 max-w-1/2 items-center gap-1.5 pr-1">
+          <span class="flex min-w-0 max-w-full items-center gap-1.5 justify-self-end pr-1 @max-xs:col-start-3 @max-xs:row-start-1">
             <ShieldAlert class="size-3.5 shrink-0" /><span class="truncate @max-xs:sr-only">{{ accessLabel }}</span>
           </span>
         </AppTooltip>
@@ -2992,6 +3139,77 @@ onUnmounted(() => {
 
     </DefineComposer>
     <RenderComposer />
+
+    <Dialog v-model:open="confirmCompactOpen">
+      <DialogContent class="gap-0 overflow-hidden p-0 sm:max-w-md" @close-auto-focus="restoreCompactFocus">
+        <DialogHeader class="flex-row items-start gap-3 border-b px-6 pt-5 pr-12 pb-4 text-left">
+          <span
+            class="mt-0.5 grid size-9 shrink-0 place-items-center rounded-lg border"
+            :class="contextHigh ? 'border-warning/40 bg-warning/10 text-warning' : 'border-border bg-muted/40 text-foreground'"
+            aria-hidden="true"
+          >
+            <Minimize2 class="size-4" />
+          </span>
+          <div class="grid min-w-0 gap-1">
+            <DialogTitle class="p-0! text-base leading-snug">
+              {{ t("Ringkas konteks percakapan?", "Compact conversation context?") }}
+            </DialogTitle>
+            <DialogDescription class="text-xs leading-relaxed">
+              {{ t(`Kirim /compact ke ${agentName} untuk merangkum percakapan lama.`, `Send /compact to ${agentName} to summarize older messages.`) }}
+            </DialogDescription>
+          </div>
+        </DialogHeader>
+
+        <div class="space-y-3.5 px-6 py-4">
+          <div
+            class="space-y-2.5 rounded-lg border p-3.5"
+            :class="contextHigh ? 'border-warning/40 bg-warning/5' : 'border-border/70 bg-muted/30'"
+          >
+            <div class="flex items-center justify-between gap-2 text-xs">
+              <span class="font-medium text-muted-foreground">{{ t("Penggunaan konteks saat ini", "Current context usage") }}</span>
+              <span
+                v-if="contextPercent !== null"
+                class="font-semibold tabular-nums"
+                :class="contextHigh ? 'text-warning' : 'text-foreground'"
+              >
+                {{ contextPercent }}%
+              </span>
+            </div>
+            <div v-if="contextRatio !== null" class="h-2 w-full overflow-hidden rounded-full bg-secondary">
+              <div
+                class="h-full rounded-full transition-[width]"
+                :class="contextBarTone"
+                :style="{ width: `${contextFillPercent}%` }"
+              />
+            </div>
+            <div v-if="contextUsedText !== undefined && contextSizeText !== undefined" class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-xs tabular-nums">
+              <span>
+                <strong class="font-medium text-foreground">{{ contextUsedText }}</strong>
+                <span class="text-muted-foreground"> / {{ contextSizeText }} {{ t("token", "tokens") }}</span>
+              </span>
+              <span v-if="contextRemainingText !== undefined" class="text-muted-foreground">
+                {{ t(`Tersisa ${contextRemainingText}`, `${contextRemainingText} left`) }}
+              </span>
+            </div>
+            <p v-else class="text-xs tabular-nums text-muted-foreground">{{ contextLabel }}</p>
+          </div>
+
+          <p class="text-xs leading-relaxed text-muted-foreground">
+            {{ t("Agent akan merangkum bagian lama konteks agar ada ruang lebih luas untuk pesan berikutnya. Riwayat chat di layar tetap tersimpan.", "The agent will summarize older context to make room for new messages. Your visible chat history stays intact.") }}
+          </p>
+        </div>
+
+        <DialogFooter class="m-0! gap-2 px-6! py-3.5!">
+          <DialogClose as-child>
+            <Button type="button" variant="outline" size="sm" class="min-h-8!">{{ t("Batal", "Cancel") }}</Button>
+          </DialogClose>
+          <Button type="button" size="sm" class="min-h-8!" :disabled="compactDisabled" @click="confirmCompact">
+            <Minimize2 class="size-3.5" aria-hidden="true" />
+            {{ t("Ringkas konteks", "Compact context") }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
 
     <Dialog :open="!!previewImage" @update:open="(open) => { if (!open) setPreviewImage(null); }">
       <DialogContent class="grid-cols-[minmax(0,1fr)] gap-3 p-4 sm:max-w-3xl">

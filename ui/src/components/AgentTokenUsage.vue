@@ -85,7 +85,7 @@ const money = (value: number) => new Intl.NumberFormat(lang.value, {
         </Button>
       </AppTooltip>
     </DialogTrigger>
-    <DialogContent class="flex max-h-[85dvh] min-w-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
+    <DialogContent class="flex max-h-[min(85dvh,calc(100dvh-var(--app-header-height)-2rem))] min-w-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
       <DialogHeader class="shrink-0 border-b px-5 py-4 text-left sm:px-6">
         <DialogTitle>{{ t("Pemakaian token", "Token usage") }}</DialogTitle>
         <DialogDescription>

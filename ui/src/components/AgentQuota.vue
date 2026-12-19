@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, onUnmounted, ref, watch } from "vue";
-import { Boxes, LoaderCircle, RefreshCw, ShieldAlert } from "@lucide/vue";
+import { Boxes, Clock, LoaderCircle, RefreshCw, ShieldAlert } from "@lucide/vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import { toast } from "vue-sonner";
 import { Badge } from "@/components/ui/badge";
@@ -134,21 +134,120 @@ const groups = computed<QuotaGroup[]>(() => {
   }
   return [...map.values()];
 });
+
+const hasCountdown = computed(() => list.value.some((q) => !!short(q)));
+const showGroupHeader = computed(() => groups.value.length > 1 || groups.value.some((g) => g.partner));
+function groupTitle(group: QuotaGroup) {
+  const cleaned = group.name.replace(/\s+models?$/i, "").replace(/\s+and\s+/gi, " & ").trim();
+  return cleaned || props.profile.name;
+}
 </script>
 
 <template>
   <AppTooltip v-if="list.length" :text="[profile.name, ...list.map((q) => `${q.label}: ${Math.round(left(q) * 100)}% ${t('tersisa', 'left')}, ${until(q)}`), ...(failed ? [t('Pembaruan kuota terakhir gagal.', 'The last quota refresh failed.')] : [])].join('\n')">
+    <div v-if="dash" class="w-full max-w-[18.5rem] rounded-lg border border-border/60 bg-muted/25 px-3 py-2 text-xs text-secondary-foreground">
+      <div v-if="showGroupHeader" class="grid gap-2">
+        <div
+          v-for="(group, gi) in groups"
+          :key="group.name || gi"
+          class="grid gap-1"
+          :class="gi > 0 && 'border-t border-border/60 pt-2'"
+        >
+          <div class="flex min-w-0 items-center justify-between gap-2">
+            <span class="flex min-w-0 items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+              <span v-if="group.partner" class="inline-flex shrink-0 items-center gap-1" aria-hidden="true">
+                <template v-if="group.logos.length">
+                  <AgentLogo v-for="logo in group.logos" :key="logo" :name="logo" command="" class="size-3 shrink-0" />
+                </template>
+                <Boxes v-else class="size-3 shrink-0" />
+              </span>
+              <AgentLogo v-else :name="profile.name" :command="profile.command" class="size-3 shrink-0" />
+              <span class="truncate">{{ groupTitle(group) }}</span>
+            </span>
+            <AppTooltip v-if="gi === 0 && (key || claude)" :text="t('Muat ulang kuota', 'Reload quota')">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                class="-my-0.5 -mr-1 size-5 shrink-0 text-muted-foreground hover:text-foreground"
+                :disabled="loading"
+                :aria-label="t('Muat ulang kuota', 'Reload quota')"
+                @click="reload"
+              >
+                <RefreshCw :class="['size-3', loading && 'animate-spin']" />
+              </Button>
+            </AppTooltip>
+          </div>
+          <div class="grid gap-1">
+            <div
+              v-for="{ quota: q, window } in group.items"
+              :key="q.label"
+              class="grid items-center gap-x-2"
+              :class="hasCountdown ? 'grid-cols-[3rem_minmax(3rem,1fr)_2.35rem_4.25rem]' : 'grid-cols-[3rem_minmax(3rem,1fr)_2.35rem]'"
+            >
+              <span class="truncate text-[11px] text-muted-foreground">{{ window }}</span>
+              <span class="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+                <span class="block h-full rounded-full transition-[width]" :class="tone(left(q))" :style="{ width: `${left(q) * 100}%` }" />
+              </span>
+              <span class="text-right font-medium tabular-nums">{{ Math.round(left(q) * 100) }}%</span>
+              <span v-if="hasCountdown" class="inline-flex items-center justify-end gap-1 text-[11px] text-muted-foreground tabular-nums whitespace-nowrap">
+                <template v-if="short(q)">
+                  <Clock class="size-2.5 shrink-0 opacity-70" aria-hidden="true" />
+                  <span>{{ short(q) }}</span>
+                </template>
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div v-else class="flex items-start gap-2">
+        <div class="grid min-w-0 flex-1 gap-1">
+          <div
+            v-for="{ quota: q, window } in groups[0]?.items ?? []"
+            :key="q.label"
+            class="grid items-center gap-x-2"
+            :class="hasCountdown ? 'grid-cols-[3rem_minmax(3rem,1fr)_2.35rem_4.25rem]' : 'grid-cols-[3rem_minmax(3rem,1fr)_2.35rem]'"
+          >
+            <span class="truncate text-[11px] text-muted-foreground">{{ window }}</span>
+            <span class="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+              <span class="block h-full rounded-full transition-[width]" :class="tone(left(q))" :style="{ width: `${left(q) * 100}%` }" />
+            </span>
+            <span class="text-right font-medium tabular-nums">{{ Math.round(left(q) * 100) }}%</span>
+            <span v-if="hasCountdown" class="inline-flex items-center justify-end gap-1 text-[11px] text-muted-foreground tabular-nums whitespace-nowrap">
+              <template v-if="short(q)">
+                <Clock class="size-2.5 shrink-0 opacity-70" aria-hidden="true" />
+                <span>{{ short(q) }}</span>
+              </template>
+            </span>
+          </div>
+        </div>
+        <AppTooltip v-if="key || claude" :text="t('Muat ulang kuota', 'Reload quota')">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            class="-my-0.5 -mr-1 size-5 shrink-0 text-muted-foreground hover:text-foreground"
+            :disabled="loading"
+            :aria-label="t('Muat ulang kuota', 'Reload quota')"
+            @click="reload"
+          >
+            <RefreshCw :class="['size-3', loading && 'animate-spin']" />
+          </Button>
+        </AppTooltip>
+      </div>
+    </div>
     <span
+      v-else
       class="inline-flex shrink-0 items-center text-xs text-secondary-foreground"
-      :class="dash ? 'max-w-full flex-wrap gap-x-2 gap-y-1' : embedded ? (list.length > 2 ? 'gap-1.5 px-1.5 xl:gap-2.5' : 'gap-2.5 px-1.5') : 'gap-2.5 rounded-md bg-secondary px-2 py-0.5'"
+      :class="embedded ? (list.length > 2 ? 'gap-1.5 px-1.5 xl:gap-2.5' : 'gap-2.5 px-1.5') : 'gap-2.5 rounded-md bg-secondary px-2 py-0.5'"
     >
-      <AgentLogo v-if="!dash" :name="profile.name" :command="profile.command" class="size-3.5 shrink-0" />
+      <AgentLogo :name="profile.name" :command="profile.command" class="size-3.5 shrink-0" />
       <span
         v-for="(group, gi) in groups"
         :key="group.name || gi"
         class="inline-flex items-center"
         :class="[
-          dash ? 'max-w-full flex-wrap gap-x-3 gap-y-1' : embedded && list.length > 2 ? 'gap-1.5 xl:gap-2.5' : 'gap-2.5',
+          embedded && list.length > 2 ? 'gap-1.5 xl:gap-2.5' : 'gap-2.5',
           gi > 0 && (embedded && list.length > 2 ? 'border-l border-border/70 pl-1.5 xl:pl-2.5' : 'border-l border-border/70 pl-2.5'),
         ]"
       >

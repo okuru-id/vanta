@@ -617,7 +617,7 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
 <template>
   <div v-show="visible" id="agent-thread-files" ref="filePanel" class="flex min-h-0 min-w-0 flex-1 overflow-hidden" @keydown="keyboard">
     <Dialog v-model:open="quickOpen">
-      <DialogContent class="top-[15%] translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-xl" :show-close-button="false"
+      <DialogContent class="[--dialog-top:calc(var(--app-header-height)+min(10dvh,4rem))] max-h-[calc(100dvh-var(--app-header-height)-min(10dvh,4rem)-1rem)] translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-xl" :show-close-button="false"
         @open-auto-focus.prevent="quickSearch?.focus()" @close-auto-focus.prevent="afterQuickClose">
         <DialogTitle class="sr-only">{{ t('Buka file cepat', 'Quick Open') }}</DialogTitle>
         <DialogDescription class="sr-only">{{ t('Cari file di proyek ini.', 'Find a file in this project.') }}</DialogDescription>

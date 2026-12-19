@@ -24,6 +24,7 @@
 /* Palet mengikuti referensi desain: navy gelap + aksen biru. */
 :root {
   color-scheme: light;
+  --app-header-height: 2.75rem;
   --radius: 0.5625rem;
   --background: #e4e9f3;
   --foreground: #0f1a2b;
@@ -262,12 +263,19 @@ html[data-window-border="on"]:not(.maximized) body::after {
 }
 
 /* Modal: kartu bersudut lebih bulat, latar digelapkan tanpa backdrop-filter
-   (blur latar memaksa WebKitGTK membuat offscreen layer tambahan dan memakan RAM/GPU). */
-[data-slot="dialog-overlay"] { background: rgb(0 0 0 / .55); }
+   (blur latar memaksa WebKitGTK membuat offscreen layer tambahan dan memakan RAM/GPU).
+   Overlay dan kartu dimulai di bawah header aplikasi agar titlebar dan kontrol jendela tetap terlihat. */
+[data-slot="dialog-overlay"] {
+  top: var(--app-header-height);
+  background: rgb(0 0 0 / .55);
+}
+body:has([data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"]) [data-app-header] {
+  pointer-events: auto;
+}
 /* Dialog khusus seperti editor dan pencarian tetap mengatur gulirnya sendiri. */
 @layer components {
   [data-slot="dialog-content"] {
-    max-height: calc(100dvh - 2rem);
+    max-height: calc(100dvh - var(--app-header-height) - 2rem);
     overflow-y: auto;
     overscroll-behavior: contain;
   }
@@ -299,6 +307,7 @@ html[data-window-border="on"]:not(.maximized) body::after {
 }
 [data-slot="dialog-footer"] > [data-slot="button"] { min-height: 2.25rem; }
 [data-slot="dialog-content"] {
+  top: var(--dialog-top, calc(50% + var(--app-header-height) / 2));
   background: var(--card); color: var(--card-foreground); border-radius: 16px;
   box-shadow: 0 24px 64px -16px rgb(0 0 0 / .45), 0 0 0 1px rgb(0 0 0 / .02);
 }
@@ -316,10 +325,10 @@ html[data-window-border="on"]:not(.maximized) body::after {
 }
 
 /* Jendela tersembunyi atau tidak fokus: hentikan animasi CSS agar WebKit tidak menggambar terus.
-   Untuk overlay/transisi berbasis data-state (Reka UI Presence), matikan animasi alih-alih menjedanya
-   agar animationend/unmount tidak macet saat tooltip, menu, popover, atau dialog ditutup saat tidak fokus. */
+   Hanya matikan animasi pada state "closed" agar animationend/unmount Reka UI Presence tidak macet
+   saat ditutup ketika jendela tidak fokus, tanpa memicu ulang animasi "open" saat fokus kembali. */
 html.idle *, html.idle *::before, html.idle *::after { animation-play-state: paused !important; }
-html.idle [data-state] { animation: none !important; }
+html.idle [data-state="closed"] { animation: none !important; }
 
 /* WebKit mengatur kapan indikator Caps Lock muncul pada kolom password. */
 input[type="password"]::-webkit-caps-lock-indicator {

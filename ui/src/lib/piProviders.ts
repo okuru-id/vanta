@@ -20,13 +20,18 @@ export function piThinking(providers: PiProviders | undefined, model?: string) {
   return providers?.[piProvider(model)]?.thinking;
 }
 
-export const piApiKeys = new Map([
-  ["anthropic", "ANTHROPIC_API_KEY"],
-  ["openai", "OPENAI_API_KEY"],
-  ["google", "GEMINI_API_KEY"],
-  ["openrouter", "OPENROUTER_API_KEY"],
-  ["mistral", "MISTRAL_API_KEY"],
-  ["groq", "GROQ_API_KEY"],
-  ["xai", "XAI_API_KEY"],
-  ["deepseek", "DEEPSEEK_API_KEY"],
-]);
+export type PiProviderAuthMode = "profile" | "piLogin" | "none" | "custom";
+
+export interface PiConfiguredProvider {
+  api: string | null;
+  baseUrl: string | null;
+  models: string[];
+  hasApiKey: boolean;
+  apiKeyEnv: string | null;
+  auth: PiProviderAuthMode;
+}
+
+export interface PiProviderConfig {
+  agentDir: string;
+  providers: Record<string, PiConfiguredProvider>;
+}

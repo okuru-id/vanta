@@ -58,6 +58,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     ];
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const piProviders = new Map();
   const agentVersions = new Map(Object.entries({
     "npx -y @agentclientprotocol/claude-agent-acp": ["0.110.0", "0.115.0"],
     "npx -y @agentclientprotocol/codex-acp": ["2.13.0", "2.13.0"],
@@ -453,6 +454,55 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       return agentVersion(command);
     },
     pi_test_connection: async () => { await sleep(400); },
+    pi_provider_config: ({ agentDir }) => ({
+      agentDir: agentDir || "/home/user/.pi/agent",
+      providers: Object.fromEntries(piProviders.get(agentDir) ?? []),
+    }),
+    pi_add_provider: ({ agentDir, provider }) => {
+      const providers = piProviders.get(agentDir) ?? new Map();
+      if (providers.has(provider.id)) throw new Error("A Pi provider already uses this ID.");
+      providers.set(provider.id, {
+        api: provider.api || "openai-completions",
+        baseUrl: provider.baseUrl,
+        models: provider.models,
+        hasApiKey: provider.auth !== "piLogin",
+        apiKeyEnv: provider.auth === "profile" ? `VANTA_PI_KEY_${provider.id.toUpperCase().replaceAll("-", "_")}` : null,
+        auth: provider.auth,
+      });
+      piProviders.set(agentDir, providers);
+      return { agentDir: agentDir || "/home/user/.pi/agent", providers: Object.fromEntries(providers) };
+    },
+    pi_update_provider: ({ agentDir, provider }) => {
+      const providers = piProviders.get(agentDir) ?? new Map();
+      const existing = providers.get(provider.id);
+      if (!existing) throw new Error("Pi provider was not found in models.json.");
+      const nextAuth = provider.auth === "keep" ? existing.auth : provider.auth;
+      const nextEnv = nextAuth === "profile"
+        ? (existing.apiKeyEnv || `VANTA_PI_KEY_${provider.id.toUpperCase().replaceAll("-", "_")}`)
+        : null;
+      providers.set(provider.id, {
+        api: provider.api || existing.api || "openai-completions",
+        baseUrl: provider.baseUrl || existing.baseUrl || null,
+        models: provider.models.length ? provider.models : existing.models,
+        hasApiKey: nextAuth !== "piLogin",
+        apiKeyEnv: nextEnv,
+        auth: nextAuth,
+      });
+      piProviders.set(agentDir, providers);
+      return { agentDir: agentDir || "/home/user/.pi/agent", providers: Object.fromEntries(providers) };
+    },
+    pi_remove_provider: ({ agentDir, id }) => {
+      const providers = piProviders.get(agentDir) ?? new Map();
+      if (!providers.delete(id)) throw new Error("Pi provider was not found in models.json.");
+      piProviders.set(agentDir, providers);
+      return { agentDir: agentDir || "/home/user/.pi/agent", providers: Object.fromEntries(providers) };
+    },
+    pi_fetch_provider_models: async ({ api }) => {
+      await sleep(350);
+      return api === "anthropic-messages"
+        ? ["claude-sonnet-4-5", "claude-haiku-4-5"]
+        : ["llama3.2:latest", "qwen2.5-coder:7b", "deepseek-r1:8b"];
+    },
     agent_provider_test_connection: async () => { await sleep(400); },
     agent_install_update: async ({ command }) => {
       await sleep(700);

@@ -293,6 +293,43 @@ const topBarControls = [
   "[role=button]", "[role=link]", "[role=menuitem]", "[role=tab]", "[role=combobox]",
   "[contenteditable]:not([contenteditable=false])", "[tabindex]", "[data-window-no-drag]",
 ].join(",");
+const MODAL_OVERLAY_SELECTOR = '[data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"]';
+let suppressTopBarClick = false;
+function hasOpenModal() {
+  return !!document.querySelector(MODAL_OVERLAY_SELECTOR);
+}
+function onTopBarPointerDown(event: PointerEvent) {
+  suppressTopBarClick = false;
+  if (!hasOpenModal()) return;
+  const target = event.target;
+  const header = event.currentTarget;
+  if (!(target instanceof Element) || !(header instanceof HTMLElement)) return;
+  if (target.closest("[data-window-controls]")) return;
+  const control = target.closest(topBarControls);
+  if (control && header.contains(control)) {
+    suppressTopBarClick = true;
+    const clear = () => {
+      window.setTimeout(() => { suppressTopBarClick = false; }, 0);
+    };
+    window.addEventListener("pointerup", clear, { once: true });
+    window.addEventListener("pointercancel", clear, { once: true });
+    return;
+  }
+  // Geser jendela dari area kosong header tidak menutup modal yang terbuka.
+  event.stopPropagation();
+}
+function onTopBarMouseDownCapture(event: MouseEvent) {
+  if (!suppressTopBarClick) return;
+  event.preventDefault();
+}
+function onTopBarClickCapture(event: MouseEvent) {
+  if (!suppressTopBarClick && !hasOpenModal()) return;
+  const target = event.target;
+  if (target instanceof Element && target.closest("[data-window-controls]")) return;
+  suppressTopBarClick = false;
+  event.preventDefault();
+  event.stopPropagation();
+}
 function moveWindowFromTopBar(event: MouseEvent) {
   if (event.defaultPrevented || event.button !== 0 || event.buttons !== 1
     || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
@@ -1638,8 +1675,9 @@ async function installUpdate() {
         <AppTooltip text="VPN, Agent and Terminal" side="right">
           <div
             data-tauri-drag-region
-            class="flex min-w-0 flex-1 items-center gap-2 *:pointer-events-none"
+            class="pointer-events-auto flex min-w-0 flex-1 items-center gap-2 *:pointer-events-none"
             :class="sidebarMini ? 'justify-center' : isMac ? 'pr-2' : 'px-3'"
+            @pointerdown="(event) => { if (hasOpenModal()) event.stopPropagation(); }"
           >
             <AppLogo :dev="isDevBuild" class="size-6 shrink-0" />
             <span v-show="!sidebarMini" class="truncate font-display text-base font-bold">{{ appName }}</span>
@@ -1731,6 +1769,10 @@ async function installUpdate() {
     >
       <!-- Jendela tanpa frame bawaan: header ini jadi area geser + tombol jendela. -->
       <header
+        data-app-header
+        @pointerdown="onTopBarPointerDown"
+        @mousedown.capture="onTopBarMouseDownCapture"
+        @click.capture="onTopBarClickCapture"
         @mousedown="moveWindowFromTopBar"
         aria-label="Toolbar Vanta"
         class="grid h-11 min-w-0 shrink-0 grid-cols-[minmax(0,1fr)_clamp(9rem,33.333%,18rem)_minmax(min-content,1fr)] items-center gap-1.5 border-b"

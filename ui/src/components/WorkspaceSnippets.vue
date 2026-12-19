@@ -119,7 +119,7 @@ const { list, highlighted } = useSearchTarget(props, () => emit("handled"), targ
       <div><Braces aria-hidden="true" /><dt>{{ t("Tersimpan", "Saved") }}</dt><dd>{{ snippets.length }}</dd></div>
     </WorkspacePagePanel>
     <Dialog v-model:open="editorOpen">
-      <DialogContent class="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl" @close-auto-focus="restoreEditorFocus">
+      <DialogContent class="max-h-[calc(100dvh-var(--app-header-height)-2rem)] overflow-y-auto sm:max-w-3xl" @close-auto-focus="restoreEditorFocus">
         <form class="grid min-w-0 gap-4" @submit.prevent="save">
           <DialogHeader>
             <DialogTitle>{{ draft.id ? t("Edit snippet", "Edit snippet") : t("Tambah snippet", "New snippet") }}</DialogTitle>

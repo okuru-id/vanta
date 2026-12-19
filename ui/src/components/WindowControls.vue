@@ -22,7 +22,11 @@ const buttons = computed(() => {
 </script>
 
 <template>
-  <div class="group flex shrink-0 items-center gap-0.5 px-[3px]">
+  <div
+    data-window-controls
+    class="pointer-events-auto group flex shrink-0 items-center gap-0.5 px-[3px]"
+    @pointerdown.stop
+  >
     <AppTooltip v-for="b in buttons" :key="b.label" :text="b.label">
       <Button
         type="button"
@@ -30,6 +34,7 @@ const buttons = computed(() => {
         size="icon"
         class="size-7 rounded-full p-0 hover:bg-current/5 focus-visible:ring-[1.5px] dark:hover:bg-current/5"
         :aria-label="b.label"
+        @mousedown.prevent
         @click="b.run"
       >
         <svg class="size-4" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">

@@ -151,7 +151,7 @@ onUnmounted(() => {
     <DialogContent
       data-vanta-file-editor
       :show-close-button="false"
-      class="flex h-[min(80dvh,46rem)] w-[calc(100%-2rem)] max-w-4xl flex-col overflow-hidden p-0 sm:max-w-4xl"
+      class="flex h-[min(80dvh,calc(100dvh-var(--app-header-height)-2rem),46rem)] w-[calc(100%-2rem)] max-w-4xl flex-col overflow-hidden p-0 sm:max-w-4xl"
       @escape-key-down="escapeEditor"
       @pointer-down-outside.prevent
       @keydown="keyboard"

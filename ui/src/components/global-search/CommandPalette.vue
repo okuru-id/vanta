@@ -232,13 +232,14 @@ function onHighlight(payload?: { value: unknown }) {
 
 <style>
 [data-slot="dialog-content"][data-global-search] {
-  top: 45dvh;
+  top: calc(var(--app-header-height) + (100dvh - var(--app-header-height)) * 0.45);
   background: var(--popover);
   color: var(--popover-foreground);
   border-radius: 14px;
   box-shadow: var(--shadow-lg);
   --muted-foreground: color-mix(in oklab, var(--popover-foreground) 72%, var(--popover));
-  height: min(70dvh, 520px);
+  height: min(calc((100dvh - var(--app-header-height)) * 0.7), 520px);
+  max-height: calc(100dvh - var(--app-header-height) - 2rem);
   max-width: min(calc(100vw - 2rem), 680px);
 }
 @media (min-width: 1024px) {
@@ -248,9 +249,10 @@ function onHighlight(payload?: { value: unknown }) {
 [data-slot="dialog-content"][data-global-search][data-state="closed"] { animation-duration: 100ms; --tw-exit-scale: 1; }
 @media (max-width: 639px) {
   [data-slot="dialog-content"][data-global-search] {
-    top: 0; left: 0; translate: none; border-radius: 0; border: 0;
-    width: 100vw; max-width: none; height: 100dvh;
-    padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
+    top: var(--app-header-height); left: 0; translate: none; border-radius: 0; border: 0;
+    width: 100vw; max-width: none; height: calc(100dvh - var(--app-header-height));
+    max-height: calc(100dvh - var(--app-header-height));
+    padding-block: 0 env(safe-area-inset-bottom);
   }
   [data-slot="dialog-content"][data-global-search] button { min-height: 44px; min-width: 44px; }
 }
