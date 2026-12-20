@@ -135,7 +135,6 @@ export interface TurnActivity extends TurnSegment {
   /** Session-scoped identity; expansion state is stored under this key. */
   key: string;
   live: boolean;
-  hasResponse: boolean;
   /** Chronological order, independent of category. */
   items: ActivityItem[];
   categories: Record<ActivityCategory, ActivityItem[]>;
@@ -156,11 +155,9 @@ export function aggregateTurn(entries: AgentEntry[], segment: TurnSegment, scope
   let running = 0;
   let current: ActivityItem | undefined;
   let lastRole: AgentEntry["role"] | undefined;
-  let hasResponse = false;
   for (let i = segment.start; i < segment.end; i++) {
     const e = entries[i];
     if (e.role !== "execution") lastRole = e.role;
-    if (e.role === "agent" && !hasResponse) hasResponse = !!e.text.trim();
     let item: ActivityItem;
     if (e.role === "thought") {
       if (!e.text.trim()) continue;
@@ -178,15 +175,15 @@ export function aggregateTurn(entries: AgentEntry[], segment: TurnSegment, scope
     categories[item.category].push(item);
   }
   if (!running) current = items.at(-1);
-  return { ...segment, key: `${scope}:${segment.start}`, live, hasResponse, items, categories, tools, running, failed, current, lastRole };
+  return { ...segment, key: `${scope}:${segment.start}`, live, items, categories, tools, running, failed, current, lastRole };
 }
 
 export type ConversationRow =
   | { kind: "turn"; key: string; turn: TurnActivity }
   | { kind: "entry"; key: string; entry: AgentEntry; i: number; turn?: TurnActivity };
 
-/** Rows to render from `from`: a live summary follows the turn's content once a reply starts.
- *  Other summaries appear at the turn start. Thoughts and tool calls are grouped in the
+/** Rows to render from `from`: the summary stays above the reply throughout streaming.
+ *  Thoughts and tool calls are grouped in the
  *  summary, with tool images left inline. A turn cut by pagination is aggregated whole. */
 export function conversationRows(entries: AgentEntry[], segments: TurnSegment[], options: { from?: number; to?: number; scope?: string; liveStart?: number } = {}) {
   const { from = 0, to = entries.length, scope = "", liveStart = -1 } = options;
@@ -200,30 +197,21 @@ export function conversationRows(entries: AgentEntry[], segments: TurnSegment[],
     else high = mid;
   }
   let turn: TurnActivity | undefined;
-  let trailingSummary: ConversationRow | undefined;
   const open = (segment: TurnSegment) => {
     turn = aggregateTurn(entries, segment, scope, segment.start === liveStart);
     if (!turn.items.length && !turn.execution && !turn.live) return;
-    const summary: ConversationRow = { kind: "turn", key: `turn:${turn.key}`, turn };
-    if (turn.live && turn.hasResponse) trailingSummary = summary;
-    else rows.push(summary);
-  };
-  const close = () => {
-    if (trailingSummary) rows.push(trailingSummary);
-    trailingSummary = undefined;
-    turn = undefined;
+    rows.push({ kind: "turn", key: `turn:${turn.key}`, turn });
   };
   const cut = segments[next - 1];
   if (cut && cut.end > from) open(cut);
   for (let i = from; i < to; i++) {
-    if (turn && i >= turn.end) close();
+    if (turn && i >= turn.end) turn = undefined;
     if (segments[next]?.start === i) open(segments[next++]);
     const entry = entries[i];
     if (entry.role === "thought") continue;
     if (entry.role === "tool" && !toolHasImage(entry.tool)) continue;
     rows.push({ kind: "entry", key: String(i), entry, i, turn });
   }
-  close();
   const pending = segments[next];
   if (pending?.start === entries.length && to === entries.length) open(pending);
   return rows;

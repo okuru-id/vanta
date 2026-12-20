@@ -53,8 +53,8 @@ test("alternating read, execute, think, read stays in one turn summary; messages
   entries.push({role:"system", text:"Permission rejected"});
   const segments = turnSegments(entries, 1);
   const rows = conversationRows(entries, segments, {scope:"s", liveStart:1});
-  assert.deepEqual(kinds(rows), ["user:q", "agent:Looking around", "system", "TURN"]);
-  const turn = rows.at(-1).turn;
+  assert.deepEqual(kinds(rows), ["user:q", "TURN", "agent:Looking around", "system"]);
+  const turn = rows[1].turn;
   assert.equal(turn.live, true);
   assert.deepEqual(turn.items.map(i => i.category), ["reading", "executing", "thinking", "reading"]);
   assert.deepEqual(turn.items.map(i => i.index), [1, 3, 4, 5]);
@@ -65,11 +65,11 @@ test("alternating read, execute, think, read stays in one turn summary; messages
   upsertTool(entries, 1, {toolCallId:"x1", status:"failed"});
   const again = conversationRows(entries, turnSegments(entries, 1), {scope:"s", liveStart:1});
   assert.equal(again.filter(r => r.kind === "turn").length, 1);
-  assert.equal(again.at(-1).turn.failed.length, 1);
-  assert.equal(again.at(-1).turn.running, 0);
+  assert.equal(again[1].turn.failed.length, 1);
+  assert.equal(again[1].turn.running, 0);
 });
 
-test("live progress moves below the reply on the first text and keeps its key until completion", () => {
+test("live progress stays above the reply and keeps its key until completion", () => {
   const entries = [
     {role:"user", text:"question"}, {role:"thought", text:"thinking"}, {role:"agent", text:" "},
   ];
@@ -80,9 +80,9 @@ test("live progress moves below the reply on the first text and keeps its key un
   entries[2].text += "first reply";
   entries.push({role:"thought", text:"still working"}, {role:"agent", text:"second reply"});
   const during = liveRows();
-  assert.deepEqual(kinds(during), ["user:question", "agent: first reply", "agent:second reply", "TURN"]);
-  assert.equal(during.at(-1).key, before[1].key);
-  assert.deepEqual(kinds(liveRows(3)), ["agent:second reply", "TURN"]);
+  assert.deepEqual(kinds(during), ["user:question", "TURN", "agent: first reply", "agent:second reply"]);
+  assert.equal(during[1].key, before[1].key);
+  assert.deepEqual(kinds(liveRows(3)), ["TURN", "agent:second reply"]);
 
   entries.push({role:"execution", start:1, duration:1000, status:"done"});
   const done = conversationRows(entries, turnSegments(entries), {scope:"chat"});

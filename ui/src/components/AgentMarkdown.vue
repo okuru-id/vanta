@@ -289,6 +289,7 @@ export function responseSearchText(text: string, cwd?: string) {
 import { refThrottled, useDocumentVisibility, useMediaQuery } from "@vueuse/core";
 import { computed, onUnmounted, ref, toRef, watch, h, type Component, type VNodeChild } from "vue";
 import { animate, type JSAnimation } from "animejs/animation";
+import { scrambleText } from "animejs/text";
 import { stagger } from "animejs/utils";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, CircleAlert, Image as ImageIcon, Info, Lightbulb, OctagonAlert, TriangleAlert } from "@lucide/vue";
@@ -703,9 +704,31 @@ watch(
     if (skippedChunkIds.size) markChunksDone(skippedChunkIds);
 
     if (freshChunks.length) {
+      // Acak hanya lapisan visual agar teks asli tetap bisa disalin selama streaming.
+      const words = freshChunks.filter(span =>
+        /^[a-zA-Z]{1,24}[.,!?]?$/u.test(span.textContent ?? "") && !span.closest("code, pre"),
+      );
+      for (const word of words) word.dataset.scramble = "";
+      if (words.length) {
+        const scramble = animate(words, {
+          "data-scramble": scrambleText({
+            chars: "lowercase",
+            duration: CHUNK_DURATION,
+            settleDuration: 75,
+            settleRate: 24,
+          }),
+          composition: "none",
+          onComplete: (self) => {
+            for (const word of words) delete word.dataset.scramble;
+            activeAnims.delete(self);
+            cleanupChunksIfIdle();
+          },
+        });
+        activeAnims.add(scramble);
+      }
       const anim = animate(freshChunks, {
         opacity: [0, 1],
-        filter: ["blur(2px)", "blur(0px)"],
+
         delay: stagger(Math.min(18, MAX_WORD_DELAY / Math.max(1, freshChunks.length - 1))),
         duration: CHUNK_DURATION,
         ease: "outQuad",
@@ -752,6 +775,19 @@ function openLink(event: Event) {
 </template>
 
 <style scoped>
+.markdown :deep(.md-stream-chunk[data-scramble]) {
+  position: relative;
+  -webkit-text-fill-color: transparent;
+}
+.markdown :deep(.md-stream-chunk[data-scramble]::after) {
+  content: attr(data-scramble) / "";
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+  -webkit-text-fill-color: currentColor;
+}
 .markdown :deep(> * + *) { margin-top: 0.75rem; }
 .markdown :deep(:is(h1, h2, h3, h4, h5, h6)) { font-weight: 700; line-height: 1.35; }
 .markdown :deep(h1) { font-size: 1.2rem; }
