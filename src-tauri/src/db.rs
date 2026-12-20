@@ -515,8 +515,8 @@ fn history_card(raw: &str, index: usize, in_page: bool) -> Result<serde_json::Va
         }
     }
     let mut entry: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
-    // Keep user and answer text searchable. Attachments and long thoughts
-    // aren't needed by search, scroll markers or restored prompt context.
+    // Attachments and long thoughts are unnecessary for search,
+    // scroll markers or restored prompt context.
     if !in_page && raw.len() > 4096 {
         if entry["role"] == "thought" {
             let text = entry["text"].as_str().unwrap_or_default().trim();
@@ -585,6 +585,20 @@ fn history_card(raw: &str, index: usize, in_page: bool) -> Result<serde_json::Va
     Ok(json!({"role":"tool","tool":card}))
 }
 
+// Match the chat preview before serialization so WebKit never has to decode
+// the full backlog. Explicit page reads still return the original answer.
+fn preview_old_answer(entry: &mut serde_json::Value) {
+    if entry["role"] != "agent" {
+        return;
+    }
+    let Some(text) = entry["text"].as_str() else { return };
+    // JS String.length counts UTF-16 code units. Keep whole Unicode characters.
+    if text.len() > 4096 && text.encode_utf16().nth(4096).is_some() {
+        entry["text"] = text.trim().chars().take(160).collect::<String>().into();
+        entry["pendingContent"] = true.into();
+    }
+}
+
 fn history_page(c: &Connection, thread: &str, before: Option<usize>, visible_from: Option<usize>) -> Result<Vec<u8>, String> {
     let (prefix, end) = chat_history_range(thread);
     let from = before.map_or(0, |stop| stop.saturating_sub(128).max(visible_from.unwrap_or(0).min(stop)));
@@ -628,7 +642,11 @@ fn history_page(c: &Connection, thread: &str, before: Option<usize>, visible_fro
         };
         if i > from { output.push(b','); }
         let in_page = before.is_some();
-        serde_json::to_writer(&mut output, &history_card(raw, i, in_page)?).map_err(|e| e.to_string())?;
+        let mut card = history_card(raw, i, in_page)?;
+        if !in_page && stop - i > 128 {
+            preview_old_answer(&mut card);
+        }
+        serde_json::to_writer(&mut output, &card).map_err(|e| e.to_string())?;
     }
     output.extend_from_slice(b"]}");
     Ok(output)
@@ -925,6 +943,28 @@ mod tests {
             }}).to_string();
             assert_eq!(history_card(&raw, 0, false).unwrap(), pending_tool(expected));
         }
+    }
+
+    #[test]
+    fn history_index_defers_only_old_long_answers() {
+        use serde_json::{json, Value};
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)").unwrap();
+        let mut entries = vec![json!({"role":"agent","text":"ok"}); 130];
+        entries[0] = json!({"role":"agent","text":"界".repeat(4096)});
+        entries[1] = json!({"role":"agent","text":"🦀".repeat(20000),"promptTokens":42});
+        entries[2] = entries[1].clone();
+        c.execute("INSERT INTO kv VALUES ('vanta-agent-history-preview', ?1)",
+            [json!(entries).to_string()]).unwrap();
+        let bytes = history_page(&c, "preview", None, None).unwrap();
+        assert!(bytes.len() < 100_000);
+        let index: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(index["entries"][0], entries[0]);
+        assert_eq!(index["entries"][1], json!({"role":"agent","text":"🦀".repeat(160),
+            "promptTokens":42,"pendingContent":true}));
+        assert_eq!(index["entries"][2], entries[2]);
+        let page: Value = serde_json::from_slice(&history_page(&c, "preview", Some(2), Some(1)).unwrap()).unwrap();
+        assert_eq!(page["entries"][0], entries[1]);
     }
 
     #[test]

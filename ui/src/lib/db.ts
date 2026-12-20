@@ -149,8 +149,6 @@ function scheduleDbSave<T>(key: string, state: Ref<T>, onError?: (e: unknown) =>
  *  sama seperti kartu tool; teks penuh diisi ulang saat rentangnya terlihat. */
 const TEXT_PREVIEW_LIMIT = 4096;
 const TEXT_PREVIEW_CHARS = 160;
-/** Entri terakhir yang selalu ditahan utuh (jendela awal dan giliran hidup). */
-const KEEP_RECENT_ENTRIES = 128;
 
 /** Chat memiliki riwayatnya selama masih terpasang. Hanya penulisan yang tertunda
  *  boleh menahan referensi setelah chat dilepas. */
@@ -325,12 +323,6 @@ export function useThreadChat<Proposal>(id: string, onSaveError: (e: unknown) =>
     savedEnd = parsed.length;
     const parsedProposal = proposed == null ? null : JSON.parse(proposed);
     entries.value = parsed;
-    // Jawaban panjang di luar jendela terakhir diringkas di memori; ensureCards
-    // mengisi ulang teks penuh saat rentangnya terlihat.
-    for (let i = parsed.length - KEEP_RECENT_ENTRIES; i >= 0; i--) {
-      const entry = parsed[i];
-      if (entry.role === "agent" && entry.text.length > TEXT_PREVIEW_LIMIT) entries.value[i] = textPreview(entry);
-    }
     proposal.value = parsedProposal;
     scope.run(() => watchDb(proposalKey, proposal, onSaveError, true));
     loaded.value = true;
