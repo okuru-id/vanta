@@ -30,8 +30,24 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   fish: "shell",
   shell: "shell",
   console: "shell",
+  terminal: "shell",
   patch: "diff",
 };
+
+const RUNNABLE_LANGS = new Set([
+  "sh",
+  "bash",
+  "zsh",
+  "fish",
+  "shell",
+  "console",
+  "terminal",
+  "pwsh",
+  "powershell",
+  "ps1",
+  "cmd",
+  "bat",
+]);
 
 const LANGUAGE_LOADERS: Record<string, Loader> = {
   javascript: async () => (await import("@codemirror/lang-javascript")).javascript(),
@@ -129,21 +145,34 @@ function highlightShell(code: string): HighlightSegment[] {
 </script>
 
 <script setup lang="ts">
-import { computed, h, ref, shallowRef, watch } from "vue";
-import { Check, Copy } from "@lucide/vue";
+import { computed, h, onUnmounted, ref, shallowRef, watch } from "vue";
+import { Check, Copy, Play } from "@lucide/vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 import { displayedCode, renderSearchText, type ResponseHighlights } from "@/lib/responseSearch";
 
-const props = defineProps<{ code: string; lang?: string; search?: ResponseHighlights; searchOffset?: number }>();
+const props = defineProps<{
+  code: string;
+  lang?: string;
+  runnable?: boolean;
+  search?: ResponseHighlights;
+  searchOffset?: number;
+}>();
+const emit = defineEmits<{ run: [command: string] }>();
 
 const copied = ref(false);
+const ran = ref(false);
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
+let runTimer: ReturnType<typeof setTimeout> | undefined;
 
 const rawLabel = computed(() => props.lang?.trim().split(/[\s{:,]/)[0] ?? "");
 const normalized = computed(() => normalizeLang(props.lang ?? ""));
 const cleanedCode = computed(() => displayedCode(props.code));
+const canRun = computed(() => {
+  if (!props.runnable || !cleanedCode.value.trim()) return false;
+  return normalized.value === "shell" || RUNNABLE_LANGS.has(rawLabel.value.toLowerCase());
+});
 const support = shallowRef<LanguageSupport | null>(null);
 
 let loadSeq = 0;
@@ -188,6 +217,22 @@ async function copy() {
     copied.value = false;
   }, 1500);
 }
+
+function run() {
+  const command = cleanedCode.value.trim();
+  if (!command) return;
+  emit("run", command);
+  ran.value = true;
+  clearTimeout(runTimer);
+  runTimer = setTimeout(() => {
+    ran.value = false;
+  }, 1500);
+}
+
+onUnmounted(() => {
+  clearTimeout(copyTimer);
+  clearTimeout(runTimer);
+});
 </script>
 
 <template>
@@ -197,19 +242,34 @@ async function copy() {
       class="flex items-center justify-between gap-2 border-b border-border/70 bg-secondary/45 px-3 py-1 text-[11px] text-muted-foreground"
     >
       <span class="truncate font-mono lowercase">{{ rawLabel }}</span>
-      <AppTooltip :text="copied ? t('Tersalin', 'Copied') : t('Salin', 'Copy')">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          class="size-5 text-muted-foreground hover:text-foreground"
-          :aria-label="copied ? t('Tersalin', 'Copied') : t('Salin', 'Copy')"
-          @click="copy"
-        >
-          <Check v-if="copied" class="text-success" />
-          <Copy v-else />
-        </Button>
-      </AppTooltip>
+      <div class="flex items-center gap-0.5">
+        <AppTooltip v-if="canRun" :text="ran ? t('Dikirim ke terminal', 'Sent to terminal') : t('Jalankan di terminal', 'Run in terminal')">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            class="size-5 text-muted-foreground hover:text-foreground"
+            :aria-label="ran ? t('Dikirim ke terminal', 'Sent to terminal') : t('Jalankan di terminal', 'Run in terminal')"
+            @click="run"
+          >
+            <Check v-if="ran" class="text-success" />
+            <Play v-else />
+          </Button>
+        </AppTooltip>
+        <AppTooltip :text="copied ? t('Tersalin', 'Copied') : t('Salin', 'Copy')">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            class="size-5 text-muted-foreground hover:text-foreground"
+            :aria-label="copied ? t('Tersalin', 'Copied') : t('Salin', 'Copy')"
+            @click="copy"
+          >
+            <Check v-if="copied" class="text-success" />
+            <Copy v-else />
+          </Button>
+        </AppTooltip>
+      </div>
     </div>
     <AppTooltip v-else :text="copied ? t('Tersalin', 'Copied') : t('Salin', 'Copy')">
       <Button

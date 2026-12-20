@@ -4,6 +4,26 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.3.2] - 2026-12-20
+
+### Ditambahkan
+
+- **Native Child WebView Tauri 2 untuk Agent Browser**: menampilkan situs lokal maupun internet lintas-origin langsung di panel browser beserta DevTools (Web Inspector), preset viewport responsif (Desktop, Tablet 768px, Mobile 390px, dan ukuran kustom), badge error console & network, serta tool MCP tambahan (`browser_snapshot`, `browser_screenshot`, `browser_console`, `browser_network`, `browser_viewport`).
+- **Mode anotasi gambar di Agent Browser**: 5 pilihan bentuk (**Gambar bebas**, **Panah**, **Kotak**, **Lingkaran/elips**, **Garis lurus**), tombol **Urungkan** & **Bersihkan**, serta tombol **Kirim ke chat** agar pengguna dapat menyelesaikan anotasi terlebih dahulu sebelum dikirim.
+- **Pilihan tema & warna lebih luas di Pengaturan → Tampilan**: 16 preset tema siap pakai (otomatis menyesuaikan mode Terang/Gelap), 18 warna aksen beserta pemilih hex kustom, serta 26 latar (Klasik dan Editor).
+- **Tab Provider OpenCode** di pengaturan profil agent untuk mengelola provider langsung dari berkas konfigurasi OpenCode (`opencode.json`/`opencode.jsonc`), termasuk deteksi provider/model aktif, variabel environment, kredensial tersimpan, dan uji koneksi.
+
+### Diubah
+
+- **Tools → Proxy**: opsi **Proxy source** dan **Fetch exit IP country** dipindah ke modal dialog sebelum **Fetch list**, filter **Exit IP country** kini menyesuaikan negara dari data yang ada, serta pengurutan 3 arah dipindah langsung ke header tabel.
+- Gaya hover header tabel yang dapat diurutkan diseragamkan agar hanya mengubah warna teks tanpa latar pil di seluruh datatable.
+- Animasi perpindahan tab sidebar **Agent / Tools / Terminal**, indikator aktivitas agent, blok kode, serta penghematan memori heap host saat jendela disembunyikan ditingkatkan.
+
+### Diperbaiki
+
+- Tooltip, modal dialog (termasuk pratinjau wilayah/gambar), popover, select, Command Palette, dan menu konteks tidak lagi tertutup oleh native child WebView Agent Browser.
+- **Pick region** di Agent Browser kini memotong gambar tepat pada area kotak yang dipilih (bukan seluruh halaman), dan mode **Draw** tidak lagi langsung mengirim coretan ke chat secara otomatis.
+
 ## [0.3.1] - 2026-12-19
 
 ### Ditambahkan
@@ -357,6 +377,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.3.2]: https://github.com/okuru-id/vanta/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/okuru-id/vanta/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/okuru-id/vanta/compare/v0.2.4...v0.3.0
 [0.2.4]: https://github.com/okuru-id/vanta/compare/v0.2.3...v0.2.4

@@ -43,7 +43,7 @@ watch(pages, (lastPage) => { page.value = Math.min(page.value, lastPage); });
             :aria-sort="sort?.column === index ? (sort.descending ? 'descending' : 'ascending') : undefined"
             :class="index === columns.length - 1 && 'text-right'">
             <Button v-if="sort && index < sort.count" variant="ghost" size="sm" type="button"
-              class="max-w-full gap-1 text-[11px] font-bold tracking-[1px] uppercase has-[>svg]:px-0"
+              class="max-w-full gap-1 px-0 has-[>svg]:px-0 text-[11px] font-bold tracking-[1px] uppercase hover:bg-transparent dark:hover:bg-transparent hover:text-accent-foreground"
               :title="column" @click="emit('sort', index)">
               <span class="truncate">{{ column }}</span>
               <component :is="sort.column !== index ? ArrowDownUp : sort.descending ? ArrowDown : ArrowUp"

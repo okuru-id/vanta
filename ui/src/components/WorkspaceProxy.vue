@@ -2,10 +2,10 @@
 import TableFilters from "@/components/TableFilters.vue";
 import { useFilter } from "@/lib/tableFilters";
 import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
-import { computed, onActivated, ref, watch } from "vue";
+import { computed, onActivated, onMounted, ref, watch } from "vue";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Activity, Check, ChevronLeft, ChevronRight, ClipboardCopy, ExternalLink, Globe, LoaderCircle, Minus, Plug, Plus, RefreshCw, Trash2, Unplug } from "@lucide/vue";
+import { Activity, ArrowDown, ArrowDownUp, ArrowUp, Check, ChevronLeft, ChevronRight, ClipboardCopy, ExternalLink, Globe, LoaderCircle, Minus, Plug, Plus, RefreshCw, Trash2, Unplug } from "@lucide/vue";
 import { countries, hasFlag } from "country-flag-icons";
 import "country-flag-icons/3x2/flags.css";
 import { toast } from "vue-sonner";
@@ -13,6 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
@@ -70,12 +71,28 @@ const resultFilter = useFilter(() => t("Hasil uji", "Check result"), () => [
   { value: "failed", label: t("Gagal", "Failed") },
   { value: "untested", label: t("Belum diuji", "Not tested") },
 ]);
-const latencySort = ref("import");
-const sortOptions = computed(() => [
-  { value: "import", label: t("Urutan impor", "Import order") },
-  { value: "quality", label: t("Kualitas terbaik", "Best quality") },
-  { value: "asc", label: t("Latensi tercepat", "Fastest latency") },
-]);
+type ProxySortKey = "address" | "country" | "result";
+const sortKey = ref<ProxySortKey | null>(null);
+const sortDescending = ref(false);
+function toggleSort(key: ProxySortKey) {
+  if (sortKey.value !== key) {
+    sortKey.value = key;
+    sortDescending.value = false;
+  } else if (!sortDescending.value) {
+    sortDescending.value = true;
+  } else {
+    sortKey.value = null;
+    sortDescending.value = false;
+  }
+}
+function ariaSort(key: ProxySortKey) {
+  if (sortKey.value !== key) return undefined;
+  return sortDescending.value ? "descending" : "ascending";
+}
+function sortIcon(key: ProxySortKey) {
+  if (sortKey.value !== key) return ArrowDownUp;
+  return sortDescending.value ? ArrowDown : ArrowUp;
+}
 const address = ref("");
 const { endpoints, history, recentChecks, recordCheck } = useProxyInventory();
 const checkedUrls = ref(new Set<string>());
@@ -85,14 +102,27 @@ const page = ref(1);
 const error = ref("");
 const notice = ref("");
 const fetchingSource = ref(false);
+const fetchDialogOpen = ref(false);
 const selectedSource = ref<ProxySource>("proxy_lister");
 const selectedCountry = ref("all");
 const fetchCountrySearch = ref("");
-function resetProxyFilters() {
-  latencySort.value = "import";
+const hasCustomFetchOptions = computed(() =>
+  selectedSource.value !== "proxy_lister" || selectedCountry.value !== "all",
+);
+function resetFetchOptions() {
   selectedSource.value = "proxy_lister";
   selectedCountry.value = "all";
   fetchCountrySearch.value = "";
+}
+function openFetchDialog() {
+  if (busy.value) return;
+  fetchCountrySearch.value = "";
+  fetchDialogOpen.value = true;
+}
+function confirmFetchSource() {
+  if (busy.value) return;
+  fetchDialogOpen.value = false;
+  void fetchSource();
 }
 const fetchedCountry = ref<{ code: string; urls: Set<string> } | null>(null);
 const checkingCountries = ref(false);
@@ -119,7 +149,8 @@ const sourceStatus = computed(() => {
 });
 function lastCheck(url: string) { return recentChecks(url)[0]; }
 function qualityTier(check?: ProxyCheck) {
-  if (!check?.alive) return 2;
+  if (!check) return 3;
+  if (!check.alive) return 2;
   return check.supportsHttps === true ? 0 : 1;
 }
 function measuredLatency(check?: ProxyCheck) {
@@ -127,6 +158,9 @@ function measuredLatency(check?: ProxyCheck) {
 }
 function compareQuality(first?: ProxyCheck, second?: ProxyCheck) {
   return qualityTier(first) - qualityTier(second) || measuredLatency(first) - measuredLatency(second);
+}
+function compareAddress(first: ProxyRow, second: ProxyRow) {
+  return first.url.localeCompare(second.url, undefined, { numeric: true, sensitivity: "base" });
 }
 function isHttpOnly(url: string) {
   const check = lastCheck(url);
@@ -153,10 +187,23 @@ const filtered = computed(() => {
     if (!countryFilter.matches(countryCodeForIp(check?.alive ? check.exitIp : undefined))) return false;
     return matchesResult(check) && matches(row.url, check?.alive ? check.exitIp : undefined);
   });
-  if (latencySort.value === "asc") {
-    rows.sort((a, b) => measuredLatency(lastCheck(a.url)) - measuredLatency(lastCheck(b.url)));
-  } else if (latencySort.value === "quality") {
-    rows.sort((a, b) => compareQuality(lastCheck(a.url), lastCheck(b.url)));
+  if (sortKey.value) {
+    const key = sortKey.value;
+    const direction = sortDescending.value ? -1 : 1;
+    rows.sort((a, b) => {
+      if (key === "address") return compareAddress(a, b) * direction;
+      if (key === "country") {
+        const checkA = lastCheck(a.url);
+        const checkB = lastCheck(b.url);
+        const codeA = countryCodeForIp(checkA?.alive ? checkA.exitIp : undefined);
+        const codeB = countryCodeForIp(checkB?.alive ? checkB.exitIp : undefined);
+        if (!codeA && !codeB) return compareAddress(a, b);
+        if (!codeA) return 1;
+        if (!codeB) return -1;
+        return (countryLabel(codeA).localeCompare(countryLabel(codeB), lang.value) * direction) || compareAddress(a, b);
+      }
+      return (compareQuality(lastCheck(a.url), lastCheck(b.url)) * direction) || compareAddress(a, b);
+    });
   }
   return rows;
 });
@@ -181,19 +228,30 @@ const matchingFetchCountries = computed(() => {
   const term = fetchCountrySearch.value.trim().toLocaleLowerCase();
   return countryOptions.value.filter(({ code, name }) => (code + " " + name).toLocaleLowerCase().includes(term));
 });
+const availableCountries = computed(() => {
+  const codes = new Set<string>();
+  for (const row of endpoints.value) {
+    if (fetchedCountry.value && !fetchedCountry.value.urls.has(row.url)) continue;
+    const check = lastCheck(row.url);
+    const code = countryCodeForIp(check?.alive ? check.exitIp : undefined);
+    if (code) codes.add(code);
+  }
+  return [...codes]
+    .map(code => ({ code, name: countryLabel(code) }))
+    .sort((a, b) => a.name.localeCompare(b.name, lang.value));
+});
 const countryFilter = useFilter(() => t("Negara IP keluar", "Exit IP country"), () =>
-  countryOptions.value.map(({ code, name }) => ({ value: code, label: name, flag: code })));
+  availableCountries.value.map(({ code, name }) => ({ value: code, label: name, flag: code })));
 const unknownCountry = computed(() => t("Negara IP keluar belum diketahui", "Exit IP country unknown"));
 const loadingFilterCountries = ref(false);
 const exitIpsToResolve = computed(() => {
-  const rowIps = !countryFilter.selected.length
-    ? [...pageExitIpsByUrl.value.values()]
-    : endpoints.value.map(({ url }) => {
-        const check = lastCheck(url);
-        return check?.alive ? check.exitIp : undefined;
-      });
+  const priorityIps = [activeExitMeasurement.value?.exitIp, ...pageExitIpsByUrl.value.values()];
+  const allRowIps = endpoints.value.map(({ url }) => {
+    const check = lastCheck(url);
+    return check?.alive ? check.exitIp : undefined;
+  });
   return new Set(
-    [activeExitMeasurement.value?.exitIp, ...rowIps].filter((ip): ip is string => Boolean(ip)),
+    [...priorityIps, ...allRowIps].filter((ip): ip is string => Boolean(ip)),
   );
 });
 watch(exitIpsToResolve, async (ips, _, onCleanup) => {
@@ -202,7 +260,7 @@ watch(exitIpsToResolve, async (ips, _, onCleanup) => {
   const unresolved = [...ips].filter(ip => !(ip in countriesByIp.value));
   const filtering = countryFilter.selected.length > 0;
   loadingFilterCountries.value = filtering && unresolved.length > 0;
-  const batchSize = filtering ? 4 : 1;
+  const batchSize = filtering ? 4 : 2;
   for (let start = 0; start < unresolved.length && !cancelled; start += batchSize) {
     await Promise.all(unresolved.slice(start, start + batchSize).map(resolveExitCountry));
   }
@@ -237,7 +295,7 @@ const selectAllState = computed(() => {
   return count === selectableUrls.value.length ? true : "indeterminate";
 });
 watch(pages, count => { page.value = Math.min(page.value, count); });
-watch([pageSize, latencySort], () => { page.value = 1; });
+watch([pageSize, sortKey, sortDescending], () => { page.value = 1; });
 watch([query, () => protocol.selected, () => countryFilter.selected, () => resultFilter.selected, fetchedCountry], () => {
   page.value = 1;
   checkedUrls.value.clear();
@@ -387,7 +445,9 @@ async function fetchSource() {
       const matching = country
         ? passed.filter(({ check }) => check.alive && check.supportsHttps === true && countryCodeForIp(check.exitIp) === country)
         : passed;
-      const best = matching.sort((a, b) => compareQuality(a.check, b.check)).slice(0, FETCH_RESULT_LIMIT);
+      const best = matching
+        .sort((a, b) => compareQuality(a.check, b.check))
+        .slice(0, FETCH_RESULT_LIMIT);
       const merged = mergeInventory(best.map(({ endpoint }) => endpoint));
       const known = new Set(endpoints.value.map(row => row.url));
       for (const { endpoint, check } of data.checks) {
@@ -398,7 +458,6 @@ async function fetchSource() {
       protocol.reset();
       countryFilter.reset();
       resultFilter.selected = ["reachable"];
-      latencySort.value = "quality";
       page.value = 1;
       fetchedCountry.value = country ? { code: country, urls: new Set(best.map(({ endpoint }) => endpointUrl(endpoint))) } : null;
       let summary = country
@@ -547,21 +606,34 @@ function resultLabel(url: string) {
     ? `${passedCheckLabel(result)} · ${result.latencyMs} ms · ${stamp}${result.exitIp ? ` · ${result.exitIp}` : ""}`
     : `${t("Gagal", "Failed")}${reason ? ` · ${reason}` : ""} · ${stamp}`;
 }
-onActivated(() => void perform(async () => {
-  for (const url of Object.keys(history.value)) {
-    const recent = recentChecks(url);
-    if (!recent.length) delete history.value[url];
-    else if (recent.length < history.value[url].length) history.value[url] = recent;
-  }
-  exitStatus.value = await invoke<ExitStatus | null>("proxy_exit_status");
-}, t("Status Proxy Exit tidak dapat diperiksa.", "Could not check Proxy Exit status.")));
-onActivated(async () => {
-  const [installed, available] = await Promise.all([
+let refreshedOnMount = false;
+function refreshOnShow() {
+  void perform(async () => {
+    for (const url of Object.keys(history.value)) {
+      const recent = recentChecks(url);
+      if (!recent.length) delete history.value[url];
+      else if (recent.length < history.value[url].length) history.value[url] = recent;
+    }
+    exitStatus.value = await invoke<ExitStatus | null>("proxy_exit_status");
+  }, t("Status Proxy Exit tidak dapat diperiksa.", "Could not check Proxy Exit status."));
+  void Promise.all([
     invoke<ProxyBrowser[]>("proxy_browsers").catch(() => []),
     invoke<boolean>("proxy_browser_available").catch(() => false),
-  ]);
-  browsers.value = installed.map(id => ({ id, name: proxyBrowserNames[id] }));
-  vantaBrowserAvailable.value = available;
+  ]).then(([installed, available]) => {
+    browsers.value = installed.map(id => ({ id, name: proxyBrowserNames[id] }));
+    vantaBrowserAvailable.value = available;
+  });
+}
+onMounted(() => {
+  refreshedOnMount = true;
+  refreshOnShow();
+});
+onActivated(() => {
+  if (refreshedOnMount) {
+    refreshedOnMount = false;
+    return;
+  }
+  refreshOnShow();
 });
 </script>
 
@@ -644,42 +716,12 @@ onActivated(async () => {
           </template>
 
           <div class="ms-auto flex flex-wrap items-center justify-end gap-2">
-            <Button variant="outline" :disabled="busy" @click="fetchSource">
+            <Button variant="outline" :disabled="busy" @click="openFetchDialog">
               <LoaderCircle v-if="fetchingSource" aria-hidden="true" class="size-4 motion-safe:animate-spin" />
               <RefreshCw v-else aria-hidden="true" class="size-4" />
               {{ fetchingSource ? t("Sedang diproses…", "In progress…") : t("Ambil daftar", "Fetch list") }}
             </Button>
-            <TableFilters :filters="endpoints.length ? [protocol, resultFilter, countryFilter] : []"
-              :sorted="latencySort !== 'import'" :extra-count="Number(selectedCountry !== 'all') + Number(selectedSource !== 'proxy_lister')"
-              @reset="resetProxyFilters">
-              <fieldset class="grid gap-1 pb-2">
-                <legend class="pb-1 text-xs font-medium text-muted-foreground">{{ t("Sumber proxy", "Proxy source") }}</legend>
-                <Button v-for="(name, id) in proxySources" :key="id" variant="ghost" size="sm" class="justify-start"
-                  :disabled="busy" :aria-pressed="selectedSource === id" @click="selectedSource = id">
-                  <Check :class="selectedSource !== id && 'invisible'" />{{ name }}
-                </Button>
-              </fieldset>
-              <fieldset class="grid gap-1 py-2">
-                <legend class="pt-2 text-xs font-medium text-muted-foreground">{{ t("Negara untuk pengambilan", "Fetch exit IP country") }}</legend>
-                <Input v-model="fetchCountrySearch" type="search" :aria-label="t('Cari negara', 'Search countries')" :placeholder="t('Cari negara…', 'Search countries…')" />
-                <div class="grid max-h-32 overflow-y-auto">
-                  <Button variant="ghost" size="sm" class="justify-start" :disabled="busy" :aria-pressed="selectedCountry === 'all'" @click="selectedCountry = 'all'">
-                    <Check :class="selectedCountry !== 'all' && 'invisible'" />{{ allCountries }}
-                  </Button>
-                  <Button v-for="{ code, name } in matchingFetchCountries" :key="code" variant="ghost" size="sm" class="min-w-0 justify-start"
-                    :disabled="busy" :aria-pressed="selectedCountry === code" @click="selectedCountry = code">
-                    <Check :class="selectedCountry !== code && 'invisible'" /><span class="truncate">{{ name }}</span>
-                  </Button>
-                </div>
-              </fieldset>
-              <div v-if="endpoints.length" class="grid gap-0.5 py-2">
-                <span class="text-xs font-medium text-muted-foreground">{{ t("Urutkan", "Sort by") }}</span>
-                <Button v-for="option in sortOptions" :key="option.value" variant="ghost" size="sm" class="justify-start"
-                  :aria-pressed="latencySort === option.value" @click="latencySort = option.value">
-                  <Check :class="latencySort !== option.value && 'invisible'" />{{ option.label }}
-                </Button>
-              </div>
-            </TableFilters>
+            <TableFilters :filters="endpoints.length ? [protocol, resultFilter, countryFilter] : []" />
             <CollapsibleTrigger as-child>
               <Button variant="outline" :disabled="busy">
                 <Minus v-if="manualImportOpen" class="size-4" />
@@ -721,9 +763,42 @@ onActivated(async () => {
                   <Check v-else class="size-3.5" />
                 </Checkbox>
               </TableHead>
-              <TableHead scope="col">{{ t("Alamat proxy", "Proxy address") }}</TableHead>
-              <TableHead scope="col" class="w-px text-center" :title="t('Negara IP keluar', 'Exit IP country')">{{ t("Negara", "Country") }}</TableHead>
-              <TableHead scope="col">{{ t("Hasil uji", "Check result") }}</TableHead>
+              <TableHead scope="col" :aria-sort="ariaSort('address')">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  class="max-w-full gap-1 px-0 has-[>svg]:px-0 text-[11px] font-bold tracking-[1px] uppercase hover:bg-transparent dark:hover:bg-transparent hover:text-accent-foreground"
+                  @click="toggleSort('address')"
+                >
+                  <span class="truncate">{{ t("Alamat proxy", "Proxy address") }}</span>
+                  <component :is="sortIcon('address')" class="size-3.5 shrink-0" :class="sortKey !== 'address' && 'text-muted-foreground'" aria-hidden="true" />
+                </Button>
+              </TableHead>
+              <TableHead scope="col" class="w-px text-center" :title="t('Negara IP keluar', 'Exit IP country')" :aria-sort="ariaSort('country')">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  class="mx-auto gap-1 px-0 has-[>svg]:px-0 text-[11px] font-bold tracking-[1px] uppercase hover:bg-transparent dark:hover:bg-transparent hover:text-accent-foreground"
+                  @click="toggleSort('country')"
+                >
+                  <span>{{ t("Negara", "Country") }}</span>
+                  <component :is="sortIcon('country')" class="size-3.5 shrink-0" :class="sortKey !== 'country' && 'text-muted-foreground'" aria-hidden="true" />
+                </Button>
+              </TableHead>
+              <TableHead scope="col" :aria-sort="ariaSort('result')">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  class="max-w-full gap-1 px-0 has-[>svg]:px-0 text-[11px] font-bold tracking-[1px] uppercase hover:bg-transparent dark:hover:bg-transparent hover:text-accent-foreground"
+                  @click="toggleSort('result')"
+                >
+                  <span class="truncate">{{ t("Hasil uji", "Check result") }}</span>
+                  <component :is="sortIcon('result')" class="size-3.5 shrink-0" :class="sortKey !== 'result' && 'text-muted-foreground'" aria-hidden="true" />
+                </Button>
+              </TableHead>
               <TableHead scope="col" class="text-right">{{ t("Tindakan", "Actions") }}</TableHead>
             </TableRow>
           </TableHeader>
@@ -855,5 +930,101 @@ onActivated(async () => {
         </nav>
       </template>
     </div>
+
+    <Dialog v-model:open="fetchDialogOpen">
+      <DialogContent class="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{{ t("Ambil daftar proxy", "Fetch proxy list") }}</DialogTitle>
+          <DialogDescription>
+            {{ t("Pilih sumber proxy dan negara IP keluar sebelum mengambil daftar.", "Choose a proxy source and exit IP country before fetching.") }}
+          </DialogDescription>
+        </DialogHeader>
+        <form class="grid gap-4" @submit.prevent="confirmFetchSource">
+          <fieldset class="grid gap-2">
+            <legend class="text-xs font-medium text-muted-foreground">{{ t("Sumber proxy", "Proxy source") }}</legend>
+            <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <Button
+                v-for="(name, id) in proxySources"
+                :key="id"
+                type="button"
+                variant="outline"
+                size="sm"
+                class="justify-between"
+                :disabled="busy"
+                :aria-pressed="selectedSource === id"
+                :class="selectedSource === id && 'border-primary ring-2 ring-primary/35'"
+                @click="selectedSource = id"
+              >
+                <span class="truncate">{{ name }}</span>
+                <Check v-if="selectedSource === id" class="size-3.5 shrink-0 text-primary" />
+              </Button>
+            </div>
+          </fieldset>
+
+          <fieldset class="grid gap-2">
+            <legend class="text-xs font-medium text-muted-foreground">{{ t("Negara untuk pengambilan", "Fetch exit IP country") }}</legend>
+            <Input
+              v-model="fetchCountrySearch"
+              type="search"
+              :aria-label="t('Cari negara', 'Search countries')"
+              :placeholder="t('Cari negara…', 'Search countries…')"
+            />
+            <div class="grid max-h-44 overflow-y-auto rounded-md border p-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                class="justify-start"
+                :disabled="busy"
+                :aria-pressed="selectedCountry === 'all'"
+                @click="selectedCountry = 'all'"
+              >
+                <Check :class="selectedCountry !== 'all' && 'invisible'" />
+                <Globe class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <span>{{ allCountries }}</span>
+              </Button>
+              <Button
+                v-for="{ code, name } in matchingFetchCountries"
+                :key="code"
+                type="button"
+                variant="ghost"
+                size="sm"
+                class="min-w-0 justify-start"
+                :disabled="busy"
+                :aria-pressed="selectedCountry === code"
+                @click="selectedCountry = code"
+              >
+                <Check :class="selectedCountry !== code && 'invisible'" />
+                <span :class="`flag:${code}`" class="shrink-0 rounded-xs" aria-hidden="true" />
+                <span class="truncate">{{ name }}</span>
+              </Button>
+              <p v-if="fetchCountrySearch.trim() && !matchingFetchCountries.length" class="px-2 py-3 text-center text-xs text-muted-foreground">
+                {{ t("Negara tidak ditemukan.", "No matching countries.") }}
+              </p>
+            </div>
+          </fieldset>
+
+          <DialogFooter>
+            <Button
+              v-if="hasCustomFetchOptions"
+              type="button"
+              variant="ghost"
+              class="sm:me-auto"
+              :disabled="busy"
+              @click="resetFetchOptions"
+            >
+              {{ t("Atur ulang", "Reset") }}
+            </Button>
+            <Button type="button" variant="outline" @click="fetchDialogOpen = false">
+              {{ t("Batal", "Cancel") }}
+            </Button>
+            <Button type="submit" :disabled="busy">
+              <RefreshCw class="size-4" aria-hidden="true" />
+              {{ t("Ambil daftar", "Fetch list") }}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   </div>
 </template>

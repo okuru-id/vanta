@@ -30,4 +30,4 @@ export class ByteCache {
   }
 }
 
-export const chatCache = new ByteCache(32 * 1024 * 1024);
+export const chatCache = new ByteCache(8 * 1024 * 1024);

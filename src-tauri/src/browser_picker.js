@@ -1,16 +1,168 @@
-// Disisipkan ke halaman di browser Vanta (lihat browser.rs). Mode pointing (dari Vanta):
-// select = klik satu elemen; region = seret kotak; draw = coretan bebas di atas halaman;
-// erase = klik anotasi (coretan/kotak) untuk menghapusnya. Hasil dikirim ke Vanta lewat
-// postMessage. Juga melaporkan URL saat berpindah.
+// Disisipkan ke halaman di browser Vanta (baik native child WebView lewat browser_webview.rs
+// maupun iframe proxy lewat browser.rs).
+// - Menangkap log console (error/warn/log/exception) dan network (fetch/XHR) sejak awal halaman.
+// - Menyediakan mode pointing: select, region, draw, erase.
+// - Menyediakan perintah otomasi agent dengan ref ringkas (@e1, @e2, ...) ala agent-browser.
 (() => {
-  if (window.__vantaPicker || window.parent === window) return;
-  window.__vantaPicker = true;
+  const bridgeKey = typeof __vantaBridgeKey === "string" ? __vantaBridgeKey : null;
+  const nativeMode = !!bridgeKey;
+  if (nativeMode) {
+    if (window[bridgeKey]) return;
+  } else {
+    if (window.__vantaPicker || window.parent === window) return;
+    window.__vantaPicker = true;
+  }
+
+  const shotLib = () => (typeof __vantaShotMod !== "undefined" && __vantaShotMod) || window.__vantaShot || null;
+
+  // --- Capture console & network sejak t=0 (sebelum skrip halaman berjalan) ---
+  const MAX_BUFFER = 200;
+  const consoleLogs = [];
+  const networkLogs = [];
+  const pushRing = (arr, item) => {
+    arr.push(item);
+    if (arr.length > MAX_BUFFER) arr.splice(0, arr.length - MAX_BUFFER);
+  };
+  const fmtArg = (v) => {
+    if (v instanceof Error) return v.stack || `${v.name}: ${v.message}`;
+    if (typeof v === "string") return v;
+    try {
+      return JSON.stringify(v);
+    } catch {
+      return String(v);
+    }
+  };
+
+  for (const level of ["error", "warn", "info", "log"]) {
+    const orig = console[level];
+    if (typeof orig !== "function") continue;
+    console[level] = function (...args) {
+      try {
+        pushRing(consoleLogs, {
+          time: Date.now(),
+          level,
+          text: args.map(fmtArg).join(" ").slice(0, 1200),
+        });
+      } catch {}
+      return orig.apply(this, args);
+    };
+  }
+  window.addEventListener("error", (e) => {
+    const loc = e.filename ? ` (${e.filename}:${e.lineno}:${e.colno})` : "";
+    const detail = e.error?.stack || `${e.message || "Uncaught error"}${loc}`;
+    pushRing(consoleLogs, { time: Date.now(), level: "error", text: String(detail).slice(0, 1200) });
+  });
+  window.addEventListener("unhandledrejection", (e) => {
+    const reason = e.reason;
+    const detail = reason instanceof Error ? (reason.stack || reason.message) : fmtArg(reason);
+    pushRing(consoleLogs, { time: Date.now(), level: "error", text: `UnhandledRejection: ${detail}`.slice(0, 1200) });
+  });
+
+  // Intercept fetch
+  if (typeof window.fetch === "function") {
+    const origFetch = window.fetch.bind(window);
+    window.fetch = function (input, init) {
+      const started = Date.now();
+      const method = ((init && init.method) || (input instanceof Request ? input.method : "GET") || "GET").toUpperCase();
+      const url = typeof input === "string" ? input : (input instanceof Request ? input.url : String(input));
+      return origFetch(input, init).then(
+        (res) => {
+          pushRing(networkLogs, {
+            time: started,
+            method,
+            url: url.slice(0, 500),
+            status: res.status,
+            ok: res.ok,
+            durationMs: Date.now() - started,
+          });
+          return res;
+        },
+        (err) => {
+          pushRing(networkLogs, {
+            time: started,
+            method,
+            url: url.slice(0, 500),
+            status: 0,
+            ok: false,
+            durationMs: Date.now() - started,
+            error: String(err?.message || err).slice(0, 300),
+          });
+          throw err;
+        },
+      );
+    };
+  }
+
+  // Intercept XMLHttpRequest
+  if (typeof XMLHttpRequest === "function") {
+    const origOpen = XMLHttpRequest.prototype.open;
+    const origSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+      this.__vantaNet = { method: String(method || "GET").toUpperCase(), url: String(url || "") };
+      return origOpen.call(this, method, url, ...rest);
+    };
+    XMLHttpRequest.prototype.send = function (...args) {
+      const meta = this.__vantaNet;
+      if (meta) {
+        const started = Date.now();
+        const record = (failed) => {
+          pushRing(networkLogs, {
+            time: started,
+            method: meta.method,
+            url: meta.url.slice(0, 500),
+            status: this.status || 0,
+            ok: !failed && this.status >= 200 && this.status < 400,
+            durationMs: Date.now() - started,
+            ...(failed ? { error: "XHR network error" } : {}),
+          });
+        };
+        this.addEventListener("load", () => record(false), { once: true });
+        this.addEventListener("error", () => record(true), { once: true });
+        this.addEventListener("timeout", () => record(true), { once: true });
+      }
+      return origSend.apply(this, args);
+    };
+  }
+
+  // --- Antrian event untuk native WebView (diambil oleh Rust/UI saat mode pick aktif) ---
+  const queuedEvents = [];
+  const send = (msg) => {
+    if (nativeMode) {
+      if (msg.type === "draw-state") {
+        const idx = queuedEvents.findIndex((e) => e.type === "draw-state");
+        if (idx >= 0) queuedEvents.splice(idx, 1);
+        queuedEvents.push(msg);
+      } else if (msg.type === "pick" || msg.type === "cancel") {
+        queuedEvents.push(msg);
+        if (queuedEvents.length > 50) queuedEvents.shift();
+      }
+    } else {
+      window.parent.postMessage({ vanta: true, ...msg }, "*");
+    }
+  };
+
+  // --- Mode pointing: select, region, draw, erase ---
   let on = false;
   let mode = "select";
+  const DRAW_SHAPES = ["freehand", "arrow", "rect", "ellipse", "line"];
+  let drawShape = "freehand";
   let cancelKeys = ["Escape"];
   let box = null;
   let tip = null;
-  const send = (msg) => window.parent.postMessage({ vanta: true, ...msg }, "*");
+  let dragBox = null;
+  let dragStart = null;
+  let canvas = null;
+  let canvasCtx = null;
+  const strokes = [];
+  let drawing = null;
+  const regions = [];
+  const eraserEls = [];
+  const strokeColor = "#ef4444";
+
+  const emitDrawState = () => {
+    send({ type: "draw-state", count: strokes.length, shape: drawShape });
+  };
+
   const stop = () => {
     on = false;
     box?.remove();
@@ -20,10 +172,8 @@
     dragBox = null;
     drawing = null;
     dragStart = null;
-    document.documentElement.style.cursor = "";
+    if (document.documentElement) document.documentElement.style.cursor = "";
   };
-  // Bersihkan semua overlay anotasi (dipanggil Vanta saat panel/browser ditutup lewat mode off
-  // dari togglePick yang menonaktifkan titik; lihat clearAll di bawah).
   const clearAnnotations = () => {
     canvas?.remove();
     canvas = canvasCtx = null;
@@ -34,19 +184,42 @@
     drawing = null;
   };
   const MODES = ["select", "region", "draw", "erase"];
-  window.addEventListener("message", (e) => {
-    if (e.source !== window.parent || e.data?.vanta !== "pick") return;
-    if (e.data.on) {
+
+  const setPickMode = (nextMode, keys) => {
+    if (nextMode && MODES.includes(nextMode)) {
       on = true;
-      mode = MODES.includes(e.data.mode) ? e.data.mode : "select";
-      cancelKeys = Array.isArray(e.data.cancelKeys) ? e.data.cancelKeys : ["Escape"];
-      document.documentElement.style.cursor = mode === "erase" ? "pointer" : mode === "draw" ? "crosshair" : mode === "region" ? "crosshair" : "crosshair";
+      mode = nextMode;
+      cancelKeys = Array.isArray(keys) && keys.length ? keys : ["Escape"];
+      box?.remove(); tip?.remove(); box = tip = null;
+      dragBox?.remove(); dragBox = null;
+      if (mode !== "erase") {
+        eraserEls.forEach((el) => el.remove());
+        eraserEls.length = 0;
+      }
+      if (document.documentElement) {
+        document.documentElement.style.cursor = mode === "erase" ? "pointer" : "crosshair";
+      }
       if (mode === "draw") ensureCanvas();
-      if (mode === "erase") showEraserTargets();
-      // Canvas coretan dipertahankan antar-mode pointing (draw -> erase); dibersihkan
-      // hanya saat mode pointing dimatikan total (on:false di atas).
-    } else clearAnnotations(), stop();
-  });
+      if (mode === "erase") {
+        if (strokes.length) ensureCanvas();
+        showEraserTargets();
+      }
+      emitDrawState();
+    } else {
+      clearAnnotations();
+      stop();
+      emitDrawState();
+    }
+  };
+
+  if (!nativeMode) {
+    window.addEventListener("message", (e) => {
+      if (e.source !== window.parent || e.data?.vanta !== "pick") return;
+      if (e.data.on) setPickMode(e.data.mode || "select", e.data.cancelKeys);
+      else setPickMode(null);
+    });
+  }
+
   window.addEventListener("keydown", (e) => {
     if (!on || e.isComposing || e.getModifierState("AltGraph")) return;
     const key = e.key === " " ? "Space" : e.key.length === 1 ? e.key.toUpperCase() : e.key;
@@ -79,8 +252,6 @@
     return parts.join(" > ");
   };
 
-  // Sorotan ringkas: garis tipis + chip kecil berisi nama elemen dan ukurannya.
-  // Hanya mode select; region/draw/erase punya overlay sendiri.
   const name = (el) => el.localName + (el.id ? `#${el.id}` : [...el.classList].slice(0, 1).map((c) => `.${c}`).join(""));
   window.addEventListener("mousemove", (e) => {
     if (!on || mode !== "select" || !(e.target instanceof Element)) {
@@ -101,10 +272,6 @@
     Object.assign(tip.style, { left: `${Math.max(0, Math.min(r.left, innerWidth - tip.offsetWidth))}px`, top: `${above ? r.top - 19 : Math.min(r.bottom + 3, innerHeight - 18)}px` });
   }, true);
 
-  // Pratinjau elemen: DOM → SVG lewat modern-screenshot (font, gambar, ::before/::after ikut).
-  // SVG tanpa canvas, jadi aman lintas origin. Gagal/terlalu besar = tanpa pratinjau.
-  // Latar yang terlihat di belakang elemen: background pertama yang tidak transparan dari elemen
-  // ke atas. Tanpa ini latar pratinjau transparan dan ikut tema Vanta, bukan tema halaman.
   const backdrop = (el) => {
     for (let n = el; n; n = n.parentElement) {
       const bg = getComputedStyle(n).backgroundColor;
@@ -114,14 +281,14 @@
     const dark = scheme.includes("dark") && (!scheme.includes("light") || matchMedia("(prefers-color-scheme: dark)").matches);
     return dark ? "#121212" : "#fff";
   };
+
   const snap = async (el) => {
+    const shot = shotLib();
     const r = el.getBoundingClientRect();
-    if (!r.width || !r.height || !window.__vantaShot) return "";
+    if (!r.width || !r.height || !shot) return "";
     try {
       const cs = getComputedStyle(el);
-      const ctx = await window.__vantaShot.createContext(el, { timeout: 3000, backgroundColor: backdrop(el), style: { colorScheme: cs.colorScheme } });
-      // modern-screenshot mencatat glyph ::before/::after di bawah font elemen, bukan font
-      // pseudo-elemen, jadi font ikon (keenicons, Font Awesome, …) tidak ikut di-embed.
+      const ctx = await shot.createContext(el, { timeout: 3000, backgroundColor: backdrop(el), style: { colorScheme: cs.colorScheme } });
       for (const n of [el, ...el.querySelectorAll("*")]) {
         for (const p of ["::before", "::after"]) {
           const ps = getComputedStyle(n, p);
@@ -133,41 +300,68 @@
           }
         }
       }
-      const url = await window.__vantaShot.domToSvg(ctx);
+      const url = await shot.domToSvg(ctx);
       return url.length > 3_000_000 ? "" : url;
     } catch {
       return "";
     }
   };
-  // Preview draw: screenshot body ke canvas (domToCanvas), crop ke rect coretan (+margin),
-  // lalu komposisikan coretan overlay di atasnya. Crop SVG viewBox tidak dipakai: domToSvg
-  // membungkus screenshot sebagai satu <image>, sehingga viewBox halaman tidak sejajar konten.
-  const drawPreview = async (rect, pad = 16) => {
+
+  const captureRect = async (rect, pad = 0, includeCanvas = false) => {
     try {
+      const shot = shotLib();
       const dpr = Math.min(2, devicePixelRatio || 1);
-      const x = Math.max(0, rect.x - pad), y = Math.max(0, rect.y - pad);
-      const w = Math.min(innerWidth - x, rect.width + pad * 2), h = Math.min(innerHeight - y, rect.height + pad * 2);
+      const x = Math.max(0, Math.floor(rect.x - pad));
+      const y = Math.max(0, Math.floor(rect.y - pad));
+      const w = Math.min(innerWidth - x, Math.ceil(rect.width + pad * 2));
+      const h = Math.min(innerHeight - y, Math.ceil(rect.height + pad * 2));
       if (w <= 0 || h <= 0) return "";
       const out = document.createElement("canvas");
-      out.width = Math.round(w * dpr); out.height = Math.round(h * dpr);
+      out.width = Math.max(1, Math.round(w * dpr));
+      out.height = Math.max(1, Math.round(h * dpr));
       const octx = out.getContext("2d");
-      let drawn = false;
-      if (window.__vantaShot?.domToCanvas) {
-        const ctx = await window.__vantaShot.createContext(document.body, { timeout: 3000 });
-        const pageCanvas = await window.__vantaShot.domToCanvas(ctx);
-        const br = document.body.getBoundingClientRect();
-        const sx = pageCanvas.width / (br.width || pageCanvas.width);
-        const sy = pageCanvas.height / (br.height || pageCanvas.height);
-        octx.drawImage(pageCanvas, (x - br.left) * sx, (y - br.top) * sy, w * sx, h * sy, 0, 0, out.width, out.height);
-        drawn = true;
+      if (!octx) return "";
+      octx.fillStyle = backdrop(document.body);
+      octx.fillRect(0, 0, out.width, out.height);
+
+      // Sembunyikan overlay picker sementara agar tidak ikut terpotret saat memotret DOM.
+      const hidden = [];
+      const hideEl = (el) => {
+        if (!el) return;
+        hidden.push([el, el.style.visibility]);
+        el.style.visibility = "hidden";
+      };
+      hideEl(box);
+      hideEl(tip);
+      hideEl(dragBox);
+      for (const el of eraserEls) hideEl(el);
+      if (canvas) hideEl(canvas);
+      try {
+        if (shot?.domToCanvas) {
+          const ctx = await shot.createContext(document.body, { timeout: 3500, backgroundColor: backdrop(document.body) });
+          const pageCanvas = await shot.domToCanvas(ctx);
+          const br = document.body.getBoundingClientRect();
+          const sx = pageCanvas.width / (br.width || pageCanvas.width);
+          const sy = pageCanvas.height / (br.height || pageCanvas.height);
+          const srcX = (x - br.left) * sx;
+          const srcY = (y - br.top) * sy;
+          const srcW = w * sx;
+          const srcH = h * sy;
+          octx.drawImage(pageCanvas, srcX, srcY, srcW, srcH, 0, 0, out.width, out.height);
+        }
+      } finally {
+        for (const [el, prev] of hidden) el.style.visibility = prev;
       }
-      if (!drawn) {
-        octx.fillStyle = backdrop(document.body);
-        octx.fillRect(0, 0, out.width, out.height);
+
+      if (includeCanvas && canvas) {
+        const csx = canvas.width / Math.max(1, innerWidth);
+        const csy = canvas.height / Math.max(1, innerHeight);
+        octx.drawImage(canvas, x * csx, y * csy, w * csx, h * csy, 0, 0, out.width, out.height);
       }
-      if (canvas) octx.drawImage(canvas, x * dpr, y * dpr, w * dpr, h * dpr, 0, 0, out.width, out.height);
       return out.toDataURL("image/png");
-    } catch { return ""; }
+    } catch {
+      return "";
+    }
   };
 
   const block = (e) => {
@@ -178,16 +372,6 @@
   window.addEventListener("mousedown", block, true);
   window.addEventListener("mouseup", block, true);
 
-  // --- Region (seret kotak) & Draw (coretan bebas di atas halaman) & Erase ---
-  let dragBox = null;
-  let dragStart = null;
-  let canvas = null;
-  let canvasCtx = null;
-  const strokes = []; // {points:[{x,y}], rect:{x,y,width,height}}
-  let drawing = null; // stroke yang sedang digambar
-  const regions = []; // {rect, el}
-  const eraserEls = []; // elemen overlay anotasi untuk mode erase (klik target)
-  const strokeColor = "#ef4444";
   const ensureCanvas = () => {
     if (canvas) return;
     canvas = document.createElement("canvas");
@@ -199,19 +383,107 @@
     canvasCtx = canvas.getContext("2d");
     canvasCtx.scale(dpr, dpr);
     canvasCtx.strokeStyle = strokeColor;
+    canvasCtx.fillStyle = "rgba(239, 68, 68, 0.06)";
     canvasCtx.lineWidth = 2.5;
     canvasCtx.lineCap = "round";
     canvasCtx.lineJoin = "round";
     document.documentElement.append(canvas);
-    // Gambar ulang anotasi yang masih ada setelah canvas dibuat ulang (mis. resize layar).
     for (const s of strokes) drawStroke(s);
   };
+
+  const constrainEnd = (shape, start, end, shiftKey) => {
+    if (!shiftKey) return end;
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    if (shape === "rect" || shape === "ellipse") {
+      const size = Math.max(Math.abs(dx), Math.abs(dy));
+      return { x: start.x + Math.sign(dx || 1) * size, y: start.y + Math.sign(dy || 1) * size };
+    }
+    if (shape === "line" || shape === "arrow") {
+      const len = Math.hypot(dx, dy);
+      const angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+      return { x: start.x + Math.cos(angle) * len, y: start.y + Math.sin(angle) * len };
+    }
+    return end;
+  };
+
+  const shapeBounds = (s) => {
+    if (s.shape === "freehand" || !s.shape) {
+      const xs = s.points.map((p) => p.x);
+      const ys = s.points.map((p) => p.y);
+      const minX = Math.min(...xs), minY = Math.min(...ys);
+      const maxX = Math.max(...xs), maxY = Math.max(...ys);
+      return { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) };
+    }
+    const minX = Math.min(s.start.x, s.end.x);
+    const minY = Math.min(s.start.y, s.end.y);
+    const maxX = Math.max(s.start.x, s.end.x);
+    const maxY = Math.max(s.start.y, s.end.y);
+    const extra = s.shape === "arrow" ? 12 : 4;
+    return {
+      x: Math.max(0, minX - extra),
+      y: Math.max(0, minY - extra),
+      width: Math.max(1, maxX - minX + extra * 2),
+      height: Math.max(1, maxY - minY + extra * 2),
+    };
+  };
+
   const drawStroke = (s) => {
-    if (!canvasCtx || !s.points.length) return;
-    canvasCtx.beginPath();
-    canvasCtx.moveTo(s.points[0].x, s.points[0].y);
-    for (const p of s.points.slice(1)) canvasCtx.lineTo(p.x, p.y);
-    canvasCtx.stroke();
+    if (!canvasCtx) return;
+    const kind = s.shape || "freehand";
+    canvasCtx.save();
+    canvasCtx.strokeStyle = strokeColor;
+    canvasCtx.fillStyle = "rgba(239, 68, 68, 0.06)";
+    canvasCtx.lineWidth = 2.5;
+    canvasCtx.lineCap = "round";
+    canvasCtx.lineJoin = "round";
+    if (kind === "freehand") {
+      if (!s.points?.length) { canvasCtx.restore(); return; }
+      canvasCtx.beginPath();
+      canvasCtx.moveTo(s.points[0].x, s.points[0].y);
+      for (const p of s.points.slice(1)) canvasCtx.lineTo(p.x, p.y);
+      canvasCtx.stroke();
+    } else if (kind === "line") {
+      canvasCtx.beginPath();
+      canvasCtx.moveTo(s.start.x, s.start.y);
+      canvasCtx.lineTo(s.end.x, s.end.y);
+      canvasCtx.stroke();
+    } else if (kind === "arrow") {
+      const dx = s.end.x - s.start.x;
+      const dy = s.end.y - s.start.y;
+      const dist = Math.hypot(dx, dy);
+      canvasCtx.beginPath();
+      canvasCtx.moveTo(s.start.x, s.start.y);
+      canvasCtx.lineTo(s.end.x, s.end.y);
+      canvasCtx.stroke();
+      if (dist >= 4) {
+        const angle = Math.atan2(dy, dx);
+        const head = Math.min(18, Math.max(10, dist * 0.28));
+        const spread = Math.PI / 6.5;
+        canvasCtx.beginPath();
+        canvasCtx.moveTo(s.end.x - head * Math.cos(angle - spread), s.end.y - head * Math.sin(angle - spread));
+        canvasCtx.lineTo(s.end.x, s.end.y);
+        canvasCtx.lineTo(s.end.x - head * Math.cos(angle + spread), s.end.y - head * Math.sin(angle + spread));
+        canvasCtx.stroke();
+      }
+    } else if (kind === "rect") {
+      const x = Math.min(s.start.x, s.end.x);
+      const y = Math.min(s.start.y, s.end.y);
+      const w = Math.abs(s.end.x - s.start.x);
+      const h = Math.abs(s.end.y - s.start.y);
+      canvasCtx.fillRect(x, y, w, h);
+      canvasCtx.strokeRect(x, y, w, h);
+    } else if (kind === "ellipse") {
+      const cx = (s.start.x + s.end.x) / 2;
+      const cy = (s.start.y + s.end.y) / 2;
+      const rx = Math.max(1, Math.abs(s.end.x - s.start.x) / 2);
+      const ry = Math.max(1, Math.abs(s.end.y - s.start.y) / 2);
+      canvasCtx.beginPath();
+      canvasCtx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+      canvasCtx.fill();
+      canvasCtx.stroke();
+    }
+    canvasCtx.restore();
   };
   const redrawStrokes = () => {
     if (!canvasCtx) return;
@@ -228,6 +500,7 @@
   const infoFor = (el, kind, rect) => ({
     type: "pick",
     kind,
+    url: location.href,
     path: location.pathname + location.search + location.hash,
     selector: el ? selector(el) : "",
     tag: el ? el.localName : "",
@@ -236,7 +509,6 @@
     styles: el ? styleFor(el) : "",
     rect: rect ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } : undefined,
   });
-  // Elemen terkecil yang sepenuhnya memuat kotak region (untuk selector yang bermakna).
   const containingEl = (rect) => {
     let best = null;
     let bestArea = Infinity;
@@ -250,10 +522,82 @@
     }
     return best || document.body;
   };
+  const textInRect = (rect) => {
+    const out = [];
+    let total = 0;
+    const rx2 = rect.x + rect.width;
+    const ry2 = rect.y + rect.height;
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode()) && total < 200) {
+      const txt = (node.nodeValue || "").replace(/\s+/g, " ").trim();
+      if (!txt) continue;
+      const parent = node.parentElement;
+      if (!parent) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const r = range.getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      if (r.right < rect.x || r.left > rx2 || r.bottom < rect.y || r.top > ry2) continue;
+      out.push(txt);
+      total += txt.length + 1;
+    }
+    return out.join(" ").slice(0, 200);
+  };
+  const infoForRegion = (rect, kind = "region") => {
+    const el = containingEl(rect);
+    const rectArea = Math.max(1, rect.width * rect.height);
+    const elRect = el.getBoundingClientRect();
+    const tightWrapper = el !== document.body && el !== document.documentElement && elRect.width * elRect.height <= rectArea * 4;
+    if (tightWrapper) return infoFor(el, kind, rect);
+    const cx = Math.max(0, Math.min(innerWidth - 1, rect.x + rect.width / 2));
+    const cy = Math.max(0, Math.min(innerHeight - 1, rect.y + rect.height / 2));
+    const center = document.elementFromPoint(cx, cy);
+    const target = center instanceof Element && center !== document.documentElement ? center : el;
+    const regionText = textInRect(rect);
+    return {
+      type: "pick",
+      kind,
+      url: location.href,
+      path: location.pathname + location.search + location.hash,
+      selector: target && target !== document.body ? selector(target) : "",
+      tag: target && target !== document.body ? target.localName : "",
+      text: regionText || (target && target !== document.body ? (target.innerText || "").trim().slice(0, 200) : ""),
+      html: target && target !== document.body ? target.outerHTML.slice(0, 400) : "",
+      styles: target && target !== document.body ? styleFor(target) : "",
+      rect: { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) },
+    };
+  };
+  const distToSegment = (px, py, ax, ay, bx, by) => {
+    const dx = bx - ax, dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq === 0) return Math.hypot(px - ax, py - ay);
+    const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+    return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+  };
   const hitStroke = (x, y) => {
     for (let i = strokes.length - 1; i >= 0; i--) {
       const s = strokes[i];
-      if (s.points.some((p) => Math.hypot(p.x - x, p.y - y) <= 8)) return i;
+      const kind = s.shape || "freehand";
+      if (kind === "freehand") {
+        const pts = s.points || [];
+        for (let k = 0; k < pts.length; k++) {
+          if (Math.hypot(pts[k].x - x, pts[k].y - y) <= 10) return i;
+          if (k > 0 && distToSegment(x, y, pts[k - 1].x, pts[k - 1].y, pts[k].x, pts[k].y) <= 10) return i;
+        }
+      } else if (kind === "line" || kind === "arrow") {
+        if (distToSegment(x, y, s.start.x, s.start.y, s.end.x, s.end.y) <= 10) return i;
+      } else if (kind === "rect") {
+        const rx = Math.min(s.start.x, s.end.x), ry = Math.min(s.start.y, s.end.y);
+        const rw = Math.abs(s.end.x - s.start.x), rh = Math.abs(s.end.y - s.start.y);
+        if (x >= rx - 8 && x <= rx + rw + 8 && y >= ry - 8 && y <= ry + rh + 8) return i;
+      } else if (kind === "ellipse") {
+        const cx = (s.start.x + s.end.x) / 2, cy = (s.start.y + s.end.y) / 2;
+        const rx = Math.max(6, Math.abs(s.end.x - s.start.x) / 2 + 8);
+        const ry = Math.max(6, Math.abs(s.end.y - s.start.y) / 2 + 8);
+        const nx = (x - cx) / rx, ny = (y - cy) / ry;
+        if (nx * nx + ny * ny <= 1) return i;
+      }
     }
     return -1;
   };
@@ -270,19 +614,22 @@
         const i = regions.indexOf(r);
         if (i >= 0) regions.splice(i, 1);
         d.remove();
-        send({ type: "pick", kind: "region", path: location.pathname + location.search + location.hash, selector: r.el ? selector(r.el) : "", tag: r.el ? r.el.localName : "", text: "", html: "", styles: "", rect: r.rect, erased: true });
+        send({ ...infoFor(r.el, "region", r.rect), text: "", html: "", styles: "", erased: true });
       }, true);
       document.documentElement.append(d);
       eraserEls.push(d);
     }
   };
+
   window.addEventListener("mousedown", (e) => {
     if (!on || (mode !== "region" && mode !== "draw")) return;
     block(e);
     dragStart = { x: e.clientX, y: e.clientY };
     if (mode === "draw") {
       ensureCanvas();
-      drawing = { points: [{ x: e.clientX, y: e.clientY }], rect: null };
+      drawing = drawShape === "freehand"
+        ? { shape: "freehand", points: [{ x: e.clientX, y: e.clientY }], rect: null }
+        : { shape: drawShape, start: { x: e.clientX, y: e.clientY }, end: { x: e.clientX, y: e.clientY }, rect: null };
     } else {
       dragBox?.remove();
       dragBox = document.createElement("div");
@@ -293,7 +640,11 @@
   window.addEventListener("mousemove", (e) => {
     if (!on || !dragStart) return;
     if (mode === "draw" && drawing) {
-      drawing.points.push({ x: e.clientX, y: e.clientY });
+      if (drawing.shape === "freehand") {
+        drawing.points.push({ x: e.clientX, y: e.clientY });
+      } else {
+        drawing.end = constrainEnd(drawing.shape, drawing.start, { x: e.clientX, y: e.clientY }, e.shiftKey);
+      }
       redrawStrokes();
     } else if (mode === "region" && dragBox) {
       const x = Math.min(dragStart.x, e.clientX), y = Math.min(dragStart.y, e.clientY);
@@ -307,27 +658,21 @@
     if (mode === "draw") {
       const stroke = drawing;
       drawing = null;
-      if (!stroke || stroke.points.length < 2) { redrawStrokes(); return; }
-      const xs = stroke.points.map((p) => p.x), ys = stroke.points.map((p) => p.y);
-      stroke.rect = { x: Math.min(...xs), y: Math.min(...ys), width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys) };
-      strokes.push(stroke);
-      // Mode tetap aktif: pengguna bisa menggambar/coretyan lagi atau beralih ke erase.
-      // Vanta menonaktifkan mode (pesan on:false) setelah pick diterima bila perlu.
-      const centerEl = e.target instanceof Element ? document.elementFromPoint(stroke.rect.x + stroke.rect.width / 2, stroke.rect.y + stroke.rect.height / 2) : null;
-      // Preview hanya area coretan (+margin), bukan satu halaman: screenshot body ke canvas,
-      // crop ke rect coretan, komposisikan coretan di atasnya (lihat drawPreview).
-      let image = await drawPreview(stroke.rect, 16);
-      // Validasi hasil: gambar yang gagal dimuat tidak boleh lolos ke chip.
-      if (image) {
-        image = await new Promise((resolve) => {
-          const probe = new Image();
-          const done = (v) => resolve(v);
-          probe.onload = () => done(image);
-          probe.onerror = () => done("");
-          probe.src = image;
-        });
+      if (!stroke) { redrawStrokes(); return; }
+      if (stroke.shape === "freehand") {
+        if (stroke.points.length < 2) { redrawStrokes(); return; }
+      } else {
+        stroke.end = constrainEnd(stroke.shape, stroke.start, { x: e.clientX, y: e.clientY }, e.shiftKey);
+        if (Math.hypot(stroke.end.x - stroke.start.x, stroke.end.y - stroke.start.y) < 6) {
+          redrawStrokes();
+          return;
+        }
       }
-      send({ ...infoFor(centerEl instanceof Element ? centerEl : document.body, "draw", stroke.rect), image });
+      stroke.rect = shapeBounds(stroke);
+      strokes.push(stroke);
+      redrawStrokes();
+      // Jangan langsung kirim ke chat; tunggu user menekan tombol Kirim setelah selesai menggambar.
+      emitDrawState();
       return;
     }
     if (mode === "region") {
@@ -336,7 +681,11 @@
       if (rect.width < 8 || rect.height < 8) return;
       const el = containingEl(rect);
       regions.push({ rect, el });
-      send({ ...infoFor(el, "region", rect), image: await snap(el) });
+      // Tunggu repaint agar kotak seleksi biru tidak ikut tertangkap di screenshot wilayah.
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const payload = infoForRegion(rect, "region");
+      const image = nativeMode ? "" : await captureRect(rect, 0, false);
+      send({ ...payload, viewport: { width: innerWidth, height: innerHeight }, image });
     }
   }, true);
   window.addEventListener("click", (e) => {
@@ -345,7 +694,8 @@
     const i = hitStroke(e.clientX, e.clientY);
     if (i >= 0) {
       const [s] = strokes.splice(i, 1);
-      redactRedraw();
+      redrawStrokes();
+      emitDrawState();
       send({ ...infoFor(document.body, "draw", s.rect), erased: true });
       return;
     }
@@ -356,83 +706,391 @@
       send({ ...infoFor(r.el, "region", r.rect), erased: true });
     }
   }, true);
-  const redactRedraw = () => redrawStrokes();
-  // Mode erase dimulai: tampilkan target kotak wilayah agar bisa diklik.
-  const origMessage = null;
-  window.addEventListener("resize", () => { if (on && mode === "draw") { const old = canvas; canvas = null; old?.remove(); ensureCanvas(); redrawStrokes(); } });
+  window.addEventListener("resize", () => {
+    if (canvas && (strokes.length || (on && mode === "draw"))) {
+      const old = canvas;
+      canvas = null;
+      old?.remove();
+      ensureCanvas();
+      redrawStrokes();
+    }
+  });
   window.addEventListener("click", async (e) => {
     if (!on || mode !== "select" || !(e.target instanceof Element)) return;
     block(e);
     const el = e.target;
-    const cs = getComputedStyle(el);
-    const styles = ["display", "width", "height", "margin", "padding", "gap", "color", "background-color", "font-family", "font-size", "font-weight", "border", "border-radius"]
-      .map((k) => `${k}: ${cs.getPropertyValue(k)}`)
-      .join("; ");
     stop();
     send({
-      type: "pick",
-      kind: "select",
-      path: location.pathname + location.search + location.hash,
-      selector: selector(el),
-      tag: el.localName,
-      text: (el.innerText || "").trim().slice(0, 200),
-      html: el.outerHTML.slice(0, 800),
-      styles,
+      ...infoFor(el, "select"),
       image: await snap(el),
     });
   }, true);
 
-  // Perintah dari agent (tool MCP vanta-browser), lewat Vanta.
-  const find = (sel) => {
-    const el = document.querySelector(sel);
-    if (!el) throw new Error(`Elemen tidak ditemukan: ${sel}`);
+  // --- Sistem Ref (@e1, @e2, ...) & Perintah Otomasi Agent ---
+  const refMap = new Map();
+  const resolveEl = (selOrRef) => {
+    const raw = String(selOrRef || "").trim();
+    if (!raw) throw new Error("Selector atau ref elemen wajib diisi.");
+    if (/^@?e\d+$/i.test(raw)) {
+      const key = raw.startsWith("@") ? raw.toLowerCase() : `@${raw.toLowerCase()}`;
+      const el = refMap.get(key);
+      if (!el || !el.isConnected) {
+        throw new Error(`Ref ${key} tidak lagi valid di halaman; jalankan browser_snapshot ulang.`);
+      }
+      return el;
+    }
+    const el = document.querySelector(raw);
+    if (!el) throw new Error(`Elemen tidak ditemukan: ${raw}`);
     return el;
   };
+
   const visible = (el) => {
     const r = el.getBoundingClientRect();
     const cs = getComputedStyle(el);
-    return r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none";
+    return r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none" && cs.opacity !== "0";
   };
-  const label = (el) =>
-    (el.getAttribute("aria-label") || el.innerText || el.value || el.placeholder || el.title || el.getAttribute("alt") || "").trim().replace(/\s+/g, " ").slice(0, 80);
+
+  const accessibleLabel = (el) => {
+    const labelledBy = el.getAttribute("aria-labelledby");
+    if (labelledBy) {
+      const text = labelledBy.split(/\s+/).map((id) => document.getElementById(id)?.innerText || "").join(" ").trim();
+      if (text) return text.replace(/\s+/g, " ").slice(0, 100);
+    }
+    if (el.id) {
+      const forLabel = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+      if (forLabel?.innerText?.trim()) return forLabel.innerText.trim().replace(/\s+/g, " ").slice(0, 100);
+    }
+    return (
+      el.getAttribute("aria-label") ||
+      el.innerText ||
+      el.placeholder ||
+      el.title ||
+      el.getAttribute("alt") ||
+      el.getAttribute("name") ||
+      ""
+    ).trim().replace(/\s+/g, " ").slice(0, 100);
+  };
+
+  const roleOf = (el) => {
+    const explicit = el.getAttribute("role");
+    if (explicit) return explicit;
+    const tag = el.localName;
+    if (tag === "a") return "link";
+    if (tag === "button") return "button";
+    if (tag === "select") return "select";
+    if (tag === "textarea") return "textarea";
+    if (tag === "input") return `input:${(el.getAttribute("type") || "text").toLowerCase()}`;
+    return tag;
+  };
+
+  const formatRefLine = (ref, el) => {
+    const role = roleOf(el);
+    const label = accessibleLabel(el);
+    const flags = [];
+    if (el.disabled || el.getAttribute("aria-disabled") === "true") flags.push("disabled");
+    if (el.checked || el.getAttribute("aria-checked") === "true") flags.push("checked");
+    if (el.getAttribute("aria-expanded") === "true") flags.push("expanded");
+    if (el.getAttribute("aria-selected") === "true") flags.push("selected");
+    const val = (el.localName === "input" && !["checkbox", "radio", "password", "submit", "button"].includes((el.type || "").toLowerCase())) || el.localName === "textarea" || el.localName === "select"
+      ? String(el.value || "").slice(0, 80)
+      : "";
+    const href = el.localName === "a" ? (el.getAttribute("href") || "").slice(0, 100) : "";
+    let line = `${ref} [${role}]`;
+    if (label) line += ` ${JSON.stringify(label)}`;
+    if (val) line += ` value=${JSON.stringify(val)}`;
+    if (href) line += ` -> ${href}`;
+    if (flags.length) line += ` (${flags.join(", ")})`;
+    return line;
+  };
+
+  const errorSummary = () => ({
+    consoleErrors: consoleLogs.filter((l) => l.level === "error").length,
+    consoleWarnings: consoleLogs.filter((l) => l.level === "warn").length,
+    networkFailed: networkLogs.filter((n) => !n.ok).length,
+  });
+
+  const INTERACTIVE_QUERY = [
+    "a[href]",
+    "button",
+    "input:not([type=hidden])",
+    "textarea",
+    "select",
+    "summary",
+    "[role=button]",
+    "[role=link]",
+    "[role=tab]",
+    "[role=menuitem]",
+    "[role=checkbox]",
+    "[role=radio]",
+    "[role=switch]",
+    "[role=combobox]",
+    "[role=option]",
+    "[role=textbox]",
+    "[contenteditable=true]",
+  ].join(", ");
+
   const commands = {
-    snapshot() {
-      const interactive = [...document.querySelectorAll("a[href], button, input, textarea, select, [role=button], [role=link], [role=tab], [contenteditable=true]")]
-        .filter(visible)
-        .slice(0, 150)
-        .map((el) => ({ tag: el.localName, type: el.getAttribute("type") || undefined, label: label(el), selector: selector(el) }));
-      return { url: location.href, title: document.title, text: (document.body?.innerText || "").slice(0, 12000), interactive };
+    status() {
+      return {
+        url: location.href,
+        title: document.title,
+        viewport: { width: innerWidth, height: innerHeight },
+        errors: errorSummary(),
+      };
     },
-    html({ selector: sel }) {
-      return (sel ? find(sel) : document.body).outerHTML.slice(0, 20000);
+    snapshot(args = {}) {
+      refMap.clear();
+      const interactiveOnly = Boolean(args.interactiveOnly);
+      const maxText = Math.min(Math.max(Number(args.maxText) || 8000, 0), 20000);
+      const els = [...document.querySelectorAll(INTERACTIVE_QUERY)].filter(visible).slice(0, 200);
+      const elements = els.map((el, idx) => {
+        const ref = `@e${idx + 1}`;
+        refMap.set(ref, el);
+        return formatRefLine(ref, el);
+      });
+      const out = {
+        url: location.href,
+        title: document.title,
+        viewport: { width: innerWidth, height: innerHeight },
+        scroll: {
+          x: Math.round(scrollX),
+          y: Math.round(scrollY),
+          maxY: Math.max(0, (document.documentElement?.scrollHeight || 0) - innerHeight),
+        },
+        errors: errorSummary(),
+        elements,
+      };
+      if (!interactiveOnly && maxText > 0) {
+        out.text = (document.body?.innerText || "").trim().slice(0, maxText);
+      }
+      return out;
     },
-    click({ selector: sel }) {
-      const el = find(sel);
-      el.scrollIntoView({ block: "center" });
+    html({ selector: sel } = {}) {
+      const el = sel ? resolveEl(sel) : document.body;
+      return (el?.outerHTML || "").slice(0, 20000);
+    },
+    click({ selector: sel } = {}) {
+      const el = resolveEl(sel);
+      el.scrollIntoView({ behavior: "instant", block: "center" });
+      const r = el.getBoundingClientRect();
+      const opts = { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+      el.dispatchEvent(new PointerEvent("pointerdown", opts));
+      el.dispatchEvent(new MouseEvent("mousedown", opts));
+      el.dispatchEvent(new PointerEvent("pointerup", opts));
+      el.dispatchEvent(new MouseEvent("mouseup", opts));
       el.click();
-      return `Diklik: ${sel}`;
+      return `Diklik: ${sel} (${accessibleLabel(el) || name(el)})`;
     },
-    type({ selector: sel, text, submit }) {
-      const el = find(sel);
+    hover({ selector: sel } = {}) {
+      const el = resolveEl(sel);
+      el.scrollIntoView({ behavior: "instant", block: "center" });
+      const r = el.getBoundingClientRect();
+      const opts = { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+      el.dispatchEvent(new PointerEvent("pointerover", opts));
+      el.dispatchEvent(new PointerEvent("pointerenter", { ...opts, bubbles: false }));
+      el.dispatchEvent(new MouseEvent("mouseover", opts));
+      el.dispatchEvent(new MouseEvent("mouseenter", { ...opts, bubbles: false }));
+      el.dispatchEvent(new MouseEvent("mousemove", opts));
+      return `Hover: ${sel} (${accessibleLabel(el) || name(el)})`;
+    },
+    type({ selector: sel, text = "", submit = false, clear = true } = {}) {
+      const el = resolveEl(sel);
+      el.scrollIntoView({ behavior: "instant", block: "center" });
       el.focus();
+      const nextText = String(text);
       const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-      if (el.isContentEditable) el.textContent = text;
-      else if (setter) setter.call(el, text);
+      if (el.isContentEditable) {
+        el.textContent = clear ? nextText : (el.textContent || "") + nextText;
+      } else if (setter) {
+        setter.call(el, clear ? nextText : (el.value || "") + nextText);
+      } else {
+        el.value = clear ? nextText : (el.value || "") + nextText;
+      }
       el.dispatchEvent(new Event("input", { bubbles: true }));
       el.dispatchEvent(new Event("change", { bubbles: true }));
       if (submit) {
-        el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+        el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }));
+        el.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", bubbles: true }));
         el.form?.requestSubmit();
       }
       return `Diisi: ${sel}`;
     },
-    history({ delta }) {
-      history.go(delta);
+    select({ selector: sel, value = "" } = {}) {
+      const el = resolveEl(sel);
+      const target = String(value);
+      if (el.localName === "select") {
+        const opts = [...el.options];
+        const match =
+          opts.find((o) => o.value === target) ||
+          opts.find((o) => o.text.trim() === target) ||
+          opts.find((o) => o.text.trim().toLowerCase() === target.toLowerCase());
+        if (!match) throw new Error(`Opsi tidak ditemukan di ${sel}: ${target}`);
+        el.value = match.value;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+        return `Dipilih: ${match.text.trim()} (${match.value})`;
+      }
+      throw new Error(`Elemen ${sel} bukan <select>. Gunakan browser_click untuk combobox kustom.`);
+    },
+    press({ key, selector: sel } = {}) {
+      const k = String(key || "");
+      if (!k) throw new Error("Parameter key wajib diisi.");
+      const el = sel ? resolveEl(sel) : (document.activeElement || document.body);
+      if (sel && typeof el.focus === "function") el.focus();
+      const code = k.length === 1 ? `Key${k.toUpperCase()}` : k;
+      const down = new KeyboardEvent("keydown", { key: k, code, bubbles: true, cancelable: true });
+      const notPrevented = el.dispatchEvent(down);
+      if (k === "Enter" && notPrevented && el.form) {
+        el.form.requestSubmit();
+      }
+      el.dispatchEvent(new KeyboardEvent("keyup", { key: k, code, bubbles: true }));
+      return `Tombol ditekan: ${k}`;
+    },
+    scroll({ direction = "down", amount = 500, selector: sel } = {}) {
+      if (sel) {
+        const el = resolveEl(sel);
+        el.scrollIntoView({ behavior: "instant", block: "center" });
+      } else {
+        const px = Number(amount) || 500;
+        switch (direction) {
+          case "up": window.scrollBy(0, -px); break;
+          case "down": window.scrollBy(0, px); break;
+          case "left": window.scrollBy(-px, 0); break;
+          case "right": window.scrollBy(px, 0); break;
+          case "top": window.scrollTo(0, 0); break;
+          case "bottom": window.scrollTo(0, document.documentElement?.scrollHeight || 0); break;
+          default: window.scrollBy(0, px); break;
+        }
+      }
+      return {
+        x: Math.round(scrollX),
+        y: Math.round(scrollY),
+        maxY: Math.max(0, (document.documentElement?.scrollHeight || 0) - innerHeight),
+      };
+    },
+    async wait({ selector: sel, text, timeoutMs = 10000 } = {}) {
+      if (!sel && !text) throw new Error("Isi selector atau text untuk browser_wait.");
+      const deadline = Date.now() + Math.min(Math.max(Number(timeoutMs) || 10000, 100), 30000);
+      while (Date.now() < deadline) {
+        let matched = true;
+        if (sel) {
+          try {
+            const el = resolveEl(sel);
+            if (!visible(el)) matched = false;
+          } catch {
+            matched = false;
+          }
+        }
+        if (matched && text) {
+          if (!(document.body?.innerText || "").includes(String(text))) matched = false;
+        }
+        if (matched) return { matched: true, url: location.href, title: document.title };
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error(`Waktu habis menunggu ${sel ? `elemen "${sel}"` : `teks "${text}"`}.`);
+    },
+    console({ level = "all", limit = 50, clear = false } = {}) {
+      const lv = String(level || "all").toLowerCase();
+      const filtered = lv === "all" ? consoleLogs : consoleLogs.filter((x) => x.level === lv);
+      const max = Math.min(Math.max(Number(limit) || 50, 1), MAX_BUFFER);
+      const items = filtered.slice(-max);
+      if (clear) consoleLogs.length = 0;
+      return { total: filtered.length, items };
+    },
+    network({ failedOnly = false, limit = 50, clear = false } = {}) {
+      const filtered = failedOnly ? networkLogs.filter((x) => !x.ok) : networkLogs;
+      const max = Math.min(Math.max(Number(limit) || 50, 1), MAX_BUFFER);
+      const items = filtered.slice(-max);
+      if (clear) networkLogs.length = 0;
+      return { total: filtered.length, items };
+    },
+    async screenshot({ selector: sel, fullPage = false } = {}) {
+      const shot = shotLib();
+      if (!shot?.domToCanvas) throw new Error("Renderer screenshot DOM tidak tersedia.");
+      const target = sel ? resolveEl(sel) : document.body;
+      const ctx = await shot.createContext(target, { timeout: 6000, backgroundColor: backdrop(target) });
+      const fullCanvas = await shot.domToCanvas(ctx);
+      if (sel || fullPage) {
+        return {
+          dataUrl: fullCanvas.toDataURL("image/png"),
+          caption: sel ? `Screenshot elemen ${sel} (${location.href})` : `Screenshot halaman penuh (${location.href})`,
+        };
+      }
+      // Crop ke viewport saat ini
+      const dpr = Math.min(2, devicePixelRatio || 1);
+      const out = document.createElement("canvas");
+      out.width = Math.max(1, Math.round(innerWidth * dpr));
+      out.height = Math.max(1, Math.round(innerHeight * dpr));
+      const octx = out.getContext("2d");
+      const br = document.body.getBoundingClientRect();
+      const sx = fullCanvas.width / (br.width || fullCanvas.width);
+      const sy = fullCanvas.height / (br.height || fullCanvas.height);
+      octx.fillStyle = backdrop(document.body);
+      octx.fillRect(0, 0, out.width, out.height);
+      octx.drawImage(fullCanvas, -br.left * sx, -br.top * sy, innerWidth * sx, innerHeight * sy, 0, 0, out.width, out.height);
+      return {
+        dataUrl: out.toDataURL("image/png"),
+        caption: `Screenshot viewport (${location.href})`,
+      };
+    },
+    history({ delta = 0 } = {}) {
+      history.go(Number(delta) || 0);
       return "ok";
     },
-    async eval({ expression }) {
-      const value = await (0, eval)(expression);
+    drawShape({ shape } = {}) {
+      if (typeof shape === "string" && DRAW_SHAPES.includes(shape)) drawShape = shape;
+      emitDrawState();
+      return { shape: drawShape, count: strokes.length };
+    },
+    drawUndo() {
+      if (strokes.length) {
+        strokes.pop();
+        redrawStrokes();
+        emitDrawState();
+      }
+      return { count: strokes.length };
+    },
+    drawClear() {
+      strokes.length = 0;
+      drawing = null;
+      redrawStrokes();
+      emitDrawState();
+      return { count: 0 };
+    },
+    async drawCommit({ includeImage = true, pad = 20 } = {}) {
+      if (!strokes.length) throw new Error("Belum ada coretan untuk dikirim.");
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const s of strokes) {
+        const b = s.rect || shapeBounds(s);
+        if (b.x < minX) minX = b.x;
+        if (b.y < minY) minY = b.y;
+        if (b.x + b.width > maxX) maxX = b.x + b.width;
+        if (b.y + b.height > maxY) maxY = b.y + b.height;
+      }
+      const x = Math.max(0, Math.floor(minX - pad));
+      const y = Math.max(0, Math.floor(minY - pad));
+      const width = Math.max(1, Math.min(innerWidth - x, Math.ceil(maxX - minX + pad * 2)));
+      const height = Math.max(1, Math.min(innerHeight - y, Math.ceil(maxY - minY + pad * 2)));
+      const unionRect = { x, y, width, height };
+      const payload = infoForRegion(unionRect, "draw");
+      const image = includeImage ? await captureRect(unionRect, 0, true) : "";
+      const shapes = [...new Set(strokes.map((s) => s.shape || "freehand"))];
+      return {
+        ...payload,
+        rect: unionRect,
+        viewport: { width: innerWidth, height: innerHeight },
+        shapes,
+        count: strokes.length,
+        image,
+      };
+    },
+    async captureRect({ rect, pad = 0, includeCanvas = false } = {}) {
+      if (!rect || typeof rect.width !== "number" || typeof rect.height !== "number") return { image: "" };
+      return { image: await captureRect(rect, pad, includeCanvas) };
+    },
+    async eval({ expression } = {}) {
+      const value = await (0, eval)(String(expression || ""));
       try {
         return JSON.parse(JSON.stringify(value ?? null));
       } catch {
@@ -440,27 +1098,75 @@
       }
     },
   };
-  window.addEventListener("message", async (e) => {
-    if (e.source !== window.parent || e.data?.vanta !== "cmd") return;
-    const { id, name, args } = e.data;
-    try {
-      const fn = commands[name];
-      if (!fn) throw new Error(`Perintah tidak dikenal: ${name}`);
-      send({ type: "result", id, ok: true, result: await fn(args || {}) });
-    } catch (err) {
-      send({ type: "result", id, ok: false, result: String(err?.message || err) });
-    }
-  });
 
-  // Laporkan halaman aktif (termasuk perpindahan rute SPA).
-  let last = "";
-  const report = () => {
-    const now = location.pathname + location.search + location.hash;
-    if (now !== last) {
-      last = now;
-      send({ type: "nav", path: now, title: document.title });
-    }
-  };
-  window.addEventListener("load", report);
-  setInterval(report, 500);
+  // --- Expose bridge API ---
+  if (nativeMode) {
+    const pendingCmds = new Map();
+    const api = {
+      setPick: setPickMode,
+      drainEvents() {
+        const events = queuedEvents.splice(0, queuedEvents.length);
+        return {
+          url: location.href,
+          title: document.title,
+          errors: errorSummary(),
+          events,
+        };
+      },
+      startCmd(id, cmdName, args) {
+        const fn = commands[cmdName];
+        if (!fn) return { done: true, ok: false, result: `Perintah tidak dikenal: ${cmdName}` };
+        try {
+          const out = fn(args || {});
+          if (out && typeof out.then === "function") {
+            pendingCmds.set(id, { done: false });
+            out.then(
+              (val) => pendingCmds.set(id, { done: true, ok: true, result: val }),
+              (err) => pendingCmds.set(id, { done: true, ok: false, result: String(err?.message || err) }),
+            );
+            return { done: false };
+          }
+          return { done: true, ok: true, result: out };
+        } catch (err) {
+          return { done: true, ok: false, result: String(err?.message || err) };
+        }
+      },
+      pollCmd(id) {
+        const entry = pendingCmds.get(id);
+        if (!entry) return { done: true, ok: false, result: "Perintah tidak ditemukan." };
+        if (entry.done) pendingCmds.delete(id);
+        return entry;
+      },
+    };
+    Object.defineProperty(window, bridgeKey, {
+      value: api,
+      configurable: false,
+      enumerable: false,
+      writable: false,
+    });
+  } else {
+    window.addEventListener("message", async (e) => {
+      if (e.source !== window.parent || e.data?.vanta !== "cmd") return;
+      const { id, name: cmdName, args } = e.data;
+      try {
+        const fn = commands[cmdName];
+        if (!fn) throw new Error(`Perintah tidak dikenal: ${cmdName}`);
+        send({ type: "result", id, ok: true, result: await fn(args || {}) });
+      } catch (err) {
+        send({ type: "result", id, ok: false, result: String(err?.message || err) });
+      }
+    });
+
+    // Laporkan halaman aktif di mode iframe (termasuk perpindahan rute SPA).
+    let last = "";
+    const report = () => {
+      const now = location.pathname + location.search + location.hash;
+      if (now !== last) {
+        last = now;
+        send({ type: "nav", path: now, title: document.title });
+      }
+    };
+    window.addEventListener("load", report);
+    setInterval(report, 500);
+  }
 })();

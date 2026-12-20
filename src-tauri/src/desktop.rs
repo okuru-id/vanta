@@ -9,15 +9,23 @@ static INJECTED_WEBVIEW_ENV: std::sync::OnceLock<Vec<&'static str>> = std::sync:
 /// Variabel yang disuntikkan Vanta dilepas kembali saat menjalankan terminal atau agent CLI.
 #[cfg(target_os = "linux")]
 pub(crate) fn configure_webview_env() {
-    const DEFAULTS: [(&str, &str); 5] = [
-        // JSC menskalakan ambang GC dari total RAM fisik; batasi agar GC lebih cepat bekerja
-        // tanpa terlalu agresif memicu jeda main-thread saat streaming.
-        ("JSC_forceRAMSize", "536870912"),
-        ("JSC_aggressiveHeapThresholdInMB", "256"),
+    const DEFAULTS: [(&str, &str); 9] = [
+        // JSC menskalakan ambang GC dari total RAM fisik; batasi ketat agar WebKitWebProcess
+        // bertahan di kisaran ~100 MB+ tanpa mematikan proses webview.
+        ("JSC_forceRAMSize", "134217728"),
+        ("JSC_aggressiveHeapThresholdInMB", "48"),
+        ("JSC_criticalGCMemoryThreshold", "0.75"),
+        // Nonaktifkan FTL JIT (tier-4 B3/Air): menghemat puluhan MiB buffer JIT & arena kompilator;
+        // LLInt + Baseline + DFG JIT tetap aktif agar UI responsif.
+        ("JSC_useFTLJIT", "0"),
+        // Batasi thread painting Skia agar arena driver/command-buffer tetap kecil
+        // tanpa mematikan akselerasi GPU (menghindari bug resize WebKitGTK 2.52+).
+        ("WEBKIT_SKIA_GPU_PAINTING_THREADS", "1"),
+        ("WEBKIT_SKIA_CPU_PAINTING_THREADS", "1"),
         // Batasi arena dan ambang mmap/trim glibc pada WebKitWebProcess & WebKitNetworkProcess.
         ("MALLOC_ARENA_MAX", "2"),
-        ("MALLOC_MMAP_THRESHOLD_", "524288"),
-        ("MALLOC_TRIM_THRESHOLD_", "131072"),
+        ("MALLOC_MMAP_THRESHOLD_", "131072"),
+        ("MALLOC_TRIM_THRESHOLD_", "65536"),
     ];
     let _ = INJECTED_WEBVIEW_ENV.get_or_init(|| {
         let mut injected = Vec::new();
@@ -30,6 +38,17 @@ pub(crate) fn configure_webview_env() {
         injected
     });
 }
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn trim_host_heap() {
+    // SAFETY: malloc_trim(0) aman dipanggil kapan saja untuk mengembalikan halaman heap bebas ke OS.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn trim_host_heap() {}
 
 /// Hapus variabel env WebView yang disuntikkan Vanta agar tidak diwariskan ke shell/agent user.
 #[cfg(target_os = "linux")]
@@ -50,11 +69,15 @@ fn configure_memory_pressure() {
     ONCE.call_once(|| {
         use webkit2gtk::{MemoryPressureSettings, WebsiteDataManager};
         let mut settings = MemoryPressureSettings::new();
-        settings.set_memory_limit(512);
-        settings.set_conservative_threshold(0.65);
-        settings.set_strict_threshold(0.85);
+        // Batasi anggaran memori WebKitWebProcess agar total Vanta tetap di kisaran ~100 MB+ PSS.
+        // kill_threshold = 0.0 wajib dipertahankan supaya WebKit melepas cache/GC, bukan membunuh proses.
+        // Setel strict_threshold lebih dulu karena default WebKitGTK adalah 0.5 (conservative = 0.33);
+        // menyetel conservative >= 0.5 sebelum strict memicu assertion CRITICAL di WebKitGTK.
+        settings.set_memory_limit(128);
+        settings.set_strict_threshold(0.80);
+        settings.set_conservative_threshold(0.60);
         settings.set_kill_threshold(0.0);
-        settings.set_poll_interval(30.0);
+        settings.set_poll_interval(10.0);
         WebsiteDataManager::set_memory_pressure_settings(&mut settings);
     });
 }
@@ -115,6 +138,7 @@ pub(crate) fn hidden(app: &AppHandle) {
             }
         });
     }
+    trim_host_heap();
 }
 
 pub(crate) fn loading(app: &AppHandle) {
@@ -239,7 +263,9 @@ pub(crate) fn sleep_main(window: tauri::WebviewWindow, view: String) {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn destroyed(app: &AppHandle) {
-    if app.state::<Desktop>().0.lock().unwrap().destroyed() {
+    let reopen = app.state::<Desktop>().0.lock().unwrap().destroyed();
+    trim_host_heap();
+    if reopen {
         // Wait until Tauri has finished removing the old window's listeners.
         let handle = app.clone();
         gtk::glib::idle_add_once(move || crate::tray::show_window(&handle));

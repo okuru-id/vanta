@@ -55,7 +55,7 @@ onMounted(focus);
 </script>
 
 <template>
-  <div class="fixed inset-0 z-[100] flex flex-col bg-background text-foreground">
+  <div data-vanta-overlay="lock" class="fixed inset-0 z-[100] flex flex-col bg-background text-foreground">
     <div data-tauri-drag-region class="flex h-12 shrink-0 items-center" :class="isMac ? 'justify-start pl-1' : 'justify-end pr-2'">
       <WindowControls :mac="isMac" />
     </div>

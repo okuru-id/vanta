@@ -621,24 +621,33 @@ pub async fn pi_provider_config(cwd: String, agent_dir: Option<String>) -> Resul
     Ok(PiProviderConfig { agent_dir: dir, providers })
 }
 
+pub(crate) async fn shell_env_var(cwd: &Path, name: &str) -> Option<String> {
+    if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        let mut process = shell(&format!("printenv {name}"));
+        process.current_dir(cwd);
+        run_output(process, PROBE_TIMEOUT).await.ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .and_then(|out| out.lines().last().map(str::to_owned))
+            .filter(|val| !val.is_empty())
+            .or_else(|| std::env::var(name).ok().filter(|val| !val.is_empty()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = cwd;
+        std::env::var(name).ok().filter(|val| !val.is_empty())
+    }
+}
+
 pub(crate) async fn pi_agent_dir(cwd: &str, agent_dir: Option<String>) -> Result<PathBuf, String> {
     let cwd = PathBuf::from(crate::acp::workdir(cwd)?);
     let agent_dir = match agent_dir {
         Some(dir) => Some(dir),
-        None => {
-            #[cfg(unix)]
-            {
-                let mut process = shell("printenv PI_CODING_AGENT_DIR");
-                process.current_dir(&cwd);
-                run_output(process, PROBE_TIMEOUT).await.ok()
-                    .filter(|out| out.status.success())
-                    .and_then(|out| String::from_utf8(out.stdout).ok())
-                    .and_then(|out| out.lines().last().map(str::to_owned))
-                    .or_else(|| std::env::var("PI_CODING_AGENT_DIR").ok())
-            }
-            #[cfg(not(unix))]
-            std::env::var("PI_CODING_AGENT_DIR").ok()
-        }
+        None => shell_env_var(&cwd, "PI_CODING_AGENT_DIR").await,
     };
     let home = dirs::home_dir().ok_or_else(unavailable)?;
     Ok(match agent_dir.as_deref().filter(|dir| !dir.is_empty()) {
@@ -674,7 +683,7 @@ pub struct PiModelDetails {
 }
 
 impl PiModelDetails {
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.name.is_none()
             && self.context_window.is_none()
             && self.max_tokens.is_none()
@@ -727,7 +736,7 @@ fn pi_default_env_key(id: &str) -> String {
     format!("$VANTA_PI_KEY_{suffix}")
 }
 
-fn mask_pi_comments(content: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn mask_pi_comments(content: &str) -> std::borrow::Cow<'_, str> {
     // Pi allows JSON comments. Match quoted strings first so URLs and key values stay intact.
     static TOKENS: OnceLock<regex::Regex> = OnceLock::new();
     TOKENS.get_or_init(|| regex::Regex::new(r#""(?:[^"\\]|\\.)*"|//[^\r\n]*|(?s:/\*.*?\*/)"#).unwrap())
@@ -839,7 +848,7 @@ fn pi_provider_not_found() -> String {
     tr("Provider Pi tidak ditemukan di models.json.", "Pi provider was not found in models.json.").into()
 }
 
-fn parse_pi_base_url(raw: &str) -> Result<String, String> {
+pub(crate) fn parse_pi_base_url(raw: &str) -> Result<String, String> {
     let url = url::Url::parse(raw.trim()).ok().filter(|url| {
         matches!(url.scheme(), "http" | "https") && url.host().is_some() && url.username().is_empty()
             && url.password().is_none() && url.query().is_none() && url.fragment().is_none()
@@ -847,7 +856,7 @@ fn parse_pi_base_url(raw: &str) -> Result<String, String> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
-fn validate_pi_models(models: &[String], allow_empty: bool) -> Result<(), String> {
+pub(crate) fn validate_pi_models(models: &[String], allow_empty: bool) -> Result<(), String> {
     if (!allow_empty && models.is_empty()) || models.iter().any(|id| {
         id.is_empty() || id.starts_with('-') || id.chars().any(|c| c.is_whitespace() || c.is_control())
     }) {
@@ -856,7 +865,7 @@ fn validate_pi_models(models: &[String], allow_empty: bool) -> Result<(), String
     Ok(())
 }
 
-fn validate_pi_model_details(details: &HashMap<String, PiModelDetails>) -> Result<(), String> {
+pub(crate) fn validate_pi_model_details(details: &HashMap<String, PiModelDetails>) -> Result<(), String> {
     for item in details.values() {
         if item.context_window == Some(0) {
             return Err(tr("Context window model harus lebih besar dari 0.", "Model context window must be greater than 0.").into());
@@ -868,7 +877,7 @@ fn validate_pi_model_details(details: &HashMap<String, PiModelDetails>) -> Resul
     Ok(())
 }
 
-fn parse_positive_u64(value: &Value) -> Option<u64> {
+pub(crate) fn parse_positive_u64(value: &Value) -> Option<u64> {
     if let Some(n) = value.as_u64() {
         return (n > 0).then_some(n);
     }
@@ -888,7 +897,7 @@ fn parse_positive_u64(value: &Value) -> Option<u64> {
     None
 }
 
-fn sanitize_pi_input_modalities(value: Option<&Value>) -> Option<Vec<String>> {
+pub(crate) fn sanitize_pi_input_modalities(value: Option<&Value>) -> Option<Vec<String>> {
     let arr = value?.as_array()?;
     let mut has_text = false;
     let mut has_image = false;
@@ -909,7 +918,7 @@ fn sanitize_pi_input_modalities(value: Option<&Value>) -> Option<Vec<String>> {
     }
 }
 
-fn sanitize_pi_input_slice(values: &[String]) -> Option<Vec<String>> {
+pub(crate) fn sanitize_pi_input_slice(values: &[String]) -> Option<Vec<String>> {
     let mut has_text = false;
     let mut has_image = false;
     for raw in values {
@@ -1461,7 +1470,7 @@ async fn resolve_stored_pi_api_key(dir: &Path, provider_id: &str) -> Option<Stri
     None
 }
 
-async fn fetch_pi_models_http(
+pub(crate) async fn fetch_pi_models_http(
     base_url: &str,
     api: Option<&str>,
     api_key: Option<&str>,
@@ -1737,7 +1746,7 @@ fn agent_command_timeout() -> &'static str {
     tr("Waktu tunggu perintah agent habis.", "The agent command timed out.")
 }
 
-async fn run_output(process: std::process::Command, limit: Duration) -> Result<std::process::Output, String> {
+pub(crate) async fn run_output(process: std::process::Command, limit: Duration) -> Result<std::process::Output, String> {
     let child = Command::from(process)
         .kill_on_drop(true)
         .stdin(Stdio::null())

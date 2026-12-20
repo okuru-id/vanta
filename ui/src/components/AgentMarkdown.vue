@@ -302,12 +302,14 @@ const props = defineProps<{
   visible?: boolean;
   cwd?: string;
   mentionable?: boolean;
+  runnable?: boolean;
   search?: ResponseHighlights;
 }>();
 const emit = defineEmits<{
   preview: [image: { name: string; path: string; url: string }];
   mentionImage: [image: { name: string; path: string; url: string }];
   openFile: [target: LocalFileLink];
+  runCommand: [command: string];
 }>();
 
 const ALERT_META: Record<AlertKind, { icon: Component; label: () => string }> = {
@@ -529,8 +531,10 @@ const nodes = computed(() => {
         key: `code#${codeIdx}`,
         code: entry.code,
         lang: entry.lang,
+        runnable: props.runnable,
         search: match && offset !== undefined && match.start < offset + displayedCode(entry.code).length ? search : undefined,
         searchOffset: offset,
+        onRun: (command: string) => emit("runCommand", command),
       });
     }
 

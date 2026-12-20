@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
 import AppTooltip from "@/components/AppTooltip.vue";
+import SpinIcon from "@/components/SpinIcon.vue";
 import { matchesShortcut, shortcutLabel, withShortcut } from "@/lib/shortcuts";
 import { computed, defineAsyncComponent, nextTick, reactive, ref, shallowRef, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
@@ -501,11 +502,12 @@ const downloadTitle = computed(() => transferTitle("remote", false));
               <Button
                 size="icon-xs"
                 variant="ghost"
+                class="transition-colors"
                 :disabled="!ready(side)"
                 :aria-label="t('Muat ulang', 'Refresh')"
                 @click="browse(side, panes[side].listing?.path, panes[side].selected)"
               >
-                <RefreshCw :class="panes[side].loading && 'animate-spin'" />
+                <SpinIcon :spinning="panes[side].loading"><RefreshCw /></SpinIcon>
               </Button>
             </AppTooltip>
           </header>
@@ -606,7 +608,7 @@ const downloadTitle = computed(() => transferTitle("remote", false));
                         type="button"
                         variant="ghost"
                         size="xs"
-                        class="h-8 min-w-0 flex-1 gap-1 px-2 text-[11px] font-bold tracking-[1px] uppercase hover:bg-transparent hover:text-foreground"
+                        class="h-8 min-w-0 flex-1 gap-1 px-2 text-[11px] font-bold tracking-[1px] uppercase hover:bg-transparent dark:hover:bg-transparent hover:text-accent-foreground"
                         :class="[col === 'size' ? 'justify-end' : 'justify-start', panes[side].sort.key === col ? 'text-foreground' : 'text-foreground/75']"
                         @click="sortBy(side, col)"
                       >

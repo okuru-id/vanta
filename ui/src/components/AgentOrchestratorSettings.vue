@@ -306,9 +306,9 @@ async function remove(orchestrator: AgentOrchestrator) {
           <TableHeader>
             <TableRow>
               <TableHead v-for="column in sortColumns" :key="column.key" scope="col" :aria-sort="sortKey === column.key ? (descending ? 'descending' : 'ascending') : undefined">
-                <Button type="button" size="sm" variant="ghost" class="-ml-2 px-2 text-[11px] font-bold tracking-[1px] uppercase" @click="sortBy(column.key)">
+                <Button type="button" size="sm" variant="ghost" class="max-w-full gap-1 px-0 has-[>svg]:px-0 text-[11px] font-bold tracking-[1px] uppercase hover:bg-transparent dark:hover:bg-transparent hover:text-accent-foreground" @click="sortBy(column.key)">
                   {{ column.label }}
-                  <component :is="sortKey !== column.key ? ArrowDownUp : descending ? ArrowDown : ArrowUp" class="size-3.5 text-muted-foreground" aria-hidden="true" />
+                  <component :is="sortKey !== column.key ? ArrowDownUp : descending ? ArrowDown : ArrowUp" class="size-3.5 shrink-0" :class="sortKey !== column.key && 'text-muted-foreground'" aria-hidden="true" />
                 </Button>
               </TableHead>
               <TableHead class="text-right">{{ t("Aksi", "Actions") }}</TableHead>

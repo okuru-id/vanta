@@ -1,21 +1,31 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { Brain, BookOpen, CircleSlash, CircleX, LoaderCircle, Pencil, Search, ShieldAlert, SquareTerminal } from "@lucide/vue";
+import { CircleSlash, CircleX, ShieldAlert } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from "@/components/ui/collapsible";
 import { t } from "@/lib/i18n";
 import { finished, type ActivityItem } from "@/lib/acpTimeline";
+import AgentCategoryIcon from "./AgentCategoryIcon.vue";
 import AgentMarkdown from "./AgentMarkdown.vue";
 import { useToolDetails } from "@/lib/chatDetails";
 import AgentToolDetail from "./AgentToolDetail.vue";
 
 /** One 24px activity row; details mount only while expanded. */
-const props = defineProps<{ item: ActivityItem; permission: boolean; streaming?: boolean; cwd?: string; showCategory?: boolean; order?: number }>();
+const props = defineProps<{
+  item: ActivityItem;
+  permission: boolean;
+  streaming?: boolean;
+  cwd?: string;
+  showCategory?: boolean;
+  order?: number;
+  visible?: boolean;
+  reducedMotion?: boolean;
+}>();
 const open = defineModel<boolean>("open", { default: false });
 const raw = ref(false);
 
-const ICONS = { thinking: Brain, reading: BookOpen, searching: Search, executing: SquareTerminal, editing: Pencil } as const;
 const tool = computed(() => props.item.tool);
+const active = computed(() => !props.permission && (!!props.streaming || (!!tool.value && !finished(tool.value.status))));
 const title = computed(() => {
   if (tool.value) return tool.value.title || tool.value.name || tool.value.locations?.[0]?.path || tool.value.toolCallId;
   return props.item.thought?.trim().split("\n").find(Boolean)?.replace(/^[#*\s]+|\*+$/g, "") ?? "";
@@ -26,7 +36,7 @@ const state = computed(() => {
   if (!tool.value) return undefined;
   if (status === "failed") return { icon: CircleX, text: t("Gagal", "Failed"), class: "text-destructive" };
   if (status === "cancelled") return { icon: CircleSlash, text: t("Dibatalkan", "Cancelled"), class: "text-muted-foreground" };
-  if (!finished(status)) return { icon: LoaderCircle, text: status === "pending" ? t("Menunggu", "Pending") : t("Berjalan", "Running"), class: "text-muted-foreground", spin: true };
+  if (!finished(status)) return { icon: undefined, text: status === "pending" ? t("Menunggu", "Pending") : t("Berjalan", "Running"), class: "text-muted-foreground" };
   return undefined;
 });
 const { details, failed } = useToolDetails(() => open.value && tool.value ? [tool.value] : []);
@@ -39,8 +49,15 @@ const rawEvent = computed(() => raw.value && open.value ? JSON.stringify(details
       <Button variant="ghost" size="xs" class="h-6 w-full min-w-0 justify-start gap-1.5 px-1.5 font-normal text-muted-foreground hover:text-foreground"
         :data-activity-item="item.index">
         <span v-if="order" class="w-5 shrink-0 text-end text-[11px] tabular-nums opacity-60">{{ order }}</span>
-        <component :is="showCategory ? ICONS[item.category] : state?.icon ?? ICONS[item.category]" class="size-3 shrink-0"
-          :class="[!showCategory && state?.class, !showCategory && state?.spin && 'motion-safe:animate-spin']" />
+        <component :is="state.icon" v-if="!showCategory && state?.icon" class="size-3 shrink-0" :class="state.class" />
+        <AgentCategoryIcon
+          v-else
+          :category="item.category"
+          :active="active"
+          :visible="visible"
+          :reduced-motion="reducedMotion"
+          icon-class="size-3"
+        />
         <span class="min-w-0 flex-1 truncate text-start" :class="tool && 'font-mono text-[11.5px]'" :title="title">{{ title || t("Pikiran agent", "Agent thought") }}</span>
         <span v-if="state" class="shrink-0 text-[11px]" :class="state.class">{{ state.text }}</span>
       </Button>

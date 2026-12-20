@@ -36,7 +36,9 @@ import AgentLogo from "@/components/AgentLogo.vue";
 import AgentQuota from "@/components/AgentQuota.vue";
 import GroupPicker from "@/components/GroupPicker.vue";
 import AgentProviderFields from "@/components/AgentProviderFields.vue";
+import OpenCodeProvidersTab from "@/components/OpenCodeProvidersTab.vue";
 import PasswordInput from "@/components/PasswordInput.vue";
+import SpinIcon from "@/components/SpinIcon.vue";
 import SwitchField from "@/components/SwitchField.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -66,7 +68,7 @@ const agentTable = ref<HTMLElement | null>(null);
 const { width: agentTableWidth } = useElementSize(agentTable);
 const showInlineActions = computed(() => agentTableWidth.value >= 1088);
 
-type ProviderAgent = "OPENCODE" | "JCODE";
+type ProviderAgent = "JCODE";
 
 interface Draft {
   id: string;
@@ -75,6 +77,7 @@ interface Draft {
   cwd: string;
   defaultModel: string;
   piProviders: PiProviders;
+  legacyOpenCodeProviders: AgentProvider[];
   customProviders: Record<ProviderAgent, AgentProviderDraft[]>;
   jcodeDefaultRow: string;
   account: string;
@@ -85,10 +88,13 @@ interface Draft {
 const draft = ref<Draft | null>(null);
 const activeTab = ref<string | number>("general");
 const revealedEnv = reactive(new Set<number>());
-const providerAgent = computed(() => {
+const providerAgent = computed<ProviderAgent | null>(() => {
   const command = draft.value?.command ?? "";
-  return isOpenCode(command) ? "OPENCODE" : isJcode(command) ? "JCODE" : null;
+  return isJcode(command) ? "JCODE" : null;
 });
+const editingOpenCode = computed(() => !!draft.value && isOpenCode(draft.value.command));
+const openCodeProviderCount = ref(0);
+const openCodeFormOpen = ref(false);
 const runtimeLabel = computed(() => {
   const cmd = draft.value?.command ?? "";
   if (!cmd.trim()) return "";
@@ -192,6 +198,22 @@ function setDraftEnvVar(key: string, value: string) {
   else if (index >= 0 && !value) env.splice(index, 1);
   else if (index >= 0) env[index]!.value = value;
 }
+async function persistDraftEnvVar(key: string, value: string) {
+  const d = draft.value;
+  if (!d || !key) return;
+  setDraftEnvVar(key, value);
+  if (!isNew.value) {
+    const persisted = await readAgentEnv(d.id);
+    if (value) persisted[key] = value;
+    else delete persisted[key];
+    await writeAgentEnv(d.id, persisted);
+    const idx = profiles.value.findIndex(p => p.id === d.id);
+    if (idx >= 0) {
+      const existingProfile = profiles.value[idx]!;
+      profiles.value.splice(idx, 1, { ...existingProfile, envKeys: Object.keys(persisted) });
+    }
+  }
+}
 const piFormSelectedModelList = computed(() => providerModels(piProviderForm.value.models));
 const piFormSelectedModels = computed(() => new Set(piFormSelectedModelList.value));
 const filteredSelectedPiModels = computed(() => {
@@ -246,6 +268,14 @@ function piModelTooltip(item: PiConfiguredProvider, modelId: string) {
 watch(editingPi, (active) => {
   if (active && activeTab.value === "model") activeTab.value = "pi-providers";
   else if (!active && activeTab.value === "pi-providers") activeTab.value = "model";
+});
+watch(editingOpenCode, (active) => {
+  if (active && activeTab.value === "model") activeTab.value = "opencode-providers";
+  else if (!active && activeTab.value === "opencode-providers") activeTab.value = "model";
+  if (!active) {
+    openCodeProviderCount.value = 0;
+    openCodeFormOpen.value = false;
+  }
 });
 watch([editingPi, () => draft.value?.id], () => {
   piProviderFormMode.value = null;
@@ -722,7 +752,8 @@ async function edit(p?: AgentProfile, preset?: (typeof catalog)[number], account
   const jcodeRows = rows("JCODE", p?.jcodeProviders);
   draft.value = {
     piProviders: { ...p?.piProviders },
-    customProviders: { OPENCODE: rows("OPENCODE", p?.openCodeProviders), JCODE: jcodeRows },
+    legacyOpenCodeProviders: [...(p?.openCodeProviders ?? [])],
+    customProviders: { JCODE: jcodeRows },
     jcodeDefaultRow: jcodeRows.find(row => row.id === p?.jcodeDefaultProvider)?.rowId ?? "",
     id: p?.id || crypto.randomUUID(),
     name: p?.name || preset?.name || "",
@@ -748,25 +779,17 @@ function addCustomProvider() {
 function setCustomDefault(row: AgentProviderDraft, model: string) {
   const d = draft.value;
   if (!d) return;
-  if (providerAgent.value === "JCODE") {
-    d.jcodeDefaultRow = row.rowId;
-    d.defaultModel = model;
-  } else {
-    d.defaultModel = `${row.id.trim()}/${model}`;
-  }
+  d.jcodeDefaultRow = row.rowId;
+  d.defaultModel = model;
 }
 
 function removeCustomProvider(index: number) {
   const d = draft.value;
   const [row] = customProviderRows.value.splice(index, 1);
   if (!d || !row) return;
-  const id = row.id.trim();
   if (providerAgent.value === "JCODE" && d.jcodeDefaultRow === row.rowId) {
     d.jcodeDefaultRow = "";
     if (providerModels(row.models).includes(d.defaultModel.trim())) d.defaultModel = "";
-  } else if (providerAgent.value === "OPENCODE"
-    && providerModels(row.models).some(model => `${id}/${model}` === d.defaultModel.trim())) {
-    d.defaultModel = "";
   }
 }
 
@@ -805,14 +828,6 @@ async function save() {
       if (key) env[customProviderKey(providerKind, row.id.trim())] = key;
     }
   }
-  if (isOpenCode(d.command)) {
-    const oldProfile = profiles.value.find(profile => profile.id === d.id);
-    const hadModel = oldProfile?.openCodeProviders?.some(provider =>
-      provider.models.some(model => `${provider.id}/${model}` === defaultModel));
-    const retainsModel = providers.some(provider =>
-      provider.models.some(model => `${provider.id}/${model}` === defaultModel));
-    if (hadModel && !retainsModel && defaultModel === oldProfile?.defaultModel) defaultModel = "";
-  }
   const jcodeDefaultProvider = providerKind === "JCODE"
     ? customProviderRows.value.find(row => row.rowId === d.jcodeDefaultRow
       && providerModels(row.models).includes(defaultModel))?.id.trim()
@@ -832,7 +847,7 @@ async function save() {
       envKeys: Object.keys(env),
       defaultOptions: profiles.value.find(p => p.id === d.id && p.command === d.command.trim())?.defaultOptions,
       ...(isPi(d.command) && { piProviders: rememberPiModel(d.piProviders, defaultModel) }),
-      ...(providerKind === "OPENCODE" && providers.length && { openCodeProviders: providers }),
+      ...(isOpenCode(d.command) && d.legacyOpenCodeProviders.length && { openCodeProviders: d.legacyOpenCodeProviders }),
       ...(providerKind === "JCODE" && providers.length && { jcodeProviders: providers }),
       ...(jcodeDefaultProvider && { jcodeDefaultProvider }),
       ...(defaultModel && { defaultModel }),
@@ -963,10 +978,11 @@ watch(highlighted, (id) => {
             <Button
               variant="ghost"
               size="icon"
+              class="transition-colors"
               :disabled="checkingVersions.size > 0 || !!updating"
               :aria-label="t('Cek pembaruan agent', 'Check for agent updates')"
               @click="refreshVersions"
-            ><RefreshCw :class="checkingVersions.size > 0 && 'animate-spin'" /></Button>
+            ><SpinIcon :spinning="checkingVersions.size > 0"><RefreshCw /></SpinIcon></Button>
           </AppTooltip>
           <DropdownMenu>
             <DropdownMenuTrigger as-child>
@@ -1136,7 +1152,7 @@ watch(highlighted, (id) => {
                   <Settings2 class="size-3.5" aria-hidden="true" />
                   <span>{{ t("Umum", "General") }}</span>
                 </TabsTrigger>
-                <TabsTrigger v-if="!editingPi" value="model" class="gap-1.5 text-xs sm:text-sm">
+                <TabsTrigger v-if="!editingPi && !editingOpenCode" value="model" class="gap-1.5 text-xs sm:text-sm">
                   <Cpu class="size-3.5" aria-hidden="true" />
                   <span>{{ t("Model & Provider", "Model & Provider") }}</span>
                   <Badge
@@ -1156,6 +1172,17 @@ watch(highlighted, (id) => {
                     class="ml-0.5 h-4 min-w-4 px-1 text-[10px]"
                   >
                     {{ piConfiguredEntries.length }}
+                  </Badge>
+                </TabsTrigger>
+                <TabsTrigger v-if="editingOpenCode" value="opencode-providers" class="gap-1.5 text-xs sm:text-sm">
+                  <Server class="size-3.5" aria-hidden="true" />
+                  <span>{{ t("Provider OpenCode", "OpenCode Providers") }}</span>
+                  <Badge
+                    v-if="openCodeProviderCount"
+                    variant="secondary"
+                    class="ml-0.5 h-4 min-w-4 px-1 text-[10px]"
+                  >
+                    {{ openCodeProviderCount }}
                   </Badge>
                 </TabsTrigger>
                 <TabsTrigger value="advanced" class="gap-1.5 text-xs sm:text-sm">
@@ -1243,7 +1270,7 @@ watch(highlighted, (id) => {
                 </div>
               </TabsContent>
 
-              <TabsContent v-if="!editingPi" value="model" class="mt-0 space-y-4">
+              <TabsContent v-if="!editingPi && !editingOpenCode" value="model" class="mt-0 space-y-4">
                 <Field class="gap-1.5">
                   <FieldLabel for="agent-default-model">{{ t("Model default", "Default model") }}</FieldLabel>
                   <Input
@@ -1262,11 +1289,9 @@ watch(highlighted, (id) => {
                 <div v-if="providerAgent" class="space-y-3 border-t pt-4">
                   <div class="flex flex-wrap items-start justify-between gap-2">
                     <div class="space-y-0.5">
-                      <p class="text-sm font-medium">
-                        {{ providerAgent === "JCODE" ? t("Provider kustom Jcode", "Custom Jcode providers") : t("Provider kustom OpenCode", "Custom OpenCode providers") }}
-                      </p>
+                      <p class="text-sm font-medium">{{ t("Provider kustom Jcode", "Custom Jcode providers") }}</p>
                       <FieldDescription class="text-xs">{{ t("Tambahkan endpoint yang kompatibel dengan OpenAI Chat Completions.", "Add OpenAI Chat Completions-compatible endpoints.") }}</FieldDescription>
-                      <FieldDescription v-if="providerAgent === 'JCODE' && customProviderRows.length" class="text-xs">
+                      <FieldDescription v-if="customProviderRows.length" class="text-xs">
                         {{ t("Untuk berpindah provider, jadikan model provider tersebut sebagai default lalu buka ulang sesi.", "To switch providers, set a model from that provider as the default and restart the session.") }}
                       </FieldDescription>
                     </div>
@@ -1284,12 +1309,33 @@ watch(highlighted, (id) => {
                     <AgentProviderFields
                       v-for="(row, index) in customProviderRows" :key="row.rowId"
                       v-model="customProviderRows[index]!"
-                      :default-model="providerAgent === 'JCODE' && draft.jcodeDefaultRow === row.rowId ? draft.defaultModel.trim() : undefined"
+                      :default-model="draft.jcodeDefaultRow === row.rowId ? draft.defaultModel.trim() : undefined"
                       @remove="removeCustomProvider(index)"
                       @set-default="setCustomDefault(row, $event)"
                     />
                   </div>
                 </div>
+              </TabsContent>
+
+              <TabsContent
+                v-if="editingOpenCode"
+                value="opencode-providers"
+                force-mount
+                class="mt-0 space-y-4 data-[state=inactive]:hidden"
+              >
+                <OpenCodeProvidersTab
+                  :profile-id="draft.id"
+                  :cwd="draft.cwd"
+                  :default-model="draft.defaultModel"
+                  :env="draft.env"
+                  :legacy-providers="draft.legacyOpenCodeProviders"
+                  @update:default-model="draft.defaultModel = $event"
+                  @set-env="(key, value) => void persistDraftEnvVar(key, value)"
+                  @form-open="openCodeFormOpen = $event"
+                  @count="openCodeProviderCount = $event"
+                  @run="emit('run', $event)"
+                  @clear-legacy="draft.legacyOpenCodeProviders = []"
+                />
               </TabsContent>
 
               <TabsContent v-if="editingPi" value="pi-providers" class="mt-0 space-y-4">
@@ -1741,7 +1787,7 @@ watch(highlighted, (id) => {
             </div>
           </Tabs>
 
-          <DialogFooter v-if="!(activeTab === 'pi-providers' && piProviderFormMode)" class="m-0! shrink-0 items-center py-2!">
+          <DialogFooter v-if="!(activeTab === 'pi-providers' && piProviderFormMode) && !(activeTab === 'opencode-providers' && openCodeFormOpen)" class="m-0! shrink-0 items-center py-2!">
             <Badge
               v-if="draft.bypass"
               variant="outline"

@@ -3,6 +3,7 @@ import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, onUnmounted, ref, watch } from "vue";
 import { Boxes, Clock, LoaderCircle, RefreshCw, ShieldAlert } from "@lucide/vue";
 import AgentLogo from "@/components/AgentLogo.vue";
+import SpinIcon from "@/components/SpinIcon.vue";
 import { toast } from "vue-sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -169,12 +170,12 @@ function groupTitle(group: QuotaGroup) {
                 type="button"
                 variant="ghost"
                 size="icon-xs"
-                class="-my-0.5 -mr-1 size-5 shrink-0 text-muted-foreground hover:text-foreground"
+                class="-my-0.5 -mr-1 size-5 shrink-0 text-muted-foreground transition-colors hover:text-foreground"
                 :disabled="loading"
                 :aria-label="t('Muat ulang kuota', 'Reload quota')"
                 @click="reload"
               >
-                <RefreshCw :class="['size-3', loading && 'animate-spin']" />
+                <SpinIcon :spinning="loading"><RefreshCw class="size-3" /></SpinIcon>
               </Button>
             </AppTooltip>
           </div>
@@ -226,12 +227,12 @@ function groupTitle(group: QuotaGroup) {
             type="button"
             variant="ghost"
             size="icon-xs"
-            class="-my-0.5 -mr-1 size-5 shrink-0 text-muted-foreground hover:text-foreground"
+            class="-my-0.5 -mr-1 size-5 shrink-0 text-muted-foreground transition-colors hover:text-foreground"
             :disabled="loading"
             :aria-label="t('Muat ulang kuota', 'Reload quota')"
             @click="reload"
           >
-            <RefreshCw :class="['size-3', loading && 'animate-spin']" />
+            <SpinIcon :spinning="loading"><RefreshCw class="size-3" /></SpinIcon>
           </Button>
         </AppTooltip>
       </div>
@@ -278,12 +279,12 @@ function groupTitle(group: QuotaGroup) {
           type="button"
           variant="ghost"
           size="icon-xs"
-          class="-mr-1 size-5 shrink-0 text-muted-foreground hover:text-foreground"
+          class="-mr-1 size-5 shrink-0 text-muted-foreground transition-colors hover:text-foreground"
           :disabled="loading"
           :aria-label="t('Muat ulang kuota', 'Reload quota')"
           @click="reload"
         >
-          <RefreshCw :class="loading && 'animate-spin'" />
+          <SpinIcon :spinning="loading"><RefreshCw /></SpinIcon>
         </Button>
       </AppTooltip>
     </span>
@@ -320,12 +321,12 @@ function groupTitle(group: QuotaGroup) {
           type="button"
           variant="ghost"
           size="icon-xs"
-          class="size-5 shrink-0 text-muted-foreground hover:text-foreground"
+          class="size-5 shrink-0 text-muted-foreground transition-colors hover:text-foreground"
           :disabled="loading"
           :aria-label="t('Muat ulang kuota', 'Reload quota')"
           @click="reload"
         >
-          <RefreshCw :class="loading && 'animate-spin'" />
+          <SpinIcon :spinning="loading"><RefreshCw /></SpinIcon>
         </Button>
       </AppTooltip>
     </span>

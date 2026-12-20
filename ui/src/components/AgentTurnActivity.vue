@@ -3,7 +3,7 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { useDocumentVisibility, useIntervalFn, useMediaQuery } from "@vueuse/core";
 import { animate, type JSAnimation } from "animejs/animation";
 import { stagger } from "animejs/utils";
-import { Activity, Brain, BookOpen, Check, ChevronRight, CircleSlash, CircleX, Pencil, Search, ShieldAlert, SquareTerminal } from "@lucide/vue";
+import { Activity, Check, ChevronRight, CircleSlash, CircleX, ShieldAlert } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from "@/components/ui/collapsible";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
@@ -11,6 +11,7 @@ import { t } from "@/lib/i18n";
 import { CATEGORIES, finished, type ActivityCategory, type ActivityItem, type TurnActivity } from "@/lib/acpTimeline";
 import { turnDisclosure } from "@/lib/acpDisclosure";
 import AgentActivityItem from "./AgentActivityItem.vue";
+import AgentCategoryIcon from "./AgentCategoryIcon.vue";
 
 /** One collapsible summary for all internal work of a turn. Collapsed it is at most three
  *  compact lines; streaming updates change its text, never its row count. */
@@ -79,7 +80,10 @@ watch([timerActive, () => props.startedAt], ([active]) => {
   if (active) resume();
   else pause();
 }, { immediate: true });
-onUnmounted(disposeWave);
+onUnmounted(() => {
+  disposeWave();
+  categoryIconRefs.clear();
+});
 
 function duration(ms: number) {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -100,11 +104,11 @@ const header = computed(() => {
 });
 
 const META = computed(() => ({
-  thinking: { icon: Brain, label: t("Berpikir", "Thinking"), count: (n: number) => t(`${n} pikiran`, `${n} thought${n === 1 ? "" : "s"}`) },
-  reading: { icon: BookOpen, label: t("Membaca file", "Reading files"), count: (n: number) => t(`${n} baca`, `${n} read${n === 1 ? "" : "s"}`) },
-  searching: { icon: Search, label: t("Menelusuri kode", "Searching codebase"), count: (n: number) => t(`${n} pencarian`, `${n} search${n === 1 ? "" : "es"}`) },
-  executing: { icon: SquareTerminal, label: t("Menjalankan perintah", "Executing commands"), count: (n: number) => t(`${n} perintah`, `${n} command${n === 1 ? "" : "s"}`) },
-  editing: { icon: Pencil, label: t("Menyunting file", "Editing files"), count: (n: number) => t(`${n} suntingan`, `${n} edit${n === 1 ? "" : "s"}`) },
+  thinking: { label: t("Berpikir", "Thinking"), count: (n: number) => t(`${n} pikiran`, `${n} thought${n === 1 ? "" : "s"}`) },
+  reading: { label: t("Membaca file", "Reading files"), count: (n: number) => t(`${n} baca`, `${n} read${n === 1 ? "" : "s"}`) },
+  searching: { label: t("Menelusuri kode", "Searching codebase"), count: (n: number) => t(`${n} pencarian`, `${n} search${n === 1 ? "" : "es"}`) },
+  executing: { label: t("Menjalankan perintah", "Executing commands"), count: (n: number) => t(`${n} perintah`, `${n} command${n === 1 ? "" : "s"}`) },
+  editing: { label: t("Menyunting file", "Editing files"), count: (n: number) => t(`${n} suntingan`, `${n} edit${n === 1 ? "" : "s"}`) },
 }) satisfies Record<ActivityCategory, unknown>);
 
 // Counter order follows the example in the brief; thinking is the least informative.
@@ -156,6 +160,26 @@ const sectionState = (c: ActivityCategory) => {
   return undefined;
 };
 const streamingItem = (item: ActivityItem) => props.turn.live && item.thought !== undefined && item.index === props.turn.end - 1;
+const activityVisible = computed(
+  () => ui.value.open && ui.value.view === "activity" && props.visible !== false && visibility.value !== "hidden",
+);
+const timelineVisible = computed(
+  () => ui.value.open && ui.value.view === "timeline" && props.visible !== false && visibility.value !== "hidden",
+);
+const sectionActive = (c: ActivityCategory) => {
+  if (!props.turn.live) return false;
+  const list = props.turn.categories[c];
+  if (list.some(i => i.tool && !finished(i.tool.status) && !props.permissions.has(i.tool.toolCallId))) return true;
+  return c === "thinking" && !props.turn.running && props.turn.lastRole === "thought";
+};
+const categoryIconRefs = new Map<ActivityCategory, { pulse: (delay?: number) => void }>();
+function setCategoryIconRef(c: ActivityCategory, el: unknown) {
+  if (el && typeof (el as { pulse?: unknown }).pulse === "function") {
+    categoryIconRefs.set(c, el as { pulse: (delay?: number) => void });
+  } else {
+    categoryIconRefs.delete(c);
+  }
+}
 </script>
 
 <template>
@@ -190,10 +214,24 @@ const streamingItem = (item: ActivityItem) => props.turn.live && item.thought !=
         </TabsList>
         <TabsContent value="activity" class="grid min-w-0 gap-0.5">
           <p v-if="!sections.length" class="h-6 leading-6 text-muted-foreground">{{ t("Belum ada aktivitas", "No activity yet") }}</p>
-          <Collapsible v-for="c in sections" :key="c" v-model:open="ui.sections[c]" class="min-w-0">
+          <Collapsible v-for="(c, idx) in sections" :key="c" v-model:open="ui.sections[c]" class="min-w-0">
             <CollapsibleTrigger as-child>
-              <Button variant="ghost" size="xs" class="h-6 w-full min-w-0 justify-start gap-1.5 px-1.5 font-normal text-muted-foreground hover:text-foreground">
-                <component :is="META[c].icon" class="size-3.5 shrink-0" />
+              <Button
+                variant="ghost"
+                size="xs"
+                class="h-6 w-full min-w-0 justify-start gap-1.5 px-1.5 font-normal text-muted-foreground transition-colors hover:text-foreground"
+                @mouseenter="categoryIconRefs.get(c)?.pulse()"
+              >
+                <AgentCategoryIcon
+                  :ref="el => setCategoryIconRef(c, el)"
+                  :category="c"
+                  :active="sectionActive(c)"
+                  :count="turn.categories[c].length"
+                  :visible="activityVisible"
+                  :reduced-motion="reducedMotion"
+                  play-on-mount
+                  :mount-delay="idx * 65"
+                />
                 <span class="truncate">{{ META[c].label }}</span>
                 <span class="tabular-nums opacity-70">{{ turn.categories[c].length }}</span>
                 <span v-if="sectionState(c)" class="truncate text-[11px]" :class="sectionState(c)!.class">{{ sectionState(c)!.text }}</span>
@@ -202,7 +240,8 @@ const streamingItem = (item: ActivityItem) => props.turn.live && item.thought !=
             </CollapsibleTrigger>
             <CollapsibleContent class="ml-2.5 grid min-w-0 border-l pl-2">
               <AgentActivityItem v-for="item in shown(c, turn.categories[c])" :key="itemKey(item)" v-model:open="ui.items[itemKey(item)]"
-                :item="item" :permission="!!item.tool && permissions.has(item.tool.toolCallId)" :streaming="streamingItem(item)" :cwd="cwd" />
+                :item="item" :permission="!!item.tool && permissions.has(item.tool.toolCallId)" :streaming="streamingItem(item)"
+                :visible="activityVisible && !!ui.sections[c]" :reduced-motion="reducedMotion" :cwd="cwd" />
               <Button v-if="more(c, turn.categories[c])" variant="ghost" size="xs" class="h-6 w-fit px-1.5 text-[11px] text-muted-foreground"
                 @click="ui.limits[c] = (ui.limits[c] ?? PAGE) + PAGE * 4">
                 {{ t(`Tampilkan ${more(c, turn.categories[c])} lagi`, `Show ${more(c, turn.categories[c])} more`) }}
@@ -213,7 +252,8 @@ const streamingItem = (item: ActivityItem) => props.turn.live && item.thought !=
         <TabsContent value="timeline" class="grid min-w-0">
           <p v-if="!turn.items.length" class="h-6 leading-6 text-muted-foreground">{{ t("Belum ada aktivitas", "No activity yet") }}</p>
           <AgentActivityItem v-for="(item, n) in shown('timeline', turn.items)" :key="itemKey(item)" v-model:open="ui.items['timeline:' + itemKey(item)]"
-            :item="item" :order="n + 1" show-category :permission="!!item.tool && permissions.has(item.tool.toolCallId)" :streaming="streamingItem(item)" :cwd="cwd" />
+            :item="item" :order="n + 1" show-category :permission="!!item.tool && permissions.has(item.tool.toolCallId)" :streaming="streamingItem(item)"
+            :visible="timelineVisible" :reduced-motion="reducedMotion" :cwd="cwd" />
           <Button v-if="more('timeline', turn.items)" variant="ghost" size="xs" class="h-6 w-fit px-1.5 text-[11px] text-muted-foreground"
             @click="ui.limits.timeline = (ui.limits.timeline ?? PAGE) + PAGE * 4">
             {{ t(`Tampilkan ${more('timeline', turn.items)} lagi`, `Show ${more('timeline', turn.items)} more`) }}

@@ -72,9 +72,12 @@ pub(crate) fn db() -> Result<&'static Mutex<Connection>, String> {
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     }
     // secure_delete: isi yang dihapus atau ditimpa diisi nol, tidak tertinggal di file.
+    // cache_size=-1024 & temp_store=FILE membatasi jejak RAM SQLite di proses desktop (~1 MiB).
     conn.execute_batch(
         "PRAGMA journal_mode=WAL;
          PRAGMA secure_delete=ON;
+         PRAGMA cache_size=-1024;
+         PRAGMA temp_store=FILE;
          CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS profiles (
            id TEXT PRIMARY KEY, pos INTEGER NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL);

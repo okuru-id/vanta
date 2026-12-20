@@ -15,3 +15,9 @@ Arsitektur dan keputusan desain ada di [docs/ARCHITECTURE.md](docs/ARCHITECTURE.
 - Gunakan format heading `## [X.Y.Z] - YYYY-MM-DD` dengan subbagian seperlunya (`### Ditambahkan`, `### Diubah`, `### Diperbaiki`), lalu tambahkan tautan pembanding `[X.Y.Z]: https://github.com/okuru-id/vanta/compare/v<prev>...vX.Y.Z` di bagian bawah file.
 - Pastikan nomor versi di `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, dan entri terbaru `CHANGELOG.md` sama.
 - Verifikasi ekstraksi catatan rilis sebelum mendorong tag dengan `node scripts/extract-changelog.mjs vX.Y.Z` — workflow rilis (`.github/workflows/release-one.yml` dan `scripts/sign-release.mjs`) memakai output ini untuk catatan GitHub Release dan `notes` pada `latest.json`.
+
+## Proses latar & batas waktu perintah
+
+- **Jangan pernah tinggalkan proses latar atau child process menggantung** (mis. `vite`, `npx`, dev server, watcher, atau browser headless) karena membuat sesi/task terlihat terus berjalan tanpa selesai.
+- Saat menyalakan server sementara untuk verifikasi dalam skrip, gunakan process group terpisah (`detached: true`, `stdio: "ignore"`), pasang timeout singkat/tegas, dan **wajib hentikan seluruh process group** (`process.kill(-pid, "SIGKILL")` atau `trap`) di blok `finally`/cleanup.
+- Sebelum menyelesaikan jawaban, pastikan tidak ada background task atau proses pengujian sementara yang masih berjalan.

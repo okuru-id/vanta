@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AppTooltip from "@/components/AppTooltip.vue";
+import SpinIcon from "@/components/SpinIcon.vue";
 import { computed, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronRight, ChevronsDownUp, ChevronsUpDown, Folder, FolderOpen, GitBranch, RotateCw } from "@lucide/vue";
@@ -112,8 +113,8 @@ watch([() => props.visible, () => props.cwd], ([visible], _, onCleanup) => {
         </Button>
       </AppTooltip>
       <AppTooltip :text="t('Muat ulang', 'Refresh')">
-        <Button size="icon-xs" variant="ghost" :aria-label="t('Muat ulang', 'Refresh')" @click="refresh">
-          <RotateCw :class="loading && 'animate-spin'" />
+        <Button size="icon-xs" variant="ghost" class="transition-colors" :aria-label="t('Muat ulang', 'Refresh')" @click="refresh">
+          <SpinIcon :spinning="loading"><RotateCw /></SpinIcon>
         </Button>
       </AppTooltip>
     </header>

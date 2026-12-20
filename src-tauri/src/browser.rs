@@ -639,27 +639,70 @@ fn mcp_session(stream: TcpStream, app: &AppHandle, secret: &str) -> std::io::Res
     Ok(())
 }
 
-const INSTRUCTIONS: &str = "Browser bawaan Vanta untuk thread ini. Gunakan untuk membuka frontend lokal (http://localhost:PORT), membaca isi halaman, mengklik, mengetik, dan menjalankan JavaScript. Gunakan browser_selected untuk membaca elemen yang dipilih user.";
+const INSTRUCTIONS: &str = "Browser bawaan Vanta (native WebView) untuk thread ini. Buka situs lokal (http://localhost:PORT) maupun publik (https://...), gunakan browser_snapshot untuk mendapatkan ref ringkas (@e1, @e2) lalu klik/ketik/pilih dengan ref tersebut. Gunakan browser_screenshot, browser_console, browser_network, dan browser_viewport untuk verifikasi visual & debugging.";
 
 fn tools() -> Value {
     let obj = |props: Value, required: &[&str]| json!({ "type": "object", "properties": props, "required": required });
     json!([
-        { "name": "browser_navigate", "description": "Buka URL lokal (http://localhost:PORT/...) di browser Vanta; panel browser dibuka bila tertutup. Hasil: url dan judul halaman.",
+        { "name": "browser_navigate", "description": "Buka URL lokal (http://localhost:PORT/...) atau situs publik (https://...) di browser Vanta; panel browser dibuka bila tertutup. Hasil: url dan judul halaman.",
           "inputSchema": obj(json!({ "url": { "type": "string" } }), &["url"]) },
-        { "name": "browser_status", "description": "URL dan judul halaman yang sedang terbuka di browser Vanta.", "inputSchema": obj(json!({}), &[]) },
-        { "name": "browser_snapshot", "description": "Isi halaman: teks yang terlihat dan daftar elemen interaktif (tombol, tautan, input) beserta selector CSS-nya.",
-          "inputSchema": obj(json!({}), &[]) },
-        { "name": "browser_html", "description": "outerHTML elemen (selector CSS) atau seluruh body bila kosong; dipotong 20.000 karakter.",
+        { "name": "browser_status", "description": "URL, judul, ukuran viewport, dan ringkasan error console/network halaman yang sedang terbuka.", "inputSchema": obj(json!({}), &[]) },
+        { "name": "browser_snapshot", "description": "Snapshot ringkas halaman: daftar elemen interaktif dengan ref pendek (@e1, @e2, ...), ringkasan error console/network, dan teks terlihat. Gunakan ref @eN pada browser_click/type/hover/select/html.",
+          "inputSchema": obj(json!({ "interactiveOnly": { "type": "boolean" }, "maxText": { "type": "integer" } }), &[]) },
+        { "name": "browser_html", "description": "outerHTML elemen (ref @eN atau selector CSS) atau seluruh body bila kosong; dipotong 20.000 karakter.",
           "inputSchema": obj(json!({ "selector": { "type": "string" } }), &[]) },
-        { "name": "browser_click", "description": "Klik elemen berdasarkan selector CSS.", "inputSchema": obj(json!({ "selector": { "type": "string" } }), &["selector"]) },
-        { "name": "browser_type", "description": "Isi input/textarea (selector CSS) dengan teks; submit=true menekan Enter / mengirim form.",
-          "inputSchema": obj(json!({ "selector": { "type": "string" }, "text": { "type": "string" }, "submit": { "type": "boolean" } }), &["selector", "text"]) },
+        { "name": "browser_click", "description": "Klik elemen berdasarkan ref (@e1) dari browser_snapshot atau selector CSS.", "inputSchema": obj(json!({ "selector": { "type": "string" } }), &["selector"]) },
+        { "name": "browser_hover", "description": "Arahkan kursor (hover) ke elemen berdasarkan ref (@e1) atau selector CSS.", "inputSchema": obj(json!({ "selector": { "type": "string" } }), &["selector"]) },
+        { "name": "browser_type", "description": "Isi input/textarea (ref @e1 atau selector CSS) dengan teks; clear=false untuk menambah tanpa menghapus; submit=true menekan Enter / mengirim form.",
+          "inputSchema": obj(json!({ "selector": { "type": "string" }, "text": { "type": "string" }, "submit": { "type": "boolean" }, "clear": { "type": "boolean" } }), &["selector", "text"]) },
+        { "name": "browser_select", "description": "Pilih opsi pada elemen <select> (ref @e1 atau selector CSS) berdasarkan value atau teks label.",
+          "inputSchema": obj(json!({ "selector": { "type": "string" }, "value": { "type": "string" } }), &["selector", "value"]) },
+        { "name": "browser_press", "description": "Tekan tombol keyboard (Enter, Escape, Tab, ArrowDown, dll.) pada elemen aktif atau target (ref @e1 / selector CSS).",
+          "inputSchema": obj(json!({ "key": { "type": "string" }, "selector": { "type": "string" } }), &["key"]) },
+        { "name": "browser_scroll", "description": "Gulir halaman (direction: up/down/left/right/top/bottom, amount piksel) atau gulir hingga elemen (ref @e1 / selector CSS) terlihat.",
+          "inputSchema": obj(json!({ "direction": { "type": "string", "enum": ["up", "down", "left", "right", "top", "bottom"] }, "amount": { "type": "integer" }, "selector": { "type": "string" } }), &[]) },
+        { "name": "browser_wait", "description": "Tunggu hingga elemen (ref @e1 / selector CSS) terlihat atau teks tertentu muncul di halaman (default 10 detik, maks 30 detik).",
+          "inputSchema": obj(json!({ "selector": { "type": "string" }, "text": { "type": "string" }, "timeoutMs": { "type": "integer" } }), &[]) },
+        { "name": "browser_console", "description": "Baca log console (error, warn, info, log, uncaught exception, unhandled rejection) yang tertangkap sejak halaman dimuat.",
+          "inputSchema": obj(json!({ "level": { "type": "string", "enum": ["all", "error", "warn", "info", "log"] }, "limit": { "type": "integer" }, "clear": { "type": "boolean" } }), &[]) },
+        { "name": "browser_network", "description": "Baca daftar request fetch/XHR beserta status HTTP dan durasinya; failedOnly=true hanya menampilkan error/4xx/5xx.",
+          "inputSchema": obj(json!({ "failedOnly": { "type": "boolean" }, "limit": { "type": "integer" }, "clear": { "type": "boolean" } }), &[]) },
+        { "name": "browser_screenshot", "description": "Ambil tangkapan layar PNG viewport aktif (atau elemen tertentu / fullPage=true) untuk verifikasi visual.",
+          "inputSchema": obj(json!({ "selector": { "type": "string" }, "fullPage": { "type": "boolean" } }), &[]) },
+        { "name": "browser_viewport", "description": "Ubah mode ukuran layar responsif browser (preset: fit/desktop, tablet, mobile, atau lebar/tinggi kustom).",
+          "inputSchema": obj(json!({ "preset": { "type": "string", "enum": ["fit", "desktop", "tablet", "mobile"] }, "width": { "type": "integer" }, "height": { "type": "integer" } }), &[]) },
         { "name": "browser_eval", "description": "Jalankan ekspresi JavaScript di halaman; hasilnya (boleh Promise) dikembalikan sebagai JSON.",
           "inputSchema": obj(json!({ "expression": { "type": "string" } }), &["expression"]) },
         { "name": "browser_reload", "description": "Muat ulang halaman.", "inputSchema": obj(json!({}), &[]) },
         { "name": "browser_selected", "description": "Baca elemen yang dipilih pengguna di browser thread ini (selector, teks, html, style).",
           "inputSchema": obj(json!({}), &[]) },
     ])
+}
+
+fn format_mcp_tool_result(result: Result<Value, String>) -> Value {
+    match result {
+        Ok(v) => {
+            if let Some(img) = v.get("__mcp_image").and_then(Value::as_object) {
+                if let (Some(data), Some(mime)) = (
+                    img.get("data").and_then(Value::as_str),
+                    img.get("mimeType").and_then(Value::as_str),
+                ) {
+                    let mut content = vec![json!({
+                        "type": "image",
+                        "data": data,
+                        "mimeType": mime,
+                    })];
+                    if let Some(caption) = img.get("caption").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        content.push(json!({ "type": "text", "text": caption }));
+                    }
+                    return json!({ "content": content });
+                }
+            }
+            let text = v.as_str().map(str::to_string).unwrap_or_else(|| serde_json::to_string_pretty(&v).unwrap_or_default());
+            json!({ "content": [{ "type": "text", "text": text }] })
+        }
+        Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
+    }
 }
 
 fn call_tool(app: &AppHandle, thread: &str, name: &str, args: Value) -> Value {
@@ -678,13 +721,7 @@ pub fn ask_ui(app: &AppHandle, event: &str, mut payload: Value) -> Value {
         Err(e) => Err(e.to_string()),
     };
     pending().lock().unwrap().remove(&id);
-    match result {
-        Ok(v) => {
-            let text = v.as_str().map(str::to_string).unwrap_or_else(|| serde_json::to_string_pretty(&v).unwrap_or_default());
-            json!({ "content": [{ "type": "text", "text": text }] })
-        }
-        Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
-    }
+    format_mcp_tool_result(result)
 }
 
 /// Jawaban UI untuk satu panggilan tool.
@@ -723,10 +760,34 @@ mod tests {
             "terminal_split", "terminal_rename", "terminal_close", "sftp_list", "sftp_upload", "sftp_download",
             "sftp_mkdir", "sftp_rename", "sftp_delete", "tunnel_open", "tunnel_list", "tunnel_close",
             "database_connect", "database_query", "settings_get", "settings_set",
-            "task_list", "resource_usage", "vpn_list", "ssh_list", "ssh_ubuntu_upgrade", "ssh_ubuntu_upgrade_status", "proxy_list", "snippet_list", "vault_list", "vault_add", "vault_delete", "logs_list", "browser_status"] {
+            "task_list", "resource_usage", "vpn_list", "ssh_list", "ssh_ubuntu_upgrade", "ssh_ubuntu_upgrade_status", "proxy_list", "snippet_list", "vault_list", "vault_add", "vault_delete", "logs_list",
+            "browser_status", "browser_snapshot", "browser_click", "browser_hover", "browser_type", "browser_select", "browser_press", "browser_scroll", "browser_wait", "browser_console", "browser_network", "browser_screenshot", "browser_viewport"] {
             assert!(names.contains(name), "missing {name}");
         }
         assert!(!session_targets("project", None).into_iter().any(|target| matches!(target, McpTarget::Browser(_))));
+    }
+
+    #[test]
+    fn mcp_tool_result_formats_image_and_error_blocks() {
+        use super::format_mcp_tool_result;
+        use serde_json::json;
+
+        let img = format_mcp_tool_result(Ok(json!({
+            "__mcp_image": {
+                "data": "abc123",
+                "mimeType": "image/png",
+                "caption": "Viewport"
+            }
+        })));
+        assert_eq!(img["content"][0]["type"], "image");
+        assert_eq!(img["content"][0]["data"], "abc123");
+        assert_eq!(img["content"][0]["mimeType"], "image/png");
+        assert_eq!(img["content"][1]["type"], "text");
+        assert_eq!(img["content"][1]["text"], "Viewport");
+
+        let err = format_mcp_tool_result(Err("boom".into()));
+        assert_eq!(err["isError"], true);
+        assert_eq!(err["content"][0]["text"], "boom");
     }
 
     #[test]

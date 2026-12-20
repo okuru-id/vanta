@@ -1,36 +1,45 @@
 import { dbGet, dbSet } from "@/lib/db";
 import { googleFonts, loadGoogleFont } from "@/lib/googleFonts";
+import {
+  ACCENTS,
+  BACKGROUNDS,
+  CUSTOM_ACCENT_SWATCHES,
+  THEME_PRESETS,
+  accentSwatchColor,
+  backgroundLabel,
+  customAccentTokens,
+  isKnownAccent,
+  isNamedAccent,
+  normalizeHexColor,
+  type Accent,
+  type AccentName,
+  type AccentTokens,
+  type Background,
+  type SurfaceTokens,
+  type ThemePreset,
+  type ThemePresetId,
+} from "@/lib/themePalettes";
 import { computed, ref } from "vue";
 
+export {
+  ACCENTS,
+  BACKGROUNDS,
+  CUSTOM_ACCENT_SWATCHES,
+  THEME_PRESETS,
+  accentSwatchColor,
+  backgroundLabel,
+  isKnownAccent,
+  isNamedAccent,
+  normalizeHexColor,
+  type Accent,
+  type AccentName,
+  type Background,
+  type SurfaceTokens,
+  type ThemePreset,
+  type ThemePresetId,
+};
+
 export type Mode = "light" | "dark" | "system";
-/** Warna aksen; nilainya dipakai sebagai `data-accent` di <html> (lihat style.css). */
-export const ACCENTS = {
-  blue: { color: "#2866e8", label: ["Biru", "Blue"] },
-  green: { color: "#17a26b", label: ["Hijau", "Green"] },
-  violet: { color: "#7c4ddb", label: ["Ungu", "Violet"] },
-  orange: { color: "#e0661a", label: ["Oranye", "Orange"] },
-  rose: { color: "#d6336c", label: ["Merah muda", "Rose"] },
-} as const;
-export type Accent = keyof typeof ACCENTS;
-/** Warna latar; nilainya dipakai sebagai `data-bg` di <html>. Contoh warna: [latar, kartu].
- *  `lightLabel` = nama di mode terang bila berbeda (mis. hitam pekat → putih bersih). */
-export const BACKGROUNDS = {
-  navy: { label: ["Navy", "Navy"], light: ["#e4e9f3", "#f4f4f4"], dark: ["#161d34", "#1e2642"] },
-  zinc: { label: ["Netral", "Neutral"], light: ["#e8e8ea", "#f4f4f4"], dark: ["#1d1d25", "#2a2a2e"] },
-  slate: { label: ["Slate", "Slate"], light: ["#e1eaf2", "#f4f4f4"], dark: ["#172342", "#212f4e"] },
-  dim: { label: ["Redup", "Dim"], light: ["#dbdee3", "#e6e8ec"], dark: ["#2e3744", "#363d48"] },
-  black: { label: ["Hitam pekat", "Pure black"], lightLabel: ["Putih bersih", "Pure white"], light: ["#f4f4f4", "#f4f4f4"], dark: ["#000000", "#0a0a0a"] },
-  stone: { label: ["Batu", "Stone"], light: ["#eaeae8", "#f4f4f4"], dark: ["#26201d", "#312a26"] },
-  mocha: { label: ["Mocha", "Mocha"], light: ["#f1e9df", "#fff4e3"], dark: ["#30231a", "#392c24"] },
-  forest: { label: ["Hutan", "Forest"], light: ["#e2efe6", "#f4f4f4"], dark: ["#123327", "#1b3c2e"] },
-  ocean: { label: ["Laut", "Ocean"], light: ["#deedf3", "#f4f4f4"], dark: ["#0c2c3c", "#143548"] },
-  plum: { label: ["Plum", "Plum"], light: ["#eae3f3", "#f4f4f4"], dark: ["#221836", "#2b1f44"] },
-} as const;
-export type Background = keyof typeof BACKGROUNDS;
-export function backgroundLabel(key: Background, dark: boolean): readonly [string, string] {
-  const b = BACKGROUNDS[key];
-  return !dark && "lightLabel" in b ? b.lightLabel : b.label;
-}
 
 /** Sudut jendela aplikasi (px). */
 export const WINDOW_RADII = {
@@ -101,17 +110,24 @@ function write(key: string, value: string) {
   }
 }
 
+function savedAccent(): Accent {
+  const stored = read(ACCENT_KEY);
+  if (!stored) return "blue";
+  if (isNamedAccent(stored)) return stored;
+  return normalizeHexColor(stored) ?? "blue";
+}
+
+function savedBackground(): Background {
+  const stored = read(BG_KEY);
+  return stored && Object.prototype.hasOwnProperty.call(BACKGROUNDS, stored) ? (stored as Background) : "navy";
+}
+
 const media = window.matchMedia("(prefers-color-scheme: dark)");
 const storedMode = read(MODE_KEY);
 // Default gelap, sesuai desain; terang/sistem hanya bila dipilih.
 export const mode = ref<Mode>(storedMode === "light" || storedMode === "system" ? storedMode : "dark");
-const storedAccent = read(ACCENT_KEY);
-export const accent = ref<Accent>(storedAccent && storedAccent in ACCENTS ? (storedAccent as Accent) : "blue");
-function savedBackground(): Background {
-  const stored = read(BG_KEY);
-  return stored && Object.prototype.hasOwnProperty.call(BACKGROUNDS, stored) ? stored as Background : "navy";
-}
-export const background = ref(savedBackground());
+export const accent = ref<Accent>(savedAccent());
+export const background = ref<Background>(savedBackground());
 const storedRadius = read(RADIUS_KEY);
 export const windowRadius = ref<WindowRadius>(storedRadius && storedRadius in WINDOW_RADII ? (storedRadius as WindowRadius) : "md");
 export const windowBorder = ref(read(BORDER_KEY) !== "off");
@@ -124,20 +140,71 @@ const storedSize = read(FONT_SIZE_KEY);
 export const fontSize = ref<FontSize>(storedSize && storedSize in FONT_SIZES ? (storedSize as FontSize) : "md");
 export const isDark = ref(true);
 
+export const isCustomAccent = computed(() => !isNamedAccent(accent.value));
+export const activePreset = computed<ThemePresetId | null>(() => {
+  const found = THEME_PRESETS.find((preset) => preset.background === background.value && preset.accent === accent.value);
+  return found ? found.id : null;
+});
+
+function setOrRemove(style: CSSStyleDeclaration, prop: string, value?: string) {
+  if (value) style.setProperty(prop, value);
+  else style.removeProperty(prop);
+}
+
+function applySurface(style: CSSStyleDeclaration, surface: SurfaceTokens) {
+  style.setProperty("--background", surface.background);
+  style.setProperty("--card", surface.card);
+  style.setProperty("--popover", surface.popover ?? surface.card);
+  style.setProperty("--secondary", surface.secondary);
+  style.setProperty("--muted", surface.muted);
+  style.setProperty("--border", surface.border);
+  style.setProperty("--input", surface.input);
+  style.setProperty("--sidebar", surface.sidebar);
+  style.setProperty("--hero-to", surface.heroTo ?? surface.card);
+  setOrRemove(style, "--foreground", surface.foreground);
+  setOrRemove(style, "--card-foreground", surface.foreground);
+  setOrRemove(style, "--popover-foreground", surface.foreground);
+  setOrRemove(style, "--secondary-foreground", surface.foreground);
+  setOrRemove(style, "--muted-foreground", surface.mutedForeground);
+  setOrRemove(style, "--label", surface.label);
+}
+
+function applyAccentTokens(style: CSSStyleDeclaration, tokens: AccentTokens) {
+  style.setProperty("--primary", tokens.primary);
+  setOrRemove(style, "--primary-foreground", tokens.primaryForeground);
+  style.setProperty("--ring", tokens.ring);
+  style.setProperty("--accent", tokens.accent);
+  style.setProperty("--accent-foreground", tokens.accentForeground);
+  style.setProperty("--hero-from", tokens.heroFrom);
+}
+
 // Saat layar kunci tampil, nilai terenkripsi belum tersedia di cache.
 export function restoreThemeAfterUnlock() {
+  accent.value = savedAccent();
   background.value = savedBackground();
   fontLigatures.value = read(FONT_LIGATURES_KEY) === "on";
+  applyTheme();
 }
 
 export function applyTheme() {
   isDark.value = mode.value === "system" ? media.matches : mode.value === "dark";
-  document.documentElement.classList.toggle("dark", isDark.value);
-  document.documentElement.dataset.accent = accent.value;
-  document.documentElement.dataset.bg = background.value;
-  document.documentElement.style.setProperty("--window-radius", `${WINDOW_RADII[windowRadius.value].px}px`);
-  document.documentElement.dataset.windowBorder = windowBorder.value ? "on" : "off";
-  const root = document.documentElement.style;
+  const doc = document.documentElement;
+  doc.classList.toggle("dark", isDark.value);
+  doc.dataset.accent = isNamedAccent(accent.value) ? accent.value : "custom";
+  doc.dataset.bg = background.value;
+  const root = doc.style;
+
+  const bgDef = BACKGROUNDS[background.value];
+  applySurface(root, isDark.value ? bgDef.dark : bgDef.light);
+
+  const accentTokens = isNamedAccent(accent.value)
+    ? (isDark.value ? ACCENTS[accent.value].dark : ACCENTS[accent.value].light)
+    : customAccentTokens(accent.value, isDark.value);
+  applyAccentTokens(root, accentTokens);
+
+  root.setProperty("--window-radius", `${WINDOW_RADII[windowRadius.value].px}px`);
+  doc.dataset.windowBorder = windowBorder.value ? "on" : "off";
+
   const remoteFont = selectedGoogleFont.value;
   loadGoogleFont(remoteFont);
   const family = remoteFont
@@ -167,13 +234,24 @@ export function setMode(m: Mode) {
   applyTheme();
 }
 export function setAccent(a: Accent) {
-  accent.value = a;
-  write(ACCENT_KEY, a);
+  const normalized = isNamedAccent(a) ? a : normalizeHexColor(a);
+  if (!normalized) return;
+  accent.value = normalized;
+  write(ACCENT_KEY, normalized);
   applyTheme();
 }
 export function setBackground(b: Background) {
   background.value = b;
   write(BG_KEY, b);
+  applyTheme();
+}
+export function applyThemePreset(id: ThemePresetId) {
+  const preset = THEME_PRESETS.find((item) => item.id === id);
+  if (!preset) return;
+  background.value = preset.background;
+  accent.value = preset.accent;
+  write(BG_KEY, preset.background);
+  write(ACCENT_KEY, preset.accent);
   applyTheme();
 }
 export function setWindowRadius(r: WindowRadius) {

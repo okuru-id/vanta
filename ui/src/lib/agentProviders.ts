@@ -13,7 +13,8 @@ export interface AgentProviderDraft {
 }
 
 export function isOpenCode(command: string) {
-  return /(?:^|[\s/\\'"])opencode(?:\.cmd|\.exe)?['"]?\s+acp(?:\s|$)/i.test(command.trim());
+  return /(?:^|[\s/\\'"])(?:@opencode\/cli|opencode(?:@[\w.-]+)?(?:\.cmd|\.exe)?)(?=[\s'"]|$)/i.test(command)
+    && /(?:^|\s)(?:acp|--acp)(?:\s|$)/i.test(command);
 }
 
 export function isJcode(command: string) {

@@ -32,7 +32,7 @@ const background = new Set([
   "agent_version", "command_available", "agent_auth_status", "agent_git", "agent_skills", "agent_project_icon",
   "pet_sheet", "pets_list", "mono_fonts", "tunnel_stats", "resolve_host", "check_update",
   "required_apps", "proxy_exit_status", "proxy_browser_available", "proxy_browsers", "autostart_enabled",
-  "browser_tool_result",
+  "browser_tool_result", "agent_browser_available", "agent_browser_set_bounds", "agent_browser_drain_events", "agent_browser_set_pick",
 ]);
 const localActions = new Set([
   "kv_set", "save_profile", "delete_profile", "task_add", "task_update", "task_delete",

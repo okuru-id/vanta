@@ -1,6 +1,6 @@
-const IDLE_MS = 120_000;
-const MAX_IDLE = 2;
-const SESSION_IDLE_MS = 60_000;
+const IDLE_MS = 45_000;
+const MAX_IDLE = 1;
+const SESSION_IDLE_MS = 30_000;
 
 /** Track only disposable chats. The selected family has its own tray grace period. */
 export function idleCandidates(

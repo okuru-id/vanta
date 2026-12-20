@@ -67,7 +67,7 @@ export function providers(data: Resources, loadLogs: () => boolean): SearchProvi
     { kind: "preferences", search: () => Object.entries(data.preferences).map(([id, label]) => ({
       kind: "preferences", id, title: label, subtitle: t("Pengaturan", "Preferences"),
       keywords:
-        id === "appearance" ? "appearance theme tema font"
+        id === "appearance" ? "appearance tampilan theme tema preset warna color accent aksen background latar catppuccin dracula nord gruvbox tokyo solarized font"
         : id === "general" ? "general umum notifications notifikasi security keamanan master password vault about tentang update pembaruan"
         : id,
     })) },

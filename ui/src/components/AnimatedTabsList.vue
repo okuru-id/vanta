@@ -10,7 +10,10 @@ import { useMutationObserver, useResizeObserver } from "@vueuse/core";
 import { cn } from "cn";
 import { TabsList } from "@/components/ui/tabs";
 
-const props = defineProps<{ class?: HTMLAttributes["class"] }>();
+const props = defineProps<{
+  class?: HTMLAttributes["class"];
+  pillClass?: HTMLAttributes["class"];
+}>();
 
 const list = ref<{ $el?: HTMLElement } | HTMLElement | null>(null);
 const root = computed<HTMLElement | undefined>(() => (list.value as { $el?: HTMLElement } | null)?.$el ?? (list.value as HTMLElement | null) ?? undefined);
@@ -38,8 +41,8 @@ useResizeObserver(root, measure);
     <span
       v-if="box.w"
       aria-hidden="true"
-      class="tabs-pill pointer-events-none absolute top-0 left-0 rounded-md"
-      :style="{ width: `${box.w}px`, height: `${box.h}px`, transform: `translate(${box.x}px, ${box.y}px)` }"
+      :class="cn('tabs-pill pointer-events-none absolute top-0 left-0 rounded-md', props.pillClass)"
+      :style="{ width: `${box.w}px`, height: `${box.h}px`, transform: `translate3d(${box.x}px, ${box.y}px, 0)` }"
     />
     <slot />
   </TabsList>
@@ -48,11 +51,12 @@ useResizeObserver(root, measure);
 <style scoped>
 .tabs-pill {
   background: var(--tabs-pill);
-  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.06);
+  box-shadow: var(--tabs-pill-shadow, 0 1px 2px 0 rgb(0 0 0 / 0.06));
+  will-change: transform, width;
   transition:
-    transform 0.24s cubic-bezier(0.32, 0.72, 0, 1),
-    width 0.24s cubic-bezier(0.32, 0.72, 0, 1),
-    height 0.24s cubic-bezier(0.32, 0.72, 0, 1);
+    transform 0.28s cubic-bezier(0.4, 0, 0.2, 1),
+    width 0.28s cubic-bezier(0.4, 0, 0.2, 1),
+    height 0.28s cubic-bezier(0.4, 0, 0.2, 1);
 }
 /* Tab berada di atas pil; tab aktif tidak mengecat latar sendiri. */
 :deep([data-slot="tabs-trigger"]) {

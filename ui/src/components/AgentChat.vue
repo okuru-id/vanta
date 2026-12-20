@@ -48,6 +48,7 @@ const emit = defineEmits<{
   startSession: [];
   switchMode: [value: string, modelId?: string];
   openFile: [target: LocalFileLink];
+  runCommand: [command: string, cwd: string];
   toggleFiles: [];
   toggleGit: [];
 }>();
@@ -2600,10 +2601,10 @@ onUnmounted(() => {
                   </span>
                   <span v-else class="relative inline-flex max-w-full items-center gap-1 rounded-md bg-background/60 px-1.5 py-0.5 font-mono text-[11px]"><Crosshair class="size-3 shrink-0 text-primary" /><span class="truncate">{{ c.label }}</span><Badge v-if="c.count > 1" class="ml-1 size-4 rounded-full px-0 text-[10px]" :aria-label="t(`${c.count} pointing sama`, `${c.count} identical pointings`)">{{ c.count }}</Badge></span>
                 </template>
-              </div><AgentMarkdown :text="splitPicks(entry.text).text" :cwd="info?.cwd || thread.cwd" :mentionable="!workflowWorker" @preview="openImagePreview($event, i)" @mention-image="mentionImage($event, i)" @open-file="openMarkdownFile($event, i)" /></div>
+              </div><AgentMarkdown :text="splitPicks(entry.text).text" :cwd="info?.cwd || thread.cwd" :mentionable="!workflowWorker" runnable @preview="openImagePreview($event, i)" @mention-image="mentionImage($event, i)" @open-file="openMarkdownFile($event, i)" @run-command="emit('runCommand', $event, info?.cwd || thread.cwd)" /></div>
 
             <div v-else-if="entry.role === 'agent'" v-show="entry.text" :data-entry="i" class="group scroll-mt-4">
-              <AgentMarkdown :streaming="busy && i === entries.length - 1 && !searchTerm" :animate="busy && i === entries.length - 1 && !searchTerm" :visible="visible" :text="entry.text" :cwd="directory" :search="responseHighlights.get(i)" :mentionable="!workflowWorker" @preview="openImagePreview($event, i)" @mention-image="mentionImage($event, i)" @open-file="openMarkdownFile($event, i)" />
+              <AgentMarkdown :streaming="busy && i === entries.length - 1 && !searchTerm" :animate="busy && i === entries.length - 1 && !searchTerm" :visible="visible" :text="entry.text" :cwd="directory" :search="responseHighlights.get(i)" :mentionable="!workflowWorker" runnable @preview="openImagePreview($event, i)" @mention-image="mentionImage($event, i)" @open-file="openMarkdownFile($event, i)" @run-command="emit('runCommand', $event, directory)" />
               <div v-if="!busy || i !== entries.length - 1" class="mt-1.5 flex flex-wrap items-center gap-1">
                 <AppTooltip v-if="entry.promptTokens !== undefined" :text="entry.promptTokens === null
                   ? t('Agent tidak melaporkan jumlah token.', 'The agent did not report a token count.')

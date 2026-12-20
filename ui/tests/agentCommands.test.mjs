@@ -156,6 +156,22 @@ test("launchSpec preserves npm adapter commands and passes named account setting
   );
   assert.deepEqual(claudeLinux, { command: "npx -y @agentclientprotocol/claude-agent-acp", env: {} });
 
+  const agyLinux = buildAgentLaunchSpec(
+    {
+      command: "agy acp",
+      account: "akun-2",
+      accountDir: "/home/u/.local/share/vanta/agy-accounts/akun-2",
+      isCodex: false,
+      isVibe: false,
+      isAgy: true,
+      agyUnsupportedMessage: "linux only",
+    },
+    linux,
+  );
+  assert.ok(agyLinux.command.includes("--gemini-dir '\\''/home/u/.local/share/vanta/agy-accounts/akun-2/.gemini'\\''"), agyLinux.command);
+  assert.ok(agyLinux.command.includes('for f in skills.json mcp_config.json;'), agyLinux.command);
+  assert.ok(agyLinux.command.includes('ln -sf "$HOME/.gemini/config/$f" "$XDG_DATA_HOME/.gemini/config/$f"'), agyLinux.command);
+
   assert.throws(
     () =>
       buildAgentLaunchSpec(

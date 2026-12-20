@@ -8,6 +8,7 @@ import { useTableSearch } from "@/lib/tableSearch";
 import type { Profile } from "@/types";
 import PaginatedTable from "@/components/PaginatedTable.vue";
 import AppTooltip from "@/components/AppTooltip.vue";
+import SpinIcon from "@/components/SpinIcon.vue";
 import DockerPorts from "@/components/DockerPorts.vue";
 import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
 import TableSearch from "@/components/TableSearch.vue";
@@ -167,8 +168,8 @@ watch([target, section], () => {
               <SelectItem v-for="h in targets" :key="h.value" :value="h.value">{{ h.label }}</SelectItem>
             </SelectContent>
           </Select>
-          <Button variant="outline" :disabled="busy" @click="run('list')">
-            <RefreshCw :class="busy && 'animate-spin'" />{{ t("Muat ulang", "Refresh") }}
+          <Button variant="outline" class="px-3 transition-colors" :disabled="busy" @click="run('list')">
+            <SpinIcon :spinning="busy"><RefreshCw /></SpinIcon>{{ t("Muat ulang", "Refresh") }}
           </Button>
           <Button v-if="resource" :disabled="busy" @click="draft = ''; creating = true">{{ resource.title }}</Button>
         </div>

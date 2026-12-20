@@ -13,6 +13,7 @@ mod pi_mcp;
 mod activity_log;
 mod agent_versions;
 mod browser;
+mod browser_webview;
 #[cfg_attr(windows, path = "daemon_windows.rs")]
 #[cfg_attr(not(any(target_os = "linux", windows)), path = "daemon_stub.rs")]
 mod daemon;
@@ -78,8 +79,8 @@ fn configure_desktop_allocator() {
     // SAFETY: glibc accepts these positive byte thresholds. Set them before
     // starting GTK and Tauri workers, only in the desktop process.
     unsafe {
-        libc::mallopt(libc::M_MMAP_THRESHOLD, 512 * 1024);
-        libc::mallopt(libc::M_TRIM_THRESHOLD, 128 * 1024);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 64 * 1024);
     }
 }
 
@@ -179,6 +180,7 @@ fn main() {
         .manage(acp::Acp::default())
         .manage(resource_usage::ResourceMonitor::default())
         .manage(proxy_exit::ProxyExit::default())
+        .manage(browser_webview::AgentBrowsers::default())
         .manage(remote_access::RemoteAccess::default())
         .manage(telegram_remote::TelegramRemote::default())
         // Halaman dimuat ulang = tab terminalnya hilang, jadi sesinya ikut ditutup.
@@ -189,6 +191,7 @@ fn main() {
                 webview.state::<telegram_remote::TelegramRemote>().disable();
                 webview.state::<os_password::ActivePrompt>().cancel(None);
                 webview.state::<ssh::Terminals>().close_all();
+                browser_webview::close_all(webview.app_handle());
                 acp::stop_all(webview.app_handle());
             }
         })
@@ -338,6 +341,11 @@ fn main() {
             agent_versions::pi_update_provider,
             agent_versions::pi_remove_provider,
             agent_versions::pi_fetch_provider_models,
+            opencode::opencode_provider_config,
+            opencode::opencode_add_provider,
+            opencode::opencode_update_provider,
+            opencode::opencode_remove_provider,
+            opencode::opencode_fetch_provider_models,
             agent_providers::agent_provider_test_connection,
             acp::agent_files, acp::agent_project_icon,
             acp::agent_skills,
@@ -361,6 +369,20 @@ fn main() {
             proxy_browser::proxy_browser_control,
             browser::browser_proxy,
             browser::browser_tool_result,
+            browser_webview::agent_browser_available,
+            browser_webview::agent_browser_open,
+            browser_webview::agent_browser_navigate,
+            browser_webview::agent_browser_set_bounds,
+            browser_webview::agent_browser_reload,
+            browser_webview::agent_browser_close,
+            browser_webview::agent_browser_close_all,
+            browser_webview::agent_browser_devtools,
+            browser_webview::agent_browser_set_zoom,
+            browser_webview::agent_browser_set_pick,
+            browser_webview::agent_browser_drain_events,
+            browser_webview::agent_browser_exec,
+            browser_webview::agent_browser_screenshot,
+            browser_webview::agent_browser_crop_screenshot,
             task::task_list, task::task_list_all, task::task_footer, task::task_add, task::task_update, task::task_delete,
             task::task_sync_plan, task::task_finish, task::notify,
             orchestrator::orchestrator_list,

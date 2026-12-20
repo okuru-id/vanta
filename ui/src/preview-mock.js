@@ -59,6 +59,7 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const piProviders = new Map();
+  const openCodeProviders = new Map();
   const agentVersions = new Map(Object.entries({
     "npx -y @agentclientprotocol/claude-agent-acp": ["0.110.0", "0.115.0"],
     "npx -y @agentclientprotocol/codex-acp": ["2.13.0", "2.13.0"],
@@ -502,6 +503,79 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
     pi_fetch_provider_models: async ({ api }) => {
       await sleep(350);
       return api === "anthropic-messages"
+        ? [
+          { id: "claude-sonnet-4-5", contextWindow: 200000, maxTokens: 64000, reasoning: true },
+          { id: "claude-haiku-4-5", contextWindow: 200000, maxTokens: 64000 },
+        ]
+        : [
+          { id: "llama3.2:latest", contextWindow: 131072, maxTokens: 8192 },
+          { id: "qwen2.5-coder:7b", contextWindow: 131072, maxTokens: 8192 },
+          { id: "deepseek-r1:8b", contextWindow: 131072, maxTokens: 16384, reasoning: true },
+        ];
+    },
+    opencode_provider_config: ({ configPath, configDir }) => {
+      const path = configPath || (configDir ? `${configDir}/opencode.json` : "/home/user/.config/opencode/opencode.json");
+      return {
+        configPath: path,
+        providers: Object.fromEntries(openCodeProviders.get(path) ?? []),
+        discoveredProviders: {
+          opencode: {
+            models: ["big-pickle", "hy4-flash-free"],
+            authStored: true,
+            authType: "api",
+          },
+        },
+      };
+    },
+    opencode_add_provider: ({ configPath, configDir, provider }) => {
+      const path = configPath || (configDir ? `${configDir}/opencode.json` : "/home/user/.config/opencode/opencode.json");
+      const providers = openCodeProviders.get(path) ?? new Map();
+      if (providers.has(provider.id)) throw new Error("Another OpenCode provider already uses this ID.");
+      providers.set(provider.id, {
+        name: provider.name || provider.id,
+        npm: provider.npm || "@ai-sdk/openai-compatible",
+        baseUrl: provider.baseUrl,
+        models: provider.models || [],
+        modelDetails: provider.modelDetails || {},
+        hasApiKey: provider.auth !== "opencodeAuth",
+        apiKeyEnv: provider.auth === "profile" ? `VANTA_OPENCODE_KEY_${provider.id.toUpperCase().replace(/[^A-Z0-9]/g, "_")}` : null,
+        auth: provider.auth,
+      });
+      openCodeProviders.set(path, providers);
+      return { configPath: path, providers: Object.fromEntries(providers) };
+    },
+    opencode_update_provider: ({ configPath, configDir, provider }) => {
+      const path = configPath || (configDir ? `${configDir}/opencode.json` : "/home/user/.config/opencode/opencode.json");
+      const providers = openCodeProviders.get(path) ?? new Map();
+      const existing = providers.get(provider.id);
+      if (!existing) throw new Error("OpenCode provider was not found in opencode.json.");
+      const nextAuth = provider.auth === "keep" ? existing.auth : provider.auth;
+      const nextEnv = nextAuth === "profile"
+        ? (existing.apiKeyEnv || `VANTA_OPENCODE_KEY_${provider.id.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`)
+        : null;
+      providers.set(provider.id, {
+        name: provider.name !== undefined ? (provider.name || null) : existing.name,
+        npm: provider.npm || existing.npm || "@ai-sdk/openai-compatible",
+        baseUrl: provider.baseUrl || existing.baseUrl || null,
+        models: provider.models || [],
+        modelDetails: provider.modelDetails ?? existing.modelDetails ?? {},
+        hasApiKey: nextAuth !== "opencodeAuth",
+        apiKeyEnv: nextEnv,
+        auth: nextAuth,
+      });
+      openCodeProviders.set(path, providers);
+      return { configPath: path, providers: Object.fromEntries(providers) };
+    },
+    opencode_remove_provider: ({ configPath, configDir, id }) => {
+      const path = configPath || (configDir ? `${configDir}/opencode.json` : "/home/user/.config/opencode/opencode.json");
+      const providers = openCodeProviders.get(path) ?? new Map();
+      if (!providers.delete(id)) throw new Error("OpenCode provider was not found in opencode.json.");
+      openCodeProviders.set(path, providers);
+      return { configPath: path, providers: Object.fromEntries(providers) };
+    },
+    opencode_fetch_provider_models: async ({ npm }) => {
+      await sleep(350);
+      return npm === "@ai-sdk/anthropic"
         ? [
           { id: "claude-sonnet-4-5", contextWindow: 200000, maxTokens: 64000, reasoning: true },
           { id: "claude-haiku-4-5", contextWindow: 200000, maxTokens: 64000 },

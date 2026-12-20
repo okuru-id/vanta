@@ -52,6 +52,7 @@ const emit = defineEmits<{
   activate: [];
   manageAgents: [];
   showTerminalAgent: [];
+  runCommand: [command: string, cwd: string];
 }>();
 const storageError = ref(false);
 const storageOptions = { onError: () => { storageError.value = true; } };
@@ -1786,65 +1787,29 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
     </section>
     <div v-show="!historyParent" ref="workspace" class="relative flex min-h-0 min-w-0 flex-1 flex-col md:flex-row md:overflow-hidden"
       :style="{ '--agent-chat-dock-w': `${clampedChatDockWidth}px` }">
-      <AppTooltip v-if="fullBrowser && chatHidden" :text="t('Buka chat agent', 'Open the agent chat')">
-        <Button
-          variant="outline"
-          class="absolute right-4 bottom-4 z-20 h-11 gap-2 rounded-full border bg-card pr-4 pl-1.5 text-card-foreground shadow-xl transition-transform hover:-translate-y-0.5 hover:bg-accent hover:text-accent-foreground active:translate-y-0 dark:bg-card dark:hover:bg-accent"
-          :aria-label="t('Buka chat agent', 'Open the agent chat')"
-          @click="chatHidden = false"
-        >
-          <span class="relative grid size-8 place-items-center rounded-full bg-primary text-primary-foreground">
-            <MessageSquare class="size-4" />
-            <span v-if="chatStatus" class="absolute -top-0.5 -right-0.5 flex size-2.5">
-              <span class="absolute inline-flex size-full animate-ping rounded-full opacity-75" :class="chatStatus === 'ask' ? 'bg-warning' : 'bg-primary'" />
-              <span class="relative inline-flex size-2.5 rounded-full ring-2 ring-card" :class="chatStatus === 'ask' ? 'bg-warning' : 'bg-primary'" />
-            </span>
-          </span>
-          {{ chatStatus === "ask" ? t("Butuh izin", "Needs approval") : chatStatus === "work" ? t("Bekerja…", "Working…") : "Chat" }}
-        </Button>
-      </AppTooltip>
       <section
         v-show="!(fullBrowser && chatHidden) && (!filesShown || chatDocked)"
         class="flex min-h-0 min-w-0 flex-col"
         :class="[
-          fullBrowser ? 'absolute z-20 overflow-hidden rounded-xl border bg-card shadow-2xl' : filesShown ? 'flex-1 md:w-[var(--agent-chat-dock-w)] md:flex-none md:shrink-0 md:border-r' : 'flex-1',
+          fullBrowser ? 'h-[40vh] border-b md:h-auto md:w-[22rem] md:flex-none md:shrink-0 md:border-r md:border-b-0' : filesShown ? 'flex-1 md:w-[var(--agent-chat-dock-w)] md:flex-none md:shrink-0 md:border-r' : 'flex-1',
           (browserShown || chatDocked) && '[--pet-corner-width:0rem]',
         ]"
-        :style="fullBrowser ? { left: `${floatRect.x}px`, top: `${floatRect.y}px`, width: `${floatRect.w}px`, height: `${floatRect.h}px` } : undefined"
       >
-        <AppTooltip v-if="fullBrowser" :text="t('Geser untuk memindah · Klik 2x ke pojok kanan bawah', 'Drag to move · Double-click to dock bottom-right')">
-          <div
-            class="relative flex h-5 shrink-0 cursor-grab touch-none items-center justify-center border-b bg-secondary/50 text-muted-foreground select-none active:cursor-grabbing"
-            @pointerdown="grabFloat('move', $event)"
-            @pointermove="dragFloat"
-            @pointerup="floatDrag = null"
-            @pointercancel="floatDrag = null"
-            @dblclick="floatBox = { ...floatBox, x: -1, y: -1 }"
-          >
-            <GripHorizontal class="size-4" />
-            <AppTooltip :text="t('Ciutkan chat', 'Minimize chat')">
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                class="absolute top-0 right-1 size-5"
-                :aria-label="t('Ciutkan chat', 'Minimize chat')"
-                @pointerdown.stop
-                @dblclick.stop
-                @click="chatHidden = true"
-              ><Minus class="size-3.5" /></Button>
-            </AppTooltip>
-          </div>
-        </AppTooltip>
         <div
-          v-for="[dir, place] in fullBrowser ? FLOAT_HANDLES : []"
-          :key="dir"
-          class="absolute z-30 touch-none"
-          :class="place"
-          @pointerdown="grabFloat(dir, $event)"
-          @pointermove="dragFloat"
-          @pointerup="floatDrag = null"
-          @pointercancel="floatDrag = null"
-        />
+          v-if="fullBrowser"
+          class="relative flex h-6 shrink-0 items-center justify-between border-b bg-secondary/50 px-2 text-[11px] font-medium text-muted-foreground select-none"
+        >
+          <span>{{ t("Chat agent", "Agent chat") }}</span>
+          <AppTooltip :text="t('Ciutkan chat agar browser 100% penuh', 'Minimize chat for 100% full-width browser')">
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              class="size-5"
+              :aria-label="t('Ciutkan chat', 'Minimize chat')"
+              @click="chatHidden = true"
+            ><Minus class="size-3.5" /></Button>
+          </AppTooltip>
+        </div>
         <AgentChat v-for="item in mountedThreads" v-show="selected === item.id" :key="item.id"
           :ref="el => { if (el) chats.set(item.id, el as InstanceType<typeof AgentChat>); else chats.delete(item.id); }"
           :thread="item" :profiles="profiles" :branch="gitBranches[item.cwd]" :visible="active && selected === item.id && !historyParent && (!filesShown || chatDocked)" :can-find="searchableThread === item.id" :floating="floating" :compact="floating || fullBrowser" :tasks-open="tasksOpen"
@@ -1853,6 +1818,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
           @start-session="startThread(item)" @title="item.title = $event" @model="(id, label) => setThreadModel(item, id, label)" @state="states[item.id] = $event" @failure="emit('failure')"
           @delegate="(tasks, cwd) => delegate(item, tasks, cwd)"
           @open-file="(target) => openChatFile(item, target)"
+          @run-command="(command, cwd) => emit('runCommand', command, cwd || item.cwd)"
           @toggle-files="togglePanel('files')" @toggle-git="togglePanel('git')"
           @switch-mode="async (id, modelId) => { if (await switchMode(item, id, modelId)) startThread(item); }">
           <template #title>
@@ -1913,7 +1879,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
         @close="closeFiles"
         @saved="refreshGitBranch()"
       />
-      <AppTooltip v-if="browserShown && !fullBrowser" :text="t('Geser untuk ubah lebar · Klik 2x untuk reset', 'Drag to resize · Double-click to reset')">
+      <AppTooltip v-if="browserShown && !fullBrowser" side="left" :text="t('Geser untuk ubah lebar · Klik 2x untuk reset', 'Drag to resize · Double-click to reset')">
         <div
           role="separator"
           aria-orientation="vertical"
@@ -1937,10 +1903,12 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
         :key="id"
         :ref="el => setBrowser(id, el)"
         v-model="session.tabs"
-        :visible="id === selected && !filesShown && !historyParent"
+        :visible="active && id === selected && !filesShown && !historyParent && traySleep === 'awake'"
         :aria-hidden="id !== selected || filesShown || undefined"
         :inert="id !== selected || filesShown || undefined"
         :full="browserFull"
+        :chat-hidden="fullBrowser && chatHidden"
+        :chat-status="chatStatus"
         data-agent-browser
         class="border-t md:border-t-0"
         :class="[
@@ -1954,6 +1922,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
         @pick="pick => { if (id === selected) chats.get(id)?.attach(pick); }"
         @close="setBrowserOpen(id, false)"
         @toggle-full="browserFull = !browserFull"
+        @show-chat="chatHidden = false"
       />
     </div>
 

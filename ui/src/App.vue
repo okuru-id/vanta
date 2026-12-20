@@ -34,12 +34,9 @@ import {
   FileDown,
   LoaderCircle,
   LayoutGrid,
-  Monitor,
-  Moon,
   ChevronDown,
   Cog,
   Workflow,
-  Sun,
   Network,
   Route,
   Plus,
@@ -71,6 +68,7 @@ import { Field, FieldDescription, FieldGroup, FieldLabel, FieldSeparator } from 
 import { Tabs, TabsTrigger } from "@/components/ui/tabs";
 import AnimatedTabsList from "@/components/AnimatedTabsList.vue";
 import SettingRow from "@/components/SettingRow.vue";
+import SpinIcon from "@/components/SpinIcon.vue";
 import CodexPetSprite from "@/components/CodexPetSprite.vue";
 import vantaCatSheet from "@/assets/vanta-cat.webp";
 import vantaRobotCatSheet from "@/assets/vanta-robot-cat.webp";
@@ -95,6 +93,7 @@ import { chatCache } from "@/lib/byteCache";
 import AgentWorkspace from "@/components/AgentWorkspace.vue";
 import FortiForm from "@/components/FortiForm.vue";
 import FontPicker from "@/components/FontPicker.vue";
+import AppearanceThemePicker from "@/components/AppearanceThemePicker.vue";
 import KindIcon from "@/components/KindIcon.vue";
 import SshForm from "@/components/SshForm.vue";
 import ShortcutSettings from "@/components/ShortcutSettings.vue";
@@ -117,9 +116,9 @@ import { isLinux, isMac } from "@/lib/os";
 const isDevBuild = ref(import.meta.env.DEV);
 const appName = computed(() => isDevBuild.value ? "Vanta Dev" : "Vanta");
 import ConnectionKindPicker from "@/components/ConnectionKindPicker.vue";
-import { closePane, paneSessions, newTab, restoreTab, saveLocalTabs, tabTitle, splitPane, type SavedTab, type TermTab } from "@/lib/split";
+import { closePane, paneDirs, paneSessions, newTab, restoreTab, saveLocalTabs, tabTitle, splitPane, type SavedTab, type TermTab } from "@/lib/split";
 import { proxyAgentNames, type ProxyAgentLaunch } from "@/lib/proxy-apps";
-import { ACCENTS, BACKGROUNDS, backgroundLabel, FONT_SIZES, WINDOW_RADII, accent, background, fontLigatures, fontSize, setFontLigatures, setFontSize, type FontSize, isDark, isMonoFont, mode, setAccent, setBackground, setMode, setWindowBorder, setWindowRadius, windowBorder, windowRadius, type Accent, type Background, type Mode, type WindowRadius } from "@/lib/theme";
+import { FONT_SIZES, WINDOW_RADII, fontLigatures, fontSize, setFontLigatures, setFontSize, type FontSize, isMonoFont, setWindowBorder, setWindowRadius, windowBorder, windowRadius, type WindowRadius } from "@/lib/theme";
 import { THEMES, termConfig } from "@/lib/terminal";
 import { lang, setLang, t, type Lang } from "@/lib/i18n";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -251,8 +250,8 @@ watch(inTray, (hidden, _, onCleanup) => {
   const light = setTimeout(() => {
     traySleep.value = "light";
     chatCache.clear();
-  }, 60_000);
-  const deep = setTimeout(() => { traySleep.value = "deep"; }, 300_000);
+  }, 30_000);
+  const deep = setTimeout(() => { traySleep.value = "deep"; }, 120_000);
   onCleanup(() => { clearTimeout(light); clearTimeout(deep); });
 }, { immediate: true, flush: "sync" });
 const trayListener = listen<boolean>("main-in-tray", e => { inTray.value = e.payload; });
@@ -1087,10 +1086,12 @@ function openTerm(p: Profile, transfer?: Transfer) {
   showTab(newTab(p.id, p.name, transfer));
 }
 let localCount = 0;
-function openLocal() {
+function openLocal(cwd?: unknown) {
   // Nomor mulai lagi dari 1 setelah semua tab lokal ditutup.
   if (!terms.value.some((x) => !x.id)) localCount = 0;
-  showTab(newTab("", `Terminal ${++localCount}`));
+  const tab = newTab("", `Terminal ${++localCount}`);
+  if (typeof cwd === "string" && cwd.trim()) paneDirs.set(tab.pane, cwd.trim());
+  showTab(tab);
 }
 function openProxyAgent(launch: ProxyAgentLaunch) {
   const tab = newTab("", `${proxyAgentNames[launch.agent]} · Proxy`);
@@ -1122,8 +1123,8 @@ watch(() => terms.value.some(tab => !tab.id && !tab.proxyAgent), (hasLocal, _, o
   }, 2000);
   onCleanup(() => window.clearInterval(timer));
 }, { immediate: true });
-function runSnippet(key: number, command: string) {
-  if (!key) openLocal();
+function runSnippet(key: number, command: string, cwd?: string) {
+  if (!key) openLocal(cwd);
   const tab = key ? terms.value.find(x => x.key === key) : shownTerm.value;
   if (!tab || tab.transfer || tab.proxyAgent) return;
   view.value = "local";
@@ -1475,9 +1476,19 @@ const inactiveTab = "opacity-60 hover:bg-current/10 hover:opacity-100";
 const [DefineSessions, Sessions] = createReusableTemplate();
 const sidebarSection = ref("agent");
 const sidebarTools = workspaceTools.filter(item => !["agent", "local", "files"].includes(item.view));
+// ponytail: in-memory last tool; persist with useDb if needed across restarts
+const lastTool = ref<View>(sidebarTools[0].view);
 watch(menu, (page) => {
-  sidebarSection.value = page === "agent" || page === "local" ? page : "tools";
+  if (page === "agent" || page === "local") {
+    sidebarSection.value = page;
+  } else {
+    sidebarSection.value = "tools";
+    lastTool.value = page;
+  }
 }, { immediate: true });
+function openSidebarSection(value: string) {
+  openMenu(value === "agent" || value === "local" ? value : lastTool.value);
+}
 
 watch([pickedTerm, sidebarSection, sidebarMini], ([key, section]) => {
   if (section === "local" && key) {
@@ -1703,7 +1714,7 @@ async function installUpdate() {
         </AppTooltip>
       </div>
 
-      <WorkspaceSidebarSections ref="sidebarGroups" v-model="sidebarSection" :mini="sidebarMini" @terminal="openMenu('local')">
+      <WorkspaceSidebarSections ref="sidebarGroups" v-model="sidebarSection" :mini="sidebarMini" @open="openSidebarSection">
         <template #agent="{ close }">
           <div class="shrink-0 px-2">
             <Button variant="secondary" class="min-h-9 w-full justify-start gap-2.5 px-3 text-[13px]"
@@ -1750,11 +1761,12 @@ async function installUpdate() {
           <Button
             variant="ghost"
             size="icon-xs"
+            class="transition-colors"
             :disabled="checking || updating !== null"
             :aria-label="t('Cek pembaruan', 'Check for updates')"
             @click="manualCheck"
           >
-            <RefreshCw :class="checking && 'animate-spin'" />
+            <SpinIcon :spinning="checking"><RefreshCw /></SpinIcon>
           </Button>
         </AppTooltip>
       </div>
@@ -1986,6 +1998,7 @@ async function installUpdate() {
           @failure="reactToPetFailure"
           @activate="sidebarGroups?.close(); openMenu('agent')"
           @manage-agents="preferenceTab = 'agent'; openMenu('preferences')"
+          @run-command="(command, cwd) => runSnippet(0, command, cwd)"
         />
       </div>
 
@@ -2122,7 +2135,7 @@ async function installUpdate() {
           </template>
         </ConnectionTable>
 
-        <KeepAlive>
+        <KeepAlive :include="proxyNeedsUi ? ['WorkspaceProxy'] : []">
           <WorkspaceProxy @needs-ui="proxyNeedsUi = $event" v-if="view === 'proxy'" :target="searchTargetRow" @handled="searchTargetRow = undefined" @open-agent="openProxyAgent" />
         </KeepAlive>
         <WorkspaceDocker v-if="view === 'docker'" :hosts="sshHosts" />
@@ -2131,7 +2144,7 @@ async function installUpdate() {
         <WorkspaceKeys :target="searchTargetRow" @handled="searchTargetRow = undefined" v-if="view === 'keys'" :hosts="sshHosts" />
         <WorkspaceVault ref="vaultPanel" :target="searchTargetRow" @handled="searchTargetRow = undefined" v-if="view === 'vault'" :hide-seconds="vaultTimeout" />
         <WorkspaceSnippets :target="searchTargetRow" @handled="searchTargetRow = undefined" v-if="view === 'snippets'" :tabs="terms" @run="runSnippet" />
-        <KeepAlive>
+        <KeepAlive :include="orchestratorNeedsUi ? ['AgentOrchestratorSettings'] : []">
           <AgentOrchestratorSettings @needs-ui="orchestratorNeedsUi = $event" v-if="view === 'orchestrators'" :target="searchTargetRow" @handled="searchTargetRow = undefined" />
         </KeepAlive>
         <section v-if="view === 'preferences'" class="grid gap-5">
@@ -2231,8 +2244,8 @@ async function installUpdate() {
                       : t('Periksa versi stabil terbaru di GitHub Releases.', 'Check GitHub Releases for the latest stable version.')"
                   >
                     <div class="flex flex-wrap items-center gap-2">
-                      <Button id="pref-update" variant="outline" :disabled="checking || updating !== null" @click="manualCheck">
-                        <RefreshCw :class="checking && 'animate-spin'" />{{ t("Cek pembaruan", "Check for updates") }}
+                      <Button id="pref-update" variant="outline" class="px-3 transition-colors" :disabled="checking || updating !== null" @click="manualCheck">
+                        <SpinIcon :spinning="checking"><RefreshCw /></SpinIcon>{{ t("Cek pembaruan", "Check for updates") }}
                       </Button>
                       <Button v-if="newVersion" :disabled="updating !== null" @click="installUpdate">
                         <LoaderCircle v-if="updating !== null" class="animate-spin" />
@@ -2254,49 +2267,7 @@ async function installUpdate() {
             </template>
             <div v-else key="appearance" class="rounded-[15px] border bg-card p-6">
               <FieldGroup class="gap-6">
-                <SettingRow id="pref-mode" :label="t('Mode', 'Mode')" :description="t('Sistem mengikuti pengaturan terang/gelap komputer.', 'System follows the computer light/dark setting.')">
-                  <Tabs :model-value="mode" @update:model-value="(v) => setMode(v as Mode)">
-                    <AnimatedTabsList id="pref-mode" class="w-full">
-                      <TabsTrigger value="light"><Sun />{{ t("Terang", "Light") }}</TabsTrigger>
-                      <TabsTrigger value="dark"><Moon />{{ t("Gelap", "Dark") }}</TabsTrigger>
-                      <TabsTrigger value="system"><Monitor />{{ t("Sistem", "System") }}</TabsTrigger>
-                    </AnimatedTabsList>
-                  </Tabs>
-                </SettingRow>
-                <SettingRow id="pref-accent" :label="t('Tema', 'Theme')" :description="t('Warna aksen untuk tombol, menu aktif, dan sorotan.', 'Accent color for buttons, active menu, and highlights.')">
-                  <div id="pref-accent" class="flex flex-wrap gap-2">
-                    <Button
-                      v-for="(a, key) in ACCENTS"
-                      :key="key"
-                      variant="outline"
-                      size="sm"
-                      :aria-pressed="accent === key"
-                      :class="accent === key && 'border-primary ring-2 ring-primary/40'"
-                      @click="setAccent(key as Accent)"
-                    >
-                      <span class="size-3 rounded-full" :style="{ background: a.color }" />{{ t(a.label[0], a.label[1]) }}
-                    </Button>
-                  </div>
-                </SettingRow>
-                <SettingRow id="pref-bg" :label="t('Latar', 'Background')" :description="t('Warna latar, kartu, dan sidebar. Tiap pilihan punya versi terang dan gelap.', 'Background, card, and sidebar colors. Each option has a light and dark version.')">
-                  <div id="pref-bg" class="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                    <Button
-                      v-for="(b, key) in BACKGROUNDS"
-                      :key="key"
-                      variant="outline"
-                      size="sm"
-                      class="justify-start"
-                      :aria-pressed="background === key"
-                      :class="background === key && 'border-primary ring-2 ring-primary/40'"
-                      @click="setBackground(key as Background)"
-                    >
-                      <span class="flex size-4 shrink-0 overflow-hidden rounded-full border">
-                        <span class="flex-1" :style="{ background: (isDark ? b.dark : b.light)[0] }" /><span class="flex-1" :style="{ background: (isDark ? b.dark : b.light)[1] }" />
-                      </span>
-                      {{ t(...backgroundLabel(key as Background, isDark)) }}
-                    </Button>
-                  </div>
-                </SettingRow>
+                <AppearanceThemePicker />
                 <FieldSeparator />
                 <SettingRow id="pref-font" :label="t('Font', 'Font')" :description="t('Font untuk seluruh aplikasi, kecuali terminal.', 'Font for the whole app, except the terminal.')">
                   <FontPicker id="pref-font" />

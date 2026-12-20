@@ -36,7 +36,8 @@ export function inAgyAccountLinux(dir: string, command: string, browser = false)
   const open = browser
     ? `b="$XDG_DATA_HOME/bin"; mkdir -p "$b"; for c in gio xdg-open; do p=$(command -v $c) && printf '#!/bin/sh\\nDBUS_SESSION_BUS_ADDRESS="%s" exec %s "$@"\\n' "$VANTA_HOST_BUS" "$p" > "$b/$c" && chmod +x "$b/$c"; done; export PATH="$b:$PATH"; `
     : "";
-  const inner = `mkdir -p "$XDG_DATA_HOME" && printf '' | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1; ${open}exec ${command}`;
+  const cfg = `mkdir -p "$XDG_DATA_HOME/.gemini/config" && for f in skills.json mcp_config.json; do [ -s "$XDG_DATA_HOME/.gemini/config/$f" ] || [ ! -s "$HOME/.gemini/config/$f" ] || ln -sf "$HOME/.gemini/config/$f" "$XDG_DATA_HOME/.gemini/config/$f"; done; `;
+  const inner = `${cfg}printf '' | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1; ${open}exec ${command}`;
   return `${browser ? 'VANTA_HOST_BUS="$DBUS_SESSION_BUS_ADDRESS" ' : ""}XDG_DATA_HOME=${posixQuote(dir)} dbus-run-session -- sh -c ${posixQuote(inner)}`;
 }
 

@@ -21,6 +21,9 @@ const TOOLBAR_HEIGHT: f64 = 76.0;
 const LOCATION_EVENT: &str = "proxy-browser-location";
 
 pub(crate) fn allows_app_command(webview: &str, command: &str) -> bool {
+    if crate::browser_webview::is_agent_browser(webview) {
+        return false;
+    }
     !webview.starts_with(WINDOW_PREFIX)
         || (webview.ends_with("-toolbar") && command == "proxy_browser_control")
 }
@@ -371,5 +374,8 @@ mod tests {
             "proxy_browser_control"
         ));
         assert!(!allows_app_command("proxy-browser-a-page", "kv_get"));
+        assert!(!allows_app_command("agent-browser-tab1", "kv_get"));
+        assert!(!allows_app_command("agent-browser-tab1", "agent_browser_exec"));
+        assert!(!allows_app_command("agent-browser-tab1", "proxy_browser_control"));
     }
 }
