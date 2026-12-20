@@ -167,19 +167,26 @@ function clearFinished() {
       <PopoverTrigger as-child>
         <Button
           type="button"
-          :variant="open ? 'secondary' : 'ghost'"
-          size="icon-sm"
-          class="relative size-7 shrink-0"
-          :class="open ? 'text-foreground' : active ? 'text-primary' : 'text-muted-foreground hover:text-foreground'"
+          :variant="open ? 'secondary' : active && activeCount > 0 ? 'default' : activeCount > 0 ? 'secondary' : 'ghost'"
+          :size="activeCount > 0 ? 'xs' : 'icon-sm'"
+          class="h-7 shrink-0"
+          :class="activeCount > 0
+            ? [
+                'gap-1 rounded-full border px-2 text-sm font-semibold tabular-nums has-[>svg]:px-2',
+                active && !open ? 'border-transparent' : 'border-border/70',
+              ]
+            : [
+                'size-7',
+                open ? 'text-foreground' : active ? 'text-primary' : 'text-muted-foreground hover:text-foreground',
+              ]"
           :disabled="locked"
           :aria-label="triggerLabel"
         >
-          <ClipboardCheck aria-hidden="true" />
+          <ClipboardCheck class="size-4 shrink-0" aria-hidden="true" />
           <span
             v-if="activeCount > 0"
             aria-hidden="true"
-            class="pointer-events-none absolute -top-1 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-1 text-[9px] font-semibold leading-none tabular-nums"
-            :class="active ? 'bg-primary text-primary-foreground' : 'bg-muted-foreground/85 text-background'"
+            class="leading-none"
           >{{ activeCount > 99 ? "99+" : activeCount }}</span>
         </Button>
       </PopoverTrigger>

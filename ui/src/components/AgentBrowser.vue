@@ -14,7 +14,6 @@ import {
   Code2,
   Copy,
   CopyPlus,
-  CornerDownLeft,
   CornerDownRight,
   Eraser,
   Globe,
@@ -265,6 +264,7 @@ function scheduleOverlayRecheck() {
 }
 
 let syncScheduled = false;
+let settleSyncTimer: ReturnType<typeof setTimeout> | null = null;
 function scheduleBoundsSync() {
   if (!nativeMode.value || syncScheduled) return;
   syncScheduled = true;
@@ -273,6 +273,17 @@ function scheduleBoundsSync() {
     checkOverlayBlocking();
     void syncNativeBounds();
   });
+}
+
+function scheduleBoundsSyncWithSettle() {
+  scheduleBoundsSync();
+  if (!nativeMode.value) return;
+  if (settleSyncTimer) clearTimeout(settleSyncTimer);
+  // Sinkronkan ulang setelah transisi sidebar (`duration-200`) selesai agar koordinat tepat piksel.
+  settleSyncTimer = setTimeout(() => {
+    settleSyncTimer = null;
+    scheduleBoundsSync();
+  }, 240);
 }
 
 async function syncNativeBounds() {
@@ -306,7 +317,10 @@ function stopPicking() {
 
 watch(() => props.visible, (visible) => {
   if (!visible) stopPicking();
-  scheduleBoundsSync();
+  scheduleBoundsSyncWithSettle();
+});
+watch([() => props.full, () => props.chatHidden], () => {
+  void nextTick(scheduleBoundsSyncWithSettle);
 });
 watch([viewportPreset, customViewport], () => {
   void nextTick(scheduleBoundsSync);
@@ -942,7 +956,7 @@ onMounted(async () => {
         scheduleOverlayRecheck();
       }
     });
-    overlayObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "data-state", "aria-hidden", "hidden"] });
+    overlayObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "data-state", "data-vanta-overlay", "aria-hidden", "hidden"] });
     const unlisten = await listen<{ tabId: string; type: string; event?: string; url?: string; title?: string }>("agent-browser-event", ({ payload }) => {
       const target = tabs.value.find((x) => x.id === payload.tabId);
       if (!target) return;
@@ -988,6 +1002,10 @@ onBeforeUnmount(() => {
     cancelAnimationFrame(overlayRecheckRaf);
     overlayRecheckRaf = 0;
   }
+  if (settleSyncTimer) {
+    clearTimeout(settleSyncTimer);
+    settleSyncTimer = null;
+  }
   if (pollTimer) clearInterval(pollTimer);
   unlistenNative?.();
   for (const target of tabs.value) {
@@ -1001,32 +1019,32 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="flex min-h-0 min-w-0 flex-col bg-card" @keydown="pickerKey">
-    <div class="flex items-center gap-0.5 border-b px-1.5 pt-1">
-      <AppTooltip v-if="chatHidden" :text="t('Buka chat agent', 'Open the agent chat')">
+    <div class="flex items-center gap-0.5 border-b px-1.5">
+      <AppTooltip
+        v-if="chatHidden"
+        :text="chatStatus === 'ask' ? t('Chat agent · Butuh izin', 'Agent chat · Needs approval') : chatStatus === 'work' ? t('Chat agent · Bekerja…', 'Agent chat · Working…') : t('Buka chat agent', 'Open the agent chat')"
+      >
         <Button
           type="button"
-          variant="secondary"
-          size="xs"
-          class="mr-1 h-7 shrink-0 gap-1.5 px-2 text-xs"
+          size="icon-xs"
+          variant="ghost"
+          class="relative my-1 size-7 shrink-0"
           :aria-label="t('Buka chat agent', 'Open the agent chat')"
           @click="emit('showChat')"
         >
-          <span class="relative flex items-center">
-            <MessageSquare class="size-3.5" />
-            <span v-if="chatStatus" class="absolute -top-1 -right-1 flex size-2">
-              <span class="absolute inline-flex size-full animate-ping rounded-full opacity-75" :class="chatStatus === 'ask' ? 'bg-warning' : 'bg-primary'" />
-              <span class="relative inline-flex size-2 rounded-full" :class="chatStatus === 'ask' ? 'bg-warning' : 'bg-primary'" />
-            </span>
+          <MessageSquare class="size-4" />
+          <span v-if="chatStatus" class="absolute top-1 right-1 flex size-2">
+            <span class="absolute inline-flex size-full animate-ping rounded-full opacity-75" :class="chatStatus === 'ask' ? 'bg-warning' : 'bg-primary'" />
+            <span class="relative inline-flex size-2 rounded-full" :class="chatStatus === 'ask' ? 'bg-warning' : 'bg-primary'" />
           </span>
-          {{ chatStatus === "ask" ? t("Butuh izin", "Needs approval") : chatStatus === "work" ? t("Bekerja…", "Working…") : "Chat" }}
         </Button>
       </AppTooltip>
       <AppTooltip v-if="canLeft || canRight" :text="t('Tab sebelumnya', 'Previous tabs')">
-        <Button variant="ghost" size="icon-sm" class="size-7 shrink-0" :disabled="!canLeft" :aria-label="t('Tab sebelumnya', 'Previous tabs')" @click="scrollTabs(-1)">
+        <Button variant="ghost" size="icon-sm" class="my-1 size-7 shrink-0" :disabled="!canLeft" :aria-label="t('Tab sebelumnya', 'Previous tabs')" @click="scrollTabs(-1)">
           <ChevronLeft />
         </Button>
       </AppTooltip>
-      <div ref="strip" class="flex min-w-0 items-center gap-0.5 overflow-x-hidden" role="tablist" :aria-label="t('Tab browser', 'Browser tabs')" @scroll="updateArrows">
+      <div ref="strip" class="flex min-w-0 items-end gap-0.5 self-end overflow-x-hidden pt-1" role="tablist" :aria-label="t('Tab browser', 'Browser tabs')" @scroll="updateArrows">
         <ContextActions v-for="x in tabs" :key="x.id" :items="() => tabMenu(x)">
           <div
             class="group flex max-w-48 min-w-0 shrink-0 touch-none items-center rounded-t-md select-none"
@@ -1039,7 +1057,7 @@ onBeforeUnmount(() => {
                 variant="ghost"
                 size="sm"
                 role="tab"
-                class="h-7 min-w-0 flex-1 justify-start gap-1.5 rounded-none rounded-tl-md px-2 text-xs font-normal hover:bg-transparent dark:hover:bg-transparent"
+                class="h-8 min-w-0 flex-1 justify-start gap-1.5 rounded-none rounded-tl-md px-2 text-xs font-normal hover:bg-transparent dark:hover:bg-transparent"
                 :aria-selected="x.id === activeId"
                 @click="selectTab(x.id)"
                 @auxclick.prevent="$event.button === 1 && closeTab(x.id)"
@@ -1064,16 +1082,16 @@ onBeforeUnmount(() => {
         </ContextActions>
       </div>
       <AppTooltip v-if="canLeft || canRight" :text="t('Tab berikutnya', 'Next tabs')">
-        <Button variant="ghost" size="icon-sm" class="size-7 shrink-0" :disabled="!canRight" :aria-label="t('Tab berikutnya', 'Next tabs')" @click="scrollTabs(1)">
+        <Button variant="ghost" size="icon-sm" class="my-1 size-7 shrink-0" :disabled="!canRight" :aria-label="t('Tab berikutnya', 'Next tabs')" @click="scrollTabs(1)">
           <ChevronRight />
         </Button>
       </AppTooltip>
       <AppTooltip :text="t('Tab baru', 'New tab')">
-        <Button variant="ghost" size="icon-sm" class="size-7 shrink-0" :aria-label="t('Tab baru', 'New tab')" @click="addTab()">
+        <Button variant="ghost" size="icon-sm" class="my-1 size-7 shrink-0" :aria-label="t('Tab baru', 'New tab')" @click="addTab()">
           <Plus />
         </Button>
       </AppTooltip>
-      <div class="ml-auto flex shrink-0 items-center gap-0.5 border-l pl-1" role="group" :aria-label="t('Mode pointing', 'Pointing mode')">
+      <div class="my-1 ml-auto flex shrink-0 items-center gap-0.5 border-l pl-1" role="group" :aria-label="t('Mode pointing', 'Pointing mode')">
         <AppTooltip :text="pointMode === 'select' ? withShortcut(t('Batalkan pilih elemen', 'Cancel picking'), 'browserCancel') : t('Pilih elemen untuk dikirim ke agent', 'Pick an element to send to the agent')">
           <Button type="button" size="icon-xs" :variant="pointMode === 'select' ? 'default' : 'ghost'" class="size-7" :disabled="!tabHasPage(tab)" :aria-pressed="pointMode === 'select'" :aria-label="t('Pilih elemen', 'Pick element')" @click="togglePick('select')"><MousePointer2 class="size-4" /></Button>
         </AppTooltip>
@@ -1115,11 +1133,6 @@ onBeforeUnmount(() => {
         @focus="editing = true"
         @blur="editing = false"
       />
-      <AppTooltip :text="t('Buka', 'Go')">
-        <Button type="submit" size="icon-sm" variant="ghost" :aria-label="t('Buka', 'Go')">
-          <CornerDownLeft />
-        </Button>
-      </AppTooltip>
 
       <div class="flex shrink-0 items-center gap-0.5 border-l pl-1" role="group" :aria-label="t('Ukuran layar responsif', 'Responsive viewport')">
         <AppTooltip :text="t('Desktop (penuh)', 'Desktop (fit)')">

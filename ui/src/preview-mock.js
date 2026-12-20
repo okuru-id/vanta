@@ -1,8 +1,10 @@
 import { delegationInstructions, fallbackPrefix, profileRequest, teamPrefix, workerPrefix } from "./lib/agentPrompt";
 
-// Preview di browser (`npm run dev:ui`): backend Tauri simulasi, semua data hanya ada di memori halaman.
-// Tidak aktif di dalam aplikasi (Tauri menyisipkan __TAURI_INTERNALS__ lebih dulu) dan dibuang dari build.
-if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
+// Preview di browser (`npm run dev:ui`) dan di child WebView `agent-browser-*` saat dev:
+// backend Tauri simulasi, semua data hanya ada di memori halaman. Tidak aktif di jendela `main`
+// dan dibuang dari build produksi.
+const isAgentBrowser = !!window.__TAURI_INTERNALS__?.metadata?.currentWebview?.label?.startsWith("agent-browser-");
+if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
   const dockerStates = new Map();
   let mockProxyExit = null;
   const mockProxyFetched = new Set();
@@ -889,11 +891,28 @@ if (import.meta.env.DEV && !window.__TAURI_INTERNALS__) {
       old.asks?.forEach((done) => done(null));
     },
   };
-  window.__TAURI_INTERNALS__ = {
+  const mockInternals = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
     transformCallback: (cb) => { const id = next++; callbacks[id] = cb; return id; },
     unregisterCallback: (id) => delete callbacks[id],
     invoke: async (cmd, args = {}, options) => commands[cmd]?.(args, options) ?? null,
+    convertFileSrc: window.__TAURI_INTERNALS__?.convertFileSrc ?? ((filePath) => filePath),
   };
-  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  const mockEventInternals = { unregisterListener() {} };
+  if (isAgentBrowser) {
+    // Tauri mengunci window.__TAURI_INTERNALS__ (non-writable) di child WebView agent-browser-*.
+    // Plugin Vite dev mengarahkan @tauri-apps/api/{core,event}.js ke bridge mock ini saat dev.
+    window.__VANTA_MOCK_INTERNALS__ = mockInternals;
+    window.__VANTA_MOCK_EVENT_INTERNALS__ = mockEventInternals;
+    window.addEventListener("unhandledrejection", (event) => {
+      const msg = typeof event.reason === "string" ? event.reason : event.reason?.message ?? "";
+      if (msg.includes("plugin:notification|is_permission_granted") && msg.includes("ACL")) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    });
+  } else {
+    window.__TAURI_INTERNALS__ = mockInternals;
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = mockEventInternals;
+  }
 }

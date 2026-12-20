@@ -188,7 +188,7 @@ useEventListener(window, "blur", () => {
       </AppTooltip>
     </AnimatedTabsList>
     <!-- Keep the thread Teleport target mounted across mode changes. -->
-    <div v-show="!mini || panel" id="workspace-panel" :data-dir="panelDir || undefined" :data-mini="mini ? 'true' : undefined"
+    <div v-show="!mini || panel" id="workspace-panel" :data-vanta-overlay="mini ? '' : undefined" :data-dir="panelDir || undefined" :data-mini="mini ? 'true' : undefined"
       class="flex min-h-0 flex-1 flex-col overflow-hidden"
       :class="mini && 'mini-floating-panel absolute top-11 bottom-0 left-full z-30 w-[min(max(280px,var(--thread-panel-width)),calc(100vw-76px))] rounded-r-xl border bg-sidebar py-2 shadow-lg'"
       @mouseenter="keep()" @mouseleave="leave()" @pointerdown="mini && (pinned = true)">

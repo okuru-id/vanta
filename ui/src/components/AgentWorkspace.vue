@@ -18,16 +18,15 @@ import { listen } from "@tauri-apps/api/event";
 import { until, createReusableTemplate, useElementSize, useEventListener } from "@vueuse/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
-import { Archive, ArchiveRestore, ArrowDown, ArrowUp, Ellipsis, ChevronDown, ChevronRight, MessageSquare, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, Globe, GripHorizontal, History, Layers3, Minus, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
+import { Archive, ArchiveRestore, ArrowDown, ArrowUp, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, Globe, History, Layers3, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
 import type { LocalFileLink } from "./AgentMarkdown.vue";
 import ContextActions from "./ContextActions.vue";
 import AgentLogo from "./AgentLogo.vue";
-import type { BrowserTabs } from "./AgentBrowser.vue";
+import type { BrowserPick, BrowserTabs } from "./AgentBrowser.vue";
 import SwitchField from "./SwitchField.vue";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -129,7 +128,7 @@ const mapOpen = ref(false);
 const task = ref("");
 
 const workspace = ref<HTMLElement | null>(null);
-const { width: workspaceWidth, height: workspaceHeight } = useElementSize(workspace);
+const { width: workspaceWidth } = useElementSize(workspace);
 interface BrowserSession {
   open: boolean;
   tabs: BrowserTabs;
@@ -191,7 +190,7 @@ onMounted(() => window.addEventListener("beforeunload", warnUnsavedFiles));
 onUnmounted(() => window.removeEventListener("beforeunload", warnUnsavedFiles));
 
 const filesShown = computed(() => props.active && !props.floating && !!filePanel.value && !filePanel.value.behindBrowser);
-const editorOpen = computed(() => !!filePanel.value && !historyParent.value);
+const editorOpen = computed(() => !!filePanel.value && !filePanel.value.behindBrowser && !historyParent.value);
 /** Cukup lebar untuk menaruh chat dan panel Thread files berdampingan (bukan bertumpuk). */
 const wideQuery = window.matchMedia("(min-width: 768px)");
 const wideLayout = ref(wideQuery.matches);
@@ -241,7 +240,19 @@ function canSleep() {
     !filePanels.size && !hasFileDrafts(threadEditors.keys()) &&
     ![...threadEditors.values()].some(editor => editor.tabs.length || editor.pendingOpen);
 }
-defineExpose({ askFromTerminal, canSleep, current, editorOpen, runningIds, activeThreads, footer, compose, selectThreadById });
+defineExpose({
+  askFromTerminal,
+  browserInset: computed(() => (browserShown.value && !fullBrowser.value && !historyParent.value ? clampedBrowserWidth.value : 0)),
+  canSleep,
+  current,
+  editorOpen,
+  fullBrowser: computed(() => fullBrowser.value && !historyParent.value),
+  runningIds,
+  activeThreads,
+  footer,
+  compose,
+  selectThreadById,
+});
 const gitBranchSeqs = new Map<string, number>();
 let nextGitBranchSeq = 0;
 let gitBranchLoading = false;
@@ -352,75 +363,22 @@ onUnmounted(() => {
   clearInterval(idleTimer);
   window.removeEventListener("focus", onWindowFocus);
 });
-/** Browser selebar halaman; chat melayang di atasnya. */
+/** Browser selebar halaman: chat diciutkan otomatis agar browser mengisi 100% ruang kerja. */
 const browserFull = useDb("vanta-agent-browser-full", false);
 const fullBrowser = computed(() => browserShown.value && browserFull.value);
-/** Chat melayang diciutkan jadi tombol sendiri. */
-const chatHidden = ref(false);
-watch(fullBrowser, () => (chatHidden.value = false));
 /** Status thread aktif untuk titik di tombol chat: bekerja atau minta izin. */
 const chatStatus = computed(() => {
   const s = states[selected.value];
   return s?.permission ? "ask" : s?.busy ? "work" : "";
 });
-
-/** Chat melayang: posisi & ukuran (px dari kiri-atas area kerja); x/y < 0 = pojok kanan bawah. */
-const floatBox = useDb("vanta-agent-float", { x: -1, y: -1, w: 440, h: 560 });
-const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), Math.max(lo, hi));
-const floatRect = computed(() => {
-  const W = workspaceWidth.value;
-  const H = workspaceHeight.value;
-  const w = clamp(floatBox.value.w, 300, W - 32);
-  const h = clamp(floatBox.value.h, 240, H - 32);
-  const x = floatBox.value.x < 0 ? W - w - 16 : clamp(floatBox.value.x, 0, W - w);
-  const y = floatBox.value.y < 0 ? H - h - 16 : clamp(floatBox.value.y, 0, H - h);
-  return { x, y, w, h };
-});
-/** "move" atau arah tepi yang ditarik untuk ubah ukuran: kombinasi n/s/e/w. */
-const floatDrag = ref<string | null>(null);
-let floatStart = { px: 0, py: 0, x: 0, y: 0, w: 0, h: 0 };
-function grabFloat(mode: string, e: PointerEvent) {
-  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-  floatStart = { px: e.clientX, py: e.clientY, ...floatRect.value };
-  floatDrag.value = mode;
+async function attachBrowserPick(id: string, pick: BrowserPick) {
+  if (id !== selected.value) return;
+  if (fullBrowser.value) {
+    browserFull.value = false;
+    await nextTick();
+  }
+  chats.get(id)?.attach(pick);
 }
-function dragFloat(e: PointerEvent) {
-  if (!floatDrag.value || !(e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) return;
-  const dx = e.clientX - floatStart.px;
-  const dy = e.clientY - floatStart.py;
-  const { x, y, w, h } = floatStart;
-  const W = workspaceWidth.value;
-  const H = workspaceHeight.value;
-  const mode = floatDrag.value;
-  if (mode === "move") {
-    floatBox.value = { x: clamp(x + dx, 0, W - w), y: clamp(y + dy, 0, H - h), w, h };
-    return;
-  }
-  // Tepi lawan tetap di tempat; ukuran minimal 300×240.
-  const box = { x, y, w, h };
-  if (mode.includes("e")) box.w = clamp(w + dx, 300, W - x);
-  if (mode.includes("s")) box.h = clamp(h + dy, 240, H - y);
-  if (mode.includes("w")) {
-    box.x = clamp(x + dx, 0, x + w - 300);
-    box.w = w - (box.x - x);
-  }
-  if (mode.includes("n")) {
-    box.y = clamp(y + dy, 0, y + h - 240);
-    box.h = h - (box.y - y);
-  }
-  floatBox.value = box;
-}
-/** Pegangan ubah ukuran: 4 sisi dan 4 sudut. */
-const FLOAT_HANDLES: [string, string][] = [
-  ["n", "inset-x-2 top-0 h-1.5 cursor-ns-resize"],
-  ["s", "inset-x-2 bottom-0 h-1.5 cursor-ns-resize"],
-  ["e", "inset-y-2 right-0 w-1.5 cursor-ew-resize"],
-  ["w", "inset-y-2 left-0 w-1.5 cursor-ew-resize"],
-  ["nw", "top-0 left-0 size-3 cursor-nwse-resize"],
-  ["ne", "top-0 right-0 size-3 cursor-nesw-resize"],
-  ["sw", "bottom-0 left-0 size-3 cursor-nesw-resize"],
-  ["se", "right-0 bottom-0 size-3 cursor-nwse-resize"],
-];
 /** Lebar panel Git (px), bisa digeser lewat garis pemisah. */
 /** Sidebar ada di shell; workspaceWidth sudah tidak menghitung panel itu. */
 const panelRoom = () => workspaceWidth.value - 320;
@@ -550,12 +508,8 @@ function openDelegationHistory(root: AgentThread) {
   historyTrigger = trigger instanceof HTMLElement ? trigger : null;
   historyParentId.value = root.id;
   historyQuery.value = "";
-}
-function focusHistoryAfterMenu(event: Event, id: string) {
-  if (historyParentId.value !== id) return;
-  event.preventDefault();
   requestAnimationFrame(() => {
-    if (historyParentId.value === id) (historySearch.value?.$el as HTMLElement | undefined)?.focus();
+    if (historyParentId.value === root.id) (historySearch.value?.$el as HTMLElement | undefined)?.focus();
   });
 }
 function dismissHistory() {
@@ -586,7 +540,7 @@ function selectThreadById(id: string, revealChat = false) {
   if (!thread) return;
   selectThread(thread);
   if (revealChat) {
-    chatHidden.value = false;
+    if (browserFull.value) browserFull.value = false;
     if (filesShown.value && !chatDocked.value) filePanels.delete(id);
   }
 }
@@ -803,7 +757,7 @@ async function askFromTerminal(text: string, cwd: string, home: string) {
   const { id } = match;
   emit("showTerminalAgent");
   selectThread(match);
-  chatHidden.value = false;
+  if (browserFull.value) browserFull.value = false;
   if (!text) return;
   await nextTick();
   await until(() => chats.has(id) || !opened.has(id)).toBe(true);
@@ -895,8 +849,9 @@ async function restoreThread(thread: AgentThread) {
 }
 
 /** Menu klik kanan pada thread. */
-function threadMenu(thread: AgentThread): MenuEntry[] {
+function threadMenu(thread: AgentThread, delegationCount = 0): MenuEntry[] {
   return [
+    ...(delegationCount ? [{ label: t(`Riwayat delegasi (${delegationCount})`, `Delegation history (${delegationCount})`), icon: History, action: () => openDelegationHistory(thread) }] : []),
     { label: t("Arsipkan thread", "Archive thread"), icon: Archive, action: () => archiveThread(thread) },
     "-",
     { label: t("Hapus thread", "Delete thread"), icon: Trash2, destructive: true, action: () => deleteThread(thread) },
@@ -1488,7 +1443,7 @@ function stateDot(id: string) {
   return "bg-muted-foreground/45";
 }
 const searchableThread = computed(() => (
-  props.active && !historyParent.value && (!filesShown.value || chatDocked.value) && !(fullBrowser.value && chatHidden.value)
+  props.active && !historyParent.value && (!filesShown.value || chatDocked.value) && !fullBrowser.value
     ? current.value?.id
     : undefined
 ));
@@ -1509,7 +1464,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
   <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
     <DefineThreadButton v-slot="{ thread, label, compact, delegationCount }">
       <div :class="compact ? 'flex items-center justify-center' : 'flex min-w-0 flex-1 items-center gap-0.5'">
-      <ContextActions :items="() => threadMenu(thread)" :content-class="compact ? undefined : 'agent-thread-list-menu'">
+      <ContextActions :items="() => threadMenu(thread, delegationCount)" :content-class="compact ? undefined : 'agent-thread-list-menu'">
         <AppTooltip :text="`${label || thread.title} · ${agentLabel(thread)} · ${stateText(thread.id)}`" side="right">
           <Button
             variant="ghost"
@@ -1518,6 +1473,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
               compact ? 'h-8 w-8' : 'w-full min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-left has-[>svg]:px-2',
               !compact && (thread.id === selected ? 'bg-accent text-accent-foreground hover:bg-accent' : 'hover:bg-accent/50')
             ]"
+            :data-thread-delegation-trigger="delegationCount ? thread.id : undefined"
             :aria-current="thread.id === selected ? 'page' : undefined"
             :aria-label="compact ? `${label || thread.title} · ${agentLabel(thread)} · ${stateText(thread.id)}` : undefined"
             @click="emit('activate'); selectThread(thread)"
@@ -1541,28 +1497,6 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
           </Button>
         </AppTooltip>
       </ContextActions>
-      <DropdownMenu>
-        <DropdownMenuTrigger as-child>
-          <AppTooltip :text="t('Opsi thread', 'Thread options')">
-            <Button
-              type="button"
-              size="icon-xs"
-              variant="ghost"
-              class="shrink-0 text-muted-foreground opacity-75 hover:opacity-100 focus-visible:opacity-100"
-              :class="compact ? 'size-5' : 'size-7'"
-              :data-thread-delegation-trigger="delegationCount ? thread.id : undefined"
-              :aria-label="t(`Opsi thread: ${label || thread.title}`, `Thread options: ${label || thread.title}`)"
-            ><Ellipsis /></Button>
-          </AppTooltip>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" :class="!compact && 'agent-thread-list-menu'" @close-auto-focus="event => focusHistoryAfterMenu(event, thread.id)">
-          <DropdownMenuItem v-if="delegationCount" @select="openDelegationHistory(thread)">
-            <History />{{ t("Riwayat delegasi", "Delegation history") }}
-            <span class="ml-auto pl-2 text-xs tabular-nums text-muted-foreground">{{ delegationCount }}</span>
-          </DropdownMenuItem>
-          <DropdownMenuItem @select="archiveThread(thread)"><Archive />{{ t("Arsipkan thread", "Archive thread") }}</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
       </div>
     </DefineThreadButton>
     <Teleport defer to="#agent-toolbar-actions">
@@ -1788,31 +1722,16 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
     <div v-show="!historyParent" ref="workspace" class="relative flex min-h-0 min-w-0 flex-1 flex-col md:flex-row md:overflow-hidden"
       :style="{ '--agent-chat-dock-w': `${clampedChatDockWidth}px` }">
       <section
-        v-show="!(fullBrowser && chatHidden) && (!filesShown || chatDocked)"
+        v-show="!fullBrowser && (!filesShown || chatDocked)"
         class="flex min-h-0 min-w-0 flex-col"
         :class="[
-          fullBrowser ? 'h-[40vh] border-b md:h-auto md:w-[22rem] md:flex-none md:shrink-0 md:border-r md:border-b-0' : filesShown ? 'flex-1 md:w-[var(--agent-chat-dock-w)] md:flex-none md:shrink-0 md:border-r' : 'flex-1',
-          (browserShown || chatDocked) && '[--pet-corner-width:0rem]',
+          filesShown ? 'flex-1 md:w-[var(--agent-chat-dock-w)] md:flex-none md:shrink-0 md:border-r' : 'flex-1',
+          chatDocked && '[--pet-corner-width:0rem]',
         ]"
       >
-        <div
-          v-if="fullBrowser"
-          class="relative flex h-6 shrink-0 items-center justify-between border-b bg-secondary/50 px-2 text-[11px] font-medium text-muted-foreground select-none"
-        >
-          <span>{{ t("Chat agent", "Agent chat") }}</span>
-          <AppTooltip :text="t('Ciutkan chat agar browser 100% penuh', 'Minimize chat for 100% full-width browser')">
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              class="size-5"
-              :aria-label="t('Ciutkan chat', 'Minimize chat')"
-              @click="chatHidden = true"
-            ><Minus class="size-3.5" /></Button>
-          </AppTooltip>
-        </div>
         <AgentChat v-for="item in mountedThreads" v-show="selected === item.id" :key="item.id"
           :ref="el => { if (el) chats.set(item.id, el as InstanceType<typeof AgentChat>); else chats.delete(item.id); }"
-          :thread="item" :profiles="profiles" :branch="gitBranches[item.cwd]" :visible="active && selected === item.id && !historyParent && (!filesShown || chatDocked)" :can-find="searchableThread === item.id" :floating="floating" :compact="floating || fullBrowser" :tasks-open="tasksOpen"
+          :thread="item" :profiles="profiles" :branch="gitBranches[item.cwd]" :visible="active && selected === item.id && !historyParent && (!filesShown || chatDocked) && !fullBrowser" :can-find="searchableThread === item.id" :floating="floating" :compact="floating" :tasks-open="tasksOpen"
           :file-panel="filesShown && !historyParent ? filePanel?.side : undefined"
           :workers="teamWorkers(item.orchestrator)" :teams="teamChoices" :delegating="batches.has(item.id)" :workflow-worker="flowStates.has(item.id) && inActiveBatch(item.id)" :waiting-for-prerequisites="flowStates.get(item.id) === 'waiting'"
           @start-session="startThread(item)" @title="item.title = $event" @model="(id, label) => setThreadModel(item, id, label)" @state="states[item.id] = $event" @failure="emit('failure')"
@@ -1850,7 +1769,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
           <Button @click="compose()"><Plus />{{ t("Buat thread", "Create thread") }}</Button>
         </div>
       </section>
-      <AppTooltip v-if="chatDocked && !fullBrowser" :text="t('Geser untuk ubah lebar · Klik 2x untuk reset', 'Drag to resize · Double-click to reset')">
+      <AppTooltip v-if="chatDocked" :text="t('Geser untuk ubah lebar · Klik 2x untuk reset', 'Drag to resize · Double-click to reset')">
         <div
           role="separator"
           aria-orientation="vertical"
@@ -1907,22 +1826,22 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
         :aria-hidden="id !== selected || filesShown || undefined"
         :inert="id !== selected || filesShown || undefined"
         :full="browserFull"
-        :chat-hidden="fullBrowser && chatHidden"
+        :chat-hidden="fullBrowser"
         :chat-status="chatStatus"
         data-agent-browser
-        class="border-t md:border-t-0"
         :class="[
+          !fullBrowser && 'border-t md:border-t-0',
           id === selected && !filesShown ? 'relative' : 'pointer-events-none invisible absolute right-0 top-0 w-full',
           browserFull
-            ? (id === selected ? 'min-h-0 flex-1' : 'h-full')
+            ? (id === selected && !filesShown ? 'min-h-0 flex-1' : 'h-full')
             : ['h-[50vh] md:w-[var(--agent-browser-w)] md:shrink-0', id === selected ? 'md:h-auto' : 'md:h-full'],
-          (draggingBrowser || floatDrag) && '[&_iframe]:pointer-events-none',
+          (draggingBrowser || draggingChatDock) && '[&_iframe]:pointer-events-none',
         ]"
         :style="{ '--agent-browser-w': `${clampedBrowserWidth}px` }"
-        @pick="pick => { if (id === selected) chats.get(id)?.attach(pick); }"
+        @pick="pick => void attachBrowserPick(id, pick)"
         @close="setBrowserOpen(id, false)"
         @toggle-full="browserFull = !browserFull"
-        @show-chat="chatHidden = false"
+        @show-chat="browserFull = false"
       />
     </div>
 

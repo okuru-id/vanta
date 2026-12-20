@@ -283,7 +283,9 @@ mod linux_overlay {
                 BOUNDS.with(|map| {
                     map.borrow_mut().insert(label.clone(), rect);
                 });
-                child_wv.set_size_request(rect.width().max(1), rect.height().max(1));
+                child_wv.set_halign(gtk::Align::Fill);
+                child_wv.set_valign(gtk::Align::Fill);
+                child_wv.set_size_request(1, 1);
                 overlay.add_overlay(&child_wv);
                 if visible {
                     child_wv.show();
@@ -310,12 +312,12 @@ mod linux_overlay {
                 BOUNDS.with(|map| {
                     map.borrow_mut().insert(label, rect);
                 });
-                child_wv.set_size_request(rect.width().max(1), rect.height().max(1));
                 if visible {
                     child_wv.show();
                 } else {
                     child_wv.hide();
                 }
+                child_wv.queue_resize();
                 if let Some(parent) = child_wv.parent() {
                     parent.queue_resize();
                 }

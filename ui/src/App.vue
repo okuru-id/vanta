@@ -102,7 +102,7 @@ import TransferForm from "@/components/TransferForm.vue";
 import WireguardForm from "@/components/WireguardForm.vue";
 import OpenvpnForm from "@/components/OpenvpnForm.vue";
 import NetbirdForm from "@/components/NetbirdForm.vue";
-import { createReusableTemplate, until, useDocumentVisibility, useElementSize, useEventListener, useTimeoutFn } from "@vueuse/core";
+import { createReusableTemplate, until, useDocumentVisibility, useElementSize, useEventListener, useTimeoutFn, useWindowSize } from "@vueuse/core";
 import TerminalPasswordDialog from "@/components/TerminalPasswordDialog.vue";
 import WindowControls from "@/components/WindowControls.vue";
 import TerminalSshMenu from "@/components/TerminalSshMenu.vue";
@@ -410,6 +410,8 @@ const agentWorkspace = ref<{
   compose: (dir?: string, separate?: boolean, agent?: string) => void;
   current?: AgentThread;
   editorOpen: boolean;
+  fullBrowser: boolean;
+  browserInset: number;
   runningIds: string[];
   selectThreadById: (id: string, revealChat?: boolean) => void;
 } | null>(null);
@@ -519,8 +521,28 @@ const authUrl = ref("");
 const logs = ref<ConnectionLogLine[]>([]);
 const resourceFooter = ref<InstanceType<typeof ResourceFooter> | null>(null);
 const { height: footerHeight } = useElementSize(resourceFooter, undefined, { box: "border-box" });
+const { width: windowWidth } = useWindowSize();
+/** Lebar panel browser native di kanan agar pet bergeser ke kiri dan tidak tertutup WebView. */
+const browserRightInset = computed(() => (
+  view.value === "agent" && windowWidth.value >= 768
+    ? (agentWorkspace.value?.browserInset ?? 0)
+    : 0
+));
 /** Posisi setelah digeser (px dari kiri-atas); null = pojok kanan bawah. */
 const petPosition = useDb<{ x: number; y: number } | null>("vanta-pet-position", null);
+const petStyle = computed(() => ({
+  "--pet-size": `${PET_SIZES[petSize.value]?.rem ?? 6}rem`,
+  "--pet-speed": petRate.value,
+  ...(petPosition.value
+    ? {
+        left: `clamp(0px, ${petPosition.value.x}px, max(0px, calc(100vw - ${browserRightInset.value}px - var(--pet-size) - ${browserRightInset.value ? "8px" : "0px"})))`,
+        top: `clamp(0px, ${petPosition.value.y}px, calc(100vh - var(--pet-size)))`,
+      }
+    : {
+        right: browserRightInset.value ? `calc(${browserRightInset.value}px + 1rem)` : "1rem",
+        bottom: `calc(${footerHeight.value}px + 1rem)`,
+      }),
+}));
 let petDrag: { id: number; startX: number; startY: number; lastX: number; offsetX: number; offsetY: number } | null = null;
 const petDirection = ref<"running-left" | "running-right" | null>(null);
 let petMoved = false;
@@ -1453,9 +1475,9 @@ function withKey(label: string, key: string) {
   return key ? `${label} (${key})` : label;
 }
 
-// Mode sidebar selama mengedit terpisah dari preferensi utama.
+// Mode sidebar selama mengedit atau browser penuh terpisah dari preferensi utama.
 const preferredSidebarMini = ref(dbGet("vanta-workspace-sidebar-hidden") === "hidden");
-const editorActive = computed(() => view.value === "agent" && !!agentWorkspace.value?.editorOpen);
+const editorActive = computed(() => view.value === "agent" && !!(agentWorkspace.value?.editorOpen || agentWorkspace.value?.fullBrowser));
 const editorSidebarMini = ref(true);
 watch(editorActive, (active) => {
   if (!active) editorSidebarMini.value = true;
@@ -2515,14 +2537,7 @@ async function installUpdate() {
         type="button"
         class="pet-button fixed z-40 flex touch-none select-none items-center justify-center rounded-lg bg-transparent"
         :class="{ 'pet-still': !petAnimate || !uiVisible }"
-        :style="{
-          '--pet-size': `${PET_SIZES[petSize]?.rem ?? 6}rem`,
-          '--pet-speed': petRate,
-          ...(petPosition ? {
-            left: `clamp(0px, ${petPosition.x}px, calc(100vw - var(--pet-size)))`,
-            top: `clamp(0px, ${petPosition.y}px, calc(100vh - var(--pet-size)))`,
-          } : { right: '1rem', bottom: `calc(${footerHeight}px + 1rem)` }),
-        }"
+        :style="petStyle"
         @pointerdown="startPetDrag"
         @pointermove="movePet"
         @lostpointercapture="endPetDrag"

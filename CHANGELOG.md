@@ -4,6 +4,21 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.3.3] - 2026-12-20
+
+### Diubah
+
+- **Mode browser selebar halaman (full-width)** di Agent Workspace: disederhanakan ke satu state (`fullBrowser`) sehingga langsung memenuhi 100% lebar area kerja dengan sidebar otomatis diciutkan, serta mengklik tombol **Chat**, memilih elemen/wilayah, membuka thread, atau mengirim dari terminal langsung mengembalikan tampilan split view dan sidebar.
+- **Bilah tab & alamat Agent Browser**: tombol **Chat** diubah menjadi ikon saja dengan indikator status aktif dan jarak vertikal hover yang simetris; tombol **Go** pada bilah alamat dihapus (navigasi cukup menekan Enter).
+- **Badge antrean task (queue)**: diubah menjadi pill dengan ikon dan angka yang lebih besar serta lebih jelas saat terdapat task aktif.
+- **Daftar thread**: tombol ikon titik tiga (`Ellipsis`) dihapus; opsi **Riwayat delegasi** dipindahkan ke menu klik kanan thread.
+
+### Diperbaiki
+
+- **Ukuran & overlay child WebView Agent Browser (Linux)**: `gtk::Overlay` memakai `Align::Fill` dan menyinkronkan ulang bounds setelah transisi sidebar selesai, serta panel mengambang mini-sidebar ditandai `data-vanta-overlay` agar tidak tertutup WebView.
+- **Posisi pet saat Agent Browser terbuka**: pet otomatis bergeser ke kiri panel browser native pada tampilan split view sehingga tidak tertutup.
+- **Preview UI (`http://localhost:1420/`) di dalam Agent Browser saat mode dev**: `preview-mock.js` dan plugin Vite khusus `serve` (`vanta-preview-mock-bridge`) mengarahkan `@tauri-apps/api/{core,event}.js` ke bridge mock tanpa mengubah ACL/keamanan, sehingga tidak lagi memicu pesan “Local storage is full or unavailable.” maupun error console ACL (`plugin:event|listen`, `plugin:notification|is_permission_granted`, `plugin:window|start_dragging`).
+
 ## [0.3.2] - 2026-12-20
 
 ### Ditambahkan
@@ -377,6 +392,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.3.3]: https://github.com/okuru-id/vanta/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/okuru-id/vanta/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/okuru-id/vanta/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/okuru-id/vanta/compare/v0.2.4...v0.3.0
