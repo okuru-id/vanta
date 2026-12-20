@@ -180,6 +180,7 @@ fn main() {
         .manage(acp::Acp::default())
         .manage(resource_usage::ResourceMonitor::default())
         .manage(proxy_exit::ProxyExit::default())
+        .manage(proxy_browser::BrowserWindows::default())
         .manage(browser_webview::AgentBrowsers::default())
         .manage(remote_access::RemoteAccess::default())
         .manage(telegram_remote::TelegramRemote::default())
@@ -366,7 +367,8 @@ fn main() {
             proxy_apps::proxy_open_agent,
             proxy_browser::proxy_browser_available,
             proxy_browser::proxy_open_vanta_browser,
-            proxy_browser::proxy_browser_control,
+            proxy_browser::detach_browser,
+            proxy_browser::browser_window_tabs,
             browser::browser_proxy,
             browser::browser_tool_result,
             browser_webview::agent_browser_available,
@@ -403,6 +405,9 @@ fn main() {
         .build(context)
         .expect("gagal menjalankan aplikasi")
         .run(|app, event| {
+            if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } = &event {
+                proxy_browser::destroyed(app, label);
+            }
             #[cfg(target_os = "linux")]
             match &event {
                 // Closing the last WebView must not end the VPN/tray process. Explicit

@@ -7,12 +7,12 @@ import { t } from "@/lib/i18n";
 
 // Gaya "traffic light" macOS di semua OS; ikon muncul saat grup di-hover.
 // Urutan macOS: tutup, kecilkan, perbesar. Linux dan Windows: kecilkan, perbesar, tutup.
-const props = defineProps<{ mac: boolean }>();
+const props = defineProps<{ mac: boolean; closeLabel?: string }>();
 const win = getCurrentWindow();
 
 const buttons = computed(() => {
   // Tutup = sembunyikan ke tray (ditangani backend); VPN tetap berjalan.
-  const close = { path: "M5 5L11 11M11 5L5 11", label: t("Tutup ke tray", "Close to tray"), color: "#ff5f57", run: () => win.close() };
+  const close = { path: "M5 5L11 11M11 5L5 11", label: props.closeLabel ?? t("Tutup ke tray", "Close to tray"), color: "#ff5f57", run: () => win.close() };
   const others = [
     { path: "M4 8h8", label: t("Kecilkan", "Minimize"), color: "#febc2e", run: () => win.minimize() },
     { path: "M8 4H12V8M4 8V12H8M5 11L11 5", label: t("Perbesar", "Maximize"), color: "#28c840", run: () => win.toggleMaximize() },

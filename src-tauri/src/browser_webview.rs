@@ -1,8 +1,8 @@
 //! Native child WebView manager for the Agent Browser panel.
 //!
-//! Each browser tab owns a real OS WebView (`agent-browser-<id>`) attached as a child of the
-//! `main` window:
-//! - Linux: reparented into a `gtk::Overlay` wrapping the `main` WebView so arbitrary `(x, y, w, h)`
+//! Each browser tab owns a real OS WebView (`agent-browser-<id>`) attached as a child of its
+//! host window:
+//! - Linux: reparented into a `gtk::Overlay` wrapping the host WebView so arbitrary `(x, y, w, h)`
 //!   bounds work without splitting the window's `GtkBox`.
 //! - Windows / macOS: positioned directly via Tauri's `Window::add_child` + `Webview::set_bounds`.
 //!
@@ -17,13 +17,12 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{
-    webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder},
-    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, Url, Webview,
-    WebviewUrl,
-};
 #[cfg(not(target_os = "linux"))]
 use tauri::Rect;
+use tauri::{
+    webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder},
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, Url, Webview, WebviewUrl,
+};
 
 pub(crate) const WEBVIEW_PREFIX: &str = "agent-browser-";
 const EVENT_NAME: &str = "agent-browser-event";
@@ -65,6 +64,7 @@ impl LogicalBounds {
 
 #[derive(Debug, Clone)]
 struct TabWebview {
+    owner: String,
     label: String,
     bridge_key: String,
     bounds: LogicalBounds,
@@ -178,8 +178,12 @@ pub(crate) fn compute_crop_rect(
     let max_y = (surface_h - 1).max(0) as f64;
     let x = (b.x * sx).floor().clamp(0.0, max_x) as i32;
     let y = (b.y * sy).floor().clamp(0.0, max_y) as i32;
-    let right = ((b.x + b.width) * sx).ceil().clamp((x + 1) as f64, surface_w as f64) as i32;
-    let bottom = ((b.y + b.height) * sy).ceil().clamp((y + 1) as f64, surface_h as f64) as i32;
+    let right = ((b.x + b.width) * sx)
+        .ceil()
+        .clamp((x + 1) as f64, surface_w as f64) as i32;
+    let bottom = ((b.y + b.height) * sy)
+        .ceil()
+        .clamp((y + 1) as f64, surface_h as f64) as i32;
     let w = (right - x).max(1).min(surface_w - x);
     let h = (bottom - y).max(1).min(surface_h - y);
     if w <= 0 || h <= 0 {
@@ -198,7 +202,7 @@ mod linux_overlay {
 
     thread_local! {
         static BOUNDS: RefCell<HashMap<String, gtk::gdk::Rectangle>> = RefCell::new(HashMap::new());
-        static OVERLAY: RefCell<Option<gtk::glib::WeakRef<gtk::Overlay>>> = const { RefCell::new(None) };
+        static OVERLAYS: RefCell<HashMap<String,gtk::glib::WeakRef<gtk::Overlay>>> = RefCell::new(HashMap::new());
     }
 
     fn to_gdk_rect(bounds: LogicalBounds) -> gtk::gdk::Rectangle {
@@ -211,12 +215,11 @@ mod linux_overlay {
         )
     }
 
-    /// Ensure the `main` WebView sits as the base child of a `gtk::Overlay` so child browser
+    /// Ensure the host WebView sits as the base child of a `gtk::Overlay` so child browser
     /// WebViews can be positioned at exact logical coordinates over it.
     fn ensure_overlay(main_wv: &webkit2gtk::WebView) -> Option<gtk::Overlay> {
         let parent = main_wv.parent()?;
         if let Ok(overlay) = parent.clone().downcast::<gtk::Overlay>() {
-            OVERLAY.with(|slot| *slot.borrow_mut() = Some(overlay.downgrade()));
             return Some(overlay);
         }
         let vbox = parent.downcast::<gtk::Box>().ok()?;
@@ -233,7 +236,6 @@ mod linux_overlay {
         vbox.pack_start(&overlay, true, true, 0);
         vbox.reorder_child(&overlay, 0);
         overlay.show();
-        OVERLAY.with(|slot| *slot.borrow_mut() = Some(overlay.downgrade()));
         Some(overlay)
     }
 
@@ -244,14 +246,20 @@ mod linux_overlay {
         bounds: LogicalBounds,
         visible: bool,
     ) -> Result<(), String> {
-        let Some(main_webview) = app.get_webview("main") else {
+        let owner = child.window().label().to_owned();
+        let key = owner.clone();
+        let Some(main_webview) = app.get_webview(&owner) else {
             return Err("Jendela utama Vanta tidak tersedia.".into());
         };
         let (tx_main, rx_main) = tokio::sync::oneshot::channel();
         main_webview
             .with_webview(move |main_platform| {
                 let main_wv = main_platform.inner();
-                let ok = ensure_overlay(&main_wv).is_some();
+                let ok = ensure_overlay(&main_wv)
+                    .map(|overlay| {
+                        OVERLAYS.with(|map| map.borrow_mut().insert(key, overlay.downgrade()))
+                    })
+                    .is_some();
                 let _ = tx_main.send(ok);
             })
             .map_err(|e| e.to_string())?;
@@ -264,14 +272,17 @@ mod linux_overlay {
         child
             .with_webview(move |child_platform| {
                 use webkit2gtk::{SettingsExt, WebViewExt};
-                let overlay = OVERLAY.with(|slot| slot.borrow().as_ref().and_then(|w| w.upgrade()));
+                let overlay =
+                    OVERLAYS.with(|slot| slot.borrow().get(&owner).and_then(|w| w.upgrade()));
                 let Some(overlay) = overlay else {
                     let _ = tx_child.send(Err("Layer overlay browser tidak tersedia.".into()));
                     return;
                 };
                 let child_wv = child_platform.inner();
                 if let Some(settings) = WebViewExt::settings(&child_wv) {
-                    settings.set_enable_developer_extras(true);
+                    settings.set_enable_developer_extras(
+                        !owner.starts_with(crate::proxy_browser::WINDOW_PREFIX),
+                    );
                 }
                 child_wv.set_widget_name(&label);
                 if let Some(prev_parent) = child_wv
@@ -296,7 +307,9 @@ mod linux_overlay {
                 let _ = tx_child.send(Ok(()));
             })
             .map_err(|e| e.to_string())?;
-        rx_child.await.map_err(|_| "GTK main thread closed.".to_string())?
+        rx_child
+            .await
+            .map_err(|_| "GTK main thread closed.".to_string())?
     }
 
     pub(super) fn update_bounds(
@@ -341,6 +354,13 @@ mod linux_overlay {
         });
     }
 
+    pub(super) fn forget(owner: &str, labels: Vec<String>) {
+        OVERLAYS.with(|map| {
+            map.borrow_mut().remove(owner);
+        });
+        BOUNDS.with(|map| map.borrow_mut().retain(|label, _| !labels.contains(label)));
+    }
+
     pub(super) fn clear_all_bounds(app: &AppHandle) {
         let _ = app.run_on_main_thread(|| {
             BOUNDS.with(|map| map.borrow_mut().clear());
@@ -366,29 +386,31 @@ mod linux_overlay {
                     SnapshotOptions::NONE,
                     gtk::gio::Cancellable::NONE,
                     move |result| {
-                        let out = result
-                            .map_err(|e| e.to_string())
-                            .and_then(|surface| {
-                                let (w, h) = {
-                                    let mapped = surface
-                                        .map_to_image(None)
-                                        .map_err(|e| e.to_string())?;
-                                    (mapped.width(), mapped.height())
-                                };
-                                if w <= 0 || h <= 0 {
-                                    return Err("Ukuran tangkapan layar kosong.".into());
-                                }
-                                let (cx, cy, cw, ch) = match crop {
-                                    Some((rect, vw, vh)) => compute_crop_rect(w, h, rect, vw, vh)
-                                        .ok_or_else(|| "Wilayah tangkapan layar tidak valid.".to_string())?,
-                                    None => (0, 0, w, h),
-                                };
-                                let pixbuf = gtk::gdk::pixbuf_get_from_surface(&surface, cx, cy, cw, ch)
-                                    .ok_or_else(|| "Gagal mengonversi tangkapan layar.".to_string())?;
-                                pixbuf
-                                    .save_to_bufferv("png", &[])
-                                    .map_err(|e| e.to_string())
-                            });
+                        let out = result.map_err(|e| e.to_string()).and_then(|surface| {
+                            let (w, h) = {
+                                let mapped =
+                                    surface.map_to_image(None).map_err(|e| e.to_string())?;
+                                (mapped.width(), mapped.height())
+                            };
+                            if w <= 0 || h <= 0 {
+                                return Err("Ukuran tangkapan layar kosong.".into());
+                            }
+                            let (cx, cy, cw, ch) = match crop {
+                                Some((rect, vw, vh)) => compute_crop_rect(w, h, rect, vw, vh)
+                                    .ok_or_else(|| {
+                                        "Wilayah tangkapan layar tidak valid.".to_string()
+                                    })?,
+                                None => (0, 0, w, h),
+                            };
+                            let pixbuf =
+                                gtk::gdk::pixbuf_get_from_surface(&surface, cx, cy, cw, ch)
+                                    .ok_or_else(|| {
+                                        "Gagal mengonversi tangkapan layar.".to_string()
+                                    })?;
+                            pixbuf
+                                .save_to_bufferv("png", &[])
+                                .map_err(|e| e.to_string())
+                        });
                         if let Some(sender) = tx_cb.lock().unwrap().take() {
                             let _ = sender.send(out);
                         }
@@ -429,7 +451,7 @@ async fn eval_json(webview: &Webview, js: String, timeout: Duration) -> Result<V
 }
 
 fn get_tab_and_webview(
-    app: &AppHandle,
+    caller: &Webview,
     state: &AgentBrowsers,
     tab_id: &str,
 ) -> Result<(TabWebview, Webview), String> {
@@ -438,9 +460,10 @@ fn get_tab_and_webview(
         .lock()
         .unwrap()
         .get(tab_id)
+        .filter(|entry| entry.owner == caller.label())
         .cloned()
         .ok_or_else(|| "Tab browser belum dibuka.".to_string())?;
-    let webview = app
+    let webview = caller
         .get_webview(&entry.label)
         .ok_or_else(|| "WebView tab browser tidak tersedia.".to_string())?;
     Ok((entry, webview))
@@ -457,6 +480,7 @@ pub(crate) fn agent_browser_available() -> bool {
 
 #[tauri::command]
 pub(crate) async fn agent_browser_open(
+    webview: Webview,
     app: AppHandle,
     state: State<'_, AgentBrowsers>,
     tab_id: String,
@@ -464,13 +488,26 @@ pub(crate) async fn agent_browser_open(
     bounds: LogicalBounds,
     visible: bool,
 ) -> Result<String, String> {
-    let parsed = normalize_url(&url)?;
+    let proxy = crate::proxy_browser::proxy_for(&webview)?;
+    let proxied = proxy.is_some();
+    let parsed = if proxied {
+        crate::proxy_browser::page_address(&url)?
+    } else {
+        normalize_url(&url)?
+    };
     let label = webview_label(&tab_id)?;
     let bounds = bounds.sanitized();
 
     // Reuse existing child WebView if this tab already has one.
     if let Some(existing) = app.get_webview(&label) {
-        existing.navigate(parsed.clone()).map_err(|e| e.to_string())?;
+        if existing.window().label() != webview.label()
+            || !state.tabs.lock().unwrap().contains_key(&tab_id)
+        {
+            return Err("Different browser window".into());
+        }
+        existing
+            .navigate(parsed.clone())
+            .map_err(|e| e.to_string())?;
         apply_bounds(&existing, &label, bounds, visible)?;
         if let Some(entry) = state.tabs.lock().unwrap().get_mut(&tab_id) {
             entry.bounds = bounds;
@@ -479,9 +516,11 @@ pub(crate) async fn agent_browser_open(
         return Ok(parsed.to_string());
     }
 
-    let window = app
-        .get_window("main")
-        .ok_or_else(|| "Jendela utama Vanta tidak tersedia.".to_string())?;
+    let window = webview.window();
+    let owner = webview.label().to_owned();
+    let popup_owner = owner.clone();
+    let title_owner = owner.clone();
+    let load_owner = owner.clone();
 
     let bridge_key = generate_bridge_key();
     let init_script = build_init_script(&bridge_key);
@@ -493,52 +532,73 @@ pub(crate) async fn agent_browser_open(
     let popup_app = app.clone();
     let popup_tab = tab_id.clone();
 
-    let builder = WebviewBuilder::new(label.clone(), WebviewUrl::External(parsed.clone()))
-        .devtools(true)
-        .initialization_script(&init_script)
-        .on_navigation(is_allowed_navigation)
-        .on_new_window(move |target, _| {
-            if is_allowed_navigation(&target) && target.as_str() != "about:blank" {
-                let _ = popup_app.emit_to(
-                    "main",
-                    EVENT_NAME,
-                    json!({
-                        "tabId": popup_tab,
-                        "type": "new-tab",
-                        "url": target.as_str(),
-                    }),
-                );
-            }
-            NewWindowResponse::Deny
-        })
-        .on_page_load(move |_wv, payload| {
-            let phase = match payload.event() {
-                PageLoadEvent::Started => "started",
-                PageLoadEvent::Finished => "finished",
-            };
-            let _ = load_app.emit_to(
-                "main",
+    let builder = WebviewBuilder::new(
+        label.clone(),
+        WebviewUrl::External(if proxied {
+            Url::parse("about:blank").unwrap()
+        } else {
+            parsed.clone()
+        }),
+    )
+    .devtools(true)
+    .initialization_script(&init_script)
+    .on_navigation(move |url| {
+        if proxied {
+            url.as_str() == "about:blank" || crate::proxy_browser::public_page(url)
+        } else {
+            is_allowed_navigation(url)
+        }
+    })
+    .on_new_window(move |target, _| {
+        if (!proxied || crate::proxy_browser::public_page(&target))
+            && is_allowed_navigation(&target)
+            && target.as_str() != "about:blank"
+        {
+            let _ = popup_app.emit_to(
+                tauri::EventTarget::webview(&popup_owner),
                 EVENT_NAME,
                 json!({
-                    "tabId": load_tab,
-                    "type": "load",
-                    "event": phase,
-                    "url": payload.url().as_str(),
+                    "tabId": popup_tab,
+                    "type": "new-tab",
+                    "url": target.as_str(),
                 }),
             );
-        })
-        .on_document_title_changed(move |_wv, title| {
-            let _ = title_app.emit_to(
-                "main",
-                EVENT_NAME,
-                json!({
-                    "tabId": title_tab,
-                    "type": "title",
-                    "title": title,
-                }),
-            );
-        });
+        }
+        NewWindowResponse::Deny
+    })
+    .on_page_load(move |_wv, payload| {
+        let phase = match payload.event() {
+            PageLoadEvent::Started => "started",
+            PageLoadEvent::Finished => "finished",
+        };
+        let _ = load_app.emit_to(
+            tauri::EventTarget::webview(&load_owner),
+            EVENT_NAME,
+            json!({
+                "tabId": load_tab,
+                "type": "load",
+                "event": phase,
+                "url": payload.url().as_str(),
+            }),
+        );
+    })
+    .on_document_title_changed(move |_wv, title| {
+        let _ = title_app.emit_to(
+            tauri::EventTarget::webview(&title_owner),
+            EVENT_NAME,
+            json!({
+                "tabId": title_tab,
+                "type": "title",
+                "title": title,
+            }),
+        );
+    });
 
+    let builder = if let Some(proxy) = &proxy {
+        crate::proxy_browser::proxy_builder(&app, builder, proxy)?
+    } else {
+        builder
+    };
     let child = window
         .add_child(
             builder,
@@ -549,7 +609,9 @@ pub(crate) async fn agent_browser_open(
 
     #[cfg(target_os = "linux")]
     {
-        if let Err(err) = linux_overlay::attach_child(&app, &child, label.clone(), bounds, visible).await {
+        if let Err(err) =
+            linux_overlay::attach_child(&app, &child, label.clone(), bounds, visible).await
+        {
             let _ = child.close();
             return Err(err);
         }
@@ -561,9 +623,21 @@ pub(crate) async fn agent_browser_open(
         }
     }
 
+    if let Some(proxy) = proxy {
+        if let Err(error) = crate::proxy_browser::configure_proxy(&child, &proxy)
+            .await
+            .and_then(|_| child.navigate(parsed.clone()).map_err(|e| e.to_string()))
+        {
+            #[cfg(target_os = "linux")]
+            linux_overlay::detach_child(&child, label.clone());
+            let _ = child.close();
+            return Err(error);
+        }
+    }
     state.tabs.lock().unwrap().insert(
         tab_id,
         TabWebview {
+            owner,
             label,
             bridge_key,
             bounds,
@@ -602,20 +676,22 @@ fn apply_bounds(
 
 #[tauri::command]
 pub(crate) fn agent_browser_navigate(
-    app: AppHandle,
+    caller: Webview,
     state: State<'_, AgentBrowsers>,
     tab_id: String,
     url: String,
 ) -> Result<String, String> {
     let parsed = normalize_url(&url)?;
-    let (_, webview) = get_tab_and_webview(&app, &state, &tab_id)?;
-    webview.navigate(parsed.clone()).map_err(|e| e.to_string())?;
+    let (_, webview) = get_tab_and_webview(&caller, &state, &tab_id)?;
+    webview
+        .navigate(parsed.clone())
+        .map_err(|e| e.to_string())?;
     Ok(parsed.to_string())
 }
 
 #[tauri::command]
 pub(crate) fn agent_browser_set_bounds(
-    app: AppHandle,
+    caller: Webview,
     state: State<'_, AgentBrowsers>,
     tab_id: String,
     bounds: LogicalBounds,
@@ -624,7 +700,10 @@ pub(crate) fn agent_browser_set_bounds(
     let bounds = bounds.sanitized();
     let label = {
         let mut tabs = state.tabs.lock().unwrap();
-        let Some(entry) = tabs.get_mut(&tab_id) else {
+        let Some(entry) = tabs
+            .get_mut(&tab_id)
+            .filter(|entry| entry.owner == caller.label())
+        else {
             return Ok(());
         };
         if entry.bounds == bounds && entry.visible == visible {
@@ -634,7 +713,7 @@ pub(crate) fn agent_browser_set_bounds(
         entry.visible = visible;
         entry.label.clone()
     };
-    if let Some(webview) = app.get_webview(&label) {
+    if let Some(webview) = caller.get_webview(&label) {
         apply_bounds(&webview, &label, bounds, visible)?;
     }
     Ok(())
@@ -642,23 +721,32 @@ pub(crate) fn agent_browser_set_bounds(
 
 #[tauri::command]
 pub(crate) fn agent_browser_reload(
-    app: AppHandle,
+    caller: Webview,
     state: State<'_, AgentBrowsers>,
     tab_id: String,
 ) -> Result<(), String> {
-    let (_, webview) = get_tab_and_webview(&app, &state, &tab_id)?;
+    let (_, webview) = get_tab_and_webview(&caller, &state, &tab_id)?;
     webview.reload().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub(crate) fn agent_browser_close(
-    app: AppHandle,
+    caller: Webview,
     state: State<'_, AgentBrowsers>,
     tab_id: String,
 ) -> Result<(), String> {
-    let entry = state.tabs.lock().unwrap().remove(&tab_id);
+    let entry = {
+        let mut tabs = state.tabs.lock().unwrap();
+        if !tabs
+            .get(&tab_id)
+            .is_some_and(|entry| entry.owner == caller.label())
+        {
+            return Ok(());
+        }
+        tabs.remove(&tab_id)
+    };
     if let Some(entry) = entry {
-        if let Some(webview) = app.get_webview(&entry.label) {
+        if let Some(webview) = caller.get_webview(&entry.label) {
             #[cfg(target_os = "linux")]
             linux_overlay::detach_child(&webview, entry.label.clone());
             let _ = webview.close();
@@ -667,7 +755,32 @@ pub(crate) fn agent_browser_close(
     Ok(())
 }
 
+pub(crate) fn forget_window(app: &AppHandle, owner: &str) {
+    let mut labels = Vec::new();
+    app.state::<AgentBrowsers>()
+        .tabs
+        .lock()
+        .unwrap()
+        .retain(|_, tab| {
+            if tab.owner == owner {
+                labels.push(tab.label.clone());
+                false
+            } else {
+                true
+            }
+        });
+    #[cfg(target_os = "linux")]
+    linux_overlay::forget(owner, labels);
+}
+
 pub(crate) fn close_all(app: &AppHandle) {
+    for (label, window) in app.windows() {
+        if label.starts_with(crate::proxy_browser::DETACHED)
+            || label.starts_with(crate::proxy_browser::WINDOW_PREFIX)
+        {
+            let _ = window.destroy();
+        }
+    }
     let entries: Vec<TabWebview> = app
         .state::<AgentBrowsers>()
         .tabs
@@ -695,12 +808,12 @@ pub(crate) fn agent_browser_close_all(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub(crate) fn agent_browser_devtools(
-    app: AppHandle,
+    caller: Webview,
     state: State<'_, AgentBrowsers>,
     tab_id: String,
     open: Option<bool>,
 ) -> Result<bool, String> {
-    let (entry, webview) = get_tab_and_webview(&app, &state, &tab_id)?;
+    let (entry, webview) = get_tab_and_webview(&caller, &state, &tab_id)?;
     let next = open.unwrap_or(!entry.devtools_open);
     if next {
         webview.open_devtools();
@@ -715,24 +828,26 @@ pub(crate) fn agent_browser_devtools(
 
 #[tauri::command]
 pub(crate) fn agent_browser_set_zoom(
-    app: AppHandle,
+    caller: Webview,
     state: State<'_, AgentBrowsers>,
     tab_id: String,
     zoom: f64,
 ) -> Result<(), String> {
-    let (_, webview) = get_tab_and_webview(&app, &state, &tab_id)?;
-    webview.set_zoom(clamp_zoom(zoom)).map_err(|e| e.to_string())
+    let (_, webview) = get_tab_and_webview(&caller, &state, &tab_id)?;
+    webview
+        .set_zoom(clamp_zoom(zoom))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub(crate) fn agent_browser_set_pick(
-    app: AppHandle,
+    caller: Webview,
     state: State<'_, AgentBrowsers>,
     tab_id: String,
     mode: Option<String>,
     cancel_keys: Vec<String>,
 ) -> Result<(), String> {
-    let (entry, webview) = get_tab_and_webview(&app, &state, &tab_id)?;
+    let (entry, webview) = get_tab_and_webview(&caller, &state, &tab_id)?;
     let key = serde_json::to_string(&entry.bridge_key).unwrap();
     let mode_js = serde_json::to_string(&mode).unwrap();
     let keys_js = serde_json::to_string(&cancel_keys).unwrap();
@@ -747,11 +862,11 @@ pub(crate) fn agent_browser_set_pick(
 
 #[tauri::command]
 pub(crate) async fn agent_browser_drain_events(
-    app: AppHandle,
+    caller: Webview,
     state: State<'_, AgentBrowsers>,
     tab_id: String,
 ) -> Result<Value, String> {
-    let (entry, webview) = get_tab_and_webview(&app, &state, &tab_id)?;
+    let (entry, webview) = get_tab_and_webview(&caller, &state, &tab_id)?;
     let key = serde_json::to_string(&entry.bridge_key).unwrap();
     let js = format!(
         "(()=>{{\
@@ -764,13 +879,13 @@ pub(crate) async fn agent_browser_drain_events(
 
 #[tauri::command]
 pub(crate) async fn agent_browser_exec(
-    app: AppHandle,
+    caller: Webview,
     state: State<'_, AgentBrowsers>,
     tab_id: String,
     name: String,
     args: Value,
 ) -> Result<Value, String> {
-    let (entry, webview) = get_tab_and_webview(&app, &state, &tab_id)?;
+    let (entry, webview) = get_tab_and_webview(&caller, &state, &tab_id)?;
     let key = serde_json::to_string(&entry.bridge_key).unwrap();
     let name_js = serde_json::to_string(&name).unwrap();
     let args_js = serde_json::to_string(&args).unwrap();
@@ -814,7 +929,7 @@ pub(crate) async fn agent_browser_exec(
 
 #[tauri::command]
 pub(crate) async fn agent_browser_screenshot(
-    app: AppHandle,
+    caller: Webview,
     state: State<'_, AgentBrowsers>,
     tab_id: String,
     selector: Option<String>,
@@ -826,7 +941,7 @@ pub(crate) async fn agent_browser_screenshot(
     // On Linux, use WebKitGTK's native GPU/compositor snapshot for crisp viewport screenshots.
     #[cfg(target_os = "linux")]
     if !has_selector && !full_page {
-        let (_, webview) = get_tab_and_webview(&app, &state, &tab_id)?;
+        let (_, webview) = get_tab_and_webview(&caller, &state, &tab_id)?;
         let url = webview.url().map(|u| u.to_string()).unwrap_or_default();
         if let Ok(png) = linux_overlay::native_png_snapshot(&webview, None).await {
             if !png.is_empty() {
@@ -843,7 +958,7 @@ pub(crate) async fn agent_browser_screenshot(
 
     // Fallback (non-Linux, element selector, or fullPage): capture via in-page modern-screenshot.
     let result = agent_browser_exec(
-        app,
+        caller,
         state,
         tab_id,
         "screenshot".into(),
@@ -875,7 +990,7 @@ pub(crate) async fn agent_browser_screenshot(
 
 #[tauri::command]
 pub(crate) async fn agent_browser_crop_screenshot(
-    app: AppHandle,
+    caller: Webview,
     state: State<'_, AgentBrowsers>,
     tab_id: String,
     rect: LogicalBounds,
@@ -884,7 +999,7 @@ pub(crate) async fn agent_browser_crop_screenshot(
 ) -> Result<Option<String>, String> {
     #[cfg(target_os = "linux")]
     {
-        let (_, webview) = get_tab_and_webview(&app, &state, &tab_id)?;
+        let (_, webview) = get_tab_and_webview(&caller, &state, &tab_id)?;
         let png = linux_overlay::native_png_snapshot(
             &webview,
             Some((rect, viewport_width, viewport_height)),
@@ -900,7 +1015,7 @@ pub(crate) async fn agent_browser_crop_screenshot(
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (app, state, tab_id, rect, viewport_width, viewport_height);
+        let _ = (caller, state, tab_id, rect, viewport_width, viewport_height);
         Ok(None)
     }
 }

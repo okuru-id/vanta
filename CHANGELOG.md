@@ -4,6 +4,19 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.3.4] - 2026-12-20
+
+### Ditambahkan
+
+- **Jendela terpisah untuk Agent Browser** tetap terhubung ke percakapan asal. Menutup jendela mengembalikan browser ke panel Agent. Tab dimuat ulang saat berpindah jendela sehingga isian yang belum disimpan bisa hilang.
+- **Tombol hapus** tersedia langsung di tabel Koneksi, VPN, SSH, dan Kunci SSH dengan dialog konfirmasi. Menghapus kunci dari daftar Vanta tetap mempertahankan file di komputer.
+
+### Diubah
+
+- **Browser Proxy dan Agent** kini berbagi tampilan tab, menu ukuran layar, dan alat anotasi. Jendela terpisah mengikuti tema dan kontrol jendela Vanta.
+- **Kolom Aksi** menampilkan tombol langsung di setiap baris saat ruang cukup dan mengelompokkannya dalam menu titik tiga saat tabel menyempit.
+- **Jawaban AI** muncul bertahap per kata dengan efek buram yang memudar saat streaming. Animasi mengikuti pengaturan kurangi gerakan.
+
 ## [0.3.3] - 2026-12-20
 
 ### Diubah
@@ -392,6 +405,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.3.4]: https://github.com/okuru-id/vanta/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/okuru-id/vanta/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/okuru-id/vanta/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/okuru-id/vanta/compare/v0.3.0...v0.3.1

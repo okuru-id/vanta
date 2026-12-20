@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { useTableRoot } from "@/lib/tableActions";
+import TableActions from "@/components/TableActions.vue";
+import TableAction from "@/components/TableAction.vue";
 import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, nextTick, ref, watch } from "vue";
@@ -39,6 +42,7 @@ async function focusList(id?: string, action = "edit") {
   await nextTick();
   const buttons = Array.from(page.value?.querySelectorAll<HTMLButtonElement>("[data-team-id]") ?? []);
   (buttons.find(el => el.dataset.teamId === id && el.dataset.teamAction === action)
+    ?? buttons.find(el => el.dataset.teamId === id && el.dataset.teamAction === "menu")
     ?? buttons.find(el => el.dataset.teamAction === "add"))?.focus();
 }
 
@@ -287,6 +291,7 @@ async function remove(orchestrator: AgentOrchestrator) {
   }
   await focusList(orchestrator.id, "delete");
 }
+const tableRoot = useTableRoot();
 </script>
 
 <template>
@@ -296,7 +301,7 @@ async function remove(orchestrator: AgentOrchestrator) {
         :description="t('Susun tim agent dan pilih tim saat memulai thread proyek.', 'Configure agent teams and select one when starting a project thread.')">
         <div><UsersRound aria-hidden="true" /><dt>{{ t("Tim", "Teams") }}</dt><dd>{{ rows.length }}</dd></div>
       </WorkspacePagePanel>
-      <div class="workspace-table">
+      <div ref="tableRoot" class="workspace-table">
         <div class="workspace-table-toolbar justify-between">
           <TableSearch v-model="query" :label="t('Cari tim', 'Search teams')" />
           <Button type="button" :disabled="profiles.length < 2 || deleting" data-team-id="" data-team-action="add" @click="edit()"><Plus />{{ t("Tambah orkestrator", "Add orchestrator") }}</Button>
@@ -327,10 +332,10 @@ async function remove(orchestrator: AgentOrchestrator) {
                 {{ workers.map(worker => worker.name).join(", ") || t("Profil tidak tersedia", "Profiles unavailable") }}
               </TableCell>
               <TableCell>
-                <div class="flex justify-end gap-1">
-                  <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${orchestrator.name}`" :data-team-id="orchestrator.id" data-team-action="edit" :disabled="deleting" @click="edit(orchestrator)"><Pencil /></Button>
-                  <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${orchestrator.name}`, `Delete ${orchestrator.name}`)" :data-team-id="orchestrator.id" data-team-action="delete" :disabled="deleting" @click="remove(orchestrator)"><Trash2 /></Button>
-                </div>
+                <TableActions :name="orchestrator.name" :data-team-id="orchestrator.id" data-team-action="menu">
+                  <TableAction icon-only :label="`Edit ${orchestrator.name}`" :data-team-id="orchestrator.id" data-team-action="edit" :disabled="deleting" @run="edit(orchestrator)"><Pencil /></TableAction>
+                  <TableAction icon-only :label="t(`Hapus ${orchestrator.name}`, `Delete ${orchestrator.name}`)" :data-team-id="orchestrator.id" destructive data-team-action="delete" :disabled="deleting" @run="remove(orchestrator)"><Trash2 /></TableAction>
+                </TableActions>
               </TableCell>
             </TableRow>
             <TableEmpty v-if="rows.length && !sortedRows.length" :colspan="4">{{ t("Tidak ditemukan", "No matches") }}</TableEmpty>

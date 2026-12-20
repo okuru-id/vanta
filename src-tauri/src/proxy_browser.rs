@@ -1,4 +1,4 @@
-//! Native browser windows whose page WebView uses the selected Proxy Exit.
+//! Standalone Agent and Proxy Exit windows. Only the native page receives the proxy.
 
 use crate::{
     i18n::{self, tr},
@@ -6,26 +6,52 @@ use crate::{
     proxy_exit::ProxyExit,
     proxy_finder::{public_ip, ProxyCheck, ProxyEndpoint, ProxyProtocol},
 };
-use serde::Deserialize;
-use std::net::IpAddr;
+use serde_json::{json, Value};
+use std::{collections::HashMap, net::IpAddr, sync::Mutex};
 use tauri::{
-    ipc::Channel,
-    webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder},
-    window::WindowBuilder,
-    AppHandle, Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, State, Url, Webview,
-    WebviewUrl, Window,
+    ipc::Channel, webview::WebviewBuilder, AppHandle, Emitter, Manager, State, Url, Webview,
+    WebviewUrl, WebviewWindowBuilder, Wry,
 };
 
-const WINDOW_PREFIX: &str = "proxy-browser-";
-const TOOLBAR_HEIGHT: f64 = 76.0;
-const LOCATION_EVENT: &str = "proxy-browser-location";
+pub(crate) const WINDOW_PREFIX: &str = "proxy-browser-";
+pub(crate) const DETACHED: &str = "detached-browser-";
+
+struct Session {
+    proxy: Option<String>,
+    tabs: Value,
+}
+#[derive(Default)]
+pub(crate) struct BrowserWindows(Mutex<HashMap<String, Session>>);
 
 pub(crate) fn allows_app_command(webview: &str, command: &str) -> bool {
     if crate::browser_webview::is_agent_browser(webview) {
         return false;
     }
-    !webview.starts_with(WINDOW_PREFIX)
-        || (webview.ends_with("-toolbar") && command == "proxy_browser_control")
+    if webview.starts_with(WINDOW_PREFIX) || webview.starts_with(DETACHED) {
+        if webview.ends_with("-page") {
+            return false;
+        }
+        return matches!(
+            command,
+            "browser_window_tabs"
+                | "agent_browser_available"
+                | "agent_browser_open"
+                | "agent_browser_close"
+                | "agent_browser_set_bounds"
+                | "agent_browser_reload"
+                | "agent_browser_exec"
+                | "agent_browser_drain_events"
+        ) || (webview.starts_with(DETACHED)
+            && matches!(
+                command,
+                "browser_tool_result"
+                    | "agent_browser_devtools"
+                    | "agent_browser_set_pick"
+                    | "agent_browser_crop_screenshot"
+                    | "agent_browser_screenshot"
+            ));
+    }
+    true
 }
 
 #[tauri::command]
@@ -44,7 +70,7 @@ fn browser_proxy_url(endpoint: &ProxyEndpoint) -> Result<String, String> {
     Ok(endpoint.url()?.replacen("socks5h://", "socks5://", 1))
 }
 
-fn public_page(url: &Url) -> bool {
+pub(crate) fn public_page(url: &Url) -> bool {
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()
@@ -61,7 +87,7 @@ fn public_page(url: &Url) -> bool {
     }
 }
 
-fn page_address(text: &str) -> Result<Url, String> {
+pub(crate) fn page_address(text: &str) -> Result<Url, String> {
     let text = text.trim();
     let url = if text.contains("://") {
         Url::parse(text)
@@ -112,60 +138,122 @@ pub(crate) async fn proxy_open_vanta_browser(
         .into());
     }
 
-    let label = format!("{WINDOW_PREFIX}{}", uuid::Uuid::new_v4());
+    open_window(
+        &app,
+        format!("{WINDOW_PREFIX}{}", uuid::Uuid::new_v4()),
+        Some(proxy),
+        json!({"urls":[BROWSER_IP_URL],"active":0}),
+    )
+}
+
+#[tauri::command]
+pub(crate) async fn detach_browser(app: AppHandle, id: String, tabs: Value) -> Result<(), String> {
+    let id = uuid::Uuid::parse_str(&id).map_err(|e| e.to_string())?;
+    open_window(&app, format!("{DETACHED}{id}"), None, tabs)
+}
+
+fn open_window(
+    app: &AppHandle,
+    label: String,
+    proxy: Option<String>,
+    tabs: Value,
+) -> Result<(), String> {
     let title = tr("Browser Vanta", "Vanta Browser");
-    let window = WindowBuilder::new(&app, label)
-        .title(format!("{title} · Proxy Exit"))
-        .inner_size(1050., 760.)
-        .min_inner_size(480., 360.)
-        .visible(false)
-        .build()
-        .map_err(|e| e.to_string())?;
-    if let Err(error) = attach_browser(&window, &proxy).await {
-        let _ = window.destroy();
-        return Err(error);
+    let mode = if proxy.is_some() {
+        "Proxy Exit"
+    } else {
+        "Agent"
+    };
+    let lang = if i18n::en() { "en" } else { "id" };
+    let dev_url = app.config().build.dev_url.clone();
+    let windows = app.state::<BrowserWindows>();
+    windows
+        .0
+        .lock()
+        .unwrap()
+        .insert(label.clone(), Session { proxy, tabs });
+    if let Err(error) = WebviewWindowBuilder::new(
+        app,
+        &label,
+        WebviewUrl::App(format!("index.html?browser-window={lang}").into()),
+    )
+    .title(format!("{title} · {mode}"))
+    .decorations(false)
+    .transparent(true)
+    .inner_size(1050., 760.)
+    .min_inner_size(640., 360.)
+    .on_navigation(move |url| {
+        matches!(
+            (url.scheme(), url.host_str()),
+            ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
+        ) || (cfg!(debug_assertions)
+            && dev_url
+                .as_ref()
+                .is_some_and(|dev| dev.origin() == url.origin()))
+    })
+    .build()
+    {
+        windows.0.lock().unwrap().remove(&label);
+        return Err(error.to_string());
     }
     Ok(())
 }
 
-async fn attach_browser(window: &Window, proxy: &str) -> Result<(), String> {
-    let toolbar_label = format!("{}-toolbar", window.label());
-    let page_label = format!("{}-page", window.label());
-    let size = window
-        .inner_size()
-        .map_err(|e| e.to_string())?
-        .to_logical::<f64>(window.scale_factor().map_err(|e| e.to_string())?);
-    let lang = if i18n::en() { "en" } else { "id" };
+#[tauri::command]
+pub(crate) fn browser_window_tabs(
+    webview: Webview,
+    state: State<BrowserWindows>,
+) -> Result<Value, String> {
+    state
+        .0
+        .lock()
+        .unwrap()
+        .get(webview.label())
+        .map(|s| s.tabs.clone())
+        .ok_or("Browser closed".into())
+}
 
-    let address_bar = WebviewBuilder::new(
-        toolbar_label.clone(),
-        WebviewUrl::App(format!("index.html?proxy-browser={lang}").into()),
-    );
-    let report_to = toolbar_label.clone();
-    let page = WebviewBuilder::new(
-        page_label.clone(),
-        WebviewUrl::External(Url::parse("about:blank").unwrap()),
-    )
-    .incognito(true)
-    .devtools(false)
-    .on_navigation(|url| url.as_str() == "about:blank" || public_page(url))
-    .on_new_window(|_, _| NewWindowResponse::Deny)
-    .on_page_load(move |webview, payload| {
-        if payload.event() == PageLoadEvent::Finished {
-            let _ = webview.emit_to(
-                EventTarget::webview(&report_to),
-                LOCATION_EVENT,
-                payload.url().as_str(),
-            );
-        }
-    });
+pub(crate) fn proxy_for(webview: &Webview) -> Result<Option<String>, String> {
+    if webview.label() == "main" {
+        return Ok(None);
+    }
+    webview
+        .state::<BrowserWindows>()
+        .0
+        .lock()
+        .unwrap()
+        .get(webview.label())
+        .map(|s| s.proxy.clone())
+        .ok_or("Browser closed".into())
+}
 
+pub(crate) fn destroyed(app: &AppHandle, label: &str) {
+    if app
+        .state::<BrowserWindows>()
+        .0
+        .lock()
+        .unwrap()
+        .remove(label)
+        .is_some()
+    {
+        crate::browser_webview::forget_window(app, label);
+        let _ = app.emit_to("main", "browser-window-closed", label);
+    }
+}
+
+pub(crate) fn proxy_builder(
+    app: &AppHandle,
+    page: WebviewBuilder<Wry>,
+    proxy: &str,
+) -> Result<WebviewBuilder<Wry>, String> {
+    let page = page.incognito(true).devtools(false);
+    let _ = (app, proxy);
     // WebView2 processes must have separate data folders when their arguments differ.
     #[cfg(target_os = "windows")]
     let page = {
         use sha2::{Digest, Sha256};
         let key = format!("{:x}", Sha256::digest(proxy.as_bytes()));
-        let data = window
+        let data = app
             .path()
             .app_local_data_dir()
             .map_err(|e| e.to_string())?
@@ -182,13 +270,11 @@ async fn attach_browser(window: &Window, proxy: &str) -> Result<(), String> {
              --force-webrtc-ip-handling-policy=disable_non_proxied_udp --disable-quic"
         ))
     };
-    let page = window
-        .add_child(
-            page,
-            LogicalPosition::new(0., TOOLBAR_HEIGHT),
-            LogicalSize::new(size.width, size.height - TOOLBAR_HEIGHT),
-        )
-        .map_err(|e| e.to_string())?;
+    Ok(page)
+}
+
+pub(crate) async fn configure_proxy(page: &Webview, proxy: &str) -> Result<(), String> {
+    let _ = (page, proxy);
     #[cfg(target_os = "linux")]
     {
         use webkit2gtk::{
@@ -222,118 +308,7 @@ async fn attach_browser(window: &Window, proxy: &str) -> Result<(), String> {
         }
     }
 
-    let toolbar = window
-        .add_child(
-            address_bar,
-            LogicalPosition::new(0., 0.),
-            LogicalSize::new(size.width, TOOLBAR_HEIGHT),
-        )
-        .map_err(|e| e.to_string())?;
-    #[cfg(target_os = "linux")]
-    {
-        use gtk::{prelude::*, PackType};
-
-        // Wry packs both children into the window's GtkBox on Linux.
-        let (send, receive) = tokio::sync::oneshot::channel();
-        toolbar
-            .with_webview(move |view| {
-                let view = view.inner();
-                let container = view
-                    .parent()
-                    .and_then(|parent| parent.downcast::<gtk::Box>().ok());
-                if let Some(container) = &container {
-                    view.set_size_request(-1, TOOLBAR_HEIGHT as i32);
-                    container.set_child_packing(&view, false, true, 0, PackType::Start);
-                    container.reorder_child(&view, 0);
-                }
-                let _ = send.send(container.is_some());
-            })
-            .map_err(|e| e.to_string())?;
-        if !receive.await.unwrap_or(false) {
-            return Err(tr(
-                "Bilah alamat Browser Vanta gagal disiapkan.",
-                "Could not configure the Vanta Browser address bar.",
-            )
-            .into());
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use tauri::{Rect, WindowEvent};
-
-        let resize_handle = window.clone();
-        let resize_page = page.clone();
-        window.on_window_event(move |event| {
-            let size = match event {
-                WindowEvent::Resized(size) => *size,
-                WindowEvent::ScaleFactorChanged { new_inner_size, .. } => *new_inner_size,
-                _ => return,
-            };
-            if let Ok(scale) = resize_handle.scale_factor() {
-                let size = size.to_logical::<f64>(scale);
-                let _ = toolbar.set_bounds(Rect {
-                    position: LogicalPosition::new(0., 0.).into(),
-                    size: LogicalSize::new(size.width, TOOLBAR_HEIGHT).into(),
-                });
-                let _ = resize_page.set_bounds(Rect {
-                    position: LogicalPosition::new(0., TOOLBAR_HEIGHT).into(),
-                    size: LogicalSize::new(size.width, (size.height - TOOLBAR_HEIGHT).max(1.))
-                        .into(),
-                });
-            }
-        });
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    let _ = (proxy, toolbar);
-    page.navigate(Url::parse(BROWSER_IP_URL).unwrap())
-        .map_err(|e| e.to_string())?;
-    window.show().map_err(|e| e.to_string())
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum BrowserAction {
-    Location,
-    Navigate { address: String },
-    Back,
-    Forward,
-    Reload,
-}
-
-#[tauri::command]
-pub(crate) fn proxy_browser_control(
-    webview: Webview,
-    action: BrowserAction,
-) -> Result<Option<String>, String> {
-    let label = webview.window().label().to_owned();
-    if !label.starts_with(WINDOW_PREFIX) || webview.label() != format!("{label}-toolbar") {
-        return Err(tr(
-            "Kontrol browser tidak tersedia di sini.",
-            "Browser controls are unavailable here.",
-        )
-        .into());
-    }
-    let page = webview
-        .get_webview(&format!("{label}-page"))
-        .ok_or_else(|| {
-            tr(
-                "Jendela browser sudah ditutup.",
-                "The browser window is closed.",
-            )
-        })?;
-    let result = match action {
-        BrowserAction::Location => {
-            return page
-                .url()
-                .map(|url| Some(url.into()))
-                .map_err(|e| e.to_string())
-        }
-        BrowserAction::Navigate { address } => page.navigate(page_address(&address)?),
-        BrowserAction::Back => page.eval("history.back()"),
-        BrowserAction::Forward => page.eval("history.forward()"),
-        BrowserAction::Reload => page.reload(),
-    };
-    result.map(|_| None).map_err(|e| e.to_string())
+    Ok(())
 }
 
 #[cfg(test)]
@@ -362,20 +337,40 @@ mod tests {
     }
 
     #[test]
+    fn separate_windows_limit_agent_access() {
+        for label in ["proxy-browser-a", "detached-browser-b"] {
+            assert!(allows_app_command(label, "agent_browser_set_bounds"));
+            assert!(!allows_app_command(label, "agent_browser_close_all"));
+            assert!(!allows_app_command(label, "detach_browser"));
+        }
+        for command in [
+            "agent_browser_set_pick",
+            "browser_tool_result",
+            "agent_browser_devtools",
+        ] {
+            assert!(allows_app_command("detached-browser-b", command));
+            assert!(!allows_app_command("proxy-browser-a", command));
+        }
+    }
+
+    #[test]
     fn page_webview_has_no_app_commands() {
         assert!(allows_app_command("main", "proxy_open_vanta_browser"));
-        assert!(allows_app_command(
-            "proxy-browser-a-toolbar",
-            "proxy_browser_control"
-        ));
-        assert!(!allows_app_command("proxy-browser-a-toolbar", "kv_get"));
+        assert!(allows_app_command("proxy-browser-a", "agent_browser_open"));
+        assert!(!allows_app_command("proxy-browser-a", "kv_get"));
         assert!(!allows_app_command(
             "proxy-browser-a-page",
-            "proxy_browser_control"
+            "agent_browser_open"
         ));
         assert!(!allows_app_command("proxy-browser-a-page", "kv_get"));
         assert!(!allows_app_command("agent-browser-tab1", "kv_get"));
-        assert!(!allows_app_command("agent-browser-tab1", "agent_browser_exec"));
-        assert!(!allows_app_command("agent-browser-tab1", "proxy_browser_control"));
+        assert!(!allows_app_command(
+            "agent-browser-tab1",
+            "agent_browser_exec"
+        ));
+        assert!(!allows_app_command(
+            "agent-browser-tab1",
+            "agent_browser_open"
+        ));
     }
 }

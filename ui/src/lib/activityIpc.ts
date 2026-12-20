@@ -39,10 +39,10 @@ const localActions = new Set([
   "write_local_text", "chat_history_save", "orchestrator_save", "orchestrator_delete",
 ]);
 
-const proxyToolbar = new URLSearchParams(location.search).has("proxy-browser");
+const browserWindow = new URLSearchParams(location.search).has("browser-window");
 
 export function reportActivity(event: UiEvent, fields: { action?: string; level?: LogLevel; detail?: string; profileId?: string } = {}) {
-  if (!proxyToolbar) void core.invoke("activity_log_report", { event, ...fields }).catch(() => {});
+  if (!browserWindow) void core.invoke("activity_log_report", { event, ...fields }).catch(() => {});
 }
 
 export function failureCode(error: unknown) {

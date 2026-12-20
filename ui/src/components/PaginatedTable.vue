@@ -1,4 +1,5 @@
 <script setup lang="ts" generic="Item">
+import { useTableRoot } from "@/lib/tableActions";
 import { ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight } from "@lucide/vue";
 import { computed, ref, watch } from "vue";
 import { Button } from "@/components/ui/button";
@@ -30,10 +31,11 @@ const pageItems = computed(() => props.items.slice(start.value, start.value + pa
 defineExpose({ reveal(index: number) { page.value = Math.floor(index / pageSize.value) + 1; } });
 watch([pageSize, () => props.filterKey], () => { page.value = 1; });
 watch(pages, (lastPage) => { page.value = Math.min(page.value, lastPage); });
+const tableRoot = useTableRoot();
 </script>
 
 <template>
-  <div class="workspace-table">
+  <div ref="tableRoot" class="workspace-table">
     <div v-if="$slots.toolbar" class="workspace-table-toolbar"><slot name="toolbar" /></div>
     <Table>
       <TableCaption class="sr-only">{{ caption }}</TableCaption>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import TableActions from "@/components/TableActions.vue";
+import TableAction from "@/components/TableAction.vue";
 import type { SearchTarget } from "@/lib/global-search/types";
 import TableSearch from "@/components/TableSearch.vue";
 import { useTableSearch } from "@/lib/tableSearch";
@@ -187,13 +189,14 @@ const { list, highlighted } = useSearchTarget(props, () => emit("handled"), targ
           <TableCell><Badge variant="outline">{{ row.kind }}</Badge></TableCell>
           <TableCell class="text-xs text-muted-foreground">{{ new Date(row.updated).toLocaleDateString() }}</TableCell>
           <TableCell>
-            <div class="flex justify-end gap-1.5">
-              <Button variant="outline" size="sm" :disabled="busy" @click="shown === row.id ? (shown = revealed = '') : action('read', row)">
-                <component :is="shown === row.id ? EyeOff : Eye" />{{ shown === row.id ? t("Sembunyikan", "Hide") : t("Tampilkan", "Reveal") }}
-              </Button>
-              <Button variant="ghost" size="icon-sm" :disabled="busy" :aria-label="`Edit ${row.name}`" @click="startEdit(row)"><Pencil /></Button>
-              <Button variant="ghost" size="icon-sm" :disabled="busy" :aria-label="t(`Hapus ${row.name}`, `Delete ${row.name}`)" @click="action('delete', row)"><Trash2 /></Button>
-            </div>
+            <TableActions :name="row.name">
+              <TableAction outline :disabled="busy" :label="shown === row.id ? t('Sembunyikan', 'Hide') : t('Tampilkan', 'Reveal')"
+                @run="shown === row.id ? (shown = revealed = '') : action('read', row)">
+                <component :is="shown === row.id ? EyeOff : Eye" />
+              </TableAction>
+              <TableAction icon-only :disabled="busy" :label="`Edit ${row.name}`" @run="startEdit(row)"><Pencil /></TableAction>
+              <TableAction icon-only destructive :disabled="busy" :label="t(`Hapus ${row.name}`, `Delete ${row.name}`)" @run="action('delete', row)"><Trash2 /></TableAction>
+            </TableActions>
           </TableCell>
         </TableRow>
       </template>

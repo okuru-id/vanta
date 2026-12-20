@@ -35,6 +35,9 @@ watch(folded, (v) => {
 </script>
 
 <script setup lang="ts">
+import { useTableRoot } from "@/lib/tableActions";
+import TableActions from "@/components/TableActions.vue";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import TableFilters from "@/components/TableFilters.vue";
 import { useFilter, useGroupFilter } from "@/lib/tableFilters";
 import AppTooltip from "@/components/AppTooltip.vue";
@@ -121,7 +124,7 @@ const start = computed(() => (page.value - 1) * pageSize.value);
 const pageRows = computed(() => items.value.slice(start.value, start.value + pageSize.value));
 watch([query, () => kind.selected, () => folder.selected, pageSize], () => (wanted.value = 1));
 
-const tableRoot = ref<HTMLElement | null>(null);
+const tableRoot = useTableRoot();
 const { highlighted } = useSearchTarget(props, () => emit("handled"), target => {
   query.value = "";
   const profile = props.profiles.find(p => p.id === target.id);
@@ -149,7 +152,15 @@ function running(p: Profile) {
   return ["connecting", "connected", "reconnecting"].includes(props.phaseOf(p));
 }
 
-/** Sama dengan tombol di kolom aksi, ditambah Hapus. */
+function deleteLabel(p: Profile) {
+  return p.kind === "ssh" ? t("Hapus profil SSH", "Delete SSH profile") : t("Hapus VPN", "Delete VPN");
+}
+
+function canDelete(p: Profile) {
+  const phase = props.phaseOf(p);
+  return phase === "disconnected" || phase === "error";
+}
+
 /** Sensor endpoint/IP dan login (mis. saat berbagi layar); berlaku untuk semua tabel dan diingat. */
 const hideEndpoints = useDb("vanta-hide-endpoints", false);
 const MASK = "••••••••••";
@@ -182,7 +193,7 @@ function rowMenu(p: Profile): MenuEntry[] {
       : []),
     "-",
     // Sama dengan halaman detail: koneksi yang masih aktif harus diputus dulu.
-    { label: t("Hapus", "Delete"), icon: Trash2, destructive: true, disabled: props.phaseOf(p) !== "disconnected" && props.phaseOf(p) !== "error", action: () => emit("delete", p) },
+    { label: t("Hapus", "Delete"), icon: Trash2, destructive: true, disabled: !canDelete(p), action: () => emit("delete", p) },
   ];
 }
 </script>
@@ -279,7 +290,15 @@ function rowMenu(p: Profile): MenuEntry[] {
             <TableCell v-if="!ssh" class="w-[14%] max-w-0 truncate text-xs" :title="p.kind === 'ssh' ? undefined : PHASE_TEXT[phaseOf(p)]" :class="STATUS_TEXT[phaseOf(p)]">{{ p.kind === "ssh" ? "—" : "● " + PHASE_TEXT[phaseOf(p)] }}</TableCell>
             <TableCell v-if="workspace" class="hidden w-[13%] max-w-0 truncate text-xs text-muted-foreground xl:table-cell">{{ lastUsed?.[p.id] ? dateFormat.format(lastUsed[p.id]) : "—" }}</TableCell>
             <TableCell>
-              <div class="flex items-center justify-end gap-0 @3xl:gap-1.5" @click.stop>
+              <TableActions :name="p.name" :inline-at="workspace ? 960 : 800">
+                <template #menu>
+                  <template v-for="(item, index) in rowMenu(p)" :key="index">
+                    <DropdownMenuSeparator v-if="item === '-'" />
+                    <DropdownMenuItem v-else :disabled="item.disabled" :variant="item.destructive ? 'destructive' : 'default'" @select="item.action?.()">
+                      <component :is="item.icon" v-if="item.icon" />{{ item.label }}
+                    </DropdownMenuItem>
+                  </template>
+                </template>
                 <Button v-if="p.kind !== 'ssh' && running(p)" size="sm" variant="secondary" :disabled="busy" @click="emit('disconnect', p)">
                   Disconnect
                 </Button>
@@ -328,7 +347,23 @@ function rowMenu(p: Profile): MenuEntry[] {
                 <Button v-if="workspace" size="icon-sm" variant="ghost" :aria-pressed="favorites?.includes(p.id)" :aria-label="t('Favorit', 'Favorite') + ' ' + p.name" @click="emit('favorite', p.id)">
                   <Star :class="favorites?.includes(p.id) && 'fill-amber-400 text-amber-400'" />
                 </Button>
-              </div>
+                <AppTooltip
+                  :text="canDelete(p) ? deleteLabel(p) : t('Putuskan koneksi dulu untuk menghapusnya', 'Disconnect before deleting')"
+                >
+                  <span class="inline-flex">
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      class="text-muted-foreground hover:text-destructive"
+                      :aria-label="deleteLabel(p) + ' ' + p.name"
+                      :disabled="!canDelete(p)"
+                      @click="emit('delete', p)"
+                    >
+                      <Trash2 class="size-3.5" />
+                    </Button>
+                  </span>
+                </AppTooltip>
+              </TableActions>
             </TableCell>
           </TableRow>
           </ContextActions>

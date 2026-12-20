@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import TableActions from "@/components/TableActions.vue";
+import TableAction from "@/components/TableAction.vue";
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { Container, Ellipsis, RefreshCw, Server } from "@lucide/vue";
+import { Container, RefreshCw, Server } from "@lucide/vue";
 import { t } from "@/lib/i18n";
 import { confirm } from "@/lib/confirm";
 import { useTableSearch } from "@/lib/tableSearch";
@@ -18,7 +20,6 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { TableCell, TableRow } from "@/components/ui/table";
 
@@ -193,27 +194,24 @@ watch([target, section], () => {
             </AppTooltip>
           </TableCell>
           <TableCell v-if="section !== 'stats'" class="text-right">
-            <Button v-if="resource" variant="ghost" size="sm" class="text-destructive"
-              :disabled="busy || (section === 'networks' && ['host','none','bridge'].includes(r.name))"
-              @click="run(resource.remove, r)">{{ actions.remove }}</Button>
-            <DropdownMenu v-else>
-              <DropdownMenuTrigger as-child>
-                <Button variant="ghost" size="icon" :disabled="busy" :aria-label="t('Aksi ', 'Actions for ') + r.name"><Ellipsis /></Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem @select="run('logs', r)">{{ t("Lihat log", "View logs") }}</DropdownMenuItem>
-                <DropdownMenuItem v-if="r.state === 'running'" @select="run('pause', r)">{{ actions.pause }}</DropdownMenuItem>
-                <DropdownMenuItem v-if="r.state === 'paused'" @select="run('unpause', r)">{{ actions.unpause }}</DropdownMenuItem>
+            <TableActions :name="r.name" :inline-at="resource ? 768 : 1024">
+              <TableAction v-if="resource" destructive :label="actions.remove"
+                :disabled="busy || (section === 'networks' && ['host','none','bridge'].includes(r.name))"
+                @run="run(resource.remove, r)" />
+              <template v-else>
+                <TableAction :disabled="busy" :label="t('Lihat log', 'View logs')" @run="run('logs', r)" />
+                <TableAction v-if="r.state === 'running'" :disabled="busy" :label="actions.pause" @run="run('pause', r)" />
+                <TableAction v-if="r.state === 'paused'" :disabled="busy" :label="actions.unpause" @run="run('unpause', r)" />
                 <template v-if="r.state === 'running' || r.state === 'restarting'">
-                  <DropdownMenuItem @select="run('restart', r)">{{ actions.restart }}</DropdownMenuItem>
-                  <DropdownMenuItem @select="run('stop', r)">{{ actions.stop }}</DropdownMenuItem>
+                  <TableAction :disabled="busy" :label="actions.restart" @run="run('restart', r)" />
+                  <TableAction :disabled="busy" :label="actions.stop" @run="run('stop', r)" />
                 </template>
                 <template v-else-if="['exited', 'created', 'dead'].includes(r.state ?? '')">
-                  <DropdownMenuItem v-if="r.state !== 'dead'" @select="run('start', r)">{{ actions.start }}</DropdownMenuItem>
-                  <DropdownMenuItem variant="destructive" @select="run('remove', r)">{{ actions.remove }}</DropdownMenuItem>
+                  <TableAction v-if="r.state !== 'dead'" :disabled="busy" :label="actions.start" @run="run('start', r)" />
+                  <TableAction destructive :disabled="busy" :label="actions.remove" @run="run('remove', r)" />
                 </template>
-              </DropdownMenuContent>
-            </DropdownMenu>
+              </template>
+            </TableActions>
           </TableCell>
         </TableRow>
       </template>

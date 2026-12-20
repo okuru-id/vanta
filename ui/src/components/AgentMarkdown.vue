@@ -321,9 +321,11 @@ const ALERT_META: Record<AlertKind, { icon: Component; label: () => string }> = 
 };
 
 const BLOCK_FPS = 24;
-const CHUNK_FPS = 24;
+const CHUNK_FPS = 60;
 const BLOCK_DURATION = 240;
-const CHUNK_DURATION = 200;
+const CHUNK_DURATION = 220;
+const MAX_WORD_DELAY = 44; // Kata terakhir mulai sebelum pembaruan berikutnya (48 ms).
+const MAX_WORD_CHARS = 512;
 const MAX_INITIAL_ANIMATED_BLOCKS = 6;
 const MAX_ACTIVE_CHUNKS = 24;
 
@@ -381,21 +383,19 @@ function renderStreamChunks(text: string, start: number, chunks: readonly Stream
     if (from > pos) out.push(text.slice(pos - start, from - start));
     if (to > from) {
       const slice = text.slice(from - start, to - start);
-      // Jangan bungkus whitespace murni (mis. "\n" di antara blok) agar tidak memicu spasi `.markdown > * + *`.
-      if (/\S/.test(slice)) {
-        out.push(
-          h(
-            "span",
-            {
-              key: `sc-${chunk.id}-${from}`,
+      // Batasi jumlah span untuk respons besar yang datang sekaligus.
+      const parts = chunk.end - chunk.start <= MAX_WORD_CHARS ? slice.split(/(\s+)/) : [slice];
+      let offset = from;
+      for (const part of parts) {
+        if (!part) continue;
+        out.push(/\S/.test(part)
+          ? h("span", {
+              key: `sc-${chunk.id}-${offset}`,
               class: "md-stream-chunk",
               "data-chunk-id": String(chunk.id),
-            },
-            slice,
-          ),
-        );
-      } else {
-        out.push(slice);
+            }, part)
+          : part);
+        offset += part.length;
       }
     }
     pos = to;
@@ -451,6 +451,7 @@ watch(
       return;
     }
     const len = countTextLength(val.content);
+    if (!initializedBlocks && len <= MAX_WORD_CHARS) lastTextLen = 0;
     if (lastTextLen < 0) {
       lastTextLen = len;
       return;
@@ -659,12 +660,11 @@ watch(
     for (const block of blocks) {
       if (seenBlocks.has(block)) continue;
       seenBlocks.add(block);
-      freshBlocks.push(block);
+      if (!block.querySelector(".md-stream-chunk")) freshBlocks.push(block);
     }
     const isInitialMount = !initializedBlocks;
     initializedBlocks = true;
     const animateBlocks = isInitialMount && freshBlocks.length > MAX_INITIAL_ANIMATED_BLOCKS ? [] : freshBlocks;
-    const freshBlockSet = new Set(animateBlocks);
 
     if (animateBlocks.length) {
       const anim = animate(animateBlocks, {
@@ -693,17 +693,6 @@ watch(
       if (Number.isFinite(id)) renderedChunkIds.add(id);
       if (seenChunks.has(span)) continue;
       seenChunks.add(span);
-      let insideFreshBlock = false;
-      for (const block of freshBlockSet) {
-        if (block.contains(span)) {
-          insideFreshBlock = true;
-          break;
-        }
-      }
-      if (insideFreshBlock) {
-        if (Number.isFinite(id)) skippedChunkIds.add(id);
-        continue;
-      }
       freshChunks.push(span);
       if (Number.isFinite(id)) freshChunkIds.add(id);
     }
@@ -716,6 +705,8 @@ watch(
     if (freshChunks.length) {
       const anim = animate(freshChunks, {
         opacity: [0, 1],
+        filter: ["blur(2px)", "blur(0px)"],
+        delay: stagger(Math.min(18, MAX_WORD_DELAY / Math.max(1, freshChunks.length - 1))),
         duration: CHUNK_DURATION,
         ease: "outQuad",
         frameRate: CHUNK_FPS,

@@ -5,22 +5,21 @@ import { useResizeObserver } from "@vueuse/core";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
-  AlertCircle,
   ArrowLeft,
   ArrowRight,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Circle,
-  Code2,
+  Columns2,
   Copy,
   CopyPlus,
   CornerDownRight,
   Eraser,
   Globe,
   LoaderCircle,
-  Maximize2,
+  Maximize,
   MessageSquare,
-  Minimize2,
   Minus,
   Monitor,
   MousePointer2,
@@ -28,10 +27,12 @@ import {
   PenLine,
   Plus,
   RotateCw,
+  Scaling,
   Send,
   Smartphone,
   Square,
   SquareDashed,
+  SquareTerminal,
   Tablet,
   Trash2,
   Undo2,
@@ -39,6 +40,11 @@ import {
 } from "@lucide/vue";
 import ContextActions from "@/components/ContextActions.vue";
 import type { MenuEntry } from "@/lib/context-menu";
+import { Badge } from "@/components/ui/badge";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup,
+  DropdownMenuRadioItem, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { t } from "@/lib/i18n";
@@ -67,13 +73,15 @@ interface ViewportCustom { width: number; height?: number }
 interface ErrorSummary { consoleErrors: number; consoleWarnings: number; networkFailed: number }
 
 const props = defineProps<{
+  standalone?: boolean;
+  proxy?: boolean;
   full?: boolean;
   visible: boolean;
   chatHidden?: boolean;
   chatStatus?: "" | "ask" | "work" | null;
 }>();
 const savedTabs = defineModel<BrowserTabs>({ required: true });
-const emit = defineEmits<{ pick: [pick: BrowserPick]; close: []; toggleFull: []; showChat: [] }>();
+const emit = defineEmits<{ pick: [pick: BrowserPick]; close: []; detach: []; toggleFull: []; showChat: [] }>();
 
 interface Tab {
   id: string;
@@ -174,6 +182,25 @@ const viewportBoxStyle = computed(() => {
   }
   return { width: "100%", height: "100%" };
 });
+
+const viewportChoices = computed(() => [
+  { id: "fit", icon: Monitor, label: "Desktop", width: t("Penuh", "Fit") },
+  { id: "tablet", icon: Tablet, label: "Tablet", width: "768 px" },
+  { id: "mobile", icon: Smartphone, label: t("Ponsel", "Mobile"), width: "390 px" },
+] as const);
+const currentDevice = computed(() => viewportChoices.value.find(item => item.id === viewportPreset.value));
+const viewportLabel = computed(() => {
+  const device = currentDevice.value;
+  const size = device ? device.label + " · " + device.width : measuredViewport.value.width + " × " + measuredViewport.value.height + " px";
+  return t("Ukuran layar", "Viewport") + " · " + size;
+});
+const errorLabel = computed(() => {
+  const { consoleErrors, networkFailed } = tab.value.errors;
+  return t(`${consoleErrors} error konsol · ${networkFailed} permintaan gagal`,
+    `${consoleErrors} console errors · ${networkFailed} failed requests`);
+});
+
+const devtoolsLabel = computed(() => activeErrorCount.value ? `DevTools · ${errorLabel.value}` : "DevTools (Web Inspector)");
 
 function setViewportPreset(preset: "fit" | "tablet" | "mobile") {
   viewportPreset.value = preset;
@@ -668,6 +695,11 @@ async function go(raw = typed.value, target = tab.value, wait = false) {
     return;
   }
 
+  if (props.standalone) {
+    target.error = t("WebView tidak tersedia.", "WebView unavailable.");
+    if (wait) throw new Error(target.error);
+    return;
+  }
   // Fallback iframe proxy (untuk preview browser non-Tauri)
   try {
     const port = await invoke<number>("browser_proxy", { target: url.origin });
@@ -1091,7 +1123,7 @@ onBeforeUnmount(() => {
           <Plus />
         </Button>
       </AppTooltip>
-      <div class="my-1 ml-auto flex shrink-0 items-center gap-0.5 border-l pl-1" role="group" :aria-label="t('Mode pointing', 'Pointing mode')">
+      <div v-if="!proxy" class="my-0.5 ml-auto flex shrink-0 items-center gap-0.5 rounded-lg bg-muted p-0.5 text-muted-foreground" role="group" :aria-label="t('Mode pointing', 'Pointing mode')">
         <AppTooltip :text="pointMode === 'select' ? withShortcut(t('Batalkan pilih elemen', 'Cancel picking'), 'browserCancel') : t('Pilih elemen untuk dikirim ke agent', 'Pick an element to send to the agent')">
           <Button type="button" size="icon-xs" :variant="pointMode === 'select' ? 'default' : 'ghost'" class="size-7" :disabled="!tabHasPage(tab)" :aria-pressed="pointMode === 'select'" :aria-label="t('Pilih elemen', 'Pick element')" @click="togglePick('select')"><MousePointer2 class="size-4" /></Button>
         </AppTooltip>
@@ -1128,77 +1160,96 @@ onBeforeUnmount(() => {
         v-model="typed"
         class="h-8 min-w-0 flex-1 font-mono text-xs"
         spellcheck="false"
-        placeholder="http://localhost:5173 · example.com"
+        :placeholder="proxy ? 'https://example.com' : 'http://localhost:5173 · example.com'"
         :aria-label="t('Alamat', 'Address')"
         @focus="editing = true"
         @blur="editing = false"
       />
 
-      <div class="flex shrink-0 items-center gap-0.5 border-l pl-1" role="group" :aria-label="t('Ukuran layar responsif', 'Responsive viewport')">
-        <AppTooltip :text="t('Desktop (penuh)', 'Desktop (fit)')">
-          <Button type="button" size="icon-xs" :variant="viewportPreset === 'fit' ? 'secondary' : 'ghost'" class="size-7" :aria-pressed="viewportPreset === 'fit'" :aria-label="t('Desktop', 'Desktop')" @click="setViewportPreset('fit')">
-            <Monitor class="size-3.5" />
-          </Button>
+      <DropdownMenu>
+        <AppTooltip :text="viewportLabel">
+          <DropdownMenuTrigger as-child>
+            <Button
+              type="button"
+              size="sm"
+              :variant="viewportPreset === 'fit' ? 'ghost' : 'secondary'"
+              class="gap-1 px-2"
+              :aria-label="viewportLabel"
+            >
+              <component :is="currentDevice?.icon ?? Scaling" />
+              <ChevronDown class="size-3" />
+            </Button>
+          </DropdownMenuTrigger>
         </AppTooltip>
-        <AppTooltip :text="t('Tablet (768px)', 'Tablet (768px)')">
-          <Button type="button" size="icon-xs" :variant="viewportPreset === 'tablet' ? 'secondary' : 'ghost'" class="size-7" :aria-pressed="viewportPreset === 'tablet'" :aria-label="t('Tablet', 'Tablet')" @click="setViewportPreset('tablet')">
-            <Tablet class="size-3.5" />
-          </Button>
-        </AppTooltip>
-        <AppTooltip :text="t('Mobile (390px)', 'Mobile (390px)')">
-          <Button type="button" size="icon-xs" :variant="viewportPreset === 'mobile' ? 'secondary' : 'ghost'" class="size-7" :aria-pressed="viewportPreset === 'mobile'" :aria-label="t('Mobile', 'Mobile')" @click="setViewportPreset('mobile')">
-            <Smartphone class="size-3.5" />
-          </Button>
-        </AppTooltip>
-      </div>
+        <DropdownMenuContent align="end" class="w-48">
+          <DropdownMenuRadioGroup :model-value="viewportPreset" :aria-label="t('Ukuran layar', 'Viewport')">
+            <DropdownMenuRadioItem
+              v-for="device in viewportChoices"
+              :key="device.id"
+              :value="device.id"
+              @select="setViewportPreset(device.id)"
+            >
+              <component :is="device.icon" />
+              {{ device.label }}
+              <span class="ml-auto text-xs text-muted-foreground">{{ device.width }}</span>
+            </DropdownMenuRadioItem>
+          </DropdownMenuRadioGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
 
-      <AppTooltip
-        v-if="activeErrorCount > 0"
-        :text="t(`${tab.errors.consoleErrors} error console · ${tab.errors.networkFailed} request gagal`, `${tab.errors.consoleErrors} console errors · ${tab.errors.networkFailed} failed requests`)"
-      >
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost"
-          class="h-7 gap-1 px-1.5 font-mono text-[11px] text-destructive hover:text-destructive"
-          :aria-label="t('Lihat error di DevTools', 'Inspect errors in DevTools')"
-          @click="toggleDevtools"
-        >
-          <AlertCircle class="size-3.5" />{{ activeErrorCount }}
-        </Button>
-      </AppTooltip>
-
-      <AppTooltip v-if="nativeMode" :text="t('DevTools (Web Inspector)', 'DevTools (Web Inspector)')">
+      <AppTooltip v-if="nativeMode && !proxy" :text="devtoolsLabel">
         <Button
           type="button"
           size="icon-sm"
           :variant="tab.devtoolsOpen ? 'secondary' : 'ghost'"
+          class="relative aria-pressed:text-primary"
           :disabled="!tabHasPage(tab)"
           :aria-pressed="tab.devtoolsOpen"
-          :aria-label="t('DevTools', 'DevTools')"
+          :aria-label="devtoolsLabel"
           @click="toggleDevtools"
         >
-          <Code2 class="size-4" />
+          <SquareTerminal />
+          <Badge
+            v-if="activeErrorCount"
+            aria-hidden="true"
+            variant="destructive"
+            class="pointer-events-none absolute -top-1 -right-1 h-4 min-w-4 px-0.5 py-0 text-[10px] tabular-nums"
+          >{{ activeErrorCount > 99 ? '99+' : activeErrorCount }}</Badge>
         </Button>
       </AppTooltip>
 
-      <AppTooltip :text="full ? t('Kembali ke tampilan terbagi', 'Back to split view') : t('Browser selebar halaman', 'Full-width browser')">
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          :aria-pressed="full"
-          :aria-label="full ? t('Kembali ke tampilan terbagi', 'Back to split view') : t('Browser selebar halaman', 'Full-width browser')"
-          @click="emit('toggleFull')"
-        >
-          <Minimize2 v-if="full" /><Maximize2 v-else />
-        </Button>
+      <AppTooltip v-else-if="activeErrorCount" :text="errorLabel">
+        <Badge variant="destructive" role="status" :aria-label="errorLabel">{{ activeErrorCount }}</Badge>
       </AppTooltip>
-      <AppTooltip :text="t('Tutup browser', 'Close browser')">
-        <Button type="button" size="icon-sm" variant="ghost" :aria-label="t('Tutup browser', 'Close browser')" @click="emit('close')">
-          <X />
-        </Button>
-      </AppTooltip>
+
+      <div
+        v-if="!standalone"
+        role="group"
+        :aria-label="t('Tampilan dan jendela browser', 'Browser layout and window')"
+        class="flex shrink-0 items-center border-l pl-1 text-muted-foreground"
+      >
+        <AppTooltip v-if="nativeMode" :text="t('Pisahkan ke jendela baru (tab dimuat ulang)', 'Detach to a new window (reloads tabs)')">
+          <Button type="button" size="icon-sm" variant="ghost" :aria-label="t('Pisahkan jendela', 'Detach window')" @click="emit('detach')">
+            <Copy />
+          </Button>
+        </AppTooltip>
+        <AppTooltip :text="full ? t('Kembali ke tampilan terbagi', 'Back to split view') : t('Perlebar panel browser', 'Expand browser to full width')">
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            :aria-label="full ? t('Kembali ke tampilan terbagi', 'Back to split view') : t('Perlebar panel browser', 'Expand browser to full width')"
+            @click="emit('toggleFull')"
+          >
+            <Columns2 v-if="full" /><Maximize v-else />
+          </Button>
+        </AppTooltip>
+        <AppTooltip :text="t('Tutup browser', 'Close browser')">
+          <Button type="button" size="icon-sm" variant="ghost" class="hover:bg-destructive/10 hover:text-destructive dark:hover:bg-destructive/15" :aria-label="t('Tutup browser', 'Close browser')" @click="emit('close')">
+            <X />
+          </Button>
+        </AppTooltip>
+      </div>
     </form>
 
     <p v-if="tab.error" role="alert" class="border-b px-3 py-2 text-xs text-destructive">{{ tab.error }}</p>
@@ -1306,7 +1357,7 @@ onBeforeUnmount(() => {
 
       <div v-if="!tabHasPage(tab)" class="m-auto flex max-w-xs flex-col items-center gap-2 p-6 text-center text-sm text-muted-foreground">
         <Globe class="size-8" />
-        {{ t("Buka frontend lokal (mis. http://localhost:5173) atau situs internet, lalu pilih elemen untuk ditunjuk ke agent.", "Open a local frontend (e.g. http://localhost:5173) or an internet site, then pick elements to point the agent at.") }}
+        {{ proxy ? t("Masukkan alamat situs publik HTTP atau HTTPS.", "Enter a public HTTP or HTTPS address.") : t("Buka frontend lokal (mis. http://localhost:5173) atau situs internet, lalu pilih elemen untuk ditunjuk ke agent.", "Open a local frontend (e.g. http://localhost:5173) or an internet site, then pick elements to point the agent at.") }}
       </div>
     </div>
   </div>

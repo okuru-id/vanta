@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import TableActions from "@/components/TableActions.vue";
+import TableAction from "@/components/TableAction.vue";
 import TableFilters from "@/components/TableFilters.vue";
 import { useFavoriteFilter, useFilter } from "@/lib/tableFilters";
 import type { SearchTarget } from "@/lib/global-search/types";
@@ -210,14 +212,15 @@ const { list, highlighted } = useSearchTarget(props, () => emit("handled"), targ
           </TableCell>
           <TableCell><Badge v-if="s.tag" variant="outline" class="max-w-[min(8rem,14vw)]"><span class="truncate" :title="s.tag">{{ s.tag }}</span></Badge><span v-else class="text-muted-foreground">—</span></TableCell>
           <TableCell>
-            <div class="flex justify-end gap-1.5">
-              <Button variant="outline" size="sm" @click="selected = s"><Play />{{ t("Siapkan", "Prepare") }}</Button>
-              <Button variant="ghost" size="icon-sm" :aria-label="t('Favorit', 'Favorite')" :aria-pressed="s.favorite" @click="s.favorite = !s.favorite">
+            <TableActions :name="s.name">
+              <TableAction outline :label="t('Siapkan', 'Prepare')" @run="selected = s"><Play /></TableAction>
+              <TableAction icon-only :label="s.favorite ? t('Hapus dari favorit', 'Remove from favorites') : t('Tambah ke favorit', 'Add to favorites')"
+                :aria-pressed="s.favorite" @run="s.favorite = !s.favorite">
                 <Star :class="s.favorite && 'fill-current text-warning'" />
-              </Button>
-              <Button variant="ghost" size="icon-sm" :aria-label="`Edit ${s.name}`" @click="openEditor($event, s)"><Pencil /></Button>
-              <Button variant="ghost" size="icon-sm" :aria-label="t(`Hapus ${s.name}`, `Delete ${s.name}`)" @click="remove(s)"><Trash2 /></Button>
-            </div>
+              </TableAction>
+              <TableAction icon-only :label="`Edit ${s.name}`" @run="openEditor($event, s)"><Pencil /></TableAction>
+              <TableAction icon-only destructive :label="t(`Hapus ${s.name}`, `Delete ${s.name}`)" @run="remove(s)"><Trash2 /></TableAction>
+            </TableActions>
           </TableCell>
         </TableRow>
       </template>

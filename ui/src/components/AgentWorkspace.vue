@@ -14,7 +14,8 @@ import { projectLayout, projectWindow } from "@/lib/projectWindow";
 import { idleCandidates } from "@/lib/agentIdle";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, shallowReactive, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emitTo, listen } from "@tauri-apps/api/event";
+import { Window as TauriWindow } from "@tauri-apps/api/window";
 import { until, createReusableTemplate, useElementSize, useEventListener } from "@vueuse/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
@@ -142,13 +143,47 @@ watch(current, (thread) => {
   const legacyTabs = urls ?? (open || dbGet("vanta-browser-url") !== null ? [url] : []);
   browserSessions.value = { [thread.id]: { open, tabs: { urls: legacyTabs, active: 0 } } };
 }, { immediate: true });
+const detached = shallowReactive(new Map<string, string>());
+const browserReady = shallowReactive(new Set<string>());
+async function detachBrowser(id: string, tabs: BrowserTabs) {
+  if (detached.has(id)) return;
+  const key = crypto.randomUUID();
+  const label = "detached-browser-" + key;
+  detached.set(id, label);
+  try {
+    await invoke("detach_browser", { id: key, tabs });
+  } catch (error) {
+    detached.delete(id);
+    toast.error(String(error));
+  }
+}
+function closeDetached(id: string) {
+  const label = detached.get(id);
+  if (label) void TauriWindow.getByLabel(label).then(win => win?.close());
+}
+const browserUpdates = listen<{ label: string; tabs?: BrowserTabs; pick?: BrowserPick; ready?: boolean }>("browser-window-update", ({ payload }) => {
+  const id = [...detached].find(([, label]) => label === payload.label)?.[0];
+  if (!id) return;
+  if (payload.ready) browserReady.add(payload.label);
+  const session = browserSessions.value?.[id];
+  if (payload.tabs && session) session.tabs = payload.tabs;
+  if (payload.pick) chats.get(id)?.attach(payload.pick);
+});
+const browserClosed = listen<string>("browser-window-closed", ({ payload }) => {
+  browserReady.delete(payload);
+  for (const [id, label] of detached) if (label === payload) detached.delete(id);
+});
+onUnmounted(() => {
+  for (const id of detached.keys()) closeDetached(id);
+  for (const stop of [browserUpdates, browserClosed]) void stop.then(fn => fn());
+});
 // Viewport browser hanya dipertahankan untuk thread yang tampil atau sedang bekerja. Thread
 // lain yang browser-nya terbuka dilepas agar iframe dan halaman web tidak menahan RAM;
 // AgentBrowser memuat ulang tab dari URL terakhir saat dibuka kembali.
 const mountedBrowsers = computed(() => mountedThreads.value.flatMap(({ id }) => {
   const session = browserSessions.value?.[id];
   const active = (id === selected.value && props.traySleep === "awake") || states[id]?.busy || states[id]?.connecting || states[id]?.permission || inActiveBatch(id) || browserToolThreads.has(id);
-  return session?.open && active ? [{ id, session }] : [];
+  return session?.open && active && !detached.has(id) ? [{ id, session }] : [];
 }));
 // Panel di belakang browser tetap terpasang agar posisi editor dan draf tidak hilang.
 type FileSide = "files" | "git";
@@ -199,7 +234,7 @@ wideQuery.addEventListener("change", onWideLayout);
 onUnmounted(() => wideQuery.removeEventListener("change", onWideLayout));
 /** Chat berada di panel kiri selama panel Thread files terbuka. */
 const chatDocked = computed(() => filesShown.value && wideLayout.value);
-const browserShown = computed(() => !props.floating && browserOpen.value && !filesShown.value);
+const browserShown = computed(() => !props.floating && browserOpen.value && !detached.has(selected.value) && !filesShown.value);
 const fileWorkspace = computed(() => {
   const thread = current.value;
   return thread ? chats.get(thread.id)?.getWorkspaceDir() || thread.cwd : "";
@@ -211,6 +246,7 @@ function togglePanel(side: FileSide) {
   if (current.value) filePanels.set(current.value.id, { side, behindBrowser: false });
 }
 function toggleBrowser() {
+  if (detached.has(selected.value)) return closeDetached(selected.value);
   const fromHistory = dismissHistory();
   const visible = props.active && !fromHistory && browserShown.value;
   if (!props.active || props.floating) emit("activate");
@@ -235,7 +271,7 @@ const runningIds = computed(() => activeThreads.value.filter(th => states[th.id]
 // An open chat may still own a draft, a queue, a permission request or a remote turn.
 // Let trimIdleChats close it normally before the native window can be discarded.
 function canSleep() {
-  return !opened.size && !releasing.size && !batches.size && !browserToolThreads.size &&
+  return !detached.size && !opened.size && !releasing.size && !batches.size && !browserToolThreads.size &&
     !dialog.value && !archiveOpen.value && !historyParent.value && !storageError.value &&
     !filePanels.size && !hasFileDrafts(threadEditors.keys()) &&
     ![...threadEditors.values()].some(editor => editor.tabs.length || editor.pendingOpen);
@@ -287,6 +323,12 @@ const unlistenTool = listen<{ id: number; threadId: string; name: string; args: 
     }
     browserToolThreads.set(threadId, (browserToolThreads.get(threadId) ?? 0) + 1);
     try {
+      const label = detached.get(threadId);
+      if (label) {
+        await until(() => browserReady.has(label) || !detached.has(threadId)).toBe(true, { timeout: 15000, throwOnTimeout: true });
+        if (!browserReady.has(label)) throw new Error(t("Jendela browser ditutup.", "Browser window closed."));
+        return await emitTo(label, "detached-browser-tool", payload);
+      }
       const session = browserSessions.value?.[threadId];
       if (!browsers.has(threadId)) {
         if (!session?.open && payload.name !== "browser_navigate") throw new Error(t("Browser Vanta belum dibuka. Pakai browser_navigate dulu.", "The Vanta browser is not open. Use browser_navigate first."));
@@ -331,7 +373,7 @@ const selectedFamily = (id: string) => id === selected.value || id === current.v
 function protectedChat(id: string) {
   const state = states[id];
   return state?.busy || state?.connecting || state?.permission || inActiveBatch(id) ||
-    browserToolThreads.has(id) || (remoteWrites.value && remoteSharedIds.value.includes(id)) ||
+    detached.has(id) || browserToolThreads.has(id) || (remoteWrites.value && remoteSharedIds.value.includes(id)) ||
     !chats.get(id)?.canReleaseIdle();
 }
 async function releaseIdle(id: string) {
@@ -899,6 +941,7 @@ async function deleteThread(thread: AgentThread, withWorktree = false) {
     opened.delete(id);
     delete states[id];
     flowStates.delete(id);
+    closeDetached(id);
     if (browserSessions.value) delete browserSessions.value[id];
   }
   if (ids.has(selected.value)) selectNextThread();
@@ -1500,12 +1543,12 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
       </div>
     </DefineThreadButton>
     <Teleport defer to="#agent-toolbar-actions">
-      <AppTooltip v-if="current" :text="t('Browser frontend: tunjuk elemen ke agent', 'Frontend browser: point the agent at elements')">
+      <AppTooltip v-if="current" :text="detached.has(selected) ? t('Kembalikan browser ke panel (tab dimuat ulang)', 'Dock browser (reloads tabs)') : t('Browser frontend: tunjuk elemen ke agent', 'Frontend browser: point the agent at elements')">
         <Button
           size="icon-sm" class="size-7"
           :variant="active && browserShown && !historyParent ? 'secondary' : 'ghost'"
           :aria-pressed="active && browserShown && !historyParent"
-          :aria-label="t('Browser frontend', 'Frontend browser')"
+          :aria-label="detached.has(selected) ? t('Kembalikan browser ke panel', 'Dock browser') : t('Browser frontend', 'Frontend browser')"
           @click="toggleBrowser"
         >
           <Globe />
@@ -1839,6 +1882,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
         ]"
         :style="{ '--agent-browser-w': `${clampedBrowserWidth}px` }"
         @pick="pick => void attachBrowserPick(id, pick)"
+        @detach="detachBrowser(id, session.tabs)"
         @close="setBrowserOpen(id, false)"
         @toggle-full="browserFull = !browserFull"
         @show-chat="browserFull = false"

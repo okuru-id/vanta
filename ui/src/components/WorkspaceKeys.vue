@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import TableActions from "@/components/TableActions.vue";
+import TableAction from "@/components/TableAction.vue";
+import TableActionGroup from "@/components/TableActionGroup.vue";
 import type { SearchTarget } from "@/lib/global-search/types";
 import TableSearch from "@/components/TableSearch.vue";
 import { useTableSearch } from "@/lib/tableSearch";
@@ -15,12 +18,12 @@ import { homeDir, join } from "@tauri-apps/api/path";
 import { toast } from "vue-sonner";
 import { t } from "@/lib/i18n";
 import { confirm } from "@/lib/confirm";
-import { ChevronDown, Copy, Download, FileUp, KeyRound, Plus, Server, Upload } from "@lucide/vue";
+import { Copy, Download, FileUp, KeyRound, Plus, Server, Trash2, Upload } from "@lucide/vue";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -42,6 +45,23 @@ const name = ref(""),
   message = ref(""),
   busy = ref(false),
   adding = ref(false);
+async function removeKey(k: PublicKey) {
+  const ok = await confirm({
+    title: t("Hapus kunci SSH dari Vanta?", "Remove SSH key from Vanta?"),
+    description: t(
+      `Kunci ${k.path} akan dihapus dari daftar Vanta. File kunci di komputer dan akses di server tetap tersedia.`,
+      `Remove ${k.path} from the Vanta list. Local key files and server access will remain unchanged.`,
+    ),
+    action: t("Hapus dari Vanta", "Remove from Vanta"),
+    destructive: true,
+  });
+  if (!ok) return;
+  keys.value = keys.value.filter(item => item.path !== k.path);
+  if (preferred.value === k.path) preferred.value = "";
+  message.value = "";
+  toast.success(t("Kunci SSH dihapus dari Vanta.", "SSH key removed from Vanta."));
+}
+
 /** Private key = file yang sama tanpa .pub; dibaca dari disk hanya saat diminta. */
 async function copyKey(k: PublicKey, priv: boolean) {
   if (
@@ -198,30 +218,24 @@ const { list, highlighted } = useSearchTarget(props, () => emit("handled"), targ
             </div>
           </TableCell>
           <TableCell>
-            <div class="flex justify-end gap-1.5">
-              <Button variant="ghost" size="sm" @click="preferred = preferred === k.path ? '' : k.path">
-                {{ preferred === k.path ? t("Hapus default", "Unset default") : t("Jadikan default", "Set default") }}
-              </Button>
-              <DropdownMenu v-for="act in [
+            <TableActions :name="k.label || k.path" :inline-at="880">
+              <TableAction :label="preferred === k.path ? t('Hapus default', 'Unset default') : t('Jadikan default', 'Set default')"
+                @run="preferred = preferred === k.path ? '' : k.path" />
+              <TableActionGroup v-for="act in [
                   { label: t('Salin', 'Copy'), icon: Copy, run: copyKey },
                   { label: t('Unduh', 'Download'), icon: Download, run: downloadKey },
-                ]" :key="act.label">
-                <DropdownMenuTrigger as-child>
-                  <Button variant="outline" size="sm"><component :is="act.icon" />{{ act.label }}<ChevronDown class="opacity-60" /></Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem @select="act.run(k, false)">Public key</DropdownMenuItem>
-                  <DropdownMenuItem @select="act.run(k, true)">Private key</DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              <AppTooltip :text="!server ? t('Pilih server dulu', 'Choose a server first') : undefined">
-                <span class="inline-flex rounded-md" :tabindex="server ? undefined : 0">
-                  <Button size="sm" :disabled="busy || !server" @click="manage('deploy', k)">
-                    <Upload />{{ t("Pasang", "Deploy") }}
-                  </Button>
-                </span>
-              </AppTooltip>
-            </div>
+                ]" :key="act.label" :label="act.label" :icon="act.icon">
+                <DropdownMenuItem @select="act.run(k, false)">Public key</DropdownMenuItem>
+                <DropdownMenuItem @select="act.run(k, true)">Private key</DropdownMenuItem>
+              </TableActionGroup>
+              <TableAction outline :label="t('Pasang', 'Deploy')" :disabled="busy || !server"
+                :title="!server ? t('Pilih server dulu', 'Choose a server first') : undefined" @run="manage('deploy', k)">
+                <Upload />
+              </TableAction>
+              <TableAction icon-only destructive :label="t('Hapus dari Vanta', 'Remove from Vanta')" :disabled="busy" @run="removeKey(k)">
+                <Trash2 />
+              </TableAction>
+            </TableActions>
           </TableCell>
         </TableRow>
       </template>

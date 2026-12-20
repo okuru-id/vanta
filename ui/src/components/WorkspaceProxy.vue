@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { useTableRoot } from "@/lib/tableActions";
+import TableActions from "@/components/TableActions.vue";
+import TableAction from "@/components/TableAction.vue";
+import TableActionGroup from "@/components/TableActionGroup.vue";
 import TableFilters from "@/components/TableFilters.vue";
 import { useFilter } from "@/lib/tableFilters";
 import WorkspacePagePanel from "@/components/WorkspacePagePanel.vue";
@@ -635,6 +639,7 @@ onActivated(() => {
   }
   refreshOnShow();
 });
+const tableRoot = useTableRoot();
 </script>
 
 <template>
@@ -697,7 +702,7 @@ onActivated(() => {
       </div>
     </div>
 
-    <div class="workspace-table">
+    <div ref="tableRoot" class="workspace-table">
       <div v-if="fetchedCountry && (endpoints.length || !fetchingSource)" class="workspace-table-toolbar justify-between text-xs">
         <span>{{ t(`Hasil pengambilan · ${countryLabel(fetchedCountry.code)}`, `Fetch results · ${countryLabel(fetchedCountry.code)}`) }}</span>
         <Button size="sm" variant="ghost" :disabled="busy" @click="showAllProxies">
@@ -846,65 +851,52 @@ onActivated(() => {
                 </details>
               </TableCell>
               <TableCell class="w-px">
-                <div class="flex items-center justify-end gap-1.5">
-                  <DropdownMenu :modal="false">
-                    <DropdownMenuTrigger as-child>
-                      <Button size="icon" variant="ghost" class="size-8" :title="t('Salin proxy', 'Copy proxy')" :aria-label="t('Salin proxy', 'Copy proxy')">
-                        <ClipboardCopy class="size-4" />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      <DropdownMenuItem @select="copy(row, 'address')">{{ t("Alamat", "Address") }}</DropdownMenuItem>
-                      <DropdownMenuItem @select="copy(row, 'curl')">cURL</DropdownMenuItem>
-                      <DropdownMenuItem @select="copy(row, 'python')">Python</DropdownMenuItem>
-                      <DropdownMenuItem @select="copy(row, 'browser')">Browser</DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                  <DropdownMenu :modal="false">
-                    <DropdownMenuTrigger as-child>
-                      <Button size="icon" variant="ghost" class="size-8" :disabled="busy" :title="launchLabel" :aria-label="launchLabel">
-                        <ExternalLink class="size-4" aria-hidden="true" />
-                      </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      <DropdownMenuLabel>{{ launchLabel }}</DropdownMenuLabel>
-                      <DropdownMenuLabel v-if="isHttpOnly(row.url)" class="max-w-56 font-normal text-muted-foreground">
-                        {{ t("Browser hanya untuk situs HTTP. Agent CLI memerlukan HTTPS.", "Browser access is limited to HTTP sites. Agent CLIs require HTTPS.") }}
+                <TableActions :name="row.url" :inline-at="896">
+                  <TableActionGroup icon-only :icon="ClipboardCopy" :label="t('Salin proxy', 'Copy proxy')">
+                    <DropdownMenuItem @select="copy(row, 'address')">{{ t("Alamat", "Address") }}</DropdownMenuItem>
+                    <DropdownMenuItem @select="copy(row, 'curl')">cURL</DropdownMenuItem>
+                    <DropdownMenuItem @select="copy(row, 'python')">Python</DropdownMenuItem>
+                    <DropdownMenuItem @select="copy(row, 'browser')">Browser</DropdownMenuItem>
+                  </TableActionGroup>
+                  <TableActionGroup icon-only :icon="ExternalLink" :disabled="busy" :label="launchLabel">
+                    <DropdownMenuLabel>{{ launchLabel }}</DropdownMenuLabel>
+                    <DropdownMenuLabel v-if="isHttpOnly(row.url)" class="max-w-56 font-normal text-muted-foreground">
+                      {{ t("Browser hanya untuk situs HTTP. Agent CLI memerlukan HTTPS.", "Browser access is limited to HTTP sites. Agent CLIs require HTTPS.") }}
+                    </DropdownMenuLabel>
+                    <template v-if="vantaBrowserAvailable">
+                      <DropdownMenuItem :disabled="active !== row.url || row.endpoint.protocol === 'https'" @select="openVantaBrowser">
+                        {{ vantaBrowserLabel }}
+                      </DropdownMenuItem>
+                      <DropdownMenuLabel v-if="row.endpoint.protocol === 'https' || active !== row.url" class="max-w-56 font-normal text-muted-foreground">
+                        {{ row.endpoint.protocol === 'https'
+                          ? vantaBrowserProxyHint
+                          : t("Aktifkan Exit pada proxy yang lolos HTTPS.", "Activate Exit on a proxy that passes HTTPS.") }}
                       </DropdownMenuLabel>
-                      <template v-if="vantaBrowserAvailable">
-                        <DropdownMenuItem :disabled="active !== row.url || row.endpoint.protocol === 'https'" @select="openVantaBrowser">
-                          {{ vantaBrowserLabel }}
-                        </DropdownMenuItem>
-                        <DropdownMenuLabel v-if="row.endpoint.protocol === 'https' || active !== row.url" class="max-w-56 font-normal text-muted-foreground">
-                          {{ row.endpoint.protocol === 'https'
-                            ? vantaBrowserProxyHint
-                            : t("Aktifkan Exit pada proxy yang lolos HTTPS.", "Activate Exit on a proxy that passes HTTPS.") }}
-                        </DropdownMenuLabel>
-                      </template>
-                      <DropdownMenuItem v-for="browser in browsers" :key="browser.id" @select="openBrowser(row, browser.id)">
-                        {{ browser.name }}
+                    </template>
+                    <DropdownMenuItem v-for="browser in browsers" :key="browser.id" @select="openBrowser(row, browser.id)">
+                      {{ browser.name }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem v-if="!vantaBrowserAvailable && !browsers.length" disabled>
+                      {{ t("Browser yang didukung tidak ditemukan", "No supported browser found") }}
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <template v-if="row.endpoint.protocol !== 'socks5'">
+                      <DropdownMenuLabel>{{ t("Agent CLI di terminal", "Agent CLI in terminal") }}</DropdownMenuLabel>
+                      <DropdownMenuItem v-for="agent in agents" :key="agent.id" :disabled="isHttpOnly(row.url)" @select="openAgent(row, agent.id)">
+                        {{ agent.name }}
                       </DropdownMenuItem>
-                      <DropdownMenuItem v-if="!vantaBrowserAvailable && !browsers.length" disabled>
-                        {{ t("Browser yang didukung tidak ditemukan", "No supported browser found") }}
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <template v-if="row.endpoint.protocol !== 'socks5'">
-                        <DropdownMenuLabel>{{ t("Agent CLI di terminal", "Agent CLI in terminal") }}</DropdownMenuLabel>
-                        <DropdownMenuItem v-for="agent in agents" :key="agent.id" :disabled="isHttpOnly(row.url)" @select="openAgent(row, agent.id)">
-                          {{ agent.name }}
-                        </DropdownMenuItem>
-                      </template>
-                      <DropdownMenuItem v-else disabled>
-                        {{ t("Agent CLI memerlukan HTTP atau HTTPS", "Agent CLI requires HTTP or HTTPS") }}
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                  <Button size="sm" variant="outline" :disabled="busy" @click="testProxy(row)"><Activity class="size-4" /> {{ t("Uji", "Test") }}</Button>
-                  <Button v-if="active !== row.url && lastCheck(row.url)?.alive" size="sm" variant="secondary" :disabled="busy || isHttpOnly(row.url)" :title="isHttpOnly(row.url) ? exitNeedsHttps : undefined" @click="connect(row)">
-                    <Plug class="size-4" /> {{ active ? t("Ganti Exit", "Switch Exit") : t("Aktifkan Exit", "Activate Exit") }}
-                  </Button>
-                  <Button size="icon" variant="ghost" class="size-8" :disabled="busy || active === row.url" :title="t('Hapus proxy', 'Remove proxy')" :aria-label="t('Hapus proxy', 'Remove proxy')" @click="remove([row.url])"><Trash2 class="size-4" /></Button>
-                </div>
+                    </template>
+                    <DropdownMenuItem v-else disabled>
+                      {{ t("Agent CLI memerlukan HTTP atau HTTPS", "Agent CLI requires HTTP or HTTPS") }}
+                    </DropdownMenuItem>
+                  </TableActionGroup>
+                  <TableAction outline :disabled="busy" :label="t('Uji', 'Test')" @run="testProxy(row)"><Activity /></TableAction>
+                  <TableAction v-if="active !== row.url && lastCheck(row.url)?.alive" :disabled="busy || isHttpOnly(row.url)"
+                    :title="isHttpOnly(row.url) ? exitNeedsHttps : undefined" :label="active ? t('Ganti Exit', 'Switch Exit') : t('Aktifkan Exit', 'Activate Exit')" @run="connect(row)">
+                    <Plug />
+                  </TableAction>
+                  <TableAction icon-only destructive :disabled="busy || active === row.url" :label="t('Hapus proxy', 'Remove proxy')" @run="remove([row.url])"><Trash2 /></TableAction>
+                </TableActions>
               </TableCell>
             </TableRow>
             <TableEmpty v-if="!filtered.length && !loadingFilterCountries" :colspan="5" class="text-muted-foreground">

@@ -24,11 +24,11 @@ async function start() {
     theme.restoreThemeAfterUnlock();
   }
 }
-const browserLanguage = new URLSearchParams(location.search).get("proxy-browser");
+const browserLanguage = new URLSearchParams(location.search).get("browser-window");
 if (browserLanguage === "id" || browserLanguage === "en") {
   document.documentElement.lang = browserLanguage;
-  void Promise.all([import("vue"), import("./components/ProxyBrowserToolbar.vue"), import("./style.css")])
-    .then(([{ createApp }, { default: Toolbar }]) => createApp(Toolbar, { language: browserLanguage }).mount("#app"));
+  void Promise.all([import("vue"), import("./components/BrowserWindow.vue"), import("./style.css")])
+    .then(([{ createApp }, { default: BrowserWindow }]) => createApp(BrowserWindow, { language: browserLanguage }).mount("#app"));
 } else {
   window.addEventListener("error", (event) => {
     if (event instanceof ErrorEvent) reportActivity("exception", { detail: failureCode(event.error) });

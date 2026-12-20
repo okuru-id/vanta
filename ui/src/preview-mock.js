@@ -433,17 +433,6 @@ if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
       if (!mockProxyExit) throw "Activate Proxy Exit first.";
       await checkProxyForApp(mockProxyExit.endpoint, progress, "exit");
     },
-    proxy_browser_control: ({ action }) => {
-      if (action.kind === "location") return "https://ifconfig.io/";
-      if (action.kind !== "navigate") return null;
-      const text = action.address.trim();
-      const url = new URL(text.includes("://") ? text : `https://${text}`);
-      if (!["http:", "https:"].includes(url.protocol) || !url.hostname.includes(".") || url.hostname.endsWith(".localhost")) {
-        throw "Enter a public HTTP or HTTPS address.";
-      }
-      emit("proxy-browser-location", url.href);
-      return null;
-    },
     proxy_open_browser: ({ endpoint, progress, requireHttps }) => checkProxyForApp(endpoint, progress, requireHttps ? "exit" : undefined),
     proxy_open_agent: async ({ agent, endpoint, cwd, cols, rows, progress }) => {
       await checkProxyForApp(endpoint, progress, "agent");
