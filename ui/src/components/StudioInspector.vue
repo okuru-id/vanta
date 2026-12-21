@@ -3,8 +3,8 @@ import { isShape } from '@/lib/studioStyle';
 import { computed } from "vue";
 import {
   AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalSpaceBetween,
-  AlignStartHorizontal, AlignStartVertical, AlignVerticalSpaceBetween, ArrowDown, ArrowUp, CodeXml, Copy, Group, Monitor,
-  Rows3, Smartphone, Tablet, Trash2, Ungroup,
+  AlignStartHorizontal, AlignStartVertical, AlignVerticalSpaceBetween, ArrowDown, ArrowUp, CodeXml, Copy, Group,
+  Rows3, Trash2, Ungroup,
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { angle, canFill, type Axis, type Layer, type SizeMode, type StudioStyle } from "@/lib/studio";
+import { framePresets as presets } from "@/lib/studioShapes";
 import { t } from "@/lib/i18n";
 import StudioAppearance from "./StudioAppearance.vue";
 import StudioAutoLayout from "./StudioAutoLayout.vue";
@@ -35,7 +36,6 @@ const emit = defineEmits<{
   icon: [];
   remove: [];
 }>();
-const presets = [["Mobile", 390, 844, Smartphone], ["Tablet", 768, 1024, Tablet], ["Desktop", 1440, 900, Monitor]] as const;
 const tools = computed(() => [
   ["x", 0, AlignStartVertical, t("Rata kiri", "Align left")],
   ["x", .5, AlignCenterVertical, t("Tengah horizontal", "Align horizontal centers")],

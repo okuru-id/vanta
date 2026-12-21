@@ -50,7 +50,7 @@
               "op": { "type": "string", "enum": ["create", "instance", "variant", "update", "delete"] },
               "id": { "type": "string", "minLength": 1, "maxLength": 128 },
               "ref": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$" },
-              "kind": { "type": "string", "enum": ["frame", "rectangle", "ellipse", "line", "arrow", "doubleArrow", "chevron", "triangle", "diamond", "pentagon", "hexagon", "octagon", "star", "cross", "callout",  "text", "group"] },
+              "kind": { "type": "string", "enum": ["frame", "rectangle", "ellipse", "line", "arrow", "doubleArrow", "chevron", "triangle", "diamond", "pentagon", "hexagon", "octagon", "star", "cross", "callout", "tooltip", "tag", "bookmark", "ribbon",  "text", "group"] },
               "variant": { "type": "string", "minLength": 1, "maxLength": 80 },
               "componentId": { "type": "string", "minLength": 1, "maxLength": 128 },
               "parent": { "type": "string", "minLength": 1, "maxLength": 128 },

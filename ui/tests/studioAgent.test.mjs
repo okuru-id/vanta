@@ -249,7 +249,7 @@ test("variant clones the selected main with its slot identity and validates the 
 });
 
 test("Studio creates all extra shapes in one batch and preserves their geometry on read", () => {
-  const kinds = ["line", "arrow", "doubleArrow", "chevron", "triangle", "diamond", "pentagon", "hexagon", "octagon", "star", "cross", "callout"];
+  const kinds = ["line", "arrow", "doubleArrow", "chevron", "triangle", "diamond", "pentagon", "hexagon", "octagon", "star", "cross", "callout", "tooltip", "tag", "bookmark", "ribbon"];
   const { apply, previous, read } = fixture();
   apply(kinds.map(kind => ({ op: "create", kind, props: { fill: "#3388cc", rotation: 30 } })));
   assert.equal(previous.length, 1);

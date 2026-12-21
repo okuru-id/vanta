@@ -123,3 +123,28 @@ test("sleep awaits both direct and debounced writes and fails closed on save err
   dbSet("vanta-test-sidebar", "hidden");
   assert.equal(await prepareForSleep(), true);
 });
+
+test("immutable layer snapshots skip deep tracking but replacement and page edits persist", async t => {
+  const { isReactive, markRaw, nextTick, toRaw } = await import("vue");
+  const writes = [];
+  globalThis.window = { __TAURI_INTERNALS__: { async invoke(cmd, { value }) {
+    assert.equal(cmd, "kv_set");
+    writes.push(JSON.parse(value));
+  } } };
+  t.after(() => { delete globalThis.window; });
+  const key = "vanta-studio-v2:test";
+  const project = useDb(key, { pages: [{ name: "A", layers: [{ x: 1 }] }] }, undefined, doc => {
+    for (const page of doc.pages) markRaw(toRaw(page).layers);
+  });
+  const page = project.value.pages[0];
+  assert.equal(isReactive(page.layers[0]), false);
+  page.layers = [{ x: 2 }];
+  await nextTick();
+  await flushDb(key);
+  assert.equal(isReactive(page.layers[0]), false);
+  assert.deepEqual(writes[0].pages[0].layers, [{ x: 2 }]);
+  page.name = "B";
+  await nextTick();
+  await flushDb(key);
+  assert.equal(writes[1].pages[0].name, "B");
+});

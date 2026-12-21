@@ -4,8 +4,8 @@ import type { Box, Kind, ShapeKind, ColorStyle, Layer, MeasureText, StudioImage 
 // Coordinates share a 100 × 100 viewBox for CSS fills and SVG outlines.
 const polygons = {
   line: "0,0 100,0 100,100 0,100",
-  arrow: "0,32 62,32 62,0 100,50 62,100 62,68 0,68",
-  doubleArrow: "0,50 28,0 28,32 72,32 72,0 100,50 72,100 72,68 28,68 28,100",
+  arrow: arrowPoints(false, 100, 100),
+  doubleArrow: arrowPoints(true, 100, 100),
   chevron: "0,0 52,0 100,50 52,100 0,100 48,50",
   triangle: "50,0 100,100 0,100",
   diamond: "50,0 100,50 50,100 0,50",
@@ -14,6 +14,10 @@ const polygons = {
   octagon: "29.3,0 70.7,0 100,29.3 100,70.7 70.7,100 29.3,100 0,70.7 0,29.3",
   star: "50,0 64,35 100,38 72,62 81,100 50,79 19,100 28,62 0,38 36,35",
   cross: "33,0 67,0 67,33 100,33 100,67 67,67 67,100 33,100 33,67 0,67 0,33 33,33",
+  tooltip: "0,0 100,0 100,80 56,80 50,100 44,80 0,80",
+  tag: "0,50 20,0 100,0 100,100 20,100",
+  bookmark: "0,0 100,0 100,100 50,74 0,100",
+  ribbon: "0,0 100,0 88,50 100,100 0,100 12,50",
   callout: "0,0 100,0 100,78 40,78 16,100 16,78 0,78",
 } satisfies Record<ShapeKind, string>;
 
@@ -21,15 +25,30 @@ export function isShape(kind: Kind): kind is ShapeKind {
   return Object.prototype.hasOwnProperty.call(polygons, kind);
 }
 
-export function shapeClip(kind: Kind) {
-  if (isShape(kind)) return "polygon(" + polygons[kind].split(" ").map(pair => pair.replace(",", "% ") + "%").join(", ") + ")";
+// An open arrowhead scales with shaft thickness, independent of the length of the line.
+function arrowPoints(double: boolean, width: number, height: number) {
+  const head = Math.min(double ? 38 : 55, 55 * height / width);
+  const x = (n: number) => Number(n.toFixed(5));
+  const right = [[.44, 42], [1, 12], [.76, 0], [0, 50], [.76, 100], [1, 88], [.44, 58]];
+  const end = right.map(([offset, y]) => `${x(100 - offset * head)},${y}`);
+  const start = double ? right.map(([offset, y]) => `${x(offset * head)},${100 - y}`) : ["0,58", "0,42"];
+  return [...end, ...start].join(" ");
+}
+
+function points(kind: ShapeKind, box?: Pick<Box, "width" | "height">) {
+  if (box && (kind === "arrow" || kind === "doubleArrow")) return arrowPoints(kind === "doubleArrow", box.width, box.height);
+  return polygons[kind];
+}
+
+export function shapeClip(kind: Kind, box?: Pick<Box, "width" | "height">) {
+  if (isShape(kind)) return "polygon(" + points(kind, box).split(" ").map(pair => pair.replace(",", "% ") + "%").join(", ") + ")";
 }
 
 export function shapeStroke(item: Layer) {
   const s = item.stroke;
   if (!isShape(item.kind) || !s || s.enabled === false) return;
   return {
-    points: polygons[item.kind], fill: "none", stroke: s.color,
+    points: points(item.kind, item), fill: "none", stroke: s.color,
     "stroke-width": 2 * s.width, "vector-effect": "non-scaling-stroke",
     "stroke-linecap": s.style === "dotted" ? "round" : "butt",
     "stroke-dasharray": s.style === "dotted" ? `0 ${3 * s.width}` :
@@ -61,28 +80,62 @@ function typography(item: Layer, fontFamily?: string) {
 // Use the WebView's line breaking and actual fonts. A new width only needs a new
 // measurement when it can change wrapping. Never measure a zoomed canvas node.
 export function createTextMeasurer(family: (item: Layer) => string | undefined) {
-  const cache = new Map<string, { key: string; width: number; height: number }>();
-  const measure: MeasureText = item => {
+  type Size = { width: number; height: number };
+  const cache = new Map<string, Size>();
+  function spec(item: Layer) {
     const width = item.widthMode === "hug" ? "max-content" : item.width + "px";
     const style = typography(item, family(item));
-    const key = JSON.stringify([width, style, item.text]);
-    const hit = cache.get(item.id);
-    if (hit?.key === key) return hit;
+    return { width, style, key: JSON.stringify([width, style, item.text]) };
+  }
+  function probe(item: Layer, { width, style }: ReturnType<typeof spec>) {
     const element = document.createElement("div");
     element.className = "invisible pointer-events-none fixed left-0 top-0 overflow-hidden break-words whitespace-pre-wrap";
     Object.assign(element.style, style, { width });
     element.textContent = item.text || "\u200b";
-    document.body.append(element);
+    return element;
+  }
+  function read(element: HTMLElement) {
     const box = element.getBoundingClientRect();
     // Some font faces extend slightly beyond the nominal line height.
-    const size = { key, width: Math.max(Math.ceil(box.width), element.scrollWidth),
+    return { width: Math.max(Math.ceil(box.width), element.scrollWidth),
       height: Math.max(Math.ceil(box.height), element.scrollHeight) };
-    element.remove();
-    if (cache.size >= 512) cache.clear();
-    cache.set(item.id, size);
-    return size;
+  }
+  // Insert all probes before reading any sizes so the browser lays them out together.
+  let capacity = 512;
+  function prime(items: Layer[], total = items.length) {
+    capacity = Math.max(512, total * 2);
+    const pending = new Map<string, HTMLElement>();
+    const fragment = document.createDocumentFragment();
+    for (const item of items) {
+      const settings = spec(item);
+      if (cache.has(settings.key) || pending.has(settings.key)) continue;
+      const element = probe(item, settings);
+      pending.set(settings.key, element);
+      fragment.append(element);
+    }
+    document.body.append(fragment);
+    try {
+      for (const [key, element] of pending) cache.set(key, read(element));
+    } finally {
+      for (const element of pending.values()) element.remove();
+    }
+  }
+  const measure: MeasureText = item => {
+    const settings = spec(item);
+    const hit = cache.get(settings.key);
+    if (hit) return hit;
+    const element = probe(item, settings);
+    document.body.append(element);
+    try {
+      const size = read(element);
+      if (cache.size >= capacity) cache.delete(cache.keys().next().value!);
+      cache.set(settings.key, size);
+      return size;
+    } finally {
+      element.remove();
+    }
   };
-  return { measure, clear: () => cache.clear() };
+  return { measure, prime, clear: () => cache.clear() };
 }
 
 export function layerBoxStyle(item: Layer): CSSProperties {
@@ -145,7 +198,7 @@ export function layerStyle(item: Layer, fontFamily?: string, source?: string): C
 
 export function backgroundStyle(item: Layer, source?: string): CSSProperties {
   const paint = fillPaint(item);
-  const style: CSSProperties = { background: paint, clipPath: shapeClip(item.kind) };
+  const style: CSSProperties = { background: paint, clipPath: shapeClip(item.kind, item) };
   if (item.image && source) {
     const image = `url("${source}") ${imagePosition(item, item.image)} no-repeat`;
     if (item.image.format === "lucide") style.mask = image;

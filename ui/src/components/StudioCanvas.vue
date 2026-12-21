@@ -1,15 +1,15 @@
 <script setup lang="ts">
-import StudioShape from "./StudioShape.vue";
-import { computed, onActivated, onDeactivated, onMounted, ref, shallowRef, watch } from "vue";
-import { refAutoReset, useElementSize, useEventListener } from "@vueuse/core";
-import { Component, Diamond, Frame, ImagePlus, Play, RotateCw } from "@lucide/vue";
+import StudioPlane from "./StudioPlane.vue";
+import type { Side } from "./StudioDock.vue";
+import { type ShallowRef, computed, defineComponent, useSlots, onActivated, onDeactivated, onMounted, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { refAutoReset, useTimeoutFn, useEventListener, useResizeObserver } from "@vueuse/core";
+import { Component, Diamond, Frame, ImagePlus, Play, RotateCw, ZoomIn, ZoomOut } from "@lucide/vue";
+import { Alert, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
-import { useImageSource } from "@/lib/studioAssets";
 import { useStudioDrop } from "@/lib/studioDrop";
-import { FONTS } from "@/lib/theme";
-import type { DrawingKind } from "@/lib/studioShapes";
-import { isShape, layerStyle, shapeClip } from "@/lib/studioStyle";
+import { drawingKind, isPreset, presets, type DrawingKind } from "@/lib/studioShapes";
+import { shapeClip } from "@/lib/studioStyle";
 import { captureDesign } from "@/lib/studioScreenshot";
 import { frameAt, type PrototypeGraph } from "@/lib/studioPrototype";
 import type { CursorActivity, CursorEdit } from "@/lib/studioCursor";
@@ -17,12 +17,11 @@ import type { StudioRequest } from "@/lib/studioAgent";
 import StudioAgentCursor from "./StudioAgentCursor.vue";
 import StudioConnections from "./StudioConnections.vue";
 import {
-  bounds, center, drawingBox, layout, marquee, moveLayers, pick, reflow, reorderInFlow, resizeLayers, roots, rotateLayers, snapDelta, subtree, zoomAt,
+  bounds, center, drawingBox, layout, marquee, moveLayers, pick, reflow, reorderInFlow, resizeLayers, roots, rotateLayers, snapDelta, subtree, zoomAt, MIN_ZOOM, MAX_ZOOM,
   type Box, type CanvasOptions, type Guides, type Handle, type Layer, type MeasureText, type Point, type SceneItem, type View,
 } from "@/lib/studio";
 
-const source = useImageSource();
-const props = defineProps<{ drawing?: DrawingKind; activity?: StudioRequest; layers: Layer[]; measure: MeasureText; options: CanvasOptions; hand: boolean; prototype?: PrototypeGraph }>();
+const props = defineProps<{ viewport: ShallowRef<View | null>; toolbarSide: Side; drawing?: DrawingKind; activity?: StudioRequest; layers: Layer[]; saved: SceneItem[]; measure: MeasureText; options: CanvasOptions; hand: boolean; prototype?: PrototypeGraph }>();
 const emit = defineEmits<{
   draw: [box: Box, start: Point];
   commit: [layers: Layer[]];
@@ -31,8 +30,12 @@ const emit = defineEmits<{
   dropImages: [files: File[] | string[], point: Point];
 }>();
 const selection = defineModel<string[]>("selection", { required: true });
-const viewport = defineModel<View | null>("view", { required: true });
+// Each page owns a stable ref. Panning should only invalidate the canvas.
+const viewport = props.viewport;
 const view = computed(() => viewport.value ?? { x: 0, y: 0, scale: 1 });
+// Keep floating controls in their own render effect, independent of pointer movement.
+const slots = useSlots();
+const Toolbar = defineComponent(() => () => slots.toolbar?.());
 const canvas = ref<HTMLElement>();
 const over = useStudioDrop(canvas, (files, point) => {
   const rect = canvas.value!.getBoundingClientRect();
@@ -40,19 +43,58 @@ const over = useStudioDrop(canvas, (files, point) => {
 });
 const plane = ref<HTMLElement>();
 const toolbar = ref<HTMLElement>();
-const { width, height: fullHeight } = useElementSize(canvas);
-const { height: toolbarHeight } = useElementSize(toolbar, undefined, { box: "border-box" });
-// Pan and draw across the whole canvas, but center and fit objects above the toolbar.
-const height = computed(() => Math.max(0, fullHeight.value - toolbarHeight.value));
-const saved = computed(() => layout(props.layers));
+// The splitter can still be at its temporary mount size before the first layout.
+const fullWidth = ref(0);
+const fullHeight = ref(0);
+useResizeObserver(canvas, ([entry]) => {
+  fullWidth.value = entry.contentRect.width;
+  fullHeight.value = entry.contentRect.height;
+});
+// Measure only the occupied edge. On rotation the previous long axis can span
+// the whole canvas until the next ResizeObserver callback.
+const thickness = ref(0);
+const upright = computed(() => ["left", "right"].includes(props.toolbarSide));
+function measureToolbar() {
+  const rect = toolbar.value?.getBoundingClientRect();
+  if (rect) thickness.value = upright.value ? rect.width : rect.height;
+}
+useResizeObserver(toolbar, measureToolbar, { box: "border-box" });
+watch(upright, measureToolbar, { flush: "post" });
+const width = computed(() => Math.max(0, fullWidth.value - (upright.value ? thickness.value : 0)));
+const height = computed(() => Math.max(0, fullHeight.value - (upright.value ? 0 : thickness.value)));
+const cx = computed(() => width.value / 2 + (props.toolbarSide === "left" ? thickness.value : 0));
+const cy = computed(() => height.value / 2 + (props.toolbarSide === "top" ? thickness.value : 0));
+const inset = computed(() => ({ [props.toolbarSide]: thickness.value + "px" }));
 const draft = shallowRef<Layer[]>();
-const scene = computed(() => draft.value ? layout(reflow(draft.value, props.measure)) : saved.value);
+const scene = computed(() => draft.value ? layout(reflow(draft.value, props.measure)) : props.saved);
 const visible = computed(() => scene.value.filter(l => !l.concealed));
+// Keep the full scene for fit and selection, but spread initial DOM creation
+// across frames. Subsequent edits always render the complete snapshot.
+const batchSize = 128;
+const limit = ref(visible.value.length > batchSize ? 0 : Infinity);
+const rendered = computed(() => limit.value === Infinity ? visible.value : visible.value.slice(0, limit.value));
+let paintFrame = 0;
+function paintBatch() {
+  limit.value += batchSize;
+  if (limit.value >= visible.value.length) limit.value = Infinity;
+  else paintFrame = requestAnimationFrame(paintBatch);
+}
+function resumePainting() {
+  if (limit.value !== Infinity && !paintFrame) paintFrame = requestAnimationFrame(paintBatch);
+}
+function pausePainting() {
+  cancelAnimationFrame(paintFrame);
+  paintFrame = 0;
+}
+onMounted(resumePainting);
+onActivated(resumePainting);
+onDeactivated(pausePainting);
+onBeforeUnmount(pausePainting);
 const labels = computed(() => {
   const { showNames } = props.options;
   const start = props.prototype?.start;
   if (!showNames && !start) return [];
-  return visible.value.filter(item => {
+  return rendered.value.filter(item => {
     if (item.rotation || item.outerGroup || item.instanceRoot) return false;
     if (!showNames) return item.id === start;
     return item.kind === "frame" || (!item.parent && (item.component || item.instance));
@@ -69,12 +111,52 @@ const panning = ref(false);
 const space = ref(false);
 const handTool = computed(() => props.hand || space.value || panning.value);
 
+// Fold high-frequency input into one Vue update per frame. Keep each wheel
+// anchor and clamp in order, even when the pointer moves between events.
+let pendingView: View | undefined;
+let wheelRect: DOMRect | undefined;
+let navigationFrame = 0;
+const navigating = refAutoReset(false, 160);
+// Keep layout stable during gestures. Once idle, let WebKit paint text
+// and vectors at the target resolution instead of stretching a cached bitmap.
+const paintZoom = ref(Math.max(1, view.value.scale));
+watch([navigating, () => view.value.scale], ([moving, scale]) => {
+  if (!moving) paintZoom.value = Math.max(1, scale);
+});
+function flushNavigation() {
+  if (!navigationFrame) return;
+  cancelAnimationFrame(navigationFrame);
+  navigationFrame = 0;
+  wheelRect = undefined;
+  navigating.value = true;
+  viewport.value = pendingView!;
+  pendingView = undefined;
+}
+function scheduleNavigation(next: View) {
+  pendingView = next;
+  if (!navigationFrame) navigationFrame = requestAnimationFrame(flushNavigation);
+}
+onDeactivated(flushNavigation);
+onBeforeUnmount(flushNavigation);
+
 function focus() { canvas.value?.focus({ preventScroll: true }); }
-function zoom(factor: number, x = width.value / 2, y = height.value / 2) {
-  if (!drag) viewport.value = zoomAt(view.value, factor, x, y);
+const zoomLimit = ref<number>();
+const { start: hideZoomLimitLater } = useTimeoutFn(() => { zoomLimit.value = undefined; }, 1200, { immediate: false });
+function userZoom(current: View, factor: number, x: number, y: number) {
+  const next = zoomAt(current, factor, x, y);
+  if ((factor < 1 && next.scale === MIN_ZOOM) || (factor > 1 && next.scale === MAX_ZOOM)) {
+    zoomLimit.value = next.scale;
+    hideZoomLimitLater();
+  }
+  return next.scale === current.scale ? current : next;
+}
+function zoom(factor: number, x = cx.value, y = cy.value) {
+  flushNavigation();
+  if (!drag) viewport.value = userZoom(view.value, factor, x, y);
 }
 let pendingFit: { box: Box; magnify: boolean } | undefined;
 function fit(items: Box[] = visible.value, magnify = false) {
+  flushNavigation();
   if (!items.length || !canvas.value) return;
   const box = bounds(items);
   const w = width.value, h = height.value;
@@ -83,8 +165,8 @@ function fit(items: Box[] = visible.value, magnify = false) {
     pendingFit = { box, magnify };
     return;
   }
-  const scale = Math.max(.05, Math.min(magnify ? 6 : 1, (w - 96) / box.width, (h - 118) / box.height));
-  viewport.value = { x: w / 2 - center(box).x * scale, y: h / 2 - center(box).y * scale, scale };
+  const scale = Math.max(MIN_ZOOM, Math.min(magnify ? MAX_ZOOM : 1, (w - 96) / box.width, (h - 118) / box.height));
+  viewport.value = { x: cx.value - center(box).x * scale, y: cy.value - center(box).y * scale, scale };
 }
 function fitSelection() {
   if (selected.value.length) fit(selected.value, true);
@@ -92,7 +174,7 @@ function fitSelection() {
 function world(point: Point) {
   return { x: (point.x - view.value.x) / view.value.scale, y: (point.y - view.value.y) / view.value.scale };
 }
-function midpoint() { return world({ x: width.value / 2, y: height.value / 2 }); }
+function midpoint() { return world({ x: cx.value, y: cy.value }); }
 function reveal(items: Box[]) {
   if (!items.length) return;
   const box = bounds(items);
@@ -103,7 +185,8 @@ function reveal(items: Box[]) {
 }
 
 // Keep the same design point in the center as the sidebar or window changes size.
-watch([width, height], ([w, h], [oldW, oldH]) => {
+watch([width, height, cx, cy], ([w, h, x, y], [oldW, oldH, oldX, oldY]) => {
+  flushNavigation();
   if (pendingFit && w && h) {
     const { box, magnify } = pendingFit;
     pendingFit = undefined;
@@ -111,12 +194,17 @@ watch([width, height], ([w, h], [oldW, oldH]) => {
     return;
   }
   if (!viewport.value || !oldW || !oldH || !w || !h || drag) return;
-  viewport.value = { ...view.value, x: view.value.x + (w - oldW) / 2, y: view.value.y + (h - oldH) / 2 };
+  viewport.value = { ...view.value, x: view.value.x + x - oldX, y: view.value.y + y - oldY };
 });
 
 function wheel(event: WheelEvent) {
-  const rect = canvas.value!.getBoundingClientRect();
-  zoom(Math.exp(-event.deltaY * .002), event.clientX - rect.left, event.clientY - rect.top);
+  if (drag || !event.deltaY) return;
+  const rect = wheelRect ??= canvas.value!.getBoundingClientRect();
+  const current = pendingView ?? view.value;
+  const next = userZoom(current, Math.exp(-event.deltaY * .002),
+    event.clientX - rect.left, event.clientY - rect.top);
+  if (next !== current) scheduleNavigation(next);
+  else if (!navigationFrame) wheelRect = undefined;
 }
 const px = (n: number) => n + "px";
 function screenBox(box: Box) {
@@ -139,7 +227,16 @@ const pattern = computed(() => {
   const { scale, x, y } = view.value;
   let step = (props.options.grid ? Math.max(1, props.options.spacing) : 20) * scale;
   while (step < (props.options.grid ? 4 : 10)) step *= 2;
-  return { backgroundPosition: px(x) + " " + px(y), backgroundSize: px(step) + " " + px(step) };
+  // Round overscan up to keep the pattern size stable during zoom. Pan
+  // translates the tiles instead of repainting the entire background.
+  const extra = Math.ceil(step / 128) * 128;
+  const offset = (n: number) => px(n - Math.ceil(n / step) * step);
+  return {
+    width: `calc(100% + ${extra}px)`, height: `calc(100% + ${extra}px)`,
+    backgroundSize: px(step) + " " + px(step),
+    transform: `translate(${offset(x)}, ${offset(y)})`,
+    willChange: navigating.value ? "transform" : undefined,
+  };
 });
 function ticks(origin: number, length: number) {
   const raw = 60 / view.value.scale;
@@ -153,7 +250,7 @@ function ticks(origin: number, length: number) {
   }
   return result;
 }
-const horizontal = computed(() => ticks(view.value.x, width.value));
+const horizontal = computed(() => ticks(view.value.x, fullWidth.value));
 const vertical = computed(() => ticks(view.value.y, fullHeight.value));
 
 type Action = "draw" | "move" | "pan" | "marquee" | "rotate" | "connect" | Handle;
@@ -183,17 +280,19 @@ function doubleClick(e: MouseEvent) {
 
 function start(e: PointerEvent, action?: Action, frameId?: string) {
   if (drag || e.button > 1) return;
+  if (limit.value !== Infinity && e.button !== 1 && !handTool.value) return;
+  flushNavigation();
   focus();
   const hit = frameId ?? (e.target as Element).closest<HTMLElement>("[data-id]")?.dataset.id;
-  const child = saved.value.find(l => l.id === hit);
-  const item = child?.instanceRoot ? saved.value.find(l => l.id === child.instanceRoot) : child;
+  const child = props.saved.find(l => l.id === hit);
+  const item = child?.instanceRoot ? props.saved.find(l => l.id === child.instanceRoot) : child;
   const ids = selection.value;
   let next = ids, click = ids;
   if (e.button === 1 || handTool.value) action = "pan";
   else if (props.drawing) action = "draw";
   if (!action) {
     const id = item && !(e.ctrlKey || e.metaKey || ids.includes(item.id)) ? item.outerGroup ?? item.id : item?.id;
-    click = id ? pick(saved.value, ids, id, e.shiftKey) : e.shiftKey ? ids : [];
+    click = id ? pick(props.saved, ids, id, e.shiftKey) : e.shiftKey ? ids : [];
     if (props.prototype && id) {
       selection.value = click;
       return;
@@ -206,15 +305,16 @@ function start(e: PointerEvent, action?: Action, frameId?: string) {
       next = e.shiftKey ? ids : [];
     }
   }
-  const items = saved.value.filter(l => next.includes(l.id));
+  const items = props.saved.filter(l => next.includes(l.id));
   if (action !== "draw" && action !== "pan" && action !== "marquee" && !items.length) return;
   selection.value = next;
   let targets: Box[] = [];
   if (action !== "draw" && action !== "pan" && action !== "marquee") {
     const moving = subtree(props.layers, next);
-    targets = saved.value.filter(l => !l.concealed && !moving.has(l.id) && l.kind !== "group").map(l => bounds([l]));
+    targets = props.saved.filter(l => !l.concealed && !moving.has(l.id) && l.kind !== "group").map(l => bounds([l]));
   }
-  drag = { pointer: e.pointerId, action, start: position(e), origin: view.value, ids, click, items, targets, moved: false };
+  const start = action === "pan" ? { x: e.clientX, y: e.clientY } : position(e);
+  drag = { pointer: e.pointerId, action, start, origin: view.value, ids, click, items, targets, moved: false };
   panning.value = action === "pan";
   canvas.value!.setPointerCapture(e.pointerId);
 }
@@ -222,12 +322,12 @@ function start(e: PointerEvent, action?: Action, frameId?: string) {
 function move(e: PointerEvent) {
   if (!drag || e.pointerId !== drag.pointer) return;
   const { start, origin, action, items, targets } = drag;
-  const point = position(e);
+  const point = action === "pan" ? e : position(e);
   const dx = point.x - start.x, dy = point.y - start.y;
   if (!drag.moved && Math.hypot(dx, dy) < 3) return;
   drag.moved = true;
   if (action === "pan") {
-    viewport.value = { ...origin, x: origin.x + dx, y: origin.y + dy };
+    scheduleNavigation({ ...origin, x: origin.x + dx, y: origin.y + dy });
     return;
   }
   const a = world(start), b = world(point);
@@ -236,17 +336,17 @@ function move(e: PointerEvent) {
     return;
   }
   if (action === "draw") {
-    if (props.drawing) area.value = drawingBox(props.drawing, a, b);
+    if (props.drawing) area.value = drawingBox(drawingKind(props.drawing), a, b, e.shiftKey, origin.scale);
     return;
   }
   if (action === "marquee") {
     area.value = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(b.x - a.x), height: Math.abs(b.y - a.y) };
-    const hits = marquee(saved.value, area.value);
-    selection.value = e.shiftKey ? roots(saved.value, [...drag.ids, ...hits]) : hits;
+    const hits = marquee(props.saved, area.value);
+    selection.value = e.shiftKey ? roots(props.saved, [...drag.ids, ...hits]) : hits;
     return;
   }
   if (action === "move" && items.some(item => item.inFlow)) {
-    const parent = saved.value.find(item => item.id === items[0].parent);
+    const parent = props.saved.find(item => item.id === items[0].parent);
     if (items.length === 1 && parent) draft.value = reorderInFlow(props.layers, items[0], parent, b);
     return;
   }
@@ -256,7 +356,7 @@ function move(e: PointerEvent) {
     const radians = (p: Point) => Math.atan2(p.y - pivot.y, p.x - pivot.x);
     const step = e.shiftKey ? 15 : 1;
     const degrees = Math.round((radians(b) - radians(a)) * 180 / Math.PI / step) * step;
-    draft.value = rotateLayers(props.layers, saved.value, items, degrees);
+    draft.value = rotateLayers(props.layers, props.saved, items, degrees);
     return;
   }
   let delta = { x: Math.round(dx / origin.scale), y: Math.round(dy / origin.scale) };
@@ -267,12 +367,13 @@ function move(e: PointerEvent) {
     delta = snap.delta;
     guides.value = snap.guides;
   }
-  draft.value = action === "move" ? moveLayers(props.layers, saved.value, items, delta)
-    : resizeLayers(props.layers, saved.value, items, action, delta);
+  draft.value = action === "move" ? moveLayers(props.layers, props.saved, items, delta)
+    : resizeLayers(props.layers, props.saved, items, action, delta);
 }
 
 function finish(e?: PointerEvent) {
   if (!drag || (e && e.pointerId !== drag.pointer)) return;
+  flushNavigation();
   const current = drag;
   drag = undefined;
   if (e?.type === "pointerup") {
@@ -280,17 +381,17 @@ function finish(e?: PointerEvent) {
       const point = position(e);
       if (Math.hypot(point.x - current.start.x, point.y - current.start.y) >= 3) {
         const start = world(current.start);
-        emit("draw", drawingBox(props.drawing, start, world(point)), start);
+        emit("draw", drawingBox(drawingKind(props.drawing), start, world(point), e.shiftKey, current.origin.scale), start);
       }
     } else if (current.action === "connect" && props.prototype) {
       const point = position(e);
       const source = current.items[0].id;
       const target = frameAt(props.prototype, source, world(point));
-      if (current.moved && target && point.x >= 0 && point.x <= width.value && point.y >= 0 && point.y <= fullHeight.value) {
+      if (current.moved && target && point.x >= 0 && point.x <= fullWidth.value && point.y >= 0 && point.y <= fullHeight.value) {
         emit("connect", source, target.id);
       } else if (!current.moved) document.getElementById("studio-click")?.focus();
     } else if (!current.moved) selection.value = current.click;
-    if (draft.value) emit("commit", draft.value);
+    if (draft.value && draft.value !== props.layers) emit("commit", draft.value);
   } else {
     selection.value = current.ids;
     viewport.value = current.origin;
@@ -335,33 +436,37 @@ function showAgentEdit(edit: CursorEdit) {
   agentEdit.value = edit;
   showAgentTool(edit.actions.get(edit.ids[0]) ?? "delete");
 }
-defineExpose({ showAgentTool, showAgentEdit, zoom, fit, fitSelection, focus, midpoint, reveal, screenshot, isDragging: () => !!drag });
+defineExpose({ showAgentTool, showAgentEdit, zoom, fit, fitSelection, focus, midpoint, reveal, screenshot, isBusy: () => !!drag || limit.value !== Infinity });
 </script>
 
 <template>
-  <div class="@container/canvas relative min-h-0 min-w-0">
+  <div data-dock-area class="@container/canvas relative min-h-0 min-w-0">
     <div ref="canvas" tabindex="0" aria-label="Canvas" class="canvas absolute inset-0 touch-none overflow-hidden bg-muted/60 outline-none select-none"
-      :class="{ 'with-grid': options.grid, drawing: !!drawing, 'hand-tool': handTool, panning }" :style="options.grid ? undefined : pattern"
+      :class="{ drawing: !!drawing, 'hand-tool': handTool, panning }"
       @dblclick="doubleClick" @keydown="keydown" @pointerdown.prevent="start($event)" @pointermove="move" @pointerup="finish"
       @lostpointercapture="finish" @pointercancel="finish" @wheel.prevent="wheel">
-      <div v-if="!layers.length && !drawing" :style="{ bottom: px(toolbarHeight) }" class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 p-5 text-center">
+      <div v-if="!options.grid" class="dots pointer-events-none absolute left-0 top-0" :style="pattern" />
+      <div v-if="!layers.length && !drawing" :style="inset" class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 p-5 text-center">
         <Frame class="mb-1 size-8 text-muted-foreground" />
         <h2 class="text-sm font-semibold">{{ t("Mulai dengan frame", "Start with a frame") }}</h2>
         <p class="max-w-56 text-xs leading-relaxed text-muted-foreground">{{ t("Pilih ukuran frame, seret gambar ke sini, atau tempel dari papan klip.", "Choose a frame size, drop an image here, or paste from the clipboard.") }}</p>
       </div>
-      <!-- Keep pan in screen pixels. Let the WebView lay out magnified glyphs and
-           vectors at display resolution without allocating a full-page bitmap. -->
+      <div v-if="view.scale === zoomLimit" :style="inset"
+        class="pointer-events-none absolute inset-0 z-50 grid place-items-center">
+        <Alert class="w-fit shadow-lg motion-safe:animate-in motion-safe:fade-in">
+          <ZoomIn v-if="zoomLimit === MAX_ZOOM" />
+          <ZoomOut v-else />
+          <AlertTitle>
+            {{ zoomLimit === MAX_ZOOM ? t("Zoom maksimum tercapai", "Maximum zoom reached") : t("Zoom minimum tercapai", "Minimum zoom reached") }}
+            ({{ view.scale * 100 }}%)
+          </AlertTitle>
+        </Alert>
+      </div>
       <div class="absolute left-0 top-0 origin-top-left"
-        :style="{ transform: `translate(${view.x}px,${view.y}px) scale(${Math.min(1, view.scale)})` }">
-        <div ref="plane" class="absolute left-0 top-0 origin-top-left" :style="{ zoom: Math.max(1, view.scale) }">
-          <div v-for="item in visible" :key="item.id" :data-id="item.id" :data-layer="item.kind"
-            class="absolute overflow-hidden break-words whitespace-pre-wrap"
-            :class="{ 'shadow-md': item.kind === 'frame' && (!item.shadow || item.shadow.enabled === false) && item.fillOpacity !== 0,
-              'pointer-events-none': item.blocked || (item.kind === 'group' && !item.autoLayout) }"
-            :style="layerStyle(item, item.fontFamily && FONTS[item.fontFamily]?.family, source(item.image))">
-            <StudioShape v-if="isShape(item.kind)" :item="item" :source="source(item.image)" />
-            <template v-else-if="item.kind === 'text'">{{ item.text }}</template>
-            </div>
+        :style="{ transform: `translate(${view.x}px,${view.y}px) scale(${view.scale / paintZoom})`,
+          willChange: navigating ? 'transform' : undefined }">
+        <div ref="plane" class="absolute left-0 top-0 origin-top-left" :style="{ zoom: paintZoom }">
+          <StudioPlane :items="rendered" :saved="saved" />
         </div>
       </div>
       <div v-if="options.grid" class="grid-lines pointer-events-none absolute inset-0" :style="pattern" />
@@ -396,16 +501,17 @@ defineExpose({ showAgentTool, showAgentEdit, zoom, fit, fitSelection, focus, mid
       <StudioConnections v-if="prototype" :graph="prototype" :view="view" :hand="handTool"
         :selected="selected.length === 1 ? selected[0] : undefined" :dragging="connection" @start="start($event, 'connect')" />
       <div v-if="area && drawing" class="pointer-events-none absolute bg-primary/60"
-        :style="{ ...screenBox(area), clipPath: shapeClip(drawing), borderRadius: drawing === 'ellipse' ? '50%' : undefined }" />
+        :style="{ ...screenBox(area), clipPath: shapeClip(drawingKind(drawing), area),
+          borderRadius: drawing === 'ellipse' ? '50%' : isPreset(drawing) ? px(presets[drawing].radius * view.scale) : undefined }" />
       <div v-else-if="area" class="pointer-events-none absolute border border-primary bg-primary/10" :style="screenBox(area)" />
       <div v-if="guides.x !== undefined" class="guide absolute inset-y-0 w-px" :style="{ left: px(view.x + guides.x * view.scale) }" />
       <div v-if="guides.y !== undefined" class="guide absolute inset-x-0 h-px" :style="{ top: px(view.y + guides.y * view.scale) }" />
       <StudioAgentCursor :activity="activity" :tool="agentTool" :edit="agentEdit" :items="visible" :plane="plane"
-        :view="view" :width="width" :height="height" />
+        :view="view" :width="fullWidth" :height="fullHeight" />
       <svg v-if="options.rulers" aria-hidden="true" class="pointer-events-none absolute inset-0 size-full text-muted-foreground" font-size="9" fill="currentColor">
         <g v-for="(ticks, axis) in [horizontal, vertical]" :key="axis" :transform="axis ? 'rotate(90) translate(0,-18)' : undefined">
-          <rect :width="axis ? fullHeight : width" height="18" fill="var(--background)" />
-          <path :d="`M0 ${axis ? 0 : 18} h${axis ? fullHeight : width}`" stroke="var(--border)" />
+          <rect :width="axis ? fullHeight : fullWidth" height="18" fill="var(--background)" />
+          <path :d="`M0 ${axis ? 0 : 18} h${axis ? fullHeight : fullWidth}`" stroke="var(--border)" />
           <g v-for="tick in ticks" :key="tick.value" :transform="`translate(${tick.pos},0)`">
             <text x="3" y="12">{{ tick.value }}</text>
             <path v-for="n in 5" :key="n" stroke="currentColor" opacity=".55"
@@ -415,27 +521,28 @@ defineExpose({ showAgentTool, showAgentEdit, zoom, fit, fitSelection, focus, mid
         <rect width="18" height="18" fill="var(--background)" stroke="var(--border)" />
       </svg>
     </div>
+    <div v-if="limit !== Infinity" role="status" class="pointer-events-none absolute top-6 left-6 rounded bg-popover px-2 py-1 text-xs">
+      {{ t("Memuat layer", "Loading layers") }} {{ rendered.length }} / {{ visible.length }}
+    </div>
     <div v-if="over" class="pointer-events-none absolute inset-2 flex items-center justify-center rounded-xl border-2 border-dashed border-primary bg-background/75">
       <div class="flex items-center gap-2 rounded-lg bg-popover px-4 py-3 text-sm text-popover-foreground shadow">
         <ImagePlus class="size-5" />{{ t("Lepaskan untuk menambah gambar", "Drop to add images") }}
       </div>
     </div>
-    <div class="pointer-events-none absolute inset-x-3 top-5" :style="{ bottom: px(toolbarHeight + 6) }">
+    <div data-dock-area class="pointer-events-none absolute inset-0 mx-3 my-5" :style="inset">
       <slot />
     </div>
-    <div ref="toolbar" class="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center px-2 pb-4 @sm/canvas:px-6">
-      <slot name="toolbar" />
+    <div ref="toolbar" :class="upright ? 'inset-y-0 items-center' : 'inset-x-0 justify-center'"
+      :style="{ [toolbarSide]: 0 }" class="pointer-events-none absolute flex px-3 py-5">
+      <Toolbar />
     </div>
   </div>
 </template>
 
 <style scoped>
-.canvas {
+.dots {
   --dot: color-mix(in srgb, var(--foreground) 17%, transparent);
   background-image: radial-gradient(circle at 1px 1px, var(--dot) 1px, transparent 1.2px);
-}
-.with-grid {
-  background-image: none;
 }
 .grid-lines {
   --line: color-mix(in srgb, var(--primary) 18%, transparent);

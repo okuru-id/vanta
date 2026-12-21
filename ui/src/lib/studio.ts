@@ -1,6 +1,6 @@
 import type { FONTS } from "./theme";
 
-export type ShapeKind = "line" | "arrow" | "doubleArrow" | "chevron" | "triangle" | "diamond" | "pentagon" | "hexagon" | "octagon" | "star" | "cross" | "callout";
+export type ShapeKind = "line" | "arrow" | "doubleArrow" | "chevron" | "triangle" | "diamond" | "pentagon" | "hexagon" | "octagon" | "star" | "cross" | "callout" | "tooltip" | "tag" | "bookmark" | "ribbon";
 export type Kind = ShapeKind | "frame" | "rectangle" | "ellipse" | "text" | "group";
 export interface Point { x: number; y: number }
 export interface Box extends Point { width: number; height: number; rotation?: number }
@@ -89,9 +89,9 @@ export function layer(kind: Kind, name: string, x: number, y: number, parent?: s
   const [width, height, fill] = ({
     frame: [390, 844, "#ffffff"],
     rectangle: [160, 88, "#6366f1"],
-    line: [160, 4, "#6366f1"],
-    arrow: [160, 64, "#6366f1"],
-    doubleArrow: [180, 64, "#6366f1"],
+    line: [160, 2, "#6366f1"],
+    arrow: [160, 12, "#6366f1"],
+    doubleArrow: [180, 12, "#6366f1"],
     chevron: [96, 112, "#6366f1"],
     triangle: [120, 104, "#6366f1"],
     diamond: [112, 112, "#6366f1"],
@@ -100,6 +100,10 @@ export function layer(kind: Kind, name: string, x: number, y: number, parent?: s
     octagon: [112, 112, "#6366f1"],
     star: [120, 114, "#6366f1"],
     cross: [104, 104, "#6366f1"],
+    tooltip: [160, 64, "#334155"],
+    tag: [112, 48, "#6366f1"],
+    bookmark: [48, 76, "#6366f1"],
+    ribbon: [160, 48, "#6366f1"],
     callout: [160, 112, "#6366f1"],
     ellipse: [100, 100, "#14b8a6"],
     text: [180, 40, "#222538"],
@@ -130,15 +134,25 @@ function toWorld(box: Box, parent: Box): Box {
     rotation: angle((box.rotation ?? 0) + (parent.rotation ?? 0)) };
 }
 
-export function drawingBox(kind: ShapeKind | "rectangle" | "ellipse", a: Point, b: Point): Box {
-  const dx = b.x - a.x, dy = b.y - a.y;
+export function drawingBox(kind: ShapeKind | "rectangle" | "ellipse", a: Point, b: Point, constrain = false, scale = 1): Box {
+  let dx = b.x - a.x, dy = b.y - a.y;
   if (kind === "line" || kind === "arrow" || kind === "doubleArrow") {
     const width = Math.max(1, Math.hypot(dx, dy));
-    const height = kind === "line" ? 4 : Math.max(1, Math.min(64, width * .4));
-    return { x: (a.x + b.x - width) / 2, y: (a.y + b.y - height) / 2,
-      width, height, rotation: Math.atan2(dy, dx) * 180 / Math.PI };
+    const direction = Math.atan2(dy, dx) * 180 / Math.PI;
+    const rotation = constrain ? Math.round(direction / 45) * 45 : direction;
+    const delta = rotate({ x: width, y: 0 }, rotation);
+    // Keep the shaft visible when starting a drawing on a zoomed-out canvas.
+    const thickness = Math.max(2, 1 / scale);
+    const height = kind === "line" ? thickness : Math.max(1, Math.min(6 * thickness, width * .8));
+    return { x: a.x + (delta.x - width) / 2, y: a.y + (delta.y - height) / 2,
+      width, height, rotation };
   }
-  return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y),
+  if (constrain) {
+    const side = Math.max(Math.abs(dx), Math.abs(dy));
+    dx = dx < 0 ? -side : side;
+    dy = dy < 0 ? -side : side;
+  }
+  return { x: a.x + Math.min(0, dx), y: a.y + Math.min(0, dy),
     width: Math.max(1, Math.abs(dx)), height: Math.max(1, Math.abs(dy)) };
 }
 
@@ -601,8 +615,10 @@ export function snapDelta(box: Box, delta: Point, targets: Box[], tolerance: num
   return { delta: adjusted, guides };
 }
 
+export const MIN_ZOOM = 0.05;
+export const MAX_ZOOM = 6;
 export function zoomAt(view: View, factor: number, x: number, y: number) {
-  const scale = Math.min(6, Math.max(0.05, view.scale * factor));
+  const scale = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, view.scale * factor));
   return { scale, x: x - (x - view.x) * scale / view.scale, y: y - (y - view.y) * scale / view.scale };
 }
 

@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onDeactivated, onMounted, ref, shallowReactive, shallowRef, watch } from "vue";
+import { type ShallowRef, computed, defineAsyncComponent, markRaw, toRaw, nextTick, onBeforeUnmount, onMounted, onDeactivated, ref, shallowReactive, shallowRef, watch } from "vue";
 import { useEventListener } from "@vueuse/core";
 import {
-  Smile, ChevronRight, ClipboardPaste, Component, Copy, Files, Frame, Hand, ImagePlus, Keyboard, Layers, Library, LoaderCircle, Maximize, Minus, MousePointer2,
+  Square, Circle, RectangleHorizontal, TextCursorInput, CreditCard, Pill, Smile, ChevronRight, ClipboardPaste, Component, Copy, Files, Frame, Hand, ImagePlus, Keyboard, Layers, Library, LoaderCircle, Maximize, Minus, MousePointer2,
   PenTool, Play, Plus, Redo2, ScanSearch, Shapes, SlidersHorizontal, Sparkles, Type, Undo2, Workflow,
 } from "@lucide/vue";
+import StudioDock, { type Side } from "./StudioDock.vue";
+import StudioToolMenu from "./StudioToolMenu.vue";
 import StudioShapes from "./StudioShapes.vue";
-import { drawingLabels, type DrawingKind } from "@/lib/studioShapes";
+import { framePresets, shapeIcons, drawingKind, drawingLabels, isPreset, presets, type DrawingKind } from "@/lib/studioShapes";
 import { layerActivity, type CursorActivity } from "@/lib/studioCursor";
 import { toast } from "vue-sonner";
 import { Button } from "@/components/ui/button";
@@ -35,6 +37,7 @@ import {
   addVariant, canApplyStyle, canCreateComponent, canMoveMains, components, detachInstance, editStyle, insertInstance,
   localPatch, makeComponent, recordOverrides, refreshLibrary, restoreLayers, stylePatch, wouldRecurse, type MainComponent, type StyleEdit,
 } from "@/lib/studioLibrary";
+import StudioLoading from "./StudioLoading.vue";
 import StudioCanvas from "./StudioCanvas.vue";
 import StudioCodeDialog from "./StudioCodeDialog.vue";
 import type { StudioFormat } from "@/lib/studioExport";
@@ -71,11 +74,17 @@ const saveError = () => toast.error(t("Gagal menyimpan desain", "Could not save 
 const legacy = useDb<Layer[]>(`vanta-studio-v1:${props.project}`, []);
 const projectKey = `vanta-studio-v2:${props.project}`;
 const project = useDb<StudioProject>(projectKey,
-  newProject(t("Desain 1", "Design 1"), t("Halaman 1", "Page 1"), legacy.value), saveError);
+  newProject(t("Desain 1", "Design 1"), t("Halaman 1", "Page 1"), legacy.value), saveError, document => {
+    // Edits, library sync and undo always replace the whole layer snapshot.
+    for (const file of document.files) {
+      for (const page of file.pages) markRaw(toRaw(page).layers);
+    }
+  });
 const assets = provideStudioAssets(project, projectKey);
 const importer = ref<InstanceType<typeof StudioImporter>>();
 const images = computed(() => [...projectImages(project.value.files).values()].filter(image => image.format !== "lucide"));
 const shapesOpen = ref(false);
+const toolbarSide = useDb<Side>("vanta-studio-toolbar-side", "bottom");
 const drawing = ref<DrawingKind>();
 const icons = ref<"insert" | "replace">();
 onDeactivated(() => { icons.value = undefined; drawing.value = undefined; });
@@ -99,7 +108,7 @@ const prototyping = computed(() => tab.value === "prototype");
 const graph = computed(() => prototypeGraph(scene.value, page.value.flow));
 const presenting = shallowRef<{ graph: ReturnType<typeof prototypeGraph>; layers: Layer[]; start: string }>();
 function present() {
-  if (!graph.value.start || canvas.value?.isDragging()) return;
+  if (!graph.value.start || !canvas.value || canvas.value.isBusy()) return;
   presenting.value = { graph: graph.value, layers: layers.value, start: graph.value.start };
 }
 function exitPresentation() { presenting.value = undefined; }
@@ -112,19 +121,45 @@ const hand = ref(false);
 const clipboard = shallowRef<ReturnType<typeof copyLayers> & { flow?: PrototypeFlow }>();
 const textMetrics = createTextMeasurer(item => item.fontFamily && FONTS[item.fontFamily]?.family);
 
-// The first measurement may precede a bundled font finishing loading. Refresh
-// intrinsic sizes without adding a second undo step for a single font change.
-function refreshFonts() {
+// Mount the chat and splitter first. Measure saved text in bounded batches
+// before fit so the initial viewport uses the final layer dimensions.
+const panelReady = ref(false);
+let panelFrame = 0;
+onMounted(() => {
+  panelFrame = requestAnimationFrame(() => { panelReady.value = true; });
+});
+onBeforeUnmount(() => cancelAnimationFrame(panelFrame));
+const canvasReady = ref(false);
+const fontRevision = ref(0);
+useEventListener(document.fonts, "loadingdone", () => { fontRevision.value++; });
+watch([() => page.value.id, font, fontLigatures, fontRevision, panelReady], ([id], previous, cleanup) => {
+  if (!panelReady.value) return;
+  if (id !== previous[0]) canvasReady.value = false;
   textMetrics.clear();
-  if (layers.value.some(l => hugsText(l) || l.instance)) refreshLibrary(project.value, page.value, textMetrics.measure);
-}
-onMounted(refreshFonts);
-watch([() => page.value.id, font, fontLigatures], refreshFonts, { flush: "post" });
-useEventListener(document.fonts, "loadingdone", refreshFonts);
+  const texts = layers.value.filter(hugsText);
+  const batchSize = 192;
+  let offset = 0;
+  let frame = requestAnimationFrame(prepare);
+  function prepare() {
+    if (offset < texts.length) {
+      textMetrics.prime(texts.slice(offset, offset + batchSize), texts.length);
+      offset += batchSize;
+      if (offset < texts.length) {
+        frame = requestAnimationFrame(prepare);
+        return;
+      }
+    }
+    if (texts.length || layers.value.some(l => l.instance)) {
+      refreshLibrary(project.value, page.value, textMetrics.measure);
+    }
+    canvasReady.value = true;
+  }
+  cleanup(() => cancelAnimationFrame(frame));
+});
 
 interface Snapshot { layers: Layer[]; selection: string[]; style?: StyleEdit; flow?: PrototypeFlow }
 interface Session {
-  view: View | null;
+  view: ShallowRef<View | null>;
   selection: string[];
   past: Snapshot[];
   future: Snapshot[];
@@ -132,7 +167,7 @@ interface Session {
 const sessions = new Map<string, Session>();
 const session = computed(() => {
   const id = page.value.id;
-  if (!sessions.has(id)) sessions.set(id, shallowReactive({ view: null, selection: [], past: [], future: [] }));
+  if (!sessions.has(id)) sessions.set(id, shallowReactive({ view: shallowRef<View | null>(null), selection: [], past: [], future: [] }));
   return sessions.get(id)!;
 });
 const selection = computed(() => session.value.selection);
@@ -210,7 +245,7 @@ function commitCopies(result: { layers: Layer[]; ids: string[]; remap: Map<strin
 const studioTools = createStudioTools();
 function runStudioTool(request: StudioRequest, name: string, args: unknown) {
   const surface = canvas.value, source = layers.value;
-  if (!surface || surface.isDragging()) throw new Error("Canvas is busy. Retry after the current gesture.");
+  if (!surface || surface.isBusy()) throw new Error("Canvas is busy. Retry after loading or the current gesture.");
   const result = studioTools({
     target: target.value, layers: source, fontFamily: exportFont,
     async screenshot(area) {
@@ -218,7 +253,7 @@ function runStudioTool(request: StudioRequest, name: string, args: unknown) {
       await assets.ready();
       await nextTick();
       const data = await surface.screenshot(area);
-      if (surface !== canvas.value || source !== layers.value || surface.isDragging()) {
+      if (surface !== canvas.value || source !== layers.value || surface.isBusy()) {
         throw new Error("Design changed during capture. Call studio_read again.");
       }
       return data;
@@ -351,13 +386,16 @@ function stack(step: 1 | -1) {
 
 function chooseShape(kind: DrawingKind) {
   setHand(false);
+  lastShape.value = kind;
   drawing.value = kind;
 }
 function drawShape(box: Box, start: Point) {
   const kind = drawing.value;
   if (!kind) return;
   const { parent } = mediaContainer(scene.value, start);
-  const item = layer(kind, drawingLabels()[kind], 0, 0, parent?.id);
+  const item = layer(drawingKind(kind), drawingLabels()[kind], 0, 0, parent?.id);
+  if (kind === "rectangle") item.radius = 0;
+  if (isPreset(kind)) Object.assign(item, structuredClone(presets[kind]));
   insert({ ...item, ...toLocal(box, parent) });
 }
 function insert(item: Layer) {
@@ -366,7 +404,7 @@ function insert(item: Layer) {
   commit([...layers.value, item], [item.id]);
   canvas.value?.focus();
 }
-function canImport() { return !!canvas.value && !canvas.value.isDragging() && !presenting.value; }
+function canImport() { return !!canvas.value && !canvas.value.isBusy() && !presenting.value; }
 function chooseIcon(file: File) {
   void importer.value?.add([file], undefined, icons.value === "replace", true);
   icons.value = undefined;
@@ -459,7 +497,8 @@ function saveStyle(edit: StyleEdit, apply: boolean) {
 function markSelection(key: "locked" | "hidden") {
   if (selection.value.length) commit(layers.value.map(l => selection.value.includes(l.id) ? { ...l, [key]: true } : l));
 }
-function resetZoom() { canvas.value?.zoom(1 / (session.value.view?.scale ?? 1)); }
+const scale = computed(() => session.value.view.value?.scale ?? 1);
+function resetZoom() { canvas.value?.zoom(1 / scale.value); }
 function setHand(value: boolean) { drawing.value = undefined; hand.value = value; canvas.value?.focus(); }
 function setSpacing(event: Event) {
   const field = event.target as HTMLInputElement;
@@ -472,9 +511,49 @@ const settings = computed(() => ({
   snapGrid: t("Rapatkan ke grid", "Snap to grid"), snapObjects: t("Panduan otomatis", "Smart guides"),
 }));
 const modifier = isMac ? "⌘" : "Ctrl";
+const menuSide = computed(() => ({ bottom: "top", top: "bottom", left: "right", right: "left" } as const)[toolbarSide.value]);
+const pointerTools = computed(() => [
+  { label: t("Pilih", "Select"), icon: MousePointer2, shortcut: "V", checked: !hand.value && !drawing.value, run: () => setHand(false) },
+  { label: t("Geser", "Pan"), icon: Hand, shortcut: "H", checked: hand.value, run: () => setHand(true) },
+]);
+const frameTools = framePresets.map(([name, w, h, icon]) => ({
+  label: name, icon, shortcut: w + " × " + h, run: () => addFrame(name, w, h),
+}));
+const lastShape = ref<DrawingKind>("rectangle");
+const drawingIcons = { rectangle: Square, ellipse: Circle, ...shapeIcons,
+  button: RectangleHorizontal, pill: Pill, input: TextCursorInput, card: CreditCard };
+const shapeKeys: Partial<Record<DrawingKind, string>> = { rectangle: "R", ellipse: "O", line: "L", arrow: "Shift+L" };
+function shapeItems(kinds: DrawingKind[]) {
+  const labels = drawingLabels();
+  return kinds.map(kind => ({ label: labels[kind], icon: drawingIcons[kind], shortcut: shapeKeys[kind],
+    checked: lastShape.value === kind, run: () => chooseShape(kind) }));
+}
+const shapeTools = computed(() => [
+  ...shapeItems(["rectangle", "line", "arrow", "ellipse", "triangle", "star"]),
+  { label: t("Panel bentuk", "Shapes panel"), icon: Shapes, divider: true, checked: shapesOpen.value,
+    run: () => { shapesOpen.value = !shapesOpen.value; } },
+]);
+const shapeGroups = computed(() => [
+  { label: "UI/UX", icon: CreditCard, items: shapeItems(["button", "pill", "input", "card", "tooltip", "tag", "bookmark", "ribbon"]) },
+  { label: t("Bentuk lainnya", "More shapes"), icon: Shapes,
+    items: shapeItems(["diamond", "pentagon", "hexagon", "octagon", "cross", "chevron", "doubleArrow", "callout"]) },
+]);
+const assetTools = computed(() => [
+  { label: t("Ikon Lucide", "Lucide icons"), icon: Smile, shortcut: "I", disabled: importer.value?.busy, run: () => { icons.value = "insert"; } },
+  { label: t("Impor gambar", "Import images"), icon: ImagePlus, shortcut: "Shift+I", disabled: importer.value?.busy, run: () => importer.value?.browse() },
+  { label: t("Buat komponen", "Create component"), icon: Component, shortcut: modifier + "+Alt+K", disabled: !canCreate.value, run: createComponent },
+]);
+const zoomTools = computed(() => [
+  { label: "Zoom in", icon: Plus, run: () => canvas.value?.zoom(1.25) },
+  { label: "Zoom out", icon: Minus, run: () => canvas.value?.zoom(.8) },
+  { label: t("Tampilkan semua", "Fit all"), icon: Maximize, shortcut: "Shift+1", run: () => canvas.value?.fit() },
+  { label: t("Zoom ke pilihan", "Zoom to selection"), icon: ScanSearch, shortcut: "Shift+2", disabled: !selection.value.length, run: () => canvas.value?.fitSelection() },
+]);
 const shortcuts = computed(() => [
   ["Shift + Enter", t("Mulai presentasi", "Present prototype")],
   ["I / Shift + I", t("Ikon Lucide / Impor gambar", "Lucide icons / Import images")],
+  ["Shift + drag", t("Kunci proporsi atau sudut 45°", "Constrain proportions or snap to 45°")],
+  ["L / Shift + L", t("Garis / Panah", "Line / Arrow")],
   ["V / H", t("Pilih / Geser", "Select / Pan")], ["F R O T", t("Frame, kotak, elips, teks", "Frame, rectangle, ellipse, text")],
   ["Shift + 1 / 2", t("Semua / pilihan", "Fit all / selection")], ["Shift + R / G", t("Penggaris / Grid", "Rulers / Grid")],
   ["Space", t("Geser kanvas", "Pan canvas")],
@@ -489,7 +568,7 @@ const shortcuts = computed(() => [
   [modifier + " + Z", "Undo"], [modifier + " + Shift + Z", "Redo"],
 ]);
 function keydown(e: KeyboardEvent) {
-  if (presenting.value || e.defaultPrevented || e.isComposing || editing(e)) return;
+  if (!canvasReady.value || presenting.value || e.defaultPrevented || e.isComposing || editing(e)) return;
   const key = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
   if (mod && key === "z") history(e.shiftKey);
   else if (mod && key === "y") history(true);
@@ -514,6 +593,7 @@ function keydown(e: KeyboardEvent) {
   }
   else if (key === "v" || key === "h") setHand(key === "h");
   else if (!e.repeat && (key === "r" || key === "o")) chooseShape(key === "r" ? "rectangle" : "ellipse");
+  else if (!e.repeat && key === "l") chooseShape(e.shiftKey ? "arrow" : "line");
   else if (!e.repeat && key === "f") addFrame();
   else if (!e.repeat && key === "t") addText();
   else if (key === "escape") {
@@ -550,36 +630,41 @@ function keydown(e: KeyboardEvent) {
       <template #chat>
         <div ref="chatHost" role="region" aria-label="Agent" class="flex min-h-0 flex-1 flex-col" />
       </template>
-      <StudioCanvas :key="page.id" ref="canvas" :activity="activity" class="flex-1" v-model:view="session.view" v-model:selection="session.selection"
-        :layers="layers" :measure="textMetrics.measure" :options="options" :hand="hand" :drawing="drawing" @draw="drawShape" @commit="commit" @edit-text="editText"
+      <div v-if="!canvasReady" class="relative flex-1"><StudioLoading /></div>
+      <StudioCanvas v-else :toolbar-side="toolbarSide" :key="page.id" ref="canvas" :activity="activity" class="flex-1" :viewport="session.view" v-model:selection="session.selection"
+        :layers="layers" :saved="scene" :measure="textMetrics.measure" :options="options" :hand="hand" :drawing="drawing" @draw="drawShape" @commit="commit" @edit-text="editText"
         :prototype="prototyping ? graph : undefined" @connect="linkFrames" @drop-images="(files, point) => importer?.add(files, point)">
         <StudioShapes v-if="shapesOpen" :active="drawing" @choose="chooseShape" @close="shapesOpen = false; canvas?.focus()" />
         <template #toolbar>
           <div role="group" :aria-label="t('Alat desain', 'Design tools')"
-            class="studio-tools pointer-events-auto flex max-w-full items-center gap-0.5 rounded-2xl border bg-popover p-1.5 text-popover-foreground shadow-lg">
+            :data-side="toolbarSide"
+            class="studio-tools pointer-events-auto flex max-h-full max-w-full items-center gap-0.5 rounded-xl border bg-popover p-1.5 text-popover-foreground shadow-lg">
             <div class="flex min-w-0 max-w-full items-center gap-0.5">
-              <Button :variant="!hand && !drawing ? 'default' : 'ghost'" size="icon-sm" :aria-pressed="!hand && !drawing" :title="t('Pilih', 'Select') + ' (V)'" @click="setHand(false)"><MousePointer2 /></Button>
-              <Button :variant="hand ? 'default' : 'ghost'" size="icon-sm" :aria-pressed="hand" :title="t('Geser', 'Pan') + ' (H)'" @click="setHand(true)"><Hand /></Button>
-              <Separator orientation="vertical" class="mx-1 data-[orientation=vertical]:h-5" />
-              <Button size="icon-sm" variant="ghost" title="Frame (F)" aria-label="Frame" aria-keyshortcuts="F" @click="addFrame()"><Frame /></Button>
-              <Button size="icon-sm" :variant="drawing ? 'default' : shapesOpen ? 'secondary' : 'ghost'" :aria-expanded="shapesOpen"
-                :title="t('Bentuk', 'Shapes')" :aria-label="t('Bentuk', 'Shapes')" @click="shapesOpen = !shapesOpen"><Shapes /></Button>
-              <Button size="icon-sm" variant="ghost" :title="t('Teks', 'Text') + ' (T)'" :aria-label="t('Teks', 'Text')" aria-keyshortcuts="T" @click="addText()"><Type /></Button>
-              <Button size="icon-sm" variant="ghost" :disabled="importer?.busy" :aria-label="t('Impor gambar', 'Import images')"
-                :title="t('Impor gambar', 'Import images') + ' (Shift+I) · PNG, JPG, WebP, SVG'" aria-keyshortcuts="Shift+I" @click="importer?.browse()">
-                <LoaderCircle v-if="importer?.busy" class="animate-spin" /><ImagePlus v-else />
-              </Button>
-              <Button size="icon-sm" variant="ghost" :disabled="importer?.busy" :aria-label="t('Ikon Lucide', 'Lucide icons')"
-                :title="t('Ikon Lucide', 'Lucide icons') + ' (I)'" aria-keyshortcuts="I" @click="icons = 'insert'"><Smile /></Button>
-              <Button size="icon-sm" variant="ghost" :disabled="!canCreate" :aria-label="t('Buat komponen', 'Create component')"
-                :aria-keyshortcuts="isMac ? 'Meta+Alt+K' : 'Control+Alt+K'"
-                :title="t('Buat komponen', 'Create component') + ' (' + modifier + '+Alt+K)'" @click="createComponent"><Component /></Button>
-              <Separator orientation="vertical" class="mx-1 data-[orientation=vertical]:h-5" />
+              <StudioDock v-model="toolbarSide" grip />
+              <StudioToolMenu :side="menuSide" :label="t('Alat navigasi', 'Navigation tools')" :items="pointerTools" @close-auto-focus.prevent="canvas?.focus()">
+                <Button size="icon-sm" :variant="drawing ? 'ghost' : 'default'" :title="hand ? t('Geser', 'Pan') : t('Pilih', 'Select')" @click="setHand(hand)">
+                  <Hand v-if="hand" /><MousePointer2 v-else />
+                </Button>
+              </StudioToolMenu>
+              <StudioToolMenu :side="menuSide" :label="t('Ukuran frame', 'Frame sizes')" :items="frameTools">
+                <Button size="icon-sm" variant="ghost" title="Frame (F)" aria-label="Frame" aria-keyshortcuts="F" @click="addFrame()"><Frame /></Button>
+              </StudioToolMenu>
+              <StudioToolMenu :side="menuSide" :label="t('Bentuk', 'Shapes')" :items="shapeTools" :groups="shapeGroups" @close-auto-focus.prevent="canvas?.focus()">
+                <Button size="icon-sm" :variant="drawing ? 'default' : 'ghost'" :title="drawingLabels()[lastShape]" :aria-pressed="!!drawing" @click="chooseShape(lastShape)">
+                  <component :is="drawingIcons[lastShape]" />
+                </Button>
+              </StudioToolMenu>
+              <Button size="icon-sm" variant="ghost" :title="t('Teks', 'Text') + ' (T)'" aria-keyshortcuts="T" @click="addText()"><Type /></Button>
+              <StudioToolMenu :side="menuSide" :label="t('Aset', 'Assets')" :items="assetTools">
+                <Button size="icon-sm" variant="ghost" :disabled="importer?.busy" :title="t('Ikon Lucide', 'Lucide icons') + ' (I)'" @click="icons = 'insert'">
+                  <LoaderCircle v-if="importer?.busy" class="animate-spin" /><Smile v-else />
+                </Button>
+              </StudioToolMenu>
               <Popover>
                 <PopoverTrigger as-child>
                   <Button variant="ghost" size="icon-sm" :title="t('Pintasan', 'Shortcuts')" :aria-label="t('Pintasan', 'Shortcuts')"><Keyboard /></Button>
                 </PopoverTrigger>
-                <PopoverContent side="top" :side-offset="12" :collision-padding="8"
+                <PopoverContent :side="menuSide" :side-offset="12" :collision-padding="8"
                   class="max-h-(--reka-popover-content-available-height) w-84 overflow-y-auto text-xs">
                   <h3 class="mb-3 font-semibold">{{ t("Pintasan", "Shortcuts") }}</h3>
                   <div v-for="[key, action] in shortcuts" :key="key" class="flex justify-between gap-2 py-1">
@@ -591,9 +676,13 @@ function keydown(e: KeyboardEvent) {
                 <PopoverTrigger as-child>
                   <Button variant="ghost" size="icon-sm" :title="t('Pengaturan kanvas', 'Canvas settings')" :aria-label="t('Pengaturan kanvas', 'Canvas settings')"><SlidersHorizontal /></Button>
                 </PopoverTrigger>
-                <PopoverContent side="top" :side-offset="12" :collision-padding="8"
+                <PopoverContent :side="menuSide" :side-offset="12" :collision-padding="8"
                   class="max-h-(--reka-popover-content-available-height) w-60 overflow-y-auto">
                   <FieldGroup class="gap-3">
+                    <Field orientation="horizontal" class="justify-between">
+                      <FieldLabel>{{ t("Posisi alat", "Toolbar position") }}</FieldLabel>
+                      <StudioDock v-model="toolbarSide" />
+                    </Field>
                     <Field v-for="(label, key) in settings" :key="key" orientation="horizontal" class="justify-between">
                       <FieldLabel :for="'studio-' + key">{{ label }}</FieldLabel>
                       <Switch :id="'studio-' + key" v-model="options[key]" />
@@ -607,23 +696,20 @@ function keydown(e: KeyboardEvent) {
               </Popover>
             </div>
             <Separator orientation="vertical" class="tool-divider mx-1 data-[orientation=vertical]:h-5" />
-            <div class="flex min-w-0 max-w-full items-center gap-0.5">
+            <div class="flex min-w-0 max-w-full items-center gap-0.5 rounded-lg bg-muted">
               <Button variant="ghost" size="icon-sm" title="Undo" :disabled="!session.past.length" @click="history()"><Undo2 /></Button>
               <Button variant="ghost" size="icon-sm" title="Redo" :disabled="!session.future.length" @click="history(true)"><Redo2 /></Button>
               <Button variant="ghost" size="icon-sm" :title="t('Salin', 'Copy')" :disabled="!selection.length" @click="copy"><Copy /></Button>
               <Button variant="ghost" size="icon-sm" :title="t('Tempel', 'Paste')" :disabled="!clipboard" @click="paste"><ClipboardPaste /></Button>
-              <Separator orientation="vertical" class="mx-1 data-[orientation=vertical]:h-5" />
-              <Button variant="ghost" size="icon-sm" title="Zoom out" @click="canvas?.zoom(.8)"><Minus /></Button>
-              <Button variant="ghost" size="sm" class="zoom-readout w-14 tabular-nums" title="100%" @click="resetZoom">{{ Math.round((session.view?.scale ?? 1) * 100) }}%</Button>
-              <Button variant="ghost" size="icon-sm" title="Zoom in" @click="canvas?.zoom(1.25)"><Plus /></Button>
-              <Button variant="ghost" size="icon-sm" :title="t('Tampilkan semua', 'Fit all')" @click="canvas?.fit()"><Maximize /></Button>
-              <Button variant="ghost" size="icon-sm" :title="t('Zoom ke pilihan', 'Zoom to selection')" :disabled="!selection.length" @click="canvas?.fitSelection()"><ScanSearch /></Button>
+              <StudioToolMenu :side="menuSide" label="Zoom" :items="zoomTools">
+                <Button variant="ghost" size="sm" class="zoom-readout w-14 tabular-nums" title="100%" @click="resetZoom">{{ Math.round(scale * 100) }}%</Button>
+              </StudioToolMenu>
             </div>
           </div>
         </template>
       </StudioCanvas>
       <template #panel="{ stacked }">
-        <Tabs v-model="tab" class="@container/studio-panel flex min-h-0 min-w-0 flex-1 flex-col">
+        <Tabs v-if="panelReady" v-model="tab" class="@container/studio-panel flex min-h-0 min-w-0 flex-1 flex-col">
           <div class="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 p-2">
             <Button v-if="!stacked" variant="ghost" size="sm" class="mr-[min(3rem,var(--pet-corner-width,0rem))] min-w-0 justify-start gap-1 px-1.5"
               :title="file.name + ' / ' + page.name" :aria-label="t('Lihat file dan halaman', 'View files and pages')" @click="panel = 'layers'">
@@ -640,7 +726,7 @@ function keydown(e: KeyboardEvent) {
                 <span class="@max-[18rem]/studio-panel:sr-only">{{ tab.label }}</span>
               </TabsTrigger>
             </TabsList>
-            <Button size="icon-sm" class="col-start-2 row-start-1" :disabled="!graph.start" :aria-label="t('Mulai presentasi', 'Present prototype')"
+            <Button size="icon-sm" class="col-start-2 row-start-1" :disabled="!canvasReady || !graph.start" :aria-label="t('Mulai presentasi', 'Present prototype')"
               :title="t('Mulai presentasi', 'Present prototype') + ' (Shift + Enter)'" aria-keyshortcuts="Shift+Enter" @click="present">
               <Play class="fill-current" />
             </Button>
@@ -649,7 +735,7 @@ function keydown(e: KeyboardEvent) {
           <TabsContent v-if="stacked" value="agent" force-mount class="flex min-h-0 flex-col data-[state=inactive]:hidden">
             <div ref="chatHost" class="flex min-h-0 flex-1 flex-col" />
           </TabsContent>
-          <TabsContent value="layers" class="flex min-h-0 flex-col">
+          <TabsContent :inert="!canvasReady" value="layers" class="flex min-h-0 flex-col">
             <StudioDocuments v-model="project" :file="file" :page="page" @removed="ids => ids.forEach(id => sessions.delete(id))" />
             <h3 class="px-3 py-2 text-xs font-semibold">{{ t("Layer", "Layers") }}
               <span class="ml-1 font-normal text-muted-foreground tabular-nums">{{ scene.filter(l => !l.instanceRoot).length }}</span>
@@ -657,13 +743,13 @@ function keydown(e: KeyboardEvent) {
             <StudioLayers :key="page.id" :layers="layers" :selection="selection" @commit="commit"
               @select="(id, extend) => select(pick(scene, selection, id, extend))" @fit="item => canvas?.fit([item], true)" />
           </TabsContent>
-          <TabsContent value="library" class="flex min-h-0 flex-col pt-2">
+          <TabsContent :inert="!canvasReady" value="library" class="flex min-h-0 flex-col pt-2">
             <StudioLibrary :mains="mains" :styles="styles" :selection="selected" :can-create="canCreate" :images="images"
               @icons="icons = 'insert'" @browse="importer?.browse()" @image="insertImages([$event])"
               @create="createComponent" @insert="placeInstance" @locate="locateMain" @apply="applyStyle"
               @create-style="kind => styleDialog?.show(kind)" @edit="(style, action) => styleDialog?.show(style.kind, action, style)" />
           </TabsContent>
-          <TabsContent value="design" class="flex min-h-0 flex-col">
+          <TabsContent :inert="!canvasReady" value="design" class="flex min-h-0 flex-col">
             <StudioInspector :active="active" :parent="parentLayer" :count="selection.length" :can-group="canGroup"
               :in-flow="selected.some(l => l.inFlow)" :styles="styles" @toggle-layout="toggleLayout"
               @create-style="kind => styleDialog?.show(kind)"
@@ -673,7 +759,7 @@ function keydown(e: KeyboardEvent) {
                 @add-variant="newVariant" @insert="placeInstance" @patch="patch" @locate="locateMain" @detach="commit(detachInstance(layers, active.id))" />
             </StudioInspector>
           </TabsContent>
-          <TabsContent value="prototype" class="flex min-h-0 flex-col">
+          <TabsContent :inert="!canvasReady" value="prototype" class="flex min-h-0 flex-col">
             <StudioPrototype :key="page.id" :active="active" :flow="page.flow" :graph="graph"
               @start="start => changeFlow({ start, links: page.flow?.links ?? {} })"
               @link="editLink" @fit="canvas?.fit()" @frame="addFrame()" @select="id => { select([id]); canvas?.reveal(selected); }" />
@@ -693,14 +779,17 @@ function keydown(e: KeyboardEvent) {
 @container studio-panel (max-width: 29rem) {
   .compact-tabs :deep([aria-selected=false] span) { display: none; }
 }
-.studio-tools :deep(button:not(.zoom-readout)) { flex-shrink: 1; }
-@container canvas (max-width: 45rem) {
-  .studio-tools { flex-direction: column; }
-  .tool-divider { display: none; }
+.studio-tools { flex-wrap: wrap; justify-content: center; overflow: auto; }
+.studio-tools > div { flex-wrap: wrap; justify-content: center; }
+.studio-tools:is([data-side=left], [data-side=right]) {
+  flex-flow: column nowrap;
+  justify-content: flex-start;
+  width: 5rem;
 }
-@container canvas (max-width: 25rem) {
-  .studio-tools > div { gap: 0; }
-  .studio-tools :deep([data-slot=separator]) { margin-inline: 0; }
-  .zoom-readout { width: 3rem; padding-inline: 0; }
+.studio-tools:is([data-side=left], [data-side=right]) > div { flex-shrink: 0; }
+.studio-tools:is([data-side=left], [data-side=right]) .zoom-readout { width: 3rem; }
+.studio-tools:is([data-side=left], [data-side=right]) .tool-divider { display: none; }
+@container canvas (max-width: 38rem) {
+  .tool-divider { display: none; }
 }
 </style>

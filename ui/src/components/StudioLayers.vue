@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { shapeIcons } from "@/lib/studioShapes";
+import { useElementSize } from "@vueuse/core";
 import { computed, onDeactivated, ref } from "vue";
 import { Circle, Columns3, Component, Diamond, Eye, EyeOff, Frame, GripVertical, Group, Image, Lock, LockOpen, Rows3, Shapes, Square, Type } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -22,13 +23,27 @@ function icon(item: SceneItem) {
 }
 const drag = ref<{ pointer: number; item: SceneItem; target?: string; above?: boolean }>();
 const list = ref<HTMLElement>();
+// Measure the same h-7 as a row so changing the app font size keeps offsets accurate.
+const sample = ref<HTMLElement>();
+const { height } = useElementSize(list);
+const { height: rowHeight } = useElementSize(sample);
+const scrollTop = ref(0);
+const windowRows = computed(() => {
+  const size = rowHeight.value || 28;
+  const count = rows.value.length;
+  const first = Math.min(Math.floor(scrollTop.value / size), Math.max(0, count - Math.ceil(height.value / size)));
+  const start = Math.max(0, first - 5);
+  const end = Math.min(count, first + Math.ceil(height.value / size) + 6);
+  return { before: start * size, after: (count - end) * size, items: rows.value.slice(start, end) };
+});
 
 function toggle(item: SceneItem, key: "hidden" | "locked") {
   emit("commit", props.layers.map(l => l.id === item.id ? { ...l, [key]: !l[key] } : l));
 }
 function start(e: PointerEvent, item: SceneItem) {
   if (e.button || item.blocked) return;
-  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  // The originating grip may scroll out of the rendered window during a drag.
+  list.value!.setPointerCapture(e.pointerId);
   drag.value = { pointer: e.pointerId, item };
 }
 function move(e: PointerEvent) {
@@ -59,9 +74,12 @@ onDeactivated(() => { drag.value = undefined; });
 </script>
 
 <template>
-  <div ref="list" class="min-h-0 flex-1 overflow-auto px-1.5 pb-2 select-none"
+  <div ref="list" class="relative min-h-0 flex-1 overflow-auto px-1.5 pb-2 select-none [overflow-anchor:none]"
+    @scroll.passive="scrollTop = ($event.target as HTMLElement).scrollTop"
     @pointermove="move" @pointerup="finish" @lostpointercapture="finish" @pointercancel="finish">
-    <div v-for="item in rows" :key="item.id" :data-row="item.id"
+    <div ref="sample" aria-hidden="true" class="pointer-events-none invisible absolute top-0 h-7" />
+    <div aria-hidden="true" :style="{ height: windowRows.before + 'px' }" />
+    <div v-for="item in windowRows.items" :key="item.id" :data-row="item.id"
       class="group/row flex h-7 items-center rounded-md"
       :class="{
         'bg-accent text-accent-foreground': selection.includes(item.id),
@@ -93,6 +111,7 @@ onDeactivated(() => { drag.value = undefined; });
         </Button>
       </div>
     </div>
+    <div aria-hidden="true" :style="{ height: windowRows.after + 'px' }" />
     <p v-if="!rows.length" class="px-2 py-1 text-xs text-muted-foreground">{{ t("Belum ada layer", "No layers yet") }}</p>
   </div>
 </template>

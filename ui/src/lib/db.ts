@@ -88,7 +88,7 @@ export async function prepareForSleep() {
   return !failedWrites.size && !pending.size && !writing.size && !immediateWrites.size;
 }
 
-export function useDb<T>(key: string, initial: T, onError?: (e: unknown) => void): Ref<T> {
+export function useDb<T>(key: string, initial: T, onError?: (e: unknown) => void, prepare?: (value: T) => void): Ref<T> {
   const known = refs.get(key);
   if (known) return known;
   let value = initial;
@@ -101,14 +101,19 @@ export function useDb<T>(key: string, initial: T, onError?: (e: unknown) => void
   const state = ref(value) as Ref<T>;
   // Scope terpisah: tetap menyimpan walau komponen pertama yang memakainya sudah dilepas.
   const scope = effectScope(true);
-  scope.run(() => watchDb(key, state, onError));
+  scope.run(() => watchDb(key, state, onError, false, prepare));
   scopes.set(key, scope);
   refs.set(key, state);
   return state;
 }
 
-function watchDb<T>(key: string, state: Ref<T>, onError?: (e: unknown) => void, threadData = false) {
-  watch(state, scheduleDbSave(key, state, onError, threadData), { deep: true });
+function watchDb<T>(key: string, state: Ref<T>, onError?: (e: unknown) => void, threadData = false, prepare?: (value: T) => void) {
+  // Mark immutable subtrees before Vue traverses the initial value or a replacement.
+  const source = prepare ? () => {
+    prepare(state.value);
+    return state.value;
+  } : state;
+  watch(source, scheduleDbSave(key, state, onError, threadData), { deep: true });
 }
 
 function scheduleDbSave<T>(key: string, state: Ref<T>, onError?: (e: unknown) => void, threadData = false) {

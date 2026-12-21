@@ -24,7 +24,7 @@ const preview = computed(() => {
   return {
     aspectRatio: width + " / " + height, width: Math.min(100, width / height * 72) + "%",
     background: `url("${url.value}") ${imagePosition(props.item, { ...img, crop: draft.value ?? crop.value })} no-repeat`,
-    clipPath: shapeClip(props.item.kind),
+    clipPath: shapeClip(props.item.kind, props.item),
     borderRadius: props.item.kind === "ellipse" ? "50%" : undefined,
   };
 });

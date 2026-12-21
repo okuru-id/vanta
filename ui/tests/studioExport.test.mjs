@@ -125,3 +125,15 @@ test("polygon exports preserve the fill, outline and shadow at any aspect ratio"
     if (format === "vue") assert.deepEqual(compileTemplate({ source: parse(code).descriptor.template.content, filename: "Star.vue", id: "star" }).errors, []);
   }
 });
+
+test("long arrows use matching compact heads for the fill and SVG outline", () => {
+  for (const kind of ["arrow", "doubleArrow"]) {
+    const item = { ...layer(kind, "Arrow", 0, 0), width: 1200, height: 12,
+      stroke: { width: 1, style: "solid", color: "#000000" } };
+    for (const format of ["html", "vue"]) {
+      const { code } = exportStudio([item], item.id, format);
+      assert.match(code, /99\.45% 12%/);
+      assert.match(code, /99\.45,12/);
+    }
+  }
+});

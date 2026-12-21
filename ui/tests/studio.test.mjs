@@ -6,7 +6,7 @@ import {
   reorderAt, resizeBox, resizeLayers, rotate, rotateLayers, snapDelta, subtree, ungroup,
   defaultLayout, reflow, reorderInFlow, patchLayer,
 } from "../src/lib/studio.ts";
-import { fillPaint, layerStyle } from "../src/lib/studioStyle.ts";
+import { createTextMeasurer, fillPaint, layerStyle } from "../src/lib/studioStyle.ts";
 
 test("moving a frame preserves local positions and previous snapshots", () => {
   const frame = layer("frame", "Mobile", 20, 30);
@@ -391,4 +391,57 @@ test("line and arrows follow drag direction", () => {
     assert.equal(box.rotation, -90);
     assert.deepEqual(center(box), { x: 10, y: 50 });
   }
+});
+
+test("Shift constrains shapes in either drag direction and keeps the line start fixed", () => {
+  for (const kind of ["rectangle", "ellipse"]) {
+    assert.deepEqual(drawingBox(kind, { x: 40, y: 20 }, { x: 5, y: 30 }, true),
+      { x: 5, y: 20, width: 35, height: 35 });
+  }
+  const box = drawingBox("arrow", { x: 10, y: 20 }, { x: 90, y: 25 }, true);
+  assert.equal(box.rotation, 0);
+  assert.equal(box.x, 10);
+  assert.equal(center(box).y, 20);
+});
+
+test("line thickness and arrowhead stay independent of drag distance at 5% and 100%", () => {
+  for (const scale of [.05, 1]) {
+    const draw = (kind, length) => drawingBox(kind, { x: 0, y: 0 }, { x: length / scale, y: 0 }, false, scale);
+    assert.equal(draw("line", 270).height * scale, scale === 1 ? 2 : 1);
+    for (const kind of ["arrow", "doubleArrow"]) {
+      assert.equal(draw(kind, 270).height, draw(kind, 900).height);
+      assert.equal(draw(kind, 270).height * scale, scale === 1 ? 12 : 6);
+    }
+  }
+});
+
+test("text probes share one layout pass and reuse sizes across equivalent layers", t => {
+  const attached = new Set();
+  let reads = 0;
+  globalThis.document = {
+    createDocumentFragment: () => ({ children: [], append(node) { this.children.push(node); } }),
+    createElement: () => ({
+      style: {}, scrollWidth: 12, scrollHeight: 18,
+      getBoundingClientRect() {
+        reads++;
+        assert.equal(attached.size, reads <= 2 ? 2 : 1);
+        return { width: 11.5, height: 17.5 };
+      },
+      remove() { attached.delete(this); },
+    }),
+    body: { append(node) { for (const child of node.children ?? [node]) attached.add(child); } },
+  };
+  t.after(() => { delete globalThis.document; });
+  const metrics = createTextMeasurer(() => undefined);
+  const item = { ...layer("text", "Label", 0, 0), heightMode: "hug", text: "Hello" };
+  const copy = { ...item, id: "copy" };
+  metrics.prime([item, copy, { ...item, text: "World" }]);
+  assert.equal(attached.size, 0);
+  assert.deepEqual(metrics.measure(copy), { width: 12, height: 18 });
+  assert.equal(reads, 2);
+  metrics.measure({ ...item, width: 90 });
+  metrics.clear();
+  metrics.measure(item);
+  assert.equal(reads, 4);
+  assert.equal(attached.size, 0);
 });

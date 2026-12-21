@@ -6,7 +6,6 @@ import {
   telegramProfileId, telegramSharedIds, telegramWrites, type RemoteAction,
 } from "@/lib/remoteAccess";
 import { locked } from "@/lib/master";
-import StudioLoading from "./StudioLoading.vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { isRecordingShortcut, matchesShortcut } from "@/lib/shortcuts";
 import { dbDelete, dbGet, flushDb, useDb } from "@/lib/db";
@@ -21,7 +20,7 @@ import { Window as TauriWindow } from "@tauri-apps/api/window";
 import { until, createReusableTemplate, useElementSize, useEventListener } from "@vueuse/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
-import { Archive, ArchiveRestore, ArrowDown, ArrowUp, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, Globe, PenTool, History, Layers3, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
+import { Archive, ArchiveRestore, ArrowDown, ArrowUp, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, Globe, LoaderCircle, PenTool, History, Layers3, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
 import type { StudioFormat } from "@/lib/studioExport";
 import type { LocalFileLink } from "./AgentMarkdown.vue";
 import ContextActions from "./ContextActions.vue";
@@ -47,7 +46,7 @@ const AgentChat = defineAsyncComponent(() => import("./AgentChat.vue"));
 const AgentThreadFiles = defineAsyncComponent(() => import("./AgentThreadFiles.vue"));
 const loadStudio = () => import("./WorkspaceStudio.vue");
 function preloadStudio() { void loadStudio().catch(() => {}); }
-const WorkspaceStudio = defineAsyncComponent({ loader: loadStudio, loadingComponent: StudioLoading, delay: 0 });
+const WorkspaceStudio = shallowRef<Awaited<ReturnType<typeof loadStudio>>["default"]>();
 const AgentBrowser = defineAsyncComponent(() => import("./AgentBrowser.vue"));
 const AgentMap = defineAsyncComponent(() => import("./AgentMap.vue"));
 
@@ -242,12 +241,36 @@ const studioProject = computed(() => {
   const parent = thread.parentId && threadById.value.get(thread.parentId);
   return projectPath(parent || thread);
 });
-type StudioEditor = InstanceType<typeof WorkspaceStudio>;
+type StudioEditor = InstanceType<NonNullable<typeof WorkspaceStudio.value>>;
 // KeepAlive clears the visible ref on navigation. Keep each open project's
 // editor available to its own in-flight turns until explicitly closed.
 const openStudios = shallowReactive(new Map<string, StudioEditor | undefined>());
 const studioOpen = computed(() => studioProject.value !== null && openStudios.has(studioProject.value));
-const studioShown = computed(() => studioOpen.value && props.active && !props.floating && !historyParent.value);
+const studioRequested = computed(() => studioOpen.value && props.active && !props.floating && !historyParent.value);
+const studioMount = ref(false);
+const studioShown = computed(() => studioRequested.value && studioMount.value);
+// Leave the current workspace interactive until the editor module is available.
+watch(() => studioRequested.value ? studioProject.value : null, (project, _, cleanup) => {
+  studioMount.value = project !== null && !!openStudios.get(project);
+  if (project === null || studioMount.value) return;
+  let cancelled = false;
+  const frame = requestAnimationFrame(async () => {
+    try {
+      const module = await loadStudio();
+      if (cancelled) return;
+      WorkspaceStudio.value = module.default;
+      studioMount.value = true;
+    } catch {
+      if (cancelled) return;
+      closeStudio();
+      toast.error(t("Gagal membuka Vanta Studio", "Could not open Vanta Studio"));
+    }
+  });
+  cleanup(() => {
+    cancelled = true;
+    cancelAnimationFrame(frame);
+  });
+});
 const studio = shallowRef<StudioEditor>();
 watch(studio, editor => {
   if (editor && openStudios.has(editor.target.project)) openStudios.set(editor.target.project, editor);
@@ -277,7 +300,7 @@ function closeStudio() {
   if (studioProject.value !== null) openStudios.delete(studioProject.value);
 }
 function toggleStudio() {
-  if (studioShown.value) return closeStudio();
+  if (studioRequested.value) return closeStudio();
   studioChatOpen.value = true;
   dismissHistory();
   if (!props.active || props.floating) emit("activate");
@@ -1789,12 +1812,13 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
       <AppTooltip v-if="studioProject !== null" :text="`Vanta Studio · ${projectName(studioProject)}`">
         <Button
           size="icon-sm" class="size-7"
-          :variant="studioShown ? 'secondary' : 'ghost'"
-          :aria-pressed="studioShown"
+          :variant="studioRequested ? 'secondary' : 'ghost'"
+          :aria-pressed="studioRequested" :aria-busy="studioRequested && !studioMount"
           aria-label="Vanta Studio"
           @pointerenter="preloadStudio" @focus="preloadStudio" @click="toggleStudio"
         >
-          <PenTool />
+          <LoaderCircle v-if="studioRequested && !studioMount" class="motion-safe:animate-spin" />
+          <PenTool v-else />
         </Button>
       </AppTooltip>
     </Teleport>
@@ -2067,7 +2091,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
       :class="!studioShown && 'flex-col md:flex-row'"
       :style="{ '--agent-chat-dock-w': `${clampedChatDockWidth}px` }">
       <KeepAlive>
-        <WorkspaceStudio v-if="studioShown && studioProject !== null" ref="studio" :activity="studioActivity" :key="studioProject" :project="studioProject"
+        <WorkspaceStudio v-if="WorkspaceStudio && studioMount && studioProject !== null" ref="studio" :activity="studioActivity" :key="studioProject" :project="studioProject"
           v-model:panel="studioPanel" v-model:chat="studioChatOpen" :width="workspaceWidth" @implement="prepareImplementation" />
       </KeepAlive>
       <!-- Pindahkan chat yang sama agar draf, antrean, dan sesi Agent tetap hidup. -->
