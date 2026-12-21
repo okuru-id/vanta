@@ -306,12 +306,17 @@ defineExpose({ zoom, fit, fitSelection, focus, midpoint, reveal, screenshot, isD
         <h2 class="text-sm font-semibold">{{ t("Mulai dengan frame", "Start with a frame") }}</h2>
         <p class="max-w-56 text-xs leading-relaxed text-muted-foreground">{{ t("Pilih ukuran frame, seret gambar ke sini, atau tempel dari papan klip.", "Choose a frame size, drop an image here, or paste from the clipboard.") }}</p>
       </div>
-      <div ref="plane" class="absolute left-0 top-0 origin-top-left" :style="{ transform: `translate(${view.x}px,${view.y}px) scale(${view.scale})` }">
-        <div v-for="item in visible" :key="item.id" :data-id="item.id" :data-layer="item.kind"
-          class="absolute overflow-hidden break-words whitespace-pre-wrap"
-          :class="{ 'shadow-md': item.kind === 'frame' && (!item.shadow || item.shadow.enabled === false) && item.fillOpacity !== 0,
-            'pointer-events-none': item.blocked || (item.kind === 'group' && !item.autoLayout) }"
-          :style="layerStyle(item, item.fontFamily && FONTS[item.fontFamily]?.family, source(item.image))">{{ item.kind === 'text' ? item.text : '' }}</div>
+      <!-- Keep pan in screen pixels. Let the WebView lay out magnified glyphs and
+           vectors at display resolution without allocating a full-page bitmap. -->
+      <div class="absolute left-0 top-0 origin-top-left"
+        :style="{ transform: `translate(${view.x}px,${view.y}px) scale(${Math.min(1, view.scale)})` }">
+        <div ref="plane" class="absolute left-0 top-0 origin-top-left" :style="{ zoom: Math.max(1, view.scale) }">
+          <div v-for="item in visible" :key="item.id" :data-id="item.id" :data-layer="item.kind"
+            class="absolute overflow-hidden break-words whitespace-pre-wrap"
+            :class="{ 'shadow-md': item.kind === 'frame' && (!item.shadow || item.shadow.enabled === false) && item.fillOpacity !== 0,
+              'pointer-events-none': item.blocked || (item.kind === 'group' && !item.autoLayout) }"
+            :style="layerStyle(item, item.fontFamily && FONTS[item.fontFamily]?.family, source(item.image))">{{ item.kind === 'text' ? item.text : '' }}</div>
+        </div>
       </div>
       <div v-if="options.grid" class="grid-lines pointer-events-none absolute inset-0" :style="pattern" />
       <Button v-for="item in labels" :key="'label-' + item.id" variant="ghost" :size="options.showNames ? 'xs' : 'icon-xs'"

@@ -16,6 +16,7 @@ export async function captureDesign(plane: HTMLElement, area: Box) {
     width: width + "px", height: height + "px",
   });
   const copy = plane.cloneNode(true) as HTMLElement;
+  copy.style.removeProperty("zoom");
   copy.style.transform = `scale(${scale}) translate(${-area.x}px, ${-area.y}px)`;
   crop.append(copy);
   host.append(crop);

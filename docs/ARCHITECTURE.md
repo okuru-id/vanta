@@ -174,6 +174,8 @@ trait Provider {
 
 ### Vanta Studio
 
+[Lihat roadmap Vanta Studio](VANTA_STUDIO_ROADMAP.md) untuk status fitur dan rencana ekspor serta impor.
+
 Tombol Studio di toolbar Agent membuka editor untuk proyek aktif. Semua thread dalam proyek memakai dokumen SQLite yang sama melalui `useDb` dengan kunci `vanta-studio-v2:<proyek>`. Dokumen memuat file, halaman, layer, dan gaya bersama. Proyek lama tanpa `styles` dibuka dengan pustaka gaya kosong. Posisi kanvas, seleksi, serta riwayat undo dan redo dikelola per halaman selama sesi editor.
 
 Studio menampilkan chat **Agent** di kiri, kanvas di tengah, dan panel desain di kanan. Tab **Layer** memuat file, halaman, dan daftar layer. **Pustaka**, **Desain**, dan **Prototipe** tersedia di panel yang sama. Jika lebar ruang kerja kurang dari 906 piksel, panel berpindah ke bawah kanvas dan chat tersedia di tab **Agent**.
