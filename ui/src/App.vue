@@ -80,6 +80,7 @@ import ConfirmDialog from "@/components/ConfirmDialog.vue";
 import CommandPalette from "@/components/global-search/CommandPalette.vue";
 import LockScreen from "@/components/LockScreen.vue";
 import MasterPasswordSettings from "@/components/MasterPasswordSettings.vue";
+import DatabaseBackupSettings from "@/components/DatabaseBackupSettings.vue";
 import { locked } from "@/lib/master";
 import { listenWorkspaceTools } from "@/lib/workspaceTools";
 import ContextActions from "@/components/ContextActions.vue";
@@ -2232,6 +2233,7 @@ async function installUpdate() {
                 <h2 class="mb-5 text-xl font-bold">{{ t("Keamanan", "Security") }}</h2>
                 <FieldGroup class="gap-6">
                   <MasterPasswordSettings />
+                  <DatabaseBackupSettings />
                   <SettingRow id="pref-search-history" :label="t('Riwayat pencarian', 'Search history')">
                     <Button id="pref-search-history" variant="outline" size="sm" :disabled="!searchHistory.length" @click="clearSearchHistory">{{ t("Hapus riwayat pencarian", "Clear search history") }}</Button>
                   </SettingRow>

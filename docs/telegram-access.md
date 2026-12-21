@@ -16,7 +16,7 @@ Kirim `/threads` untuk melihat daftar thread yang **dikelompokkan per project**,
 
 Kamu juga bisa **berpindah langsung dari chat tanpa command** lewat tombol keyboard bawah (`≡ Threads`, `📁 Projects`, `＋ Baru`, `🤖 Agent`) atau pesan natural seperti `"pindah ke project vanta"`, `"pindah ke thread 2"`, `"buka thread login"`, atau `"thread baru di project vanta"`. Setelah thread aktif dipilih, ketik pesan biasa untuk melanjutkan percakapan. Jika sesi Agent sudah berhenti, Vanta memulainya kembali dengan konteks riwayat thread saat pesan dikirim. Pilihan thread di desktop tidak berubah.
 
-Untuk memulai dari awal, kirim `/agent` lalu ketuk tombol Agent yang diinginkan. Tanda ✓ menunjukkan pilihan saat ini. Jika ada lebih dari 12 Agent, gunakan tombol **Berikutnya** dan **Sebelumnya**. Hanya menu terbaru yang aktif. Kirim `/agent` lagi untuk mengganti pilihan.
+Untuk memulai dari awal, kirim `/agent` lalu ketuk tombol Agent yang diinginkan. Tanda ✓ menunjukkan pilihan saat ini. Jika Agent tersebut memiliki lebih dari satu akun, bot menampilkan langkah kedua untuk memilih akun tanpa langsung mengikat ke salah satu akun; gunakan tombol **‹ Daftar Agent** untuk kembali. Jika ada lebih dari 12 Agent (atau lebih dari 8 akun), gunakan tombol **Berikutnya** dan **Sebelumnya**. Hanya menu terbaru yang aktif. Kirim `/agent` lagi untuk mengganti pilihan.
 
 Kamu juga bisa memilih dengan nomor atau nama, misalnya `/agent 2` atau `/agent MiniMax Code`. Jika beberapa profil bernama sama, gunakan tombol atau nomor. Pilihan ini muncul di pengaturan Vanta dan tersimpan untuk thread baru berikutnya. Agent pada thread yang sudah ada tetap sama.
 

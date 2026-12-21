@@ -2203,9 +2203,10 @@ function dismissProposal() {
 
 // Phone actions use the current desktop session and never grant ACP tool permissions.
 const remoteCanReply = computed(() => historyLoaded.value && running.value && !!sessionUsage &&
-  !connecting.value && !queueing.value && !request.value && !live.value.bypass &&
+  !connecting.value && !queueing.value && !request.value &&
+  (live.value.telegramFullAccess === true || (!live.value.bypass &&
   !teamBypassFlag.test(live.value.command) &&
-  !options.value.some(o => FULL_ACCESS.includes(o.currentValue) || unsafeTeamOption(o.currentValue)));
+  !options.value.some(o => FULL_ACCESS.includes(o.currentValue) || unsafeTeamOption(o.currentValue)))));
 const remoteProposalKey = computed(() => {
   if ((!remoteWrites.value && !telegramWrites.value) || !props.thread.orchestrator || !approvedTasks.value?.length || proposalError.value || request.value ||
       !running.value || busy.value || props.delegating) return "";
@@ -2275,6 +2276,24 @@ function remoteCancel(id: string) {
   void cancel().catch(() => {});
   return true;
 }
+/** Model yang sedang ditawarkan sesi berjalan (untuk /model di Telegram). */
+function modelChoices() {
+  const option = options.value.find(isModelOption);
+  if (!option) return undefined;
+  const models = (option.options ?? []).flatMap(item => ("options" in item ? item.options : [item]))
+    .map(({ value, name }) => ({ id: value, label: name }));
+  return { current: option.currentValue?.trim() || "", models };
+}
+/** Ganti model sesi yang sedang berjalan; false bila sesi belum siap atau model tidak ditawarkan. */
+async function applyModel(modelId: string) {
+  const option = options.value.find(isModelOption);
+  if (!running.value || !option) return false;
+  const offered = (option.options ?? []).flatMap(item => ("options" in item ? item.options : [item]));
+  if (offered.length && !offered.some(item => item.value === modelId)) return false;
+  if (option.currentValue === modelId) return true;
+  await changeOption(option, modelId);
+  return options.value.find(isModelOption)?.currentValue === modelId;
+}
 
 const footer = computed(() => ({
   profile: live.value,
@@ -2301,7 +2320,7 @@ function getStudioRequest() {
   return turn?.submitted && !turn.cancelled && !turn.permissionDenied && turn.run === run && running.value ? turn.studio : undefined;
 }
 const studioActivity = computed(() => busy.value ? activeTurn?.studio : undefined);
-defineExpose({ studioActivity, getStudioRequest, prepareStudio, appendDraft, canReleaseIdle, remoteSnapshot, telegramReply, remoteReply, remoteDecide, remoteCancel, start, stop, send, sendWorker, deliver, note, loadHistory, getStartupQuota: () => startupQuota, getError: () => historyFailed.value ? historyError() : error.value, getWorkspaceDir: () => info.value?.cwd || props.thread.cwd, attach, footer, openSearch, focusFilePanelButton });
+defineExpose({ studioActivity, getStudioRequest, prepareStudio, appendDraft, canReleaseIdle, remoteSnapshot, telegramReply, remoteReply, remoteDecide, remoteCancel, modelChoices, applyModel, start, stop, send, sendWorker, deliver, note, loadHistory, getStartupQuota: () => startupQuota, getError: () => historyFailed.value ? historyError() : error.value, getWorkspaceDir: () => info.value?.cwd || props.thread.cwd, attach, footer, openSearch, focusFilePanelButton });
 async function cancelTurn() {
   reports.length = 0;
   interrupt();

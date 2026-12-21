@@ -23,7 +23,9 @@ Bisa pindah langsung tanpa command, misalnya:
 /threads — daftar thread per project · /threads nama
 /projects — pilih project lewat tombol
 /use 1 — pilih thread aktif
-/agent — pilih agent, model & sisa kuota
+/agent — pilih agent, lalu pilih akun dan mode akses · model & sisa kuota
+/account — pilih akun untuk agent yang sedang dipakai, lalu mode aksesnya
+/model — ganti model Agent yang aktif
 /new — buat thread baru · /new pesan
 /status atau /read — status, pesan terakhir & tombol aksi
 /stop — hentikan tugas yang sedang berjalan
@@ -244,7 +246,9 @@ impl Bot {
                 { "command": "new", "description": "Mulai percakapan baru" },
                 { "command": "threads", "description": "Daftar thread per project" },
                 { "command": "projects", "description": "Pilih project lewat tombol" },
-                { "command": "agent", "description": "Pilih agent, model & kuota" },
+                { "command": "agent", "description": "Pilih agent, lalu akun dan mode akses" },
+                { "command": "account", "description": "Pilih akun dan mode akses agent yang dipakai" },
+                { "command": "model", "description": "Ganti model Agent yang aktif" },
                 { "command": "status", "description": "Status & pesan terakhir thread aktif" },
                 { "command": "stop", "description": "Hentikan tugas yang berjalan" },
                 { "command": "help", "description": "Bantuan perintah" },
@@ -724,6 +728,8 @@ impl TelegramRemote {
         let (choice, page) = match button {
             AgentButton::Select(choice) => (choice, 0),
             AgentButton::Page(page) => (String::new(), page),
+            AgentButton::AccountPage(choice, page) => (choice, page),
+            AgentButton::Model(choice, page) => return self.model_reply(view, id, dispatch, choice, page).await,
         };
         match self.request(id, Action::Agent { choice }, dispatch).await {
             Err(error) => error.into(),
@@ -736,7 +742,41 @@ impl TelegramRemote {
                 ]]);
                 BotReply { text, keyboard: Some(keyboard), pending_ticket: None }
             }
+            Ok(value) if value["fullAccessChoice"].is_object() => view.agent_access_menu(&value),
+            Ok(value) if value["accounts"].is_array() => view.agent_account_menu(&value, page),
             Ok(value) => view.agent_menu(&value, page),
+        }
+    }
+    async fn account_reply(&self, view: &mut BotView, id: Uuid, dispatch: &Dispatch, choice: String) -> BotReply {
+        match self.request(id, Action::Account { choice }, dispatch).await {
+            Err(error) => error.into(),
+            Ok(value) if value["error"].is_string() => clipped(field(&value, "error"), 240).into(),
+            Ok(value) if value["agent"].is_string() => {
+                let text = agent_response(&value);
+                let keyboard = json!([[
+                    view.ui_button("🤖 Ganti Agent".into(), UiButton::AgentMenu),
+                    view.ui_button("＋ Thread baru".into(), UiButton::NewThread(None)),
+                ]]);
+                BotReply { text, keyboard: Some(keyboard), pending_ticket: None }
+            }
+            Ok(value) if value["fullAccessChoice"].is_object() => view.agent_access_menu(&value),
+            Ok(value) if value["accounts"].is_array() => view.agent_account_menu(&value, 0),
+            Ok(_) => "Kirim /agent untuk memilih Agent, lalu /account untuk memilih akunnya.".into(),
+        }
+    }
+    async fn model_reply(&self, view: &mut BotView, id: Uuid, dispatch: &Dispatch, choice: String, page: usize) -> BotReply {
+        let thread = view.active.clone();
+        match self.request(id, Action::Model { choice, thread }, dispatch).await {
+            Err(error) => error.into(),
+            Ok(value) if value["error"].is_string() => clipped(field(&value, "error"), 240).into(),
+            Ok(value) if value["models"].is_array() => view.model_menu(&value, page),
+            Ok(value) if value["model"].is_string() => {
+                let label = clipped(field(&value, "model"), 120);
+                let agent = clipped(field(&value, "agent"), 80);
+                let note = if value["live"] == true { "" } else { "\nBerlaku untuk sesi berikutnya." };
+                format!("Model aktif diganti ke {label}\nAgent · {agent}{note}").into()
+            }
+            Ok(_) => "Kirim /model untuk melihat daftar model Agent yang aktif.".into(),
         }
     }
     async fn handle_intent(&self, view: &mut BotView, id: Uuid, dispatch: &Dispatch, intent: ChatIntent) -> BotReply {
@@ -879,6 +919,8 @@ impl TelegramRemote {
                 let choice = if rest.is_empty() { AgentButton::Page(0) } else { AgentButton::Select(rest.into()) };
                 return Some(self.agent_reply(view, id, dispatch, choice).await);
             }
+            "/account" => return Some(self.account_reply(view, id, dispatch, rest.to_string()).await),
+            "/model" => return Some(self.model_reply(view, id, dispatch, rest.to_string(), 0).await),
             "/new" => (Action::New { text: rest.into(), project: None }, None),
             "/use" => {
                 let Some(thread) = view.resolve(rest) else { return Some("Nomor thread tidak dikenal. Jalankan /threads.".into()); };
@@ -972,7 +1014,12 @@ impl TelegramRemote {
 fn agent_response(value: &Value) -> String {
     let name = field(value, "agent");
     let model = value["model"].as_str().filter(|s| !s.is_empty()).unwrap_or("Bawaan Agent");
-    let mut out = format!("Agent untuk thread baru · {}\nModel · {}\nSisa kuota", clipped(name, 80), clipped(model, 120));
+    let access = match value["fullAccess"].as_bool() {
+        Some(true) => "\nAkses · penuh (izin otomatis disetujui)",
+        Some(false) => "\nAkses · tanpa akses penuh (Agent bertanya dulu)",
+        None => "",
+    };
+    let mut out = format!("Agent untuk thread baru · {}\nModel · {}{}\nSisa kuota", clipped(name, 80), clipped(model, 120), access);
     if let Some(windows) = value["quota"].as_array().filter(|rows| !rows.is_empty()) {
         for window in windows {
             let Some(percent) = window["percent"].as_u64().filter(|p| *p <= 100) else { continue; };
@@ -1227,7 +1274,12 @@ struct BotView {
     ui_buttons: HashMap<String, UiButton>,
     last_message_seq: u64,
 }
-enum AgentButton { Select(String), Page(usize) }
+enum AgentButton {
+    Select(String),
+    Page(usize),
+    AccountPage(String, usize),
+    Model(String, usize),
+}
 enum UiButton {
     Threads(usize),
     Projects(usize),
@@ -1307,21 +1359,108 @@ impl BotView {
         let page = page.min(pages - 1);
         let mut text = String::from("Pilih Agent untuk thread baru");
         if pages > 1 { text.push_str(&format!(" · {}/{pages}", page + 1)); }
-        text.push_str("\nKetuk tombol untuk melihat model dan sisa kuota.");
+        text.push_str("\nSetelah memilih Agent, pilih akunnya di langkah berikutnya.");
         let mut rows = Vec::new();
         for pair in agents[page * PAGE_SIZE..].chunks(2).take(PAGE_SIZE / 2) {
             let mut row = Vec::new();
             for agent in pair {
                 let Some(number) = agent["number"].as_u64() else { continue; };
                 let mark = if agent["selected"] == true { "✓ " } else { "" };
-                let label = format!("{mark}{number}. {}", clipped(field(agent, "name"), 36));
-                row.push(self.agent_button(label, AgentButton::Select(number.to_string())));
+                let count = agent["accounts"].as_u64().unwrap_or(1);
+                let suffix = if count > 1 { format!(" ({count})") } else { String::new() };
+                let max_name = 36usize.saturating_sub(suffix.len());
+                let label = format!("{mark}{number}. {}{suffix}", clipped(field(agent, "name"), max_name));
+                row.push(self.agent_button(label, AgentButton::Select(format!("p:{number}"))));
             }
             if !row.is_empty() { rows.push(row); }
         }
         let mut nav = Vec::new();
         if page > 0 { nav.push(self.agent_button("‹ Sebelumnya".into(), AgentButton::Page(page - 1))); }
         if page + 1 < pages { nav.push(self.agent_button("Berikutnya ›".into(), AgentButton::Page(page + 1))); }
+        if !nav.is_empty() { rows.push(nav); }
+        BotReply { text, keyboard: Some(json!(rows)), pending_ticket: None }
+    }
+    fn agent_account_menu(&mut self, value: &Value, page: usize) -> BotReply {
+        const PAGE_SIZE: usize = 8;
+        self.agent_buttons.clear();
+        let Some(accounts) = value["accounts"].as_array().filter(|a| !a.is_empty()) else {
+            return "Belum ada akun yang tersedia untuk Agent ini. Kirim /agent untuk melihat daftar terbaru.".into();
+        };
+        let provider_name = clipped(field(value, "provider"), 60);
+        let provider_num = value["providerNumber"].as_u64();
+        let pages = accounts.len().div_ceil(PAGE_SIZE);
+        let page = page.min(pages - 1);
+        let mut text = if provider_name.is_empty() {
+            String::from("Pilih akun untuk thread baru")
+        } else {
+            format!("Pilih akun · {provider_name}")
+        };
+        if pages > 1 { text.push_str(&format!(" · {}/{pages}", page + 1)); }
+        text.push_str("\nKetuk akun untuk memilih mode akses, model, dan sisa kuota.");
+        let mut rows = Vec::new();
+        for account in accounts.iter().skip(page * PAGE_SIZE).take(PAGE_SIZE) {
+            let Some(number) = account["number"].as_u64() else { continue; };
+            let mark = if account["selected"] == true { "✓ " } else { "" };
+            let label = format!("{mark}{}", clipped(field(account, "name"), 44));
+            rows.push(vec![self.agent_button(label, AgentButton::Select(format!("a:{number}")))]);
+        }
+        let mut nav = Vec::new();
+        if let Some(pnum) = provider_num {
+            if page > 0 { nav.push(self.agent_button("‹ Sebelumnya".into(), AgentButton::AccountPage(format!("p:{pnum}"), page - 1))); }
+            if page + 1 < pages { nav.push(self.agent_button("Berikutnya ›".into(), AgentButton::AccountPage(format!("p:{pnum}"), page + 1))); }
+        }
+        if !nav.is_empty() { rows.push(nav); }
+        rows.push(vec![self.agent_button("‹ Daftar Agent".into(), AgentButton::Page(0))]);
+        BotReply { text, keyboard: Some(json!(rows)), pending_ticket: None }
+    }
+    fn agent_access_menu(&mut self, value: &Value) -> BotReply {
+        self.agent_buttons.clear();
+        let choice = &value["fullAccessChoice"];
+        let Some(number) = choice["number"].as_u64() else {
+            return "Akun tidak tersedia. Kirim /agent untuk melihat daftar terbaru.".into();
+        };
+        let name = clipped(field(choice, "name"), 60);
+        let provider = clipped(field(value, "provider"), 60);
+        let mut text = format!("Pilih mode akses · {name}");
+        if !provider.is_empty() { text.push_str(&format!("\nAgent · {provider}")); }
+        text.push_str("\n\nTanpa akses penuh: Agent tetap bertanya sebelum menjalankan aksi.\nAkses penuh: semua permintaan izin disetujui otomatis.");
+        if choice["defaultFullAccess"] == true {
+            text.push_str("\n\nProfil akun ini disetel akses penuh di Vanta.");
+        }
+        let mut rows = vec![
+            vec![self.agent_button("Tanpa akses penuh".into(), AgentButton::Select(format!("s:{number}")))],
+            vec![self.agent_button("Akses penuh".into(), AgentButton::Select(format!("f:{number}")))],
+        ];
+        if let Some(pnum) = value["providerNumber"].as_u64() {
+            rows.push(vec![self.agent_button("‹ Pilih akun lain".into(), AgentButton::AccountPage(format!("p:{pnum}"), 0))]);
+        } else {
+            rows.push(vec![self.agent_button("‹ Daftar Agent".into(), AgentButton::Page(0))]);
+        }
+        BotReply { text, keyboard: Some(json!(rows)), pending_ticket: None }
+    }
+    fn model_menu(&mut self, value: &Value, page: usize) -> BotReply {
+        const PAGE_SIZE: usize = 8;
+        self.agent_buttons.clear();
+        let Some(models) = value["models"].as_array().filter(|m| !m.is_empty()) else {
+            return "Belum ada model yang diketahui untuk Agent ini. Jalankan sesi Agent dulu di Vanta agar daftar modelnya terbaca.".into();
+        };
+        let agent = clipped(field(value, "agent"), 60);
+        let current = clipped(field(value, "currentLabel"), 80);
+        let pages = models.len().div_ceil(PAGE_SIZE);
+        let page = page.min(pages - 1);
+        let mut text = if agent.is_empty() { "Pilih model".to_string() } else { format!("Pilih model · {agent}") };
+        if pages > 1 { text.push_str(&format!(" · {}/{pages}", page + 1)); }
+        if !current.is_empty() { text.push_str(&format!("\nModel aktif: {current}")); }
+        let mut rows = Vec::new();
+        for model in models.iter().skip(page * PAGE_SIZE).take(PAGE_SIZE) {
+            let Some(number) = model["number"].as_u64() else { continue; };
+            let mark = if model["selected"] == true { "✓ " } else { "" };
+            let label = format!("{mark}{}", clipped(field(model, "label"), 44));
+            rows.push(vec![self.agent_button(label, AgentButton::Model(format!("m:{number}"), 0))]);
+        }
+        let mut nav = Vec::new();
+        if page > 0 { nav.push(self.agent_button("‹ Sebelumnya".into(), AgentButton::Model(String::new(), page - 1))); }
+        if page + 1 < pages { nav.push(self.agent_button("Berikutnya ›".into(), AgentButton::Model(String::new(), page + 1))); }
         if !nav.is_empty() { rows.push(nav); }
         BotReply { text, keyboard: Some(json!(rows)), pending_ticket: None }
     }
@@ -1866,9 +2005,9 @@ mod tests {
             let result = match action {
                 Action::Use { thread } if thread == "old" => json!({"ok":true,"title":"Old"}),
                 Action::Agent { choice } if choice.is_empty() => json!({
-                    "agents":[{"number":2,"name":"MiniMax Code","selected":true}]
+                    "agents":[{"number":2,"name":"MiniMax Code","selected":true,"accounts":1}]
                 }),
-                Action::Agent { choice } if choice == "2" || choice == "MiniMax Code" => json!({"agent":"MiniMax Code"}),
+                Action::Agent { choice } if matches!(choice.as_str(), "2" | "p:2" | "MiniMax Code") => json!({"agent":"MiniMax Code"}),
                 Action::Agent { .. } => json!({"error":"Agent tidak tersedia."}),
                 Action::New { text, project: None } if text == "first" => json!({"id":"fresh","agent":"Test","pending":"fresh"}),
                 Action::Reply { thread, text } => {
@@ -1921,6 +2060,255 @@ mod tests {
         assert!(!Action::New { text: "/shell".into(), project: None }.valid());
         assert!(!Action::New { text: "ok".into(), project: Some("../etc".into()) }.valid());
         assert!(Action::New { text: "ok".into(), project: Some("p1".into()) }.valid());
+        state.disable();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn multi_account_agent_picks_provider_before_account() {
+        let state = TelegramRemote::default();
+        let id = Uuid::new_v4();
+        state.0.lock().unwrap().run = Some(Running {
+            name: "test_bot".into(), id, poller: tokio::spawn(std::future::pending()), ticket: None,
+            pending: HashMap::new(), started: Arc::new(Notify::new()), events: mpsc::channel(1).0,
+        });
+        let bound = Arc::new(Mutex::new(Option::<String>::None));
+        let bound_ref = bound.clone();
+        let bridge = state.clone();
+        let mock: Dispatch = Arc::new(move |ticket, action| {
+            assert!(bridge.claim(&ticket));
+            let result = match action {
+                Action::Agent { choice } if choice.is_empty() => json!({
+                    "agents": [
+                        {"number": 1, "name": "Claude", "selected": false, "accounts": 1},
+                        {"number": 2, "name": "Antigravity", "selected": true, "accounts": 3},
+                    ]
+                }),
+                Action::Agent { choice } if matches!(choice.as_str(), "p:2" | "Antigravity") => json!({
+                    "provider": "Antigravity",
+                    "providerNumber": 2,
+                    "accounts": [
+                        {"number": 1, "name": "Default", "selected": false},
+                        {"number": 2, "name": "work", "selected": true},
+                        {"number": 3, "name": "personal", "selected": false},
+                    ]
+                }),
+                Action::Agent { choice } if choice == "a:3" => json!({
+                    "provider": "Antigravity",
+                    "providerNumber": 2,
+                    "fullAccessChoice": {"number": 3, "name": "personal", "defaultFullAccess": false},
+                }),
+                Action::Agent { choice } if matches!(choice.as_str(), "s:3" | "f:3") => {
+                    *bound_ref.lock().unwrap() = Some("agy-personal".into());
+                    json!({
+                        "agent": "Antigravity (personal)",
+                        "model": "Gemini 4",
+                        "fullAccess": choice == "f:3",
+                    })
+                }
+                _ => panic!("unexpected action"),
+            };
+            bridge.complete(&ticket, result);
+            true
+        });
+        let mut view = BotView::default();
+        let menu = state.execute(&mut view, id, &mock, "test_bot", "/agent").await.unwrap();
+        let rows = menu.keyboard.unwrap();
+        assert_eq!(rows[0][0]["text"], "1. Claude");
+        assert_eq!(rows[0][1]["text"], "✓ 2. Antigravity (3)");
+        let claude_key = rows[0][0]["callback_data"].as_str().unwrap();
+        let agy_key = rows[0][1]["callback_data"].as_str().unwrap();
+        let agy_btn = view.take_agent_button(agy_key).unwrap();
+        assert!(view.take_agent_button(claude_key).is_none());
+
+        // Step 1 -> Step 2 must not bind an account yet.
+        let accounts = state.agent_reply(&mut view, id, &mock, agy_btn).await;
+        assert!(accounts.text.contains("Pilih akun · Antigravity"));
+        assert!(bound.lock().unwrap().is_none());
+        let acc_rows = accounts.keyboard.unwrap();
+        assert_eq!(acc_rows[0][0]["text"], "Default");
+        assert_eq!(acc_rows[1][0]["text"], "✓ work");
+        assert_eq!(acc_rows[2][0]["text"], "personal");
+        assert_eq!(acc_rows[3][0]["text"], "‹ Daftar Agent");
+
+        // Text command "/agent Antigravity" also opens the account menu without binding.
+        let by_name = state.execute(&mut view, id, &mock, "test_bot", "/agent Antigravity").await.unwrap();
+        assert!(by_name.text.contains("Pilih akun · Antigravity"));
+        assert!(bound.lock().unwrap().is_none());
+
+        // Step 2 back button returns to the provider list cleanly.
+        let acc_rows2 = by_name.keyboard.unwrap();
+        let personal_key = acc_rows2[2][0]["callback_data"].as_str().unwrap();
+        let personal_btn = view.take_agent_button(personal_key).unwrap();
+        let prompt = state.agent_reply(&mut view, id, &mock, personal_btn).await;
+        assert!(prompt.text.contains("Pilih mode akses · personal"));
+        assert!(bound.lock().unwrap().is_none());
+        let prompt_rows = prompt.keyboard.unwrap();
+        assert_eq!(prompt_rows[0][0]["text"], "Tanpa akses penuh");
+        assert_eq!(prompt_rows[1][0]["text"], "Akses penuh");
+        assert_eq!(prompt_rows[2][0]["text"], "‹ Pilih akun lain");
+        let safe_key = prompt_rows[0][0]["callback_data"].as_str().unwrap().to_owned();
+        let safe_btn = view.take_agent_button(&safe_key).unwrap();
+        let selected = state.agent_reply(&mut view, id, &mock, safe_btn).await;
+        assert!(selected.text.contains("Agent untuk thread baru · Antigravity (personal)"));
+        assert!(selected.text.contains("tanpa akses penuh"));
+        assert_eq!(bound.lock().unwrap().as_deref(), Some("agy-personal"));
+
+        // Account menu pagination keeps provider context and clears stale buttons.
+        let paged = view.agent_account_menu(&json!({
+            "provider": "Antigravity",
+            "providerNumber": 2,
+            "accounts": (1..=9).map(|i| json!({"number": i, "name": format!("acct-{i}"), "selected": i == 1})).collect::<Vec<_>>()
+        }), 0);
+        let pkb = paged.keyboard.unwrap();
+        assert_eq!(pkb[0][0]["text"], "✓ acct-1");
+        let next_key = pkb[8][0]["callback_data"].as_str().unwrap();
+        assert!(matches!(view.take_agent_button(next_key), Some(AgentButton::AccountPage(ref c, 1)) if c == "p:2"));
+        let page2 = view.agent_account_menu(&json!({
+            "provider": "Antigravity",
+            "providerNumber": 2,
+            "accounts": (1..=9).map(|i| json!({"number": i, "name": format!("acct-{i}"), "selected": i == 1})).collect::<Vec<_>>()
+        }), 1);
+        let p2kb = page2.keyboard.unwrap();
+        assert_eq!(p2kb[0][0]["text"], "acct-9");
+        let back_key = p2kb[2][0]["callback_data"].as_str().unwrap();
+        assert!(matches!(view.take_agent_button(back_key), Some(AgentButton::Page(0))));
+        state.disable();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn account_command_picks_account_for_the_agent_in_use() {
+        let state = TelegramRemote::default();
+        let id = Uuid::new_v4();
+        state.0.lock().unwrap().run = Some(Running {
+            name: "test_bot".into(), id, poller: tokio::spawn(std::future::pending()), ticket: None,
+            pending: HashMap::new(), started: Arc::new(Notify::new()), events: mpsc::channel(1).0,
+        });
+        let bound = Arc::new(Mutex::new(Option::<String>::None));
+        let bound_ref = bound.clone();
+        let bridge = state.clone();
+        let mock: Dispatch = Arc::new(move |ticket, action| {
+            assert!(bridge.claim(&ticket));
+            let result = match action {
+                Action::Account { choice } if choice.is_empty() => json!({
+                    "provider": "Antigravity",
+                    "providerNumber": 2,
+                    "accounts": [
+                        {"number": 1, "name": "Default", "selected": false},
+                        {"number": 2, "name": "work", "selected": true},
+                    ]
+                }),
+                Action::Account { choice } if choice == "1" => json!({
+                    "provider": "Antigravity",
+                    "providerNumber": 2,
+                    "fullAccessChoice": {"number": 1, "name": "Default", "defaultFullAccess": false},
+                }),
+                Action::Agent { choice } if choice == "s:1" => {
+                    *bound_ref.lock().unwrap() = Some("agy-default".into());
+                    json!({"agent": "Antigravity (default)", "model": "Gemini 4", "fullAccess": false})
+                }
+                Action::Agent { choice } if choice == "a:1" => json!({
+                    "provider": "Antigravity",
+                    "providerNumber": 2,
+                    "fullAccessChoice": {"number": 1, "name": "Default", "defaultFullAccess": false},
+                }),
+                Action::Account { .. } => {
+                    json!({"error": "Akun tidak tersedia untuk Agent ini. Kirim /account untuk melihat daftar terbaru."})
+                }
+                _ => panic!("unexpected action"),
+            };
+            bridge.complete(&ticket, result);
+            true
+        });
+        let mut view = BotView::default();
+
+        // /account lists only the accounts of the agent in use; nothing binds yet.
+        let menu = state.execute(&mut view, id, &mock, "test_bot", "/account").await.unwrap();
+        assert!(menu.text.contains("Pilih akun · Antigravity"));
+        let rows = menu.keyboard.unwrap();
+        assert_eq!(rows[0][0]["text"], "Default");
+        assert_eq!(rows[1][0]["text"], "✓ work");
+        assert!(bound.lock().unwrap().is_none());
+
+        // Tapping an account opens the access-mode choice; nothing binds yet.
+        let default_key = rows[0][0]["callback_data"].as_str().unwrap();
+        let default_btn = view.take_agent_button(default_key).unwrap();
+        let prompt = state.agent_reply(&mut view, id, &mock, default_btn).await;
+        assert!(prompt.text.contains("Pilih mode akses · Default"));
+        assert!(bound.lock().unwrap().is_none());
+        let prompt_rows = prompt.keyboard.unwrap();
+        let safe_key = prompt_rows[0][0]["callback_data"].as_str().unwrap().to_owned();
+        let safe_btn = view.take_agent_button(&safe_key).unwrap();
+        let selected = state.agent_reply(&mut view, id, &mock, safe_btn).await;
+        assert!(selected.text.contains("Agent untuk thread baru · Antigravity (default)"));
+        assert_eq!(bound.lock().unwrap().as_deref(), Some("agy-default"));
+
+        // /account <nomor> also asks access mode first, and an unknown one is refused.
+        let by_number = state.execute(&mut view, id, &mock, "test_bot", "/account 1").await.unwrap();
+        assert!(by_number.text.contains("Pilih mode akses · Default"));
+        let missing = state.execute(&mut view, id, &mock, "test_bot", "/account 9").await.unwrap();
+        assert!(missing.text.contains("Akun tidak tersedia"));
+        state.disable();
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn model_command_lists_and_switches_model_for_active_agent() {
+        let state = TelegramRemote::default();
+        let id = Uuid::new_v4();
+        state.0.lock().unwrap().run = Some(Running {
+            name: "test_bot".into(), id, poller: tokio::spawn(std::future::pending()), ticket: None,
+            pending: HashMap::new(), started: Arc::new(Notify::new()), events: mpsc::channel(1).0,
+        });
+        let chosen = Arc::new(Mutex::new(Option::<(String, Option<String>)>::None));
+        let chosen_ref = chosen.clone();
+        let bridge = state.clone();
+        let mock: Dispatch = Arc::new(move |ticket, action| {
+            assert!(bridge.claim(&ticket));
+            let result = match action {
+                Action::Model { choice, thread } if choice.is_empty() => {
+                    assert_eq!(thread.as_deref(), Some("thread-1"));
+                    json!({
+                        "agent": "Antigravity",
+                        "current": "gemini-4",
+                        "currentLabel": "Gemini 4",
+                        "models": [
+                            {"number": 1, "id": "gemini-4", "label": "Gemini 4", "selected": true},
+                            {"number": 2, "id": "gemini-4-pro", "label": "Gemini 4 Pro", "selected": false},
+                        ]
+                    })
+                }
+                Action::Model { choice, thread } if choice == "m:2" => {
+                    *chosen_ref.lock().unwrap() = Some((choice, thread));
+                    json!({"agent": "Antigravity", "model": "Gemini 4 Pro", "modelId": "gemini-4-pro", "live": true})
+                }
+                Action::Model { .. } => {
+                    json!({"error": "Model tidak tersedia untuk Agent ini. Kirim /model untuk melihat daftar model."})
+                }
+                _ => panic!("unexpected action"),
+            };
+            bridge.complete(&ticket, result);
+            true
+        });
+        let mut view = BotView::default();
+        view.active = Some("thread-1".into());
+
+        // /model lists the active Agent's models with the current one marked.
+        let menu = state.execute(&mut view, id, &mock, "test_bot", "/model").await.unwrap();
+        assert!(menu.text.contains("Pilih model · Antigravity"));
+        assert!(menu.text.contains("Model aktif: Gemini 4"));
+        let rows = menu.keyboard.unwrap();
+        assert_eq!(rows[0][0]["text"], "✓ Gemini 4");
+
+        // Tapping another model switches the active thread's model.
+        let key = rows[1][0]["callback_data"].as_str().unwrap();
+        let button = view.take_agent_button(key).unwrap();
+        let switched = state.agent_reply(&mut view, id, &mock, button).await;
+        assert!(switched.text.contains("Model aktif diganti ke Gemini 4 Pro"));
+        assert_eq!(chosen.lock().unwrap().clone(), Some(("m:2".into(), Some("thread-1".into()))));
+
+        // An unknown model is refused and leaves the thread active.
+        let missing = state.execute(&mut view, id, &mock, "test_bot", "/model m:9").await.unwrap();
+        assert!(missing.text.contains("Model tidak tersedia"));
+        assert_eq!(view.active.as_deref(), Some("thread-1"));
         state.disable();
     }
 

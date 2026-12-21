@@ -12,13 +12,14 @@ import { t } from "@/lib/i18n";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import SwitchField from "./SwitchField.vue";
 import {
-  telegramAllThreads, telegramProfile, telegramProfileId, telegramProfiles, telegramSharedIds, telegramWrites,
+  telegramAllThreads, telegramFullAccess, telegramProfile, telegramProfileId, telegramProfiles, telegramSharedIds, telegramWrites,
 } from "@/lib/remoteAccess";
 
 const agentChoice = computed({
   get: () => telegramProfileId.value === null ? "disabled" : telegramProfile.value?.id || "choose",
   set: (value: string) => {
     telegramProfileId.value = value === "disabled" ? null : value === "choose" ? "" : value;
+    telegramFullAccess.value = false;
   },
 });
 
@@ -136,7 +137,7 @@ onUnmounted(() => { clearInterval(timer); token.value = ""; });
 
     <SettingRow
       id="telegram-access" :label="t('Bot Telegram', 'Telegram bot')"
-      :description="t('Gunakan /threads lalu /use 1 untuk melanjutkan chat. Untuk thread baru, pilih Agent lewat /agent lalu kirim /new.', 'Use /threads and /use 1 to resume a chat. For a new thread, choose an agent with /agent and send /new.')"
+      :description="t('Gunakan /threads lalu /use 1 untuk melanjutkan chat. Untuk thread baru, pilih Agent lewat /agent, pilih akunnya, lalu pilih mode akses (penuh atau tanpa akses penuh). Ganti akun Agent yang sedang dipakai dengan /account dan modelnya dengan /model.', 'Use /threads and /use 1 to resume a chat. For a new thread, choose an agent with /agent, choose its account, then choose the access mode (full or without full access). Switch the account of the agent in use with /account and its model with /model.')"
     >
       <div v-if="!status.enabled" class="flex flex-wrap items-center gap-2">
         <Button id="telegram-access" type="submit" form="telegram-config" :disabled="!canStart">

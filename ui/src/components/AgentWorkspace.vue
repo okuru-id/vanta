@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { terminalThread } from "@/lib/terminalAgent";
 import {
-  chooseTelegramAgent, clearTelegramRuntime, remoteSharedIds, remoteWrites,
-  telegramAllThreads, telegramProfile, telegramProfileId, telegramSharedIds, telegramWrites, type RemoteAction,
+  chooseTelegramAccount, chooseTelegramAgent, clearTelegramRuntime, remoteSharedIds, remoteWrites,
+  telegramAccessProfile, telegramAllThreads, telegramModelPick, telegramModels, telegramProfile,
+  telegramProfileId, telegramSharedIds, telegramWrites, type RemoteAction,
 } from "@/lib/remoteAccess";
 import { locked } from "@/lib/master";
-import AppTooltip from "@/components/AppTooltip.vue";
 import StudioLoading from "./StudioLoading.vue";
+import AppTooltip from "@/components/AppTooltip.vue";
 import { isRecordingShortcut, matchesShortcut } from "@/lib/shortcuts";
 import { dbDelete, dbGet, flushDb, useDb } from "@/lib/db";
 import { confirm } from "@/lib/confirm";
@@ -29,6 +30,7 @@ import type { BrowserPick, BrowserTabs } from "./AgentBrowser.vue";
 import SwitchField from "./SwitchField.vue";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -92,6 +94,9 @@ const shownArchivedThreads = computed(() => {
     [thread.title, thread.profile.name, thread.cwd].some(value => value.toLowerCase().includes(query)),
   ) : archivedThreads.value;
 });
+const archivedDate = (thread: AgentThread) => thread.archivedAt
+  ? new Date(thread.archivedAt).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })
+  : "";
 const current = computed(() => archivedIds.value.has(selected.value) ? undefined : threadById.value.get(selected.value));
 const opened = reactive(new Set<string>());
 const mountedThreads = computed(() => [...opened].flatMap(id => {
@@ -992,34 +997,36 @@ function threadMenu(thread: AgentThread, delegationCount = 0): MenuEntry[] {
 /** Hapus thread, thread worker-nya, dan riwayat chatnya. Agent yang berjalan dihentikan saat
  *  chat-nya dilepas. Folder git worktree hanya dihapus bila `withWorktree` (lihat
  *  `agent_worktree_remove`: ditolak git bila masih ada perubahan yang belum di-commit). */
-async function deleteThread(thread: AgentThread, withWorktree = false) {
-  const ids = new Set([thread.id, ...threads.value.filter(x => x.parentId === thread.id).map(x => x.id)]);
-  function canDelete() {
-    if ([...ids].some(inActiveBatch)) {
-      toast.error(t("Hentikan worker dan tunggu batch selesai sebelum menghapus thread.", "Stop the workers and wait for the batch to finish before deleting the thread."));
-      return false;
-    }
-    if (!hasFileDrafts(ids)) return true;
-    toast.error(t("Simpan atau tutup tab yang belum disimpan sebelum menghapus thread.", "Save or discard unsaved tabs before deleting this thread."));
-    return false;
+function threadFamily(roots: AgentThread[]) {
+  const ids = new Set<string>();
+  const queue = roots.map(thread => thread.id);
+  while (queue.length) {
+    const id = queue.pop()!;
+    if (ids.has(id)) continue;
+    ids.add(id);
+    for (const item of threads.value) if (item.parentId === id) queue.push(item.id);
   }
-  if (!canDelete()) return;
-  const workers = ids.size - 1;
-  if (!(await confirm({
-    title: t("Hapus thread?", "Delete thread?"),
-    description: [
-      workers ? t(`${thread.title} dan ${workers} thread worker`, `${thread.title} and ${workers} worker threads`) : thread.title,
-      withWorktree ? t(`Worktree ${thread.cwd} dan branch-nya juga dihapus.`, `The worktree ${thread.cwd} and its branch are also deleted.`) : "",
-    ].filter(Boolean).join(". "),
-    action: t("Hapus", "Delete"),
-    destructive: true,
-  }))) return;
-  if (!canDelete()) return;
-  if (withWorktree && thread.repo) {
-    try {
-      await invoke("agent_worktree_remove", { repo: thread.repo, path: thread.cwd });
-    } catch (e) {
-      return toast.error(t("Gagal menghapus worktree", "Could not delete the worktree"), { description: String(e) });
+  return ids;
+}
+
+function deleteBlocker(ids: Set<string>) {
+  if ([...ids].some(inActiveBatch)) {
+    return t("Hentikan worker dan tunggu batch selesai sebelum menghapus thread.", "Stop the workers and wait for the batch to finish before deleting the thread.");
+  }
+  if (!hasFileDrafts(ids)) return "";
+  return t("Simpan atau tutup tab yang belum disimpan sebelum menghapus thread.", "Save or discard unsaved tabs before deleting this thread.");
+}
+
+async function removeThreads(roots: AgentThread[], withWorktree = false) {
+  const ids = threadFamily(roots);
+  if (withWorktree) {
+    for (const thread of roots) {
+      if (!thread.repo) continue;
+      try {
+        await invoke("agent_worktree_remove", { repo: thread.repo, path: thread.cwd });
+      } catch (e) {
+        return toast.error(t("Gagal menghapus worktree", "Could not delete the worktree"), { description: String(e) });
+      }
     }
   }
   threads.value = threads.value.filter(x => !ids.has(x.id));
@@ -1043,6 +1050,45 @@ async function deleteThread(thread: AgentThread, withWorktree = false) {
       }
     }
   }
+}
+
+async function deleteThread(thread: AgentThread, withWorktree = false) {
+  const ids = threadFamily([thread]);
+  const blocked = deleteBlocker(ids);
+  if (blocked) return void toast.error(blocked);
+  const workers = ids.size - 1;
+  if (!(await confirm({
+    title: t("Hapus thread?", "Delete thread?"),
+    description: [
+      workers ? t(`${thread.title} dan ${workers} thread worker`, `${thread.title} and ${workers} worker threads`) : thread.title,
+      withWorktree ? t(`Worktree ${thread.cwd} dan branch-nya juga dihapus.`, `The worktree ${thread.cwd} and its branch are also deleted.`) : "",
+    ].filter(Boolean).join(". "),
+    action: t("Hapus", "Delete"),
+    destructive: true,
+  }))) return;
+  const recheck = deleteBlocker(ids);
+  if (recheck) return void toast.error(recheck);
+  await removeThreads([thread], withWorktree);
+}
+
+async function deleteAllArchived() {
+  const roots = [...archivedThreads.value];
+  if (!roots.length) return;
+  const ids = threadFamily(roots);
+  const blocked = deleteBlocker(ids);
+  if (blocked) return void toast.error(blocked);
+  if (!(await confirm({
+    title: t("Hapus semua thread arsip?", "Delete all archived threads?"),
+    description: t(
+      `${roots.length} thread arsip beserta riwayat chat dan thread worker-nya akan dihapus permanen. Worktree tidak dihapus.`,
+      `${roots.length} archived threads, their chat history and worker threads will be permanently deleted. Worktrees are kept.`,
+    ),
+    action: t("Hapus semua", "Delete all"),
+    destructive: true,
+  }))) return;
+  const recheck = deleteBlocker(ids);
+  if (recheck) return void toast.error(recheck);
+  await removeThreads(roots);
 }
 
 async function browse() {
@@ -1495,7 +1541,7 @@ async function runTelegramTurn(ticket: string, id: string, text: string) {
 }
 
 function newTelegramThread(text: string, projectKey?: string) {
-  const profile = telegramProfile.value;
+  const profile = telegramAccessProfile.value;
   if (!profile) return { error: "Kirim /agent untuk memilih Agent sebelum membuat thread baru." };
   let cwd = profile.cwd.trim();
   if (projectKey) {
@@ -1518,6 +1564,32 @@ function newTelegramThread(text: string, projectKey?: string) {
 }
 
 type RemoteTicket = { id: string; request: RemoteAction };
+/** /model: ganti model Agent yang aktif (thread aktif, atau Agent pilihan terakhir). */
+async function telegramModel(choice: string, threadId?: string) {
+  const thread = threadId ? threadById.value.get(threadId) : undefined;
+  const profile = (thread && profiles.value.find(p => p.id === thread.profile.id)) || telegramProfile.value;
+  if (!profile) return { error: "Belum ada Agent yang aktif. Kirim /agent untuk memilih Agent." };
+  const chat = thread ? chats.get(thread.id) : undefined;
+  const live = chat?.modelChoices();
+  const current = thread?.lastModel?.trim() || live?.current || profile.defaultModel?.trim() || "";
+  const extra = live?.models ?? [];
+  const trimmed = choice.trim();
+  if (!trimmed) {
+    const models = telegramModels(profile, current, extra);
+    const currentLabel = thread?.lastModelLabel?.trim() || models.find(m => m.selected)?.label || current;
+    return { agent: profile.name, current, currentLabel, models };
+  }
+  const picked = telegramModelPick(profile, current, trimmed, extra);
+  if (!picked) return { error: "Model tidak tersedia untuk Agent ini. Kirim /model untuk melihat daftar model." };
+  profile.defaultModel = picked.id;
+  if (isPi(profile.command)) profile.piProviders = rememberPiModel(profile.piProviders, picked.id);
+  let liveApplied = false;
+  if (thread) {
+    setThreadModel(thread, picked.id, picked.label);
+    if (chat) liveApplied = await chat.applyModel(picked.id);
+  }
+  return { agent: profile.name, model: picked.label || picked.id, modelId: picked.id, live: liveApplied };
+}
 async function remoteAction(channel: RemoteChannel, req: RemoteAction) {
   if (locked.value) return { error: "Vanta terkunci." };
   if (req.action === "list") {
@@ -1538,10 +1610,16 @@ async function remoteAction(channel: RemoteChannel, req: RemoteAction) {
       }),
     };
   }
-  if (req.action === "new" || req.action === "agent") {
+  if (req.action === "model") {
+    if (channel !== remoteChannels.telegram || !telegramWrites.value) return { error: "Aktifkan tindakan jarak jauh untuk Telegram di Vanta." };
+    return telegramModel(req.choice, req.thread);
+  }
+  if (req.action === "new" || req.action === "agent" || req.action === "account") {
     if (channel !== remoteChannels.telegram || !telegramWrites.value) return { error: "Aktifkan tindakan jarak jauh untuk Telegram di Vanta." };
     if (telegramProfileId.value === null) return { error: "Thread baru dinonaktifkan di Preferensi → Akses HP → Telegram." };
-    return req.action === "agent" ? chooseTelegramAgent(req.choice) : newTelegramThread(req.text, req.project);
+    if (req.action === "agent") return chooseTelegramAgent(req.choice);
+    if (req.action === "account") return chooseTelegramAccount(req.choice);
+    return newTelegramThread(req.text, req.project);
   }
   if (!remoteEnabled(channel, req.thread)) return { error: "Thread tidak dibagikan atau sudah diarsipkan." };
   const chat = chats.get(req.thread);
@@ -1775,37 +1853,95 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
                   ><Archive /></Button>
                 </AppTooltip>
               </DialogTrigger>
-              <DialogContent class="w-[calc(100%-2rem)] sm:max-w-md">
-                <DialogHeader>
-                  <DialogTitle>{{ t("Arsip thread", "Archived threads") }}</DialogTitle>
-                  <DialogDescription>{{ t("Riwayat dan worktree tetap tersimpan. Pulihkan thread untuk membukanya lagi.", "History and worktrees are kept. Restore a thread to reopen it.") }}</DialogDescription>
+              <DialogContent class="w-[calc(100%-2rem)] gap-0 overflow-hidden p-0 sm:max-w-lg">
+                <DialogHeader class="gap-0 border-b bg-muted/20 px-5 py-4 pr-12">
+                  <div class="flex items-start gap-3">
+                    <span class="grid size-9 shrink-0 place-items-center rounded-lg border bg-background text-muted-foreground shadow-xs" aria-hidden="true">
+                      <Archive class="size-4" />
+                    </span>
+                    <div class="min-w-0 flex-1 space-y-1">
+                      <DialogTitle class="flex flex-wrap items-center gap-2 text-base">
+                        {{ t("Arsip thread", "Archived threads") }}
+                        <Badge v-if="archivedThreads.length" variant="secondary" class="h-5 px-1.5 text-[11px] tabular-nums">{{ archivedThreads.length }}</Badge>
+                      </DialogTitle>
+                      <DialogDescription class="text-xs leading-relaxed">
+                        {{ t("Thread arsip tidak tampil di daftar. Pulihkan untuk membukanya lagi, atau hapus permanen beserta riwayat chatnya.", "Archived threads are hidden from the list. Restore one to reopen it, or delete it permanently along with its chat history.") }}
+                      </DialogDescription>
+                    </div>
+                  </div>
                 </DialogHeader>
-                <Input
-                  v-if="archivedThreads.length"
-                  v-model="archiveSearch"
-                  type="search"
-                  :aria-label="t('Cari arsip', 'Search archive')"
-                  :placeholder="t('Cari arsip…', 'Search archive…')"
-                />
-                <ul v-if="shownArchivedThreads.length" class="overlay-scroll max-h-[50vh] space-y-1 overflow-y-auto">
-                  <li v-for="thread in shownArchivedThreads" :key="thread.id" class="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 hover:bg-accent/40">
+                <div v-if="archivedThreads.length" class="px-5 py-3">
+                  <div class="relative">
+                    <Search class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                    <Input
+                      v-model="archiveSearch"
+                      type="search"
+                      class="h-8 pl-8 text-sm"
+                      :aria-label="t('Cari arsip', 'Search archive')"
+                      :placeholder="t('Cari arsip…', 'Search archive…')"
+                    />
+                  </div>
+                </div>
+                <ul v-if="shownArchivedThreads.length" class="overlay-scroll max-h-[50vh] space-y-1.5 overflow-y-auto px-5 pb-4">
+                  <li
+                    v-for="thread in shownArchivedThreads"
+                    :key="thread.id"
+                    class="flex min-w-0 items-center gap-3 rounded-lg border border-border/60 bg-card px-3 py-2.5 transition-colors hover:border-border hover:bg-accent/40"
+                  >
+                    <span class="grid size-7 shrink-0 place-items-center rounded-md bg-muted/40 ring-1 ring-border/50" aria-hidden="true">
+                      <AgentLogo :name="thread.profile.name" :command="thread.profile.command" class="size-4" />
+                    </span>
                     <div class="min-w-0 flex-1">
                       <AppTooltip :text="thread.title"><p class="truncate text-sm font-medium">{{ thread.title }}</p></AppTooltip>
-                      <AppTooltip :text="thread.cwd"><p class="truncate text-xs text-muted-foreground">{{ thread.profile.name }} · {{ projectName(projectPath(thread)) }}</p></AppTooltip>
+                      <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                        <span class="truncate">{{ thread.profile.name }}</span>
+                        <span aria-hidden="true">·</span>
+                        <AppTooltip :text="thread.cwd"><span class="truncate">{{ projectName(projectPath(thread)) }}</span></AppTooltip>
+                        <template v-if="archivedDate(thread)">
+                          <span aria-hidden="true">·</span>
+                          <span class="shrink-0 tabular-nums">{{ archivedDate(thread) }}</span>
+                        </template>
+                      </div>
                     </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      class="h-7 shrink-0"
-                      :aria-label="t(`Pulihkan ${thread.title}`, `Restore ${thread.title}`)"
-                      @click="restoreThread(thread)"
-                    ><ArchiveRestore />{{ t("Pulihkan", "Restore") }}</Button>
+                    <div class="flex shrink-0 items-center gap-1">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        class="h-7 gap-1 px-2 text-xs"
+                        :aria-label="t(`Pulihkan ${thread.title}`, `Restore ${thread.title}`)"
+                        @click="restoreThread(thread)"
+                      ><ArchiveRestore class="size-3.5" /><span class="hidden sm:inline">{{ t("Pulihkan", "Restore") }}</span></Button>
+                      <AppTooltip :text="t('Hapus permanen', 'Delete permanently')">
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="ghost"
+                          class="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                          :aria-label="t(`Hapus ${thread.title}`, `Delete ${thread.title}`)"
+                          @click="deleteThread(thread)"
+                        ><Trash2 /></Button>
+                      </AppTooltip>
+                    </div>
                   </li>
                 </ul>
-                <p v-else class="py-3 text-sm text-muted-foreground">
+                <p v-else class="px-5 pt-2 pb-6 text-center text-sm text-muted-foreground">
                   {{ archiveSearch.trim() ? t("Tidak ada hasil.", "No results.") : t("Belum ada thread yang diarsipkan.", "No archived threads yet.") }}
                 </p>
+                <DialogFooter v-if="archivedThreads.length" class="gap-2 border-t bg-muted/20 px-5 py-3 sm:justify-between">
+                  <span class="text-xs text-muted-foreground tabular-nums">
+                    {{ archiveSearch.trim()
+                      ? t(`${shownArchivedThreads.length} dari ${archivedThreads.length} thread`, `${shownArchivedThreads.length} of ${archivedThreads.length} threads`)
+                      : t(`${archivedThreads.length} thread diarsipkan`, `${archivedThreads.length} archived threads`) }}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    class="h-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    @click="deleteAllArchived"
+                  ><Trash2 />{{ t("Hapus semua", "Delete all") }}</Button>
+                </DialogFooter>
               </DialogContent>
             </Dialog>
           </div>

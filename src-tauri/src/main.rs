@@ -197,6 +197,11 @@ fn main() {
             }
         })
         .setup(|app| {
+            // Tanpa master password basis data langsung terbuka: jalankan retensi riwayat
+            // agent di latar belakang. Dengan master password, dijalankan setelah unlock.
+            if db::master_status().map(|status| status.unlocked).unwrap_or(false) {
+                db::schedule_history_trim();
+            }
             activity_log::ActivityLog::start(app.handle());
             browser::start_mcp(app.handle().clone());
             task::init_notifications(app.handle());
@@ -266,6 +271,7 @@ fn main() {
             db::chat_history_detail,
             db::remote_chat_tail,
             db::chat_history_save,
+            db::chat_history_trim,
             pets::pets_list,
             pets::pet_sheet,
             pets::pet_import,
@@ -279,6 +285,8 @@ fn main() {
             db::master_change,
             db::master_disable,
             db::master_reset,
+            db::db_backup,
+            db::db_restore,
             autostart_enabled,
             set_autostart,
             profile::list_profiles,

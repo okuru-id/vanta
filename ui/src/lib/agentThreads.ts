@@ -45,6 +45,8 @@ export interface AgentProfile {
   group?: string;
   /** Semua permintaan izin tool disetujui otomatis (agy juga dijalankan dengan --dangerously-skip-permissions). */
   bypass?: boolean;
+  /** Snapshot thread dari Telegram yang dipilih pengguna dengan akses penuh. */
+  telegramFullAccess?: boolean;
 }
 
 export interface OrchestratorWorkflowNode {

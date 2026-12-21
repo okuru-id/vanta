@@ -59,17 +59,24 @@ pub(crate) fn db() -> Result<&'static Mutex<Connection>, String> {
         return Ok(c);
     }
     let path = db_path();
+    let conn = open_fresh(&path)?;
+    ENABLED.store(read_master(&conn)?.is_some(), Ordering::SeqCst);
+    Ok(DB.get_or_init(|| Mutex::new(conn)))
+}
+
+/// Buka koneksi ke `path`, pasang PRAGMA, dan buat tabel bila belum ada.
+fn open_fresh(path: &std::path::Path) -> Result<Connection, String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let mut conn = Connection::open(&path).map_err(|e| e.to_string())?;
+    let mut conn = Connection::open(path).map_err(|e| e.to_string())?;
     // Proses lain (askpass SSH) atau pembukaan bersamaan menunggu, bukan gagal "database is locked".
     conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| e.to_string())?;
     // Berisi config koneksi: hanya pemilik yang boleh membaca.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
     // secure_delete: isi yang dihapus atau ditimpa diisi nol, tidak tertinggal di file.
     // cache_size=-1024 & temp_store=FILE membatasi jejak RAM SQLite di proses desktop (~1 MiB).
@@ -91,8 +98,7 @@ pub(crate) fn db() -> Result<&'static Mutex<Connection>, String> {
     .map_err(|e| e.to_string())?;
     conn.execute_batch(crate::activity_log::SCHEMA).map_err(|e| e.to_string())?;
     migrate_task_children(&mut conn).map_err(|e| e.to_string())?;
-    ENABLED.store(read_master(&conn)?.is_some(), Ordering::SeqCst);
-    Ok(DB.get_or_init(|| Mutex::new(conn)))
+    Ok(conn)
 }
 
 fn migrate_task_children(conn: &mut Connection) -> rusqlite::Result<()> {
@@ -324,6 +330,7 @@ fn migrate_background(c: &Connection, key: &[u8; 32]) -> Result<(), String> {
 pub fn master_unlock(app: tauri::AppHandle, password: String) -> Result<(), String> {
     unlock_with(&password)?;
     crate::tray::sync_profiles(&app);
+    schedule_history_trim();
     Ok(())
 }
 
@@ -423,6 +430,143 @@ pub fn master_reset(app: tauri::AppHandle) -> Result<(), String> {
     reset_db()?;
     crate::tray::sync_profiles(&app);
     Ok(())
+}
+
+// ---------------------------------------------------------------- backup
+
+/// Hasil backup: lokasi file, ukuran database asli, dan ukuran file terkompresi.
+#[derive(Serialize)]
+pub struct BackupInfo {
+    pub path: String,
+    pub bytes: u64,
+    pub compressed: u64,
+}
+
+fn gzip_file(src: &std::path::Path, dest: &std::path::Path) -> Result<u64, String> {
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::{copy, BufReader, BufWriter, Write};
+    if let Some(dir) = dest.parent() {
+        if !dir.as_os_str().is_empty() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+    }
+    let mut reader = BufReader::new(std::fs::File::open(src).map_err(|e| e.to_string())?);
+    let mut encoder = GzEncoder::new(
+        BufWriter::new(std::fs::File::create(dest).map_err(|e| e.to_string())?),
+        Compression::new(6),
+    );
+    copy(&mut reader, &mut encoder).map_err(|e| e.to_string())?;
+    encoder.finish().map_err(|e| e.to_string())?.flush().map_err(|e| e.to_string())?;
+    // Berisi rahasia (walau terenkripsi bila master password aktif).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(std::fs::metadata(dest).map_err(|e| e.to_string())?.len())
+}
+
+/// Salin vanta.db secara konsisten lewat VACUUM INTO lalu kompres gzip ke `dest`.
+pub(crate) fn backup_to(dest: &std::path::Path) -> Result<BackupInfo, String> {
+    let path = db_path();
+    if dest == path {
+        return Err(tr("Tujuan backup tidak boleh file database itu sendiri", "The backup target cannot be the database file itself").into());
+    }
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let raw = tmp.path().join("vanta.db");
+    {
+        // VACUUM INTO membuat salinan konsisten (termasuk isi WAL) tanpa mengganggu db aktif.
+        let c = db()?.lock().unwrap();
+        c.prepare("VACUUM INTO ?1")
+            .map_err(|e| e.to_string())?
+            .execute([raw.to_string_lossy().to_string()])
+            .map_err(|e| e.to_string())?;
+    }
+    let bytes = std::fs::metadata(&raw).map_err(|e| e.to_string())?.len();
+    let compressed = gzip_file(&raw, dest)?;
+    Ok(BackupInfo { path: dest.to_string_lossy().into_owned(), bytes, compressed })
+}
+
+/// Simpan backup terkompresi (.db.gz). `dest` dipilih pengguna lewat dialog.
+#[tauri::command(async)]
+pub fn db_backup(dest: String) -> Result<BackupInfo, String> {
+    backup_to(std::path::Path::new(&dest))
+}
+
+fn unpack_backup(src: &std::path::Path, out: &std::path::Path) -> Result<(), String> {
+    use std::io::{copy, BufReader, BufWriter, Read, Write};
+    let mut magic = [0u8; 16];
+    let mut f = std::fs::File::open(src).map_err(|e| {
+        format!("{}: {e}", tr("Gagal membuka file backup", "Failed to open the backup file"))
+    })?;
+    let n = f.read(&mut magic).map_err(|e| e.to_string())?;
+    drop(f);
+    let mut input = BufReader::new(std::fs::File::open(src).map_err(|e| e.to_string())?);
+    let mut output = BufWriter::new(std::fs::File::create(out).map_err(|e| e.to_string())?);
+    if n >= 2 && magic[..2] == [0x1f, 0x8b] {
+        copy(&mut flate2::read::GzDecoder::new(&mut input), &mut output).map_err(|_| {
+            tr("File backup .gz rusak atau terpotong", "The .gz backup file is damaged or truncated").to_string()
+        })?;
+    } else if magic[..n].starts_with(b"SQLite format 3\0") {
+        // Salinan .db tanpa kompresi tetap diterima.
+        copy(&mut input, &mut output).map_err(|e| e.to_string())?;
+    } else {
+        return Err(tr("File bukan backup database Vanta", "The file is not a Vanta database backup").into());
+    }
+    output.flush().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn validate_backup(path: &std::path::Path) -> Result<(), String> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| e.to_string())?;
+    let check: String = conn
+        .query_row("PRAGMA quick_check", [], |r| r.get(0))
+        .map_err(|_| tr("File bukan database SQLite yang valid", "The file is not a valid SQLite database").to_string())?;
+    if check != "ok" {
+        return Err(tr("Database di file backup rusak", "The database in the backup file is corrupted").into());
+    }
+    for table in ["kv", "profiles", "secrets", "meta"] {
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+                [table],
+                |r| r.get(0),
+            )
+            .unwrap_or(false);
+        if !exists {
+            return Err(tr("File bukan backup database Vanta", "The file is not a Vanta database backup").into());
+        }
+    }
+    Ok(())
+}
+
+/// Ganti isi database aktif dengan isi file backup. Koneksi dibuka ulang; pemanggil
+/// perlu memulai ulang aplikasi agar semua data di memori dibaca ulang.
+pub(crate) fn restore_from(src: &std::path::Path) -> Result<(), String> {
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let unpacked = tmp.path().join("vanta.db");
+    unpack_backup(src, &unpacked)?;
+    validate_backup(&unpacked)?;
+    let path = db_path();
+    let mut guard = db()?.lock().unwrap();
+    // Ganti sementara dengan koneksi in-memory supaya koneksi file tertutup (WAL ikut ditutup).
+    *guard = Connection::open_in_memory().map_err(|e| e.to_string())?;
+    std::fs::copy(&unpacked, &path).map_err(|e| e.to_string())?;
+    for side in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{side}", path.to_string_lossy()));
+    }
+    *guard = open_fresh(&path)?;
+    ENABLED.store(read_master(&guard)?.is_some(), Ordering::SeqCst);
+    *KEY.lock().unwrap() = None;
+    Ok(())
+}
+
+/// Pulihkan vanta.db dari file backup lalu mulai ulang Vanta.
+#[tauri::command(async)]
+pub fn db_restore(app: tauri::AppHandle, src: String) -> Result<(), String> {
+    restore_from(std::path::Path::new(&src))?;
+    app.restart()
 }
 
 // ---------------------------------------------------------------- kv
@@ -760,6 +904,256 @@ pub fn chat_history_save(thread: String, updates: Vec<(usize, String)>) -> Resul
         kv_write(&tx, &format!("{prefix}{index:020}"), Some(&value))?;
     }
     tx.commit().map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------- retensi riwayat agent
+
+/// Riwayat agent adalah porsi terbesar database: payload tool (gambar base64, keluaran
+/// berkas besar) per entri bisa beberapa MB. Retensi menyimpan `keep` entri terbaru
+/// tiap thread apa adanya dan meringkas entri yang lebih tua, sehingga backup tetap kecil.
+pub(crate) const HISTORY_KEEP_ENTRIES: usize = 50;
+/// Entri lama di bawah ukuran ini tidak perlu disentuh.
+const HISTORY_TRIM_MIN_BYTES: usize = 4096;
+/// Batas teks yang disimpan pada entri lama; sisanya diganti penanda.
+const HISTORY_TRIM_TEXT_CHARS: usize = 4096;
+const HISTORY_TRIM_THOUGHT_CHARS: usize = 160;
+const HISTORY_TRIM_KEY: &str = "history-trim";
+const HISTORY_TRIM_VERSION: &str = "1";
+/// Retensi otomatis berjalan paling sering sekali seminggu.
+const HISTORY_TRIM_INTERVAL: u64 = 7 * 24 * 60 * 60;
+
+#[derive(Serialize, Default)]
+pub struct HistoryTrim {
+    /// Jumlah entri lama yang diringkas.
+    pub entries: u64,
+    /// Perkiraan byte yang dihemat (sebelum enkripsi).
+    pub saved_bytes: u64,
+}
+
+fn valid_thread_id(thread: &str) -> bool {
+    !thread.is_empty() && thread.len() <= 80
+        && thread.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
+fn clip_chars(text: &str, max: usize) -> Option<String> {
+    if text.chars().count() <= max { return None; }
+    Some(text.chars().take(max).collect::<String>() + "\n[…]")
+}
+
+/// Proyeksi ringan untuk entri lama; `None` bila entri sudah cukup kecil atau tak dikenal.
+fn shrunk_history_entry(raw: &str, index: usize) -> Option<String> {
+    if raw.len() <= HISTORY_TRIM_MIN_BYTES { return None; }
+    let mut entry: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if entry["role"] == "tool" {
+        // Kartu yang dipakai halaman riwayat sudah membuang semua isi tool yang besar.
+        let mut card = history_card(raw, index, true).ok()?;
+        let tool = card["tool"].as_object_mut()?;
+        tool.remove("detailIndex");
+        let notice = trf!(
+            "Detail tool ini diringkas karena riwayat lama ({} KB).",
+            "This tool's detail was compacted as old history ({} KB).",
+            raw.len() / 1024
+        );
+        tool.insert("content".into(), serde_json::json!([
+            {"type":"content","content":{"type":"text","text":notice}}
+        ]));
+        let shrunk = serde_json::to_string(&card).ok()?;
+        return (shrunk.len() < raw.len()).then_some(shrunk);
+    }
+    let role = entry["role"].as_str().unwrap_or_default().to_string();
+    let fields = entry.as_object_mut()?;
+    match role.as_str() {
+        "user" => {
+            fields.remove("picks");
+            if let Some(quotes) = fields.get_mut("quotes").and_then(serde_json::Value::as_array_mut) {
+                for quote in quotes {
+                    if let Some(image) = quote.get_mut("image").and_then(serde_json::Value::as_object_mut) {
+                        image.remove("url");
+                    }
+                }
+            }
+        }
+        "thought" => {
+            if let Some(text) = fields.get("text").and_then(serde_json::Value::as_str) {
+                if let Some(cut) = clip_chars(text, HISTORY_TRIM_THOUGHT_CHARS) {
+                    fields.insert("text".into(), cut.into());
+                }
+            }
+        }
+        _ => {}
+    }
+    if role != "thought" {
+        if let Some(text) = fields.get("text").and_then(serde_json::Value::as_str) {
+            if let Some(cut) = clip_chars(text, HISTORY_TRIM_TEXT_CHARS) {
+                fields.insert("text".into(), cut.into());
+            }
+        }
+    }
+    let shrunk = serde_json::to_string(&entry).ok()?;
+    (shrunk.len() < raw.len()).then_some(shrunk)
+}
+
+/// Ringkas riwayat agent yang lebih tua dari `keep` entri terbaru per thread.
+pub(crate) fn trim_agent_history(keep: usize) -> Result<HistoryTrim, String> {
+    require_unlocked()?;
+    let keep = keep.max(1);
+    let (legacy_keys, patch_keys) = {
+        let c = db()?.lock().unwrap();
+        let mut st = c.prepare("SELECT key FROM kv WHERE key GLOB 'vanta-agent-history-*'").map_err(|e| e.to_string())?;
+        let legacy_keys = st.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        let mut st = c.prepare("SELECT key FROM kv WHERE key GLOB 'agent-history/*'").map_err(|e| e.to_string())?;
+        let patch_keys = st.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        (legacy_keys, patch_keys)
+    };
+    let mut legacy_by_thread: HashMap<String, String> = HashMap::new();
+    for key in legacy_keys {
+        if let Some(thread) = key.strip_prefix("vanta-agent-history-") {
+            if valid_thread_id(thread) {
+                legacy_by_thread.insert(thread.to_string(), key);
+            }
+        }
+    }
+    let mut patches: HashMap<String, Vec<(String, usize)>> = HashMap::new();
+    for key in patch_keys {
+        let Some(rest) = key.strip_prefix("agent-history/") else { continue };
+        let Some((thread, index)) = rest.split_once('/') else { continue };
+        if !valid_thread_id(thread) { continue; }
+        let Ok(index) = index.parse::<usize>() else { continue };
+        patches.entry(thread.to_string()).or_default().push((key, index));
+    }
+    let mut threads: std::collections::BTreeSet<String> = legacy_by_thread.keys().cloned().collect();
+    threads.extend(patches.keys().cloned());
+
+    let mut report = HistoryTrim::default();
+    for thread in threads {
+        let legacy_key = legacy_by_thread.get(&thread);
+        let thread_patches = patches.get(&thread).map(Vec::as_slice).unwrap_or(&[]);
+        // Baris terenkripsi asli dipakai untuk memastikan baris belum berubah saat ditulis ulang.
+        let (legacy_plain, legacy_stored) = match legacy_key {
+            Some(key) => {
+                let c = db()?.lock().unwrap();
+                let stored: Option<String> = c
+                    .query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| r.get(0))
+                    .optional().map_err(|e| e.to_string())?;
+                match stored {
+                    Some(stored) => (Some(open("kv", key, stored.clone())?), Some(stored)),
+                    None => (None, None),
+                }
+            }
+            None => (None, None),
+        };
+        let legacy_len = legacy_plain.as_deref()
+            .and_then(|plain| serde_json::from_str::<Vec<&RawValue>>(plain).ok())
+            .map(|entries| entries.len()).unwrap_or(0);
+        let max_patch = thread_patches.iter().map(|(_, index)| *index).max();
+        let total = legacy_len.max(max_patch.map_or(0, |index| index.saturating_add(1)));
+        if total <= keep { continue; }
+        let cutoff = total - keep;
+
+        if let (Some(key), Some(plain), Some(stored)) = (legacy_key, legacy_plain.as_deref(), legacy_stored.as_deref()) {
+            if plain.len() > HISTORY_TRIM_MIN_BYTES {
+                if let Ok(mut values) = serde_json::from_str::<Vec<serde_json::Value>>(plain) {
+                    let mut changed = 0u64;
+                    let mut saved = 0u64;
+                    for (index, value) in values.iter_mut().enumerate().take(cutoff) {
+                        let raw = value.to_string();
+                        let Some(shrunk) = shrunk_history_entry(&raw, index) else { continue };
+                        let Ok(next) = serde_json::from_str::<serde_json::Value>(&shrunk) else { continue };
+                        saved += raw.len().saturating_sub(shrunk.len()) as u64;
+                        *value = next;
+                        changed += 1;
+                    }
+                    if changed > 0 {
+                        let text = serde_json::to_string(&values).map_err(|e| e.to_string())?;
+                        let c = db()?.lock().unwrap();
+                        let current: Option<String> = c
+                            .query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| r.get(0))
+                            .optional().map_err(|e| e.to_string())?;
+                        if current.as_deref() == Some(stored) {
+                            kv_write(&c, key, Some(&text))?;
+                            report.entries += changed;
+                            report.saved_bytes += saved;
+                        }
+                    }
+                }
+            }
+        }
+
+        for (key, index) in thread_patches {
+            if *index >= cutoff { continue; }
+            let c = db()?.lock().unwrap();
+            let stored: Option<String> = c
+                .query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| r.get(0))
+                .optional().map_err(|e| e.to_string())?;
+            let Some(stored) = stored else { continue };
+            let plain = open("kv", key, stored)?;
+            let Some(shrunk) = shrunk_history_entry(&plain, *index) else { continue };
+            report.saved_bytes += plain.len().saturating_sub(shrunk.len()) as u64;
+            kv_write(&c, key, Some(&shrunk))?;
+            report.entries += 1;
+        }
+    }
+    if report.saved_bytes > 0 {
+        // Kembalikan halaman kosong ke sistem berkas, bukan hanya menandainya bebas.
+        let c = db()?.lock().unwrap();
+        compact(&c);
+    }
+    Ok(report)
+}
+
+fn history_trim_due(c: &Connection) -> bool {
+    let stored: Option<String> = c
+        .query_row("SELECT value FROM meta WHERE key = ?1", [HISTORY_TRIM_KEY], |r| r.get(0))
+        .optional().ok().flatten();
+    let Some(stored) = stored else { return true };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&stored) else { return true };
+    if value["v"].as_str() != Some(HISTORY_TRIM_VERSION) { return true; }
+    let observed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    observed.saturating_sub(value["at"].as_u64().unwrap_or(0)) >= HISTORY_TRIM_INTERVAL
+}
+
+fn mark_history_trimmed(c: &Connection) {
+    let observed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let value = format!("{{\"v\":\"{HISTORY_TRIM_VERSION}\",\"at\":{observed}}}");
+    let _ = c.execute(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2",
+        params![HISTORY_TRIM_KEY, value],
+    );
+}
+
+/// Retensi riwayat otomatis di latar belakang, paling sering sekali seminggu.
+pub(crate) fn schedule_history_trim() {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING.swap(true, Ordering::SeqCst) { return; }
+    std::thread::spawn(|| {
+        let result = (|| -> Result<(), String> {
+            {
+                let c = db()?.lock().unwrap();
+                if !history_trim_due(&c) { return Ok(()); }
+            }
+            let _report = trim_agent_history(HISTORY_KEEP_ENTRIES)?;
+            let c = db()?.lock().unwrap();
+            mark_history_trimmed(&c);
+            Ok(())
+        })();
+        if let Err(error) = result {
+            eprintln!("Vanta history retention: {error}");
+        }
+        RUNNING.store(false, Ordering::SeqCst);
+    });
+}
+
+/// Ringkas payload riwayat agent yang lebih tua dari entri terbaru tiap thread.
+#[tauri::command(async)]
+pub fn chat_history_trim() -> Result<HistoryTrim, String> {
+    let report = trim_agent_history(HISTORY_KEEP_ENTRIES)?;
+    let c = db()?.lock().unwrap();
+    mark_history_trimmed(&c);
+    Ok(report)
 }
 
 /// Seperti `is_locked`, untuk dipanggil saat koneksi sudah dipegang.
@@ -1188,5 +1582,147 @@ mod tests {
         kv_set(BACKGROUND_KEY.into(), None).unwrap();
         kv_set("vanta-m-snippets".into(), None).unwrap();
         profiles_store(&[], SecretChange::Keep).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+
+    fn big_tool(id: &str) -> String {
+        serde_json::json!({
+            "role": "tool",
+            "tool": {
+                "toolCallId": id,
+                "title": "browser screenshot",
+                "status": "completed",
+                "content": [{"type":"content","content":{"type":"image","mimeType":"image/png","data":"A".repeat(20_000)}}],
+            }
+        }).to_string()
+    }
+
+    fn patch_key(thread: &str, index: usize) -> String {
+        format!("{}{index:020}", chat_history_range(thread).0)
+    }
+
+    #[test]
+    fn retensi_meringkas_entri_lama_dan_menjaga_yang_baru() {
+        let _s = TEST_DB_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let thread = "retensi-thread";
+        let legacy_key = format!("vanta-agent-history-{thread}");
+        // Baris lama berisi indeks 0; indeks 1..=3 ditulis sebagai baris patch.
+        kv_write(&db().unwrap().lock().unwrap(), &legacy_key, Some(&format!("[{}]", big_tool("lama")))).unwrap();
+        kv_write(&db().unwrap().lock().unwrap(), &patch_key(thread, 1), Some(&big_tool("e1"))).unwrap();
+        let long_answer = serde_json::json!({"role":"agent","text":"x".repeat(12_000)}).to_string();
+        kv_write(&db().unwrap().lock().unwrap(), &patch_key(thread, 2), Some(&long_answer)).unwrap();
+        kv_write(&db().unwrap().lock().unwrap(), &patch_key(thread, 3), Some(&big_tool("e3"))).unwrap();
+
+        // keep = 2 → indeks 0 dan 1 diringkas; indeks 2 dan 3 tidak disentuh.
+        let report = trim_agent_history(2).unwrap();
+        assert_eq!(report.entries, 2, "indeks 0 (baris lama) dan 1 diringkas");
+        assert!(report.saved_bytes > 10_000);
+
+        // Entri lama menjadi kartu tool dengan toolCallId yang sama dan tanpa gambar.
+        {
+            let c = db().unwrap().lock().unwrap();
+            let key = patch_key(thread, 1);
+            let old = open("kv", &key, c.query_row("SELECT value FROM kv WHERE key = ?1", [&key], |r| r.get(0)).unwrap()).unwrap();
+            let entry: serde_json::Value = serde_json::from_str(&old).unwrap();
+            assert_eq!(entry["tool"]["toolCallId"], "e1");
+            assert!(entry["tool"].get("detailIndex").is_none());
+            assert!(entry["tool"]["content"][0]["content"]["text"].as_str().unwrap().contains("diringkas"));
+            assert!(!old.contains(&"A".repeat(1000)));
+        }
+        // Indeks terbaru tidak disentuh.
+        {
+            let c = db().unwrap().lock().unwrap();
+            let key = patch_key(thread, 3);
+            let fresh = open("kv", &key, c.query_row("SELECT value FROM kv WHERE key = ?1", [&key], |r| r.get(0)).unwrap()).unwrap();
+            assert!(fresh.contains(&"A".repeat(1000)));
+            let key = patch_key(thread, 2);
+            let answer = open("kv", &key, c.query_row("SELECT value FROM kv WHERE key = ?1", [&key], |r| r.get(0)).unwrap()).unwrap();
+            assert_eq!(answer, long_answer);
+        }
+
+        // keep = 1 → jawaban panjang pada indeks 2 kini ikut dipangkas dengan penanda.
+        let tighter = trim_agent_history(1).unwrap();
+        assert_eq!(tighter.entries, 1);
+        {
+            let c = db().unwrap().lock().unwrap();
+            let key = patch_key(thread, 2);
+            let answer = open("kv", &key, c.query_row("SELECT value FROM kv WHERE key = ?1", [&key], |r| r.get(0)).unwrap()).unwrap();
+            let entry: serde_json::Value = serde_json::from_str(&answer).unwrap();
+            assert!(entry["text"].as_str().unwrap().ends_with("[…]"));
+            assert!(entry["text"].as_str().unwrap().chars().count() < 4200);
+        }
+        // Idempoten: tidak ada yang berubah lagi.
+        assert_eq!(trim_agent_history(1).unwrap().entries, 0);
+
+        // Riwayat tetap terbaca utuh dari sisi halaman: 4 entri, indeks 0 dari baris lama.
+        {
+            let c = db().unwrap().lock().unwrap();
+            let page = history_page(&c, thread, None, None).unwrap();
+            let parsed: serde_json::Value = serde_json::from_slice(&page).unwrap();
+            let entries = parsed["entries"].as_array().unwrap();
+            assert_eq!(entries.len(), 4);
+            // Kartu tool pada indeks lama tidak lagi mengaku bergambar.
+            assert_eq!(entries[0]["tool"]["hasImage"], false);
+            assert_eq!(entries[3]["tool"]["hasImage"], true);
+            let raw = history_detail(&c, thread, 0).unwrap();
+            let entry: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+            assert_eq!(entry["tool"]["toolCallId"], "lama");
+        }
+        kv_write(&db().unwrap().lock().unwrap(), &legacy_key, None).unwrap();
+        for index in 1..=3 {
+            let key = patch_key(thread, index);
+            kv_write(&db().unwrap().lock().unwrap(), &key, None).unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    fn tmp(path: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("vanta-backup-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(path)
+    }
+
+    #[test]
+    fn backup_terkompresi_dan_restore() {
+        let _s = TEST_DB_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        kv_set("vanta-backup-uji".into(), Some("isi-awal".into())).unwrap();
+        let file = tmp("vanta.db.gz");
+        let info = backup_to(&file).unwrap();
+        let data = std::fs::read(&file).unwrap();
+        assert_eq!(&data[..2], &[0x1f, 0x8b], "backup harus gzip");
+        assert_eq!(info.compressed, data.len() as u64);
+        assert!(info.compressed <= info.bytes, "hasil kompresi tidak boleh lebih besar dari aslinya");
+
+        kv_set("vanta-backup-uji".into(), Some("diubah".into())).unwrap();
+        restore_from(&file).unwrap();
+        assert_eq!(kv_get("vanta-backup-uji".into()).unwrap().as_deref(), Some("isi-awal"));
+
+        kv_set("vanta-backup-uji".into(), None).unwrap();
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn restore_menolak_file_asing_dan_rusak() {
+        let file = tmp("asing.bin");
+        std::fs::write(&file, b"bukan backup").unwrap();
+        assert!(restore_from(&file).is_err());
+
+        // Gzip berisi teks yang bukan database.
+        let gz = tmp("palsu.db.gz");
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut enc, b"halo dunia").unwrap();
+        std::fs::write(&gz, enc.finish().unwrap()).unwrap();
+        assert!(restore_from(&gz).is_err());
+
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(&gz);
     }
 }
