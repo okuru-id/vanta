@@ -1,22 +1,24 @@
 import { computed, ref } from "vue";
+import { useDb } from "./db";
 import { agentProfiles, agentQuotaSource, claudeQuota, isClaude, selectableProfiles, type AgentEntry, type AgentProfile, type AgentQuota } from "./agentThreads";
 import { quotaCountdown, quotaLeft, quotas, requestQuota, resetAt } from "./agentQuota";
 
-// Opt-in, per desktop window. Never persisted.
+// Browser access stays opt-in, per desktop window. Never persisted.
 export const remoteSharedIds = ref<string[]>([]);
 export const remoteWrites = ref(false);
-export const telegramSharedIds = ref<string[]>([]);
-export const telegramWrites = ref(false);
-export const telegramAllThreads = ref(false);
+// Telegram settings persist in vanta.db (encrypted when master password is enabled).
+export const telegramSharedIds = useDb<string[]>("vanta-telegram-shared-ids", []);
+export const telegramWrites = useDb("vanta-telegram-writes", false);
+export const telegramAllThreads = useDb("vanta-telegram-all-threads", false);
 // Empty means the owner can choose via /agent. Null disables /agent and /new.
-export const telegramProfileId = ref<string | null>("");
+const telegramProfileState = useDb<{ value: string | null }>("vanta-telegram-profile", { value: "" });
+export const telegramProfileId = computed<string | null>({
+  get: () => telegramProfileState.value?.value ?? "",
+  set: (value) => { telegramProfileState.value = { value }; },
+});
 const agentNumbers = new Map<string, number>();
 
-export function clearTelegramAccess() {
-  telegramSharedIds.value = [];
-  telegramAllThreads.value = false;
-  telegramWrites.value = false;
-  telegramProfileId.value = "";
+export function clearTelegramRuntime() {
   agentNumbers.clear();
 }
 
@@ -44,7 +46,7 @@ async function telegramQuota(profile: AgentProfile) {
     try {
       await Promise.race([
         requestQuota(profile, source.key),
-        new Promise<void>(resolve => { timer = setTimeout(resolve, 2500); }),
+        new Promise<void>(resolve => { timer = setTimeout(resolve, 2000); }),
       ]);
     } finally {
       clearTimeout(timer);
@@ -78,6 +80,9 @@ export async function chooseTelegramAgent(choice: string) {
     : profiles.filter(p => p.name.trim().toLowerCase() === choice.toLowerCase());
   if (!matches.length) return { error: "Agent tidak tersedia. Kirim /agent untuk melihat daftar terbaru." };
   if (matches.length > 1) return { error: "Nama Agent sama. Kirim /agent lalu pilih dengan nomor." };
+  if (!telegramWrites.value || telegramProfileId.value === null) {
+    return { error: "Pilihan Agent atau izin berubah. Kirim /agent untuk memeriksa kembali." };
+  }
   const profile = matches[0];
   telegramProfileId.value = profile.id;
   const quota = await telegramQuota(profile).catch(() => ({ quotaStatus: "failed" }));
@@ -90,7 +95,7 @@ export async function chooseTelegramAgent(choice: string) {
 export type RemoteAction =
   | { action: "list" }
   | { action: "agent"; choice: string }
-  | { action: "new"; text: string }
+  | { action: "new"; text: string; project?: string }
   | { action: "use"; thread: string }
   | { action: "read"; thread: string }
   | { action: "cancel"; thread: string; operation: string }

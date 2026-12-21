@@ -63,6 +63,7 @@ export function failureCode(error: unknown) {
 }
 
 function outcomeAction(command: string, args?: InvokeArgs) {
+  if (command === "agent_browser_exec" && args && "name" in args && args.name === "idleUrl") return "";
   if (command !== "kv_set") return command;
   const key = args && "key" in args ? args.key : undefined;
   if (key === "vanta-search-history") return "";

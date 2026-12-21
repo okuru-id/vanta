@@ -437,6 +437,7 @@ pub fn mcp_servers(scope: &str, thread: Option<&str>) -> Value {
 #[derive(Clone, Copy)]
 enum McpTarget<'a> {
     Browser(&'a str),
+    Studio(&'a str),
     Tasks(&'a str),
     Orchestrator,
     Resources,
@@ -448,6 +449,11 @@ impl McpTarget<'_> {
     fn catalog(self) -> (&'static str, &'static str, Value) {
         match self {
             Self::Browser(_) => ("vanta-browser", INSTRUCTIONS, tools()),
+            Self::Studio(_) => (
+                "vanta-studio",
+                "Edit only the page bound to the current Studio AI prompt.",
+                serde_json::from_str(include_str!("../../ui/src/lib/studioTools.json")).expect("Studio tool catalog"),
+            ),
             Self::Tasks(_) => ("vanta-tasks", crate::task::INSTRUCTIONS, crate::task::tools()),
             Self::Orchestrator => ("vanta-orchestrator", crate::orchestrator::INSTRUCTIONS, crate::orchestrator::tools()),
             Self::Resources => ("vanta-resources", crate::resource_usage::INSTRUCTIONS, crate::resource_usage::tools()),
@@ -459,6 +465,19 @@ impl McpTarget<'_> {
     fn call(self, app: &AppHandle, tools: &Value, tool: &str, args: Value) -> Value {
         match self {
             Self::Browser(thread) => call_tool(app, thread, tool, args),
+            Self::Studio(thread) => {
+                if let Err(error) = crate::db::require_unlocked() {
+                    return format_mcp_tool_result(Err(error));
+                }
+                if !args.is_object() || args.to_string().len() > 128 * 1024 {
+                    return format_mcp_tool_result(Err("Invalid Studio request or payload over 128 KiB.".into()));
+                }
+                let expires = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default().as_millis() as u64 + 40000;
+                ask_ui(app, "studio-tool", json!({
+                    "threadId": thread, "name": tool, "args": args, "expires": expires
+                }))
+            }
             Self::Tasks(scope) => crate::task::call_tool(app, scope, tool, &args),
             Self::Orchestrator => crate::orchestrator::call_tool(app, tool, args),
             Self::Resources => crate::resource_usage::call_tool(app, tool, args),
@@ -471,6 +490,7 @@ impl McpTarget<'_> {
 fn session_targets<'a>(scope: &'a str, thread: Option<&'a str>) -> Vec<McpTarget<'a>> {
     let mut targets = vec![McpTarget::Tasks(scope), McpTarget::Orchestrator, McpTarget::Resources, McpTarget::Vpn];
     targets.extend(Service::ALL.map(McpTarget::Workspace));
+    targets.extend(thread.map(McpTarget::Studio));
     targets.extend(thread.map(McpTarget::Browser));
     targets
 }
@@ -510,6 +530,7 @@ pub fn run_workspace_bridge(flag: &str, port: Option<&String>, secret: Option<&S
 fn bridge(port: Option<&String>, secret: Option<&String>, target: McpTarget<'_>) -> i32 {
     let (Some(port), Some(secret)) = (port, secret) else { return 2 };
     let hello = match target {
+        McpTarget::Studio(_) => return 2, // Only exposed through a thread's consolidated ACP server.
         McpTarget::Browser(thread) => format!("browser\t{secret}\t{thread}"),
         McpTarget::Tasks(scope) => format!("{secret}\t{scope}"),
         McpTarget::Orchestrator => format!("orchestrator\t{secret}"),
@@ -746,6 +767,7 @@ mod tests {
         let targets = session_targets("project#thread", Some("thread"));
         assert!(super::SESSION_INSTRUCTIONS.chars().count() <= 200);
         assert!(matches!(targets[0], McpTarget::Tasks("project#thread")));
+        assert!(targets.iter().any(|t| matches!(t, McpTarget::Studio("thread"))));
         assert!(matches!(targets.last(), Some(McpTarget::Browser("thread"))));
         let mut names = HashSet::new();
         for target in targets {
@@ -756,7 +778,7 @@ mod tests {
                 assert!(names.insert(name), "duplicate tool name");
             }
         }
-        for name in ["terminal_list", "terminal_open", "terminal_read", "terminal_command", "ssh_command",
+        for name in ["studio_read", "studio_apply", "studio_screenshot", "studio_export", "terminal_list", "terminal_open", "terminal_read", "terminal_command", "ssh_command",
             "terminal_split", "terminal_rename", "terminal_close", "sftp_list", "sftp_upload", "sftp_download",
             "sftp_mkdir", "sftp_rename", "sftp_delete", "tunnel_open", "tunnel_list", "tunnel_close",
             "database_connect", "database_query", "settings_get", "settings_set",
@@ -764,7 +786,7 @@ mod tests {
             "browser_status", "browser_snapshot", "browser_click", "browser_hover", "browser_type", "browser_select", "browser_press", "browser_scroll", "browser_wait", "browser_console", "browser_network", "browser_screenshot", "browser_viewport"] {
             assert!(names.contains(name), "missing {name}");
         }
-        assert!(!session_targets("project", None).into_iter().any(|target| matches!(target, McpTarget::Browser(_))));
+        assert!(!session_targets("project", None).into_iter().any(|target| matches!(target, McpTarget::Browser(_) | McpTarget::Studio(_))));
     }
 
     #[test]

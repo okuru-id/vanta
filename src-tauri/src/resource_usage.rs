@@ -19,6 +19,23 @@ enum MemoryKind {
     Rss,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ProcessMemory {
+    ram: u64,
+    swap: Option<u64>,
+}
+
+impl ProcessMemory {
+    fn total(self) -> Option<u64> {
+        self.ram.checked_add(self.swap?)
+    }
+}
+
+// A missing SwapPss for any process makes the group's swap total unknown.
+fn add_swap(sum: Option<u64>, swap: Option<u64>) -> Option<u64> {
+    sum?.checked_add(swap?)
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct VantaMemoryDetail {
@@ -78,6 +95,7 @@ struct DbSize {
 pub struct ResourceUsage {
     cpu_percent: Option<f32>,
     memory_bytes: u64,
+    swap_bytes: Option<u64>,
     memory_kind: MemoryKind,
     memory_breakdown: MemoryBreakdown,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -113,7 +131,7 @@ impl Sampler {
             .has_sample
             .then(|| processes.clone().map(Process::cpu_usage).sum());
         self.has_sample = true;
-        let (memory_breakdown, memory_kind) = memory_usage(
+        let (memory_breakdown, memory_kind, swap_bytes) = memory_usage(
             processes.map(|process| {
                 (
                     process.pid(),
@@ -123,7 +141,7 @@ impl Sampler {
             }),
             root,
             #[cfg(target_os = "linux")]
-            pss_bytes,
+            read_pss,
             #[cfg(target_os = "linux")]
             vanta_memory_detail,
         );
@@ -131,6 +149,7 @@ impl Sampler {
         Some(ResourceUsage {
             cpu_percent,
             memory_bytes: memory_breakdown.total(),
+            swap_bytes,
             memory_kind,
             memory_breakdown,
             db_size,
@@ -181,48 +200,50 @@ fn belongs_to<'a>(system: &'a System, mut process: &'a Process, root: Pid) -> bo
 fn memory_usage(
     processes: impl Iterator<Item = (Pid, String, u64)>,
     root: Pid,
-    #[cfg(target_os = "linux")] pss_for: impl Fn(Pid) -> Option<u64>,
+    #[cfg(target_os = "linux")] pss_for: impl Fn(Pid) -> Option<ProcessMemory>,
     #[cfg(target_os = "linux")] vanta_detail_for: impl Fn(Pid) -> Option<VantaMemoryDetail>,
-) -> (MemoryBreakdown, MemoryKind) {
-    let processes: Vec<(Pid, String, u64)> = processes.collect();
+) -> (MemoryBreakdown, MemoryKind, Option<u64>) {
     let mut rss = MemoryBreakdown::default();
     #[cfg(target_os = "linux")]
-    let mut pss = Some(MemoryBreakdown::default());
+    let mut pss = Some((MemoryBreakdown::default(), Some(0), Vec::new()));
 
-    for (pid, _, rss_bytes) in &processes {
-        let is_vanta = *pid == root;
-        rss.add(is_vanta, *rss_bytes);
+    for (pid, _name, rss_bytes) in processes {
+        let is_vanta = pid == root;
+        rss.add(is_vanta, rss_bytes);
         #[cfg(target_os = "linux")]
-        if *rss_bytes > 0 {
-            pss = pss.and_then(|mut breakdown| {
-                breakdown.add(is_vanta, pss_for(*pid)?);
-                Some(breakdown)
-            });
+        if let Some((breakdown, swap, webview)) = &mut pss {
+            // A fully swapped-out process can have zero resident bytes.
+            let Some(sample) = pss_for(pid) else {
+                if rss_bytes > 0 {
+                    pss = None;
+                } else {
+                    *swap = None;
+                }
+                continue;
+            };
+            breakdown.add(is_vanta, sample.ram);
+            *swap = add_swap(*swap, sample.swap);
+            if !is_vanta && (rss_bytes > 0 || sample.ram > 0) {
+                webview.push(WebviewMemory {
+                    name: webview_label(&_name),
+                    bytes: sample.ram,
+                });
+            }
         }
     }
 
     #[cfg(target_os = "linux")]
-    if let Some(breakdown) = pss.filter(|breakdown| breakdown.total() > 0) {
-        let mut webview: Vec<_> = processes
-            .iter()
-            .filter(|(pid, _, rss_bytes)| *pid != root && *rss_bytes > 0)
-            .map(|(pid, name, _)| WebviewMemory {
-                name: webview_label(name),
-                bytes: pss_for(*pid).unwrap_or(0),
-            })
-            .collect();
+    if let Some((mut breakdown, swap, mut webview)) =
+        pss.filter(|(ram, swap, _)| ram.total() > 0 || swap.is_some_and(|bytes| bytes > 0))
+    {
         webview.sort_by(|a, b| b.bytes.cmp(&a.bytes));
-        let memory_breakdown = MemoryBreakdown {
-            vanta_bytes: breakdown.vanta_bytes,
-            webview_bytes: breakdown.webview_bytes,
-            detail: Some(MemoryDetail {
-                vanta: vanta_detail_for(root),
-                webview,
-            }),
-        };
-        return (memory_breakdown, MemoryKind::Pss);
+        breakdown.detail = Some(MemoryDetail {
+            vanta: vanta_detail_for(root),
+            webview,
+        });
+        return (breakdown, MemoryKind::Pss, swap);
     }
-    (rss, MemoryKind::Rss)
+    (rss, MemoryKind::Rss, None)
 }
 
 /// Nama proses dari comm dipotong 15 karakter di Linux.
@@ -271,11 +292,21 @@ fn vanta_memory_detail(pid: Pid) -> Option<VantaMemoryDetail> {
 }
 
 #[cfg(target_os = "linux")]
-fn pss_bytes(pid: Pid) -> Option<u64> {
+fn read_pss(pid: Pid) -> Option<ProcessMemory> {
     let report = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).ok()?;
-    let pss = report.lines().find_map(|line| line.strip_prefix("Pss:"))?;
-    let kib: u64 = pss.split_whitespace().next()?.parse().ok()?;
-    Some(kib * 1024)
+    parse_rollup(&report)
+}
+
+#[cfg(target_os = "linux")]
+fn parse_rollup(report: &str) -> Option<ProcessMemory> {
+    let bytes = |key: &str| {
+        let value = report.lines().find_map(|line| line.strip_prefix(key))?;
+        value.split_whitespace().next()?.parse::<u64>().ok()?.checked_mul(1024)
+    };
+    Some(ProcessMemory {
+        ram: bytes("Pss:")?,
+        swap: bytes("SwapPss:"),
+    })
 }
 
 #[cfg(test)]
@@ -284,25 +315,49 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn memory_usage_sums_pss_for_vanta_and_webviews() {
+    fn rollup_uses_proportional_swap_and_distinguishes_zero_from_unknown() {
+        let report = "Pss:   11 kB\nPss_Anon: 9 kB\nSwap: 40 kB\nSwapPss:   7 kB\n";
+        let sample = parse_rollup(report).unwrap();
+        assert_eq!(sample.ram, 11 * 1024);
+        assert_eq!(sample.swap, Some(7 * 1024));
+        assert_eq!(sample.total(), Some(18 * 1024));
+
+        let no_swap = parse_rollup("Pss: 4 kB\nSwapPss: 0 kB").unwrap();
+        assert_eq!(no_swap.swap, Some(0));
+        assert_eq!(no_swap.total(), Some(4096));
+        for line in ["Swap: 10 kB", "SwapPss: invalid", "SwapPss:"] {
+            let partial = parse_rollup(&format!("Pss: 4 kB\n{line}")).unwrap();
+            assert_eq!(partial.ram, 4096);
+            assert_eq!(partial.swap, None);
+            assert_eq!(partial.total(), None);
+        }
+        assert_eq!(parse_rollup("SwapPss: 7 kB"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn memory_usage_sums_ram_and_swap_from_one_sample_per_process() {
         let root = Pid::from_u32(1);
         let webview = Pid::from_u32(2);
         let other_webview = Pid::from_u32(3);
-        let empty_webview = Pid::from_u32(4);
+        let swapped_webview = Pid::from_u32(4);
         let processes = [
             (root, "vanta".to_string(), 80),
             (webview, "WebKitWebProces".to_string(), 50),
             (other_webview, "WebKitNetworkPr".to_string(), 35),
-            (empty_webview, "WebKitWebProces".to_string(), 0),
+            (swapped_webview, "WebKitWebProces".to_string(), 0),
         ];
 
-        let (breakdown, kind) = memory_usage(processes.into_iter(), root, |pid| {
-            assert_ne!(pid, empty_webview);
-            Some(match pid {
-                p if p == root => 60,
-                p if p == webview => 25,
-                _ => 15,
-            })
+        let reads = std::cell::RefCell::new(std::collections::HashSet::new());
+        let (breakdown, kind, swap) = memory_usage(processes.into_iter(), root, |pid| {
+            assert!(reads.borrow_mut().insert(pid));
+            let (ram, swap) = match pid {
+                p if p == root => (60, 10),
+                p if p == webview => (25, 12),
+                p if p == swapped_webview => (0, 6),
+                _ => (15, 0),
+            };
+            Some(ProcessMemory { ram, swap: Some(swap) })
         }, |_| {
             Some(VantaMemoryDetail {
                 binary_bytes: 10,
@@ -315,6 +370,7 @@ mod tests {
         assert_eq!(breakdown.vanta_bytes, 60);
         assert_eq!(breakdown.webview_bytes, 40);
         assert_eq!(breakdown.total(), 100);
+        assert_eq!(swap, Some(28));
         assert_eq!(
             breakdown.detail,
             Some(MemoryDetail {
@@ -331,6 +387,23 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn incomplete_swap_preserves_pss_without_reporting_a_partial_sum() {
+        let root = Pid::from_u32(1);
+        let webview = Pid::from_u32(2);
+        let processes = [(root, "vanta".into(), 80), (webview, "WebKitWebProces".into(), 40)];
+        let (ram, kind, swap) = memory_usage(
+            processes.into_iter(),
+            root,
+            |pid| Some(ProcessMemory { ram: 30, swap: (pid == root).then_some(10) }),
+            |_| None,
+        );
+        assert_eq!(kind, MemoryKind::Pss);
+        assert_eq!(ram.total(), 60);
+        assert_eq!(swap, None);
+    }
+
     #[test]
     fn memory_usage_uses_rss_for_both_groups_when_pss_is_unavailable() {
         let root = Pid::from_u32(1);
@@ -342,11 +415,11 @@ mod tests {
             (other_webview, "WebKitNetworkPr".to_string(), 35),
         ];
 
-        let (breakdown, kind) = memory_usage(
+        let (breakdown, kind, swap) = memory_usage(
             processes.into_iter(),
             root,
             #[cfg(target_os = "linux")]
-            |pid| (pid == root).then_some(60),
+            |pid| (pid == root).then_some(ProcessMemory { ram: 60, swap: Some(30) }),
             #[cfg(target_os = "linux")]
             |_| None,
         );
@@ -355,17 +428,18 @@ mod tests {
         assert_eq!(breakdown.vanta_bytes, 80);
         assert_eq!(breakdown.webview_bytes, 85);
         assert_eq!(breakdown.total(), 165);
+        assert_eq!(swap, None);
         assert_eq!(breakdown.detail, None);
     }
 
     #[test]
     fn memory_usage_reports_zero_for_absent_webviews() {
         let root = Pid::from_u32(1);
-        let (breakdown, kind) = memory_usage(
+        let (breakdown, kind, swap) = memory_usage(
             [(root, "vanta".to_string(), 80)].into_iter(),
             root,
             #[cfg(target_os = "linux")]
-            |_| Some(0),
+            |_| Some(ProcessMemory { ram: 0, swap: None }),
             #[cfg(target_os = "linux")]
             |_| None,
         );
@@ -374,6 +448,7 @@ mod tests {
         assert_eq!(breakdown.vanta_bytes, 80);
         assert_eq!(breakdown.webview_bytes, 0);
         assert_eq!(breakdown.total(), 80);
+        assert_eq!(swap, None);
         assert_eq!(breakdown.detail, None);
     }
 
@@ -436,12 +511,12 @@ pub async fn resource_usage(window: tauri::WebviewWindow) -> Option<ResourceUsag
 
 // ---- MCP `vanta-resources`: rincian resource Vanta untuk agent. ----
 
-pub const INSTRUCTIONS: &str = "Resource Vanta (CPU dan RAM). resource_usage: CPU dan memori proses Vanta, WebView, dan semua proses turunannya (agent, terminal), plus thread tersibuk di Linux. ui_activity: aktivitas UI Vanta (animasi yang berjalan, frame per detik, task panjang, jumlah elemen DOM, timer). Pakai keduanya untuk mencari penyebab CPU atau RAM tinggi.";
+pub const INSTRUCTIONS: &str = "resource_usage mengukur CPU dan RAM proses Vanta, WebView, dan semua proses turunannya (agent, terminal). Di Linux juga tersedia swap, total RAM + swap, dan thread tersibuk. ui_activity mengukur aktivitas UI Vanta (animasi yang berjalan, frame per detik, task panjang, timer). Pakai keduanya untuk mencari penyebab CPU atau RAM tinggi.";
 
 pub fn tools() -> serde_json::Value {
     let seconds = serde_json::json!({ "seconds": { "type": "number", "description": "Lama pengukuran dalam detik (1–30, default 3)." } });
     serde_json::json!([
-        { "name": "resource_usage", "description": "CPU (%) dan memori (PSS/RSS) Vanta, WebView, dan proses turunannya, diurutkan dari CPU tertinggi. Di Linux juga thread tersibuk. Gunakan bersama ui_activity.", "inputSchema": { "type": "object", "properties": seconds } },
+        { "name": "resource_usage", "description": "CPU (%) dan RAM (PSS/RSS) Vanta, WebView, dan proses turunannya, diurutkan dari CPU tertinggi. Di Linux juga swap (SwapPss), total RAM + swap, dan thread tersibuk. Gunakan bersama ui_activity.", "inputSchema": { "type": "object", "properties": seconds } },
         { "name": "ui_activity", "description": "Ukur aktivitas UI Vanta selama beberapa detik: animasi CSS yang berjalan (dan elemennya), frame per detik, task panjang JavaScript, jumlah elemen DOM, dan jumlah timer yang dipasang.", "inputSchema": { "type": "object", "properties": seconds } },
     ])
 }
@@ -477,9 +552,11 @@ fn detail(secs: f64) -> serde_json::Value {
         .filter(|p| p.pid() == root || belongs_to(&system, p, root))
         .map(|p| {
             #[cfg(target_os = "linux")]
-            let (mem, kind) = pss_bytes(p.pid()).map(|b| (b, "pss")).unwrap_or((p.memory(), "rss"));
+            let pss = read_pss(p.pid());
             #[cfg(not(target_os = "linux"))]
-            let (mem, kind) = (p.memory(), "rss");
+            let pss: Option<ProcessMemory> = None;
+            let kind = if pss.is_some() { "pss" } else { "rss" };
+            let mem = pss.unwrap_or(ProcessMemory { ram: p.memory(), swap: None });
             let cmd = p.cmd().iter().map(|c| c.to_string_lossy()).collect::<Vec<_>>().join(" ");
             let footer = p.pid() == root || is_webview(p);
             (p.cpu_usage(), mem, footer, serde_json::json!({
@@ -487,20 +564,41 @@ fn detail(secs: f64) -> serde_json::Value {
                 "parent": p.parent().map(|x| x.as_u32()),
                 "name": p.name().to_string_lossy(),
                 "cpuPercent": (p.cpu_usage() * 10.0).round() / 10.0,
-                "memoryMiB": mib(mem),
+                "memoryMiB": mib(mem.ram),
+                "swapMiB": mem.swap.map(mib),
+                "totalMemoryMiB": mem.total().map(mib),
                 "memoryKind": kind,
                 "command": cmd.chars().take(160).collect::<String>(),
             }))
         })
         .collect();
     rows.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let sum = |footer: bool| rows.iter().filter(|r| !footer || r.2).fold((0.0f32, 0u64), |(c, m), r| (c + r.0, m + r.1));
-    let (app_cpu, app_mem) = sum(true);
-    let (all_cpu, all_mem) = sum(false);
+    let sum = |footer: bool| {
+        let mut cpu = 0.0f32;
+        let mut mem = ProcessMemory { ram: 0, swap: Some(0) };
+        for (usage, sample, in_footer, _) in &rows {
+            if footer && !in_footer {
+                continue;
+            }
+            cpu += usage;
+            mem.ram += sample.ram;
+            mem.swap = add_swap(mem.swap, sample.swap);
+        }
+        serde_json::json!({
+            "cpuPercent": (cpu * 10.0).round() / 10.0,
+            "memoryMiB": mib(mem.ram),
+            "swapMiB": mem.swap.map(mib),
+            "totalMemoryMiB": mem.total().map(mib),
+        })
+    };
+    let mut app_usage = sum(true);
+    app_usage["note"] = serde_json::json!("Proses yang sama dengan footer Vanta. Bagi persentase CPU dengan 100 untuk mendapat nilai dalam core.");
+    let mut all_usage = sum(false);
+    all_usage["processes"] = serde_json::json!(rows.len());
     let mut out = serde_json::json!({
         "seconds": secs,
-        "vantaAndWebview": { "cpuPercent": (app_cpu * 10.0).round() / 10.0, "memoryMiB": mib(app_mem), "note": "Proses yang sama dengan footer Vanta. Bagi persentase CPU dengan 100 untuk mendapat nilai dalam core." },
-        "withDescendants": { "cpuPercent": (all_cpu * 10.0).round() / 10.0, "memoryMiB": mib(all_mem), "processes": rows.len() },
+        "vantaAndWebview": app_usage,
+        "withDescendants": all_usage,
         "processes": rows.iter().take(25).map(|r| r.3.clone()).collect::<Vec<_>>(),
     });
     if let Some(db) = db_size_at(&crate::db::db_path()) {

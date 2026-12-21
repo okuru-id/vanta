@@ -12,33 +12,65 @@ const open = defineModel<boolean>("open", { required: true });
 const emit = defineEmits<{ select: [command: string]; closeAutoFocus: [event: Event] }>();
 const snippets = useSnippets();
 const search = ref("");
+/** Indeks snippet yang disorot keyboard; -1 berarti belum ada. */
+const activeIndex = ref(-1);
 const searchArea = ref<HTMLElement | null>(null);
 const resultList = ref<HTMLElement | null>(null);
 watch(open, (value) => {
-  if (value) search.value = "";
+  if (value) {
+    search.value = "";
+    activeIndex.value = -1;
+  }
 });
 watch(search, () => {
+  activeIndex.value = -1;
   if (resultList.value) resultList.value.scrollTop = 0;
 });
+
+const USED_KEY = "vanta-snippets-last-used";
+const lastUsed = ref<Record<string, number>>(readUsed());
+function readUsed(): Record<string, number> {
+  try { return JSON.parse(localStorage.getItem(USED_KEY) || "{}") || {}; } catch { return {}; }
+}
+function select(id: string, command: string) {
+  lastUsed.value = { ...lastUsed.value, [id]: Date.now() };
+  try { localStorage.setItem(USED_KEY, JSON.stringify(lastUsed.value)); } catch { /* ignore */ }
+  emit("select", command);
+}
 
 const results = computed(() => {
   const query = search.value.trim().toLowerCase();
   return snippets.value
     .filter((snippet) => [snippet.name, snippet.tag, snippet.command]
       .some((value) => value?.toLowerCase().includes(query)))
-    .sort((a, b) => Number(b.favorite) - Number(a.favorite));
+    .sort((a, b) => (lastUsed.value[b.id] ?? 0) - (lastUsed.value[a.id] ?? 0) || Number(b.favorite) - Number(a.favorite));
+});
+watch(() => results.value.length, (length) => {
+  if (activeIndex.value >= length) activeIndex.value = length - 1;
 });
 
-function moveFocus(event: KeyboardEvent) {
-  if (event.isComposing || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
-  const buttons = Array.from(resultList.value?.querySelectorAll("button") ?? []);
-  if (!buttons.length) return;
+function selectAt(index: number) {
+  const snippet = results.value[index];
+  if (snippet) select(snippet.id, snippet.command);
+}
 
-  event.preventDefault();
-  const index = buttons.findIndex((button) => button === event.target);
-  const next = index + (event.key === "ArrowDown" ? 1 : -1);
-  if (next === -1) searchArea.value?.querySelector("input")?.focus();
-  else buttons[next]?.focus();
+function handleKey(event: KeyboardEvent) {
+  if (event.isComposing) return;
+  const items = Array.from(resultList.value?.querySelectorAll<HTMLElement>("button") ?? []);
+  if (!items.length) return;
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const focused = items.findIndex((item) => item === event.target);
+    const current = focused >= 0 ? focused : activeIndex.value;
+    activeIndex.value = event.key === "ArrowDown"
+      ? (current < 0 ? 0 : Math.min(current + 1, items.length - 1))
+      : (current < 0 ? items.length - 1 : Math.max(current - 1, 0));
+    items[activeIndex.value]?.scrollIntoView({ block: "nearest" });
+  } else if (event.key === "Enter" && activeIndex.value >= 0 && event.target instanceof HTMLInputElement) {
+    // Enter dari kolom cari menjalankan snippet yang disorot, bukan yang sedang fokus.
+    event.preventDefault();
+    selectAt(activeIndex.value);
+  }
 }
 </script>
 
@@ -53,7 +85,7 @@ function moveFocus(event: KeyboardEvent) {
         <DialogDescription>{{ t("Pilih snippet untuk dijalankan di terminal aktif.", "Choose a snippet to run in the active terminal.") }}</DialogDescription>
       </DialogHeader>
 
-      <div ref="searchArea" class="border-b px-5 pb-3" @keydown="moveFocus">
+      <div ref="searchArea" class="border-b px-5 pb-3" @keydown="handleKey">
         <InputGroup class="h-10 bg-background/50">
           <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
           <InputGroupInput v-model="search" type="search" :aria-label="t('Cari snippet', 'Search snippets')"
@@ -61,7 +93,7 @@ function moveFocus(event: KeyboardEvent) {
         </InputGroup>
       </div>
 
-      <div ref="resultList" class="max-h-96 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain px-3 py-2" @keydown="moveFocus">
+      <div ref="resultList" class="max-h-96 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain px-3 py-2" @keydown="handleKey">
         <div v-if="!results.length" role="status" class="grid justify-items-center gap-2 px-4 py-8 text-center">
           <Search v-if="snippets.length" class="size-5 text-muted-foreground" aria-hidden="true" />
           <Terminal v-else class="size-5 text-muted-foreground" aria-hidden="true" />
@@ -72,9 +104,11 @@ function moveFocus(event: KeyboardEvent) {
             {{ t("Hapus pencarian", "Clear search") }}
           </Button>
         </div>
-        <Button v-for="snippet in results" :key="snippet.id" type="button" variant="ghost"
-          class="grid h-auto w-full min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 rounded-md px-2 py-2 text-left hover:bg-accent focus-visible:bg-accent focus-visible:ring-inset"
-          @click="emit('select', snippet.command)"
+        <Button v-for="(snippet, index) in results" :key="snippet.id" type="button" variant="ghost"
+          :data-active="index === activeIndex ? 'true' : undefined"
+          :aria-current="index === activeIndex ? 'true' : undefined"
+          class="grid h-auto w-full min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 rounded-md px-2 py-2 text-left hover:bg-accent focus:bg-accent focus:text-accent-foreground focus-visible:bg-accent focus-visible:ring-inset data-[active=true]:bg-accent data-[active=true]:text-accent-foreground"
+          @click="select(snippet.id, snippet.command)"
         >
           <span class="grid size-8 place-items-center rounded-md bg-muted">
             <Star v-if="snippet.favorite" class="fill-current text-primary" role="img" :aria-label="t('Favorit', 'Favorite')" />

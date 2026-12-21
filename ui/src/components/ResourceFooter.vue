@@ -2,6 +2,7 @@
 import AppTooltip from "@/components/AppTooltip.vue";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Separator } from "@/components/ui/separator";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronUp, Cpu, Database, MemoryStick } from "@lucide/vue";
 import { computed, onMounted, onUnmounted, shallowRef } from "vue";
@@ -27,6 +28,7 @@ interface DbSize {
 interface ResourceUsage {
   cpuPercent: number | null;
   memoryBytes: number;
+  swapBytes?: number | null;
   memoryKind: "pss" | "rss";
   memoryBreakdown: { vantaBytes: number; webviewBytes: number; detail?: MemoryDetail | null };
   dbSize?: DbSize | null;
@@ -45,18 +47,30 @@ const cpu = computed(() => usage.value?.cpuPercent == null
 const memory = computed(() => usage.value
   ? `${formatMemory(usage.value.memoryBytes)} ${usage.value.memoryKind.toUpperCase()}`
   : "—");
+const totalMemory = computed(() => usage.value?.swapBytes == null
+  ? null
+  : usage.value.memoryBytes + usage.value.swapBytes);
 const db = computed(() => dbSize.value ? formatBytes(dbSize.value.totalBytes) : "—");
-const memoryTitle = computed(() => t("Rincian RAM", "RAM breakdown"));
+const memoryTitle = computed(() => t("Rincian memori", "Memory breakdown"));
 const dbTitle = computed(() => t("Rincian DB", "DB breakdown"));
-const memoryDescription = computed(() => usage.value?.memoryKind === "pss"
-  ? t("PSS membagi RAM bersama sesuai porsi tiap proses.", "PSS counts each process's share of shared RAM.")
-  : t("RSS menghitung RAM bersama di setiap proses yang memakainya.", "RSS counts shared RAM in each process that uses it."));
+const memoryDescription = computed(() => {
+  if (usage.value?.swapBytes != null) {
+    return t("RAM dan swap mencakup porsi memori bersama tiap proses. Total adalah RAM ditambah swap.",
+      "RAM and swap include each process’s share of shared memory. Total is RAM plus swap.");
+  }
+  const ram = usage.value?.memoryKind === "pss"
+    ? t("PSS membagi RAM bersama sesuai porsi tiap proses.", "PSS counts each process's share of shared RAM.")
+    : t("RSS menghitung RAM bersama di setiap proses yang memakainya.", "RSS counts shared RAM in each process that uses it.");
+  return ram + " " + t("Data swap dan total tidak tersedia.", "Swap and total are unavailable.");
+});
 const dbDescription = computed(() => t(
   "Total ukuran file basis data SQLite Vanta termasuk WAL sementara.",
   "Total size of Vanta's SQLite database files including the temporary WAL.",
 ));
 
-function formatMemory(bytes: number) {
+function formatMemory(bytes: number | null | undefined) {
+  if (bytes == null) return "—";
+  if (bytes > 0 && bytes < 1024 ** 2) return "<1 MiB";
   return `${integer.value.format(bytes / 1024 ** 2)} MiB`;
 }
 
@@ -173,12 +187,28 @@ function onQuotaWheel(event: WheelEvent) {
               side="top"
               align="end"
               :collision-padding="8"
-              class="w-56 space-y-2 p-3 text-xs"
+              class="flex max-h-(--reka-popover-content-available-height) w-72 flex-col gap-2 overflow-y-auto p-3 text-xs"
               :aria-label="memoryTitle"
             >
               <h2 class="font-semibold">{{ memoryTitle }}</h2>
               <template v-if="usage">
-                <dl class="space-y-1.5 tabular-nums">
+                <dl class="flex flex-wrap justify-between gap-2 tabular-nums">
+                  <div>
+                    <dt class="text-muted-foreground">RAM</dt>
+                    <dd class="font-medium">{{ formatMemory(usage.memoryBytes) }}</dd>
+                  </div>
+                  <div>
+                    <dt class="text-muted-foreground">Swap</dt>
+                    <dd class="font-medium">{{ formatMemory(usage.swapBytes) }}</dd>
+                  </div>
+                  <div>
+                    <dt class="text-muted-foreground">Total</dt>
+                    <dd class="font-semibold">{{ formatMemory(totalMemory) }}</dd>
+                  </div>
+                </dl>
+                <Separator />
+                <h3 class="font-semibold">{{ t("RAM per proses", "RAM by process") }} ({{ usage.memoryKind.toUpperCase() }})</h3>
+                <dl class="flex flex-col gap-1.5 tabular-nums">
                   <div class="flex items-center justify-between gap-3">
                     <dt>{{ t("Proses Vanta", "Vanta process") }}</dt>
                     <dd>{{ formatMemory(usage.memoryBreakdown.vantaBytes) }}</dd>
@@ -202,21 +232,17 @@ function onQuotaWheel(event: WheelEvent) {
                     <dd>{{ formatMemory(usage.memoryBreakdown.webviewBytes) }}</dd>
                   </div>
                   <div
-                    v-for="row in detail?.webview ?? []"
-                    :key="row.name"
+                    v-for="(row, index) in detail?.webview ?? []"
+                    :key="index"
                     class="flex items-center justify-between gap-3 pl-3 text-muted-foreground"
                   >
                     <dt>{{ row.name }}</dt>
                     <dd>{{ formatMemory(row.bytes) }}</dd>
                   </div>
-                  <div class="flex items-center justify-between gap-3 border-t pt-1.5 font-medium">
-                    <dt>Total</dt>
-                    <dd>{{ memory }}</dd>
-                  </div>
                 </dl>
                 <p class="leading-snug text-muted-foreground">{{ memoryDescription }}</p>
               </template>
-              <p v-else class="text-muted-foreground">{{ t("Data RAM belum tersedia", "RAM data is unavailable") }}</p>
+              <p v-else class="text-muted-foreground">{{ t("Data memori belum tersedia", "Memory data is unavailable") }}</p>
             </PopoverContent>
           </Popover>
         </dd>

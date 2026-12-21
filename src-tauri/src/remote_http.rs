@@ -58,7 +58,11 @@ pub enum Action {
     #[serde(skip_deserializing)]
     Agent { choice: String },
     #[serde(skip_deserializing)]
-    New { text: String },
+    New {
+        text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+    },
     #[serde(skip_deserializing)]
     Use { thread: String },
     Read { thread: String },
@@ -75,7 +79,8 @@ impl Action {
         match self {
             Self::List => true,
             Self::Agent { choice } => choice.len() <= 256 && !choice.chars().any(char::is_control),
-            Self::New { text } => text.len() <= 8192 && !text.trim_start().starts_with('/'),
+            Self::New { text, project } => text.len() <= 8192 && !text.trim_start().starts_with('/')
+                && project.as_deref().is_none_or(id),
             Self::Use { thread } | Self::Read { thread } => id(thread),
             Self::Cancel { thread, operation } => id(thread) && id(operation),
             Self::Reply { thread, text } => id(thread) && text.len() <= 8192 && !text.trim().is_empty() && !text.trim_start().starts_with('/'),

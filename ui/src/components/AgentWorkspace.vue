@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { terminalThread } from "@/lib/terminalAgent";
 import {
-  chooseTelegramAgent, clearTelegramAccess, remoteSharedIds, remoteWrites,
+  chooseTelegramAgent, clearTelegramRuntime, remoteSharedIds, remoteWrites,
   telegramAllThreads, telegramProfile, telegramProfileId, telegramSharedIds, telegramWrites, type RemoteAction,
 } from "@/lib/remoteAccess";
 import { locked } from "@/lib/master";
@@ -12,14 +12,15 @@ import { confirm } from "@/lib/confirm";
 import { FONT_SIZES, fontSize } from "@/lib/theme";
 import { projectLayout, projectWindow } from "@/lib/projectWindow";
 import { idleCandidates } from "@/lib/agentIdle";
-import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, shallowReactive, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, shallowReactive, shallowRef, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { Window as TauriWindow } from "@tauri-apps/api/window";
 import { until, createReusableTemplate, useElementSize, useEventListener } from "@vueuse/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
-import { Archive, ArchiveRestore, ArrowDown, ArrowUp, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, Globe, History, Layers3, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
+import { Archive, ArchiveRestore, ArrowDown, ArrowUp, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, Globe, PenTool, History, Layers3, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
+import type { StudioFormat } from "@/lib/studioExport";
 import type { LocalFileLink } from "./AgentMarkdown.vue";
 import ContextActions from "./ContextActions.vue";
 import AgentLogo from "./AgentLogo.vue";
@@ -41,6 +42,7 @@ import { newThreadFileTabs, type ThreadFileTabs } from "@/lib/threadFileTabs";
 
 const AgentChat = defineAsyncComponent(() => import("./AgentChat.vue"));
 const AgentThreadFiles = defineAsyncComponent(() => import("./AgentThreadFiles.vue"));
+const WorkspaceStudio = defineAsyncComponent(() => import("./WorkspaceStudio.vue"));
 const AgentBrowser = defineAsyncComponent(() => import("./AgentBrowser.vue"));
 const AgentMap = defineAsyncComponent(() => import("./AgentMap.vue"));
 
@@ -182,8 +184,9 @@ onUnmounted(() => {
 // AgentBrowser memuat ulang tab dari URL terakhir saat dibuka kembali.
 const mountedBrowsers = computed(() => mountedThreads.value.flatMap(({ id }) => {
   const session = browserSessions.value?.[id];
-  const active = (id === selected.value && props.traySleep === "awake") || states[id]?.busy || states[id]?.connecting || states[id]?.permission || inActiveBatch(id) || browserToolThreads.has(id);
-  return session?.open && active && !detached.has(id) ? [{ id, session }] : [];
+  const busy = !!(states[id]?.busy || states[id]?.connecting || states[id]?.permission || inActiveBatch(id) || browserToolThreads.has(id));
+  const active = (id === selected.value && props.traySleep === "awake") || busy;
+  return session?.open && active && !detached.has(id) ? [{ id, session, busy }] : [];
 }));
 // Panel di belakang browser tetap terpasang agar posisi editor dan draf tidak hilang.
 type FileSide = "files" | "git";
@@ -224,7 +227,41 @@ function warnUnsavedFiles(event: BeforeUnloadEvent) {
 onMounted(() => window.addEventListener("beforeunload", warnUnsavedFiles));
 onUnmounted(() => window.removeEventListener("beforeunload", warnUnsavedFiles));
 
-const filesShown = computed(() => props.active && !props.floating && !!filePanel.value && !filePanel.value.behindBrowser);
+const projectPath = (thread: AgentThread) => thread.repo ?? thread.cwd;
+const studioProject = computed(() => {
+  const thread = current.value;
+  if (!thread) return null;
+  const parent = thread.parentId && threadById.value.get(thread.parentId);
+  return projectPath(parent || thread);
+});
+const openStudios = reactive(new Set<string>());
+const studioOpen = computed(() => studioProject.value !== null && openStudios.has(studioProject.value));
+const studioShown = computed(() => studioOpen.value && props.active && !props.floating && !historyParent.value);
+const studio = shallowRef<InstanceType<typeof WorkspaceStudio>>();
+const studioPanel = ref("design");
+const studioChatOpen = ref(true);
+const studioChatHost = computed(() => studioShown.value && studio.value?.target.project === studioProject.value
+  ? studio.value?.chatHost : undefined);
+const studioChat = computed(() => !!studioChatHost.value && studio.value?.chatVisible === true);
+watch(selected, () => { studioChatOpen.value = true; });
+async function prepareImplementation(format: StudioFormat) {
+  const thread = selected.value;
+  studioChatOpen.value = true;
+  await nextTick();
+  if (studioChat.value && selected.value === thread) chats.get(thread)?.prepareStudio(format);
+}
+function closeStudio() {
+  if (studioProject.value !== null) openStudios.delete(studioProject.value);
+}
+function toggleStudio() {
+  if (studioShown.value) return closeStudio();
+  studioChatOpen.value = true;
+  dismissHistory();
+  if (!props.active || props.floating) emit("activate");
+  if (studioProject.value !== null) openStudios.add(studioProject.value);
+}
+
+const filesShown = computed(() => !studioShown.value && props.active && !props.floating && !!filePanel.value && !filePanel.value.behindBrowser);
 const editorOpen = computed(() => !!filePanel.value && !filePanel.value.behindBrowser && !historyParent.value);
 /** Cukup lebar untuk menaruh chat dan panel Thread files berdampingan (bukan bertumpuk). */
 const wideQuery = window.matchMedia("(min-width: 768px)");
@@ -234,12 +271,13 @@ wideQuery.addEventListener("change", onWideLayout);
 onUnmounted(() => wideQuery.removeEventListener("change", onWideLayout));
 /** Chat berada di panel kiri selama panel Thread files terbuka. */
 const chatDocked = computed(() => filesShown.value && wideLayout.value);
-const browserShown = computed(() => !props.floating && browserOpen.value && !detached.has(selected.value) && !filesShown.value);
+const browserShown = computed(() => !studioShown.value && !props.floating && browserOpen.value && !detached.has(selected.value) && !filesShown.value);
 const fileWorkspace = computed(() => {
   const thread = current.value;
   return thread ? chats.get(thread.id)?.getWorkspaceDir() || thread.cwd : "";
 });
 function togglePanel(side: FileSide) {
+  closeStudio();
   if (props.floating) emit("activate");
   const fromHistory = dismissHistory();
   if (!fromHistory && filesShown.value && filePanel.value?.side === side) return void closeFiles();
@@ -251,6 +289,7 @@ function toggleBrowser() {
   const visible = props.active && !fromHistory && browserShown.value;
   if (!props.active || props.floating) emit("activate");
   if (!visible && filePanel.value) filePanel.value.behindBrowser = true;
+  closeStudio();
   browserOpen.value = !visible;
 }
 let fileOpenSeq = 0;
@@ -258,6 +297,7 @@ function openChatFile(thread: AgentThread, target: LocalFileLink) {
   if (props.floating) emit("activate");
   dismissHistory();
   if (selected.value !== thread.id) selected.value = thread.id;
+  closeStudio();
   filePanels.set(thread.id, { side: "files", behindBrowser: false });
   editorTabs(thread.id).pendingOpen = { ...target, seq: ++fileOpenSeq };
 }
@@ -281,7 +321,8 @@ defineExpose({
   browserInset: computed(() => (browserShown.value && !fullBrowser.value && !historyParent.value ? clampedBrowserWidth.value : 0)),
   canSleep,
   current,
-  editorOpen,
+  editorOpen: computed(() => editorOpen.value || studioShown.value),
+  studioShown,
   fullBrowser: computed(() => fullBrowser.value && !historyParent.value),
   runningIds,
   activeThreads,
@@ -350,6 +391,30 @@ const unlistenTool = listen<{ id: number; threadId: string; name: string; args: 
   }
 });
 onUnmounted(() => void unlistenTool.then((f) => f()));
+const unlistenStudio = listen<{ id: number; threadId: string; name: string; args: unknown; expires: number }>("studio-tool", async ({ payload }) => {
+  const { id, threadId, name, args, expires } = payload;
+  const reply = (ok: boolean, result: unknown) => invoke("browser_tool_result", { id, ok, result }).catch(() => {});
+  function activeRequest() {
+    const request = chats.get(threadId)?.getStudioRequest();
+    if (locked.value || !(Date.now() < expires) || !studioShown.value || !studio.value || current.value?.id !== threadId ||
+        !request || request.project !== studioProject.value) {
+      throw new Error("Studio tools require an active prompt from the Studio AI panel in this thread.");
+    }
+    return { request, editor: studio.value };
+  }
+  try {
+    const { request, editor } = activeRequest();
+    const result = await editor.runStudioTool(request, name, args);
+    const current = activeRequest();
+    if (current.request.requestId !== request.requestId || current.editor !== editor) {
+      throw new Error("Studio request expired.");
+    }
+    void reply(true, result);
+  } catch (error) {
+    void reply(false, error instanceof Error ? error.message : String(error));
+  }
+});
+onUnmounted(() => void unlistenStudio.then(stop => stop()));
 watch(() => props.active ? current.value?.cwd : undefined, (cwd) => {
   if (cwd !== undefined && !document.hidden) void refreshGitBranch(cwd);
 }, { immediate: true });
@@ -370,10 +435,12 @@ window.addEventListener("focus", onWindowFocus);
 const idleSince = new Map<string, number>();
 const releasing = new Set<string>();
 const selectedFamily = (id: string) => id === selected.value || id === current.value?.parentId;
+const telegramTurns = reactive(new Set<string>());
 function protectedChat(id: string) {
   const state = states[id];
   return state?.busy || state?.connecting || state?.permission || inActiveBatch(id) ||
-    detached.has(id) || browserToolThreads.has(id) || (remoteWrites.value && remoteSharedIds.value.includes(id)) ||
+    detached.has(id) || browserToolThreads.has(id) || telegramTurns.has(id) ||
+    (remoteWrites.value && remoteSharedIds.value.includes(id)) ||
     !chats.get(id)?.canReleaseIdle();
 }
 async function releaseIdle(id: string) {
@@ -499,7 +566,6 @@ const anyOpen = computed(() => [...projects.value.keys()].some((path) => isOpen(
 const setAll = (open: boolean) => {
   collapsed.value = { ...collapsed.value, ...Object.fromEntries([...projects.value.keys()].map((path) => ["p:" + path, !open])) };
 };
-const projectPath = (thread: AgentThread) => thread.repo ?? thread.cwd;
 const projectName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() || path || "~";
 type ProjectFamily = { root: AgentThread; children: AgentThread[] };
 type DelegationHistory = { thread: AgentThread; label: string };
@@ -582,6 +648,7 @@ function selectThreadById(id: string, revealChat = false) {
   if (!thread) return;
   selectThread(thread);
   if (revealChat) {
+    closeStudio();
     if (browserFull.value) browserFull.value = false;
     if (filesShown.value && !chatDocked.value) filePanels.delete(id);
   }
@@ -1327,13 +1394,34 @@ const remoteChannels = {
   telegram: { ids: telegramSharedIds, writes: telegramWrites, event: "telegram-remote-request", prefix: "telegram" },
 };
 type RemoteChannel = typeof remoteChannels[keyof typeof remoteChannels];
+const remoteProjectIds = new Map<string, string>();
+const remoteProjectPaths = new Map<string, string>();
+function remoteProjectId(path: string) {
+  let key = remoteProjectIds.get(path);
+  if (!key) {
+    key = `p${remoteProjectIds.size + 1}`;
+    remoteProjectIds.set(path, key);
+    remoteProjectPaths.set(key, path);
+  }
+  return key;
+}
+function resumeTelegram() {
+  if (!locked.value) void invoke("telegram_resume").catch(() => {});
+}
+onMounted(resumeTelegram);
 watch(locked, (isLocked) => {
-  if (!isLocked) return;
-  clearTelegramAccess();
+  if (!isLocked) {
+    resumeTelegram();
+    return;
+  }
+  clearTelegramRuntime();
+  remoteProjectIds.clear();
+  remoteProjectPaths.clear();
   remoteSharedIds.value = [];
   remoteWrites.value = false;
 }, { flush: "sync" });
 watch([archivedIds, threadById], () => {
+  if (locked.value) return;
   for (const { ids } of Object.values(remoteChannels)) {
     const valid = ids.value.filter(id => !archivedIds.value.has(id) && threadById.value.has(id));
     if (valid.length !== ids.value.length) ids.value = valid;
@@ -1356,7 +1444,16 @@ async function runTelegramTurn(ticket: string, id: string, text: string) {
   let revoked = false;
   const allowed = () => !revoked && !locked.value && telegramWrites.value && remoteEnabled(remoteChannels.telegram, id);
   const unwatch = watch(allowed, ok => { if (!ok) revoked = true; }, { flush: "sync" });
+  const unwatchPermission = watch(() => !!states[id]?.permission, waiting => {
+    if (!allowed()) return;
+    void invoke("telegram_progress", {
+      id: ticket,
+      text: waiting ? "⏸ Menunggu izin alat di Vanta desktop. Setujui atau tolak di komputer untuk melanjutkan." : null,
+      paused: waiting,
+    }).catch(() => {});
+  });
   let answer = "Agent tidak dapat dihubungi. Periksa Vanta.";
+  telegramTurns.add(id);
   try {
     if (!allowed()) return;
     idleSince.delete(id);
@@ -1367,20 +1464,36 @@ async function runTelegramTurn(ticket: string, id: string, text: string) {
   } catch {
     // Never send provider errors or local paths to Telegram.
   } finally {
+    telegramTurns.delete(id);
+    unwatchPermission();
     unwatch();
-    // Four parts of 1,900 Unicode characters plus enough text to detect truncation.
+    // Four parts of 3,500 Unicode characters plus enough text to detect truncation.
     const message = allowed() && answer ? answer.slice(0, 15202).replace(/[\uD800-\uDBFF]$/, "") : null;
     await invoke("telegram_finish", { id: ticket, text: message }).catch(() => {});
   }
 }
 
-function newTelegramThread(text: string) {
+function newTelegramThread(text: string, projectKey?: string) {
   const profile = telegramProfile.value;
   if (!profile) return { error: "Kirim /agent untuk memilih Agent sebelum membuat thread baru." };
-  const thread = makeThread(profile, profile.cwd.trim(), "");
+  let cwd = profile.cwd.trim();
+  if (projectKey) {
+    const targetPath = remoteProjectPaths.get(projectKey);
+    const allowed = targetPath !== undefined && activeThreads.value.some(t => remoteEnabled(remoteChannels.telegram, t.id) && projectPath(t) === targetPath);
+    if (!allowed) return { error: "Project tidak ditemukan atau tidak dibagikan." };
+    cwd = targetPath;
+  }
+  const thread = makeThread(profile, cwd, "");
   threads.value.unshift(thread);
   if (!telegramAllThreads.value) telegramSharedIds.value.push(thread.id);
-  return { id: thread.id, agent: profile.name, pending: text ? thread.id : undefined };
+  const path = projectPath(thread);
+  return {
+    id: thread.id,
+    agent: profile.name,
+    projectId: remoteProjectId(path),
+    project: projectName(path).slice(0, 80),
+    pending: text ? thread.id : undefined,
+  };
 }
 
 type RemoteTicket = { id: string; request: RemoteAction };
@@ -1388,13 +1501,26 @@ async function remoteAction(channel: RemoteChannel, req: RemoteAction) {
   if (locked.value) return { error: "Vanta terkunci." };
   if (req.action === "list") {
     const shared = activeThreads.value.filter(({ id }) => remoteEnabled(channel, id));
-    return { threads: (channel === remoteChannels.browser ? shared.slice(0, 30) : shared)
-      .map(({ id, title }) => ({ id, title: title.slice(0, 160), status: stateText(id) })) };
+    if (channel === remoteChannels.browser) {
+      return { threads: shared.slice(0, 30).map(({ id, title }) => ({ id, title: title.slice(0, 160), status: stateText(id) })) };
+    }
+    return {
+      threads: shared.map(thread => {
+        const path = projectPath(thread);
+        return {
+          id: thread.id,
+          title: thread.title.slice(0, 160),
+          status: stateText(thread.id),
+          projectId: remoteProjectId(path),
+          project: projectName(path).slice(0, 80),
+        };
+      }),
+    };
   }
   if (req.action === "new" || req.action === "agent") {
     if (channel !== remoteChannels.telegram || !telegramWrites.value) return { error: "Aktifkan tindakan jarak jauh untuk Telegram di Vanta." };
     if (telegramProfileId.value === null) return { error: "Thread baru dinonaktifkan di Preferensi → Akses HP → Telegram." };
-    return req.action === "agent" ? chooseTelegramAgent(req.choice) : newTelegramThread(req.text);
+    return req.action === "agent" ? chooseTelegramAgent(req.choice) : newTelegramThread(req.text, req.project);
   }
   if (!remoteEnabled(channel, req.thread)) return { error: "Thread tidak dibagikan atau sudah diarsipkan." };
   const chat = chats.get(req.thread);
@@ -1417,7 +1543,14 @@ async function remoteAction(channel: RemoteChannel, req: RemoteAction) {
   }
   if (!channel.writes.value) return { error: "Aksi dari HP dinonaktifkan di Vanta." };
   if (req.action === "use" && channel === remoteChannels.telegram) {
-    return { ok: true, title: threadById.value.get(req.thread)?.title.slice(0, 160), status: stateText(req.thread) };
+    const thread = threadById.value.get(req.thread);
+    const path = thread ? projectPath(thread) : "";
+    return {
+      ok: true,
+      title: thread?.title.slice(0, 160),
+      status: stateText(req.thread),
+      ...(thread && { projectId: remoteProjectId(path), project: projectName(path).slice(0, 80) }),
+    };
   }
   if (req.action === "reply" && channel === remoteChannels.telegram) {
     const state = states[req.thread];
@@ -1486,7 +1619,7 @@ function stateDot(id: string) {
   return "bg-muted-foreground/45";
 }
 const searchableThread = computed(() => (
-  props.active && !historyParent.value && (!filesShown.value || chatDocked.value) && !fullBrowser.value
+  props.active && (!studioShown.value || studioChat.value) && !historyParent.value && (!filesShown.value || chatDocked.value) && !fullBrowser.value
     ? current.value?.id
     : undefined
 ));
@@ -1552,6 +1685,17 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
           @click="toggleBrowser"
         >
           <Globe />
+        </Button>
+      </AppTooltip>
+      <AppTooltip v-if="studioProject !== null" :text="`Vanta Studio · ${projectName(studioProject)}`">
+        <Button
+          size="icon-sm" class="size-7"
+          :variant="studioShown ? 'secondary' : 'ghost'"
+          :aria-pressed="studioShown"
+          aria-label="Vanta Studio"
+          @click="toggleStudio"
+        >
+          <PenTool />
         </Button>
       </AppTooltip>
     </Teleport>
@@ -1762,19 +1906,27 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
         </div>
       </div>
     </section>
-    <div v-show="!historyParent" ref="workspace" class="relative flex min-h-0 min-w-0 flex-1 flex-col md:flex-row md:overflow-hidden"
+    <div v-show="!historyParent" ref="workspace" class="relative flex min-h-0 min-w-0 flex-1 md:overflow-hidden"
+      :class="!studioShown && 'flex-col md:flex-row'"
       :style="{ '--agent-chat-dock-w': `${clampedChatDockWidth}px` }">
+      <KeepAlive>
+        <WorkspaceStudio v-if="studioShown && studioProject !== null" ref="studio" :key="studioProject" :project="studioProject"
+          v-model:panel="studioPanel" v-model:chat="studioChatOpen" :width="workspaceWidth" @implement="prepareImplementation" />
+      </KeepAlive>
+      <!-- Pindahkan chat yang sama agar draf, antrean, dan sesi Agent tetap hidup. -->
+      <Teleport :to="studioChatHost" :disabled="!studioChatHost">
       <section
-        v-show="!fullBrowser && (!filesShown || chatDocked)"
-        class="flex min-h-0 min-w-0 flex-col"
+        v-show="studioShown ? studioChat : !fullBrowser && (!filesShown || chatDocked)"
+        class="flex min-h-0 min-w-0 flex-1 flex-col"
         :class="[
-          filesShown ? 'flex-1 md:w-[var(--agent-chat-dock-w)] md:flex-none md:shrink-0 md:border-r' : 'flex-1',
+          filesShown && 'md:w-[var(--agent-chat-dock-w)] md:flex-none md:shrink-0 md:border-r',
           chatDocked && '[--pet-corner-width:0rem]',
         ]"
       >
         <AgentChat v-for="item in mountedThreads" v-show="selected === item.id" :key="item.id"
           :ref="el => { if (el) chats.set(item.id, el as InstanceType<typeof AgentChat>); else chats.delete(item.id); }"
-          :thread="item" :profiles="profiles" :branch="gitBranches[item.cwd]" :visible="active && selected === item.id && !historyParent && (!filesShown || chatDocked) && !fullBrowser" :can-find="searchableThread === item.id" :floating="floating" :compact="floating" :tasks-open="tasksOpen"
+          :thread="item" :profiles="profiles" :branch="gitBranches[item.cwd]" :visible="searchableThread === item.id" :can-find="searchableThread === item.id"
+          @studio-code="studio?.showCode()" :studio="studioChatHost && selected === item.id ? studio?.target : undefined" :floating="floating" :compact="floating || studioChat" :tasks-open="tasksOpen"
           :file-panel="filesShown && !historyParent ? filePanel?.side : undefined"
           :workers="teamWorkers(item.orchestrator)" :teams="teamChoices" :delegating="batches.has(item.id)" :workflow-worker="flowStates.has(item.id) && inActiveBatch(item.id)" :waiting-for-prerequisites="flowStates.get(item.id) === 'waiting'"
           @start-session="startThread(item)" @title="item.title = $event" @model="(id, label) => setThreadModel(item, id, label)" @state="states[item.id] = $event" @failure="emit('failure')"
@@ -1812,6 +1964,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
           <Button @click="compose()"><Plus />{{ t("Buat thread", "Create thread") }}</Button>
         </div>
       </section>
+      </Teleport>
       <AppTooltip v-if="chatDocked" :text="t('Geser untuk ubah lebar · Klik 2x untuk reset', 'Drag to resize · Double-click to reset')">
         <div
           role="separator"
@@ -1861,11 +2014,13 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
       </AppTooltip>
       <!-- Pertahankan viewport tab di latar belakang agar tool browser tetap dapat membaca halaman. -->
       <AgentBrowser
-        v-for="{ id, session } in mountedBrowsers"
+        v-for="{ id, session, busy } in mountedBrowsers"
+        v-show="!studioShown"
         :key="id"
         :ref="el => setBrowser(id, el)"
         v-model="session.tabs"
-        :visible="active && id === selected && !filesShown && !historyParent && traySleep === 'awake'"
+        :keep-active="busy"
+        :visible="active && id === selected && !studioShown && !filesShown && !historyParent && traySleep === 'awake'"
         :aria-hidden="id !== selected || filesShown || undefined"
         :inert="id !== selected || filesShown || undefined"
         :full="browserFull"

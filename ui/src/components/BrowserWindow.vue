@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import AppTooltip from "./AppTooltip.vue";
 import WindowControls from "./WindowControls.vue";
 import { initWindowTheme } from "@/lib/windowTheme";
 import { isMac } from "@/lib/os";
@@ -18,6 +19,26 @@ const proxy = host.label.startsWith("proxy-browser-");
 const tabs = ref<BrowserTabs>();
 const browser = ref<InstanceType<typeof AgentBrowser>>();
 const error = ref("");
+const topBarControls = [
+  "button", "input", "label", "textarea", "select", "a[href]", "summary",
+  "[role=button]", "[role=link]", "[role=menuitem]", "[role=tab]", "[role=combobox]",
+  "[contenteditable]:not([contenteditable=false])", "[tabindex]",
+  "[data-window-controls]", "[data-window-no-drag]",
+].join(",");
+
+function moveWindow(event: MouseEvent) {
+  if (event.defaultPrevented || event.button !== 0 || event.buttons !== 1
+    || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+  const target = event.target;
+  const header = event.currentTarget;
+  if (!(target instanceof Element) || !(header instanceof HTMLElement)) return;
+  const control = target.closest(topBarControls);
+  if (control && header.contains(control)) return;
+  if (event.detail > 2) return;
+  event.preventDefault();
+  const action = event.detail === 2 ? host.toggleMaximize() : host.startDragging();
+  void action.catch(err => console.warn("Browser window action failed:", err));
+}
 
 function sync(update: { tabs?: BrowserTabs; pick?: BrowserPick; ready?: boolean }) {
   if (!proxy) return emitTo("main", "browser-window-update", { label: host.label, ...update });
@@ -45,13 +66,14 @@ onMounted(async () => {
 <template>
   <TooltipProvider :delay-duration="350">
     <div class="flex h-screen flex-col overflow-hidden bg-sidebar">
-      <header data-tauri-drag-region class="flex h-11 shrink-0 items-center gap-2 border-b px-3 select-none">
+      <header class="flex h-11 shrink-0 items-center gap-1.5 border-b px-3 select-none" @mousedown="moveWindow">
         <WindowControls :mac="isMac" :class="{ 'order-last': !isMac }" :close-label="t('Tutup browser', 'Close browser')" />
-        <div class="pointer-events-none flex flex-1 items-center gap-2 text-sm font-medium">
-          <img src="/favicon.svg" alt="" class="size-5" />
-          {{ t("Browser Vanta", "Vanta Browser") }}
-          <span class="text-xs text-muted-foreground">{{ proxy ? "Proxy Exit" : "Agent" }}</span>
-        </div>
+        <AppTooltip :text="`${t('Browser Vanta', 'Vanta Browser')} · ${proxy ? 'Proxy Exit' : 'Agent'}`" side="bottom">
+          <div class="flex shrink-0 items-center *:pointer-events-none">
+            <img src="/favicon.svg" :alt="`${t('Browser Vanta', 'Vanta Browser')} (${proxy ? 'Proxy Exit' : 'Agent'})`" class="size-5" />
+          </div>
+        </AppTooltip>
+        <div id="browser-titlebar" class="flex h-full min-w-0 flex-1 items-center" />
       </header>
       <p v-if="error" role="alert" class="p-4 text-destructive">{{ error }}</p>
       <AgentBrowser v-if="tabs" ref="browser" v-model="tabs" class="min-h-0 flex-1" visible standalone :proxy="proxy"

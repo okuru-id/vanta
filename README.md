@@ -129,7 +129,7 @@ Open **Preferences** from the gear icon in the footer. Use the top bar sidebar b
 
 **Antigravity on macOS:** open **Preferences → Agent → Login** on the default Antigravity profile. Separate named Antigravity accounts are only supported on Linux.
 
-**Resource use:** the footer samples CPU and RAM every 8 seconds while the window is visible. Vanta does not poll Tailscale or NetBird unless a profile of that type exists or its form is open.
+**Resource usage** in the footer updates every 8 seconds while the window is visible. Click the RAM reading to see memory use by Vanta and its WebViews. On Linux, the panel also shows swap (SwapPss) and the sum of RAM and swap. A dash (—) means the reading is unavailable. Vanta polls Tailscale or NetBird only when a profile of that type exists or its form is open.
 
 ### Agent in the terminal
 

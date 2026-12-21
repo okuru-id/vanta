@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useResizeObserver } from "@vueuse/core";
+import { useDocumentVisibility, useResizeObserver } from "@vueuse/core";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -40,6 +40,7 @@ import {
 } from "@lucide/vue";
 import ContextActions from "@/components/ContextActions.vue";
 import type { MenuEntry } from "@/lib/context-menu";
+import { useIdleBrowserTabs } from "@/lib/browserIdle";
 import { Badge } from "@/components/ui/badge";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup,
@@ -77,6 +78,7 @@ const props = defineProps<{
   proxy?: boolean;
   full?: boolean;
   visible: boolean;
+  keepActive?: boolean;
   chatHidden?: boolean;
   chatStatus?: "" | "ask" | "work" | null;
 }>();
@@ -94,7 +96,11 @@ interface Tab {
   navigation: number;
   opened: boolean;
   loading: boolean;
+  tools: number;
+  restoring?: Promise<void>;
+  closing?: Promise<void>;
   devtoolsOpen: boolean;
+  zoom: number;
   errors: ErrorSummary;
 }
 
@@ -110,7 +116,9 @@ const makeTab = (url = ""): Tab => ({
   navigation: 0,
   opened: false,
   loading: false,
+  tools: 0,
   devtoolsOpen: false,
+  zoom: 1,
   errors: emptyErrors(),
 });
 
@@ -146,6 +154,8 @@ const showDrawBar = computed(() => pointMode.value === "draw" || (pointMode.valu
 /** Native child WebView mode (aktif di Tauri desktop; fallback ke iframe di preview browser). */
 const nativeMode = ref(false);
 const nativeChecked = ref(false);
+const visibility = useDocumentVisibility();
+const shown = computed(() => props.visible && visibility.value === "visible");
 const viewportHost = ref<HTMLElement | null>(null);
 const viewportBox = ref<HTMLElement | null>(null);
 const viewportPreset = ref<ViewportPreset>("fit");
@@ -161,7 +171,6 @@ const lastPick = ref<BrowserPick | null>(null);
 const calls = new Map<number, { tabId: string; win: Window; finish: (ok: boolean, value: unknown) => void }>();
 const readyTabs = new Set<string>();
 const pendingNavs = new Map<string, { promise: Promise<void>; finish: (error?: Error) => void }>();
-let restoring: Promise<void> | undefined;
 let disposed = false;
 let callId = 0;
 
@@ -316,7 +325,7 @@ function scheduleBoundsSyncWithSettle() {
 async function syncNativeBounds() {
   if (!nativeMode.value || disposed) return;
   const { x, y, width, height, valid } = getViewportBounds();
-  const canShowActive = props.visible && !overlayBlocking.value && valid;
+  const canShowActive = shown.value && !overlayBlocking.value && valid;
   for (const item of tabs.value) {
     if (!item.opened) continue;
     const show = canShowActive && item.id === activeId.value;
@@ -344,6 +353,9 @@ function stopPicking() {
 
 watch(() => props.visible, (visible) => {
   if (!visible) stopPicking();
+});
+watch(shown, (visible) => {
+  if (visible && nativeChecked.value && nativeMode.value) restoreTab();
   scheduleBoundsSyncWithSettle();
 });
 watch([() => props.full, () => props.chatHidden], () => {
@@ -374,14 +386,37 @@ watch([() => tabs.value.length, activeId, () => props.visible], () => nextTick((
   updateArrows();
 }));
 
+useIdleBrowserTabs(
+  tabs,
+  target => target.id === activeId.value && (shown.value || !!props.keepActive),
+  target => command(target, "idleUrl", {}),
+  (target, url) => {
+    if (target.url !== url) {
+      target.url = url;
+      saveTabs();
+    }
+    stopWaiting(target.id);
+    target.opened = false;
+    // A quick return to this tab must wait for the OS to release its WebView label.
+    target.closing = invoke<void>("agent_browser_close", { tabId: target.id }).catch(() => {
+      if (disposed || !tabs.value.includes(target)) return;
+      target.opened = true;
+      readyTabs.add(target.id);
+      scheduleBoundsSync();
+    }).finally(() => { target.closing = undefined; });
+  },
+);
+
 function restoreTab() {
   const target = tab.value;
   if (nativeMode.value) {
-    restoring = target.url && !target.opened ? go(target.url, target) : undefined;
+    if (!shown.value && !target.tools) return;
     scheduleBoundsSync();
-  } else {
-    restoring = target.url && !target.src ? go(target.url, target) : undefined;
   }
+  if (target.url && !tabHasPage(target) && !target.restoring && !target.loading) {
+    target.restoring = go(target.url, target).finally(() => { target.restoring = undefined; });
+  }
+  return target.restoring;
 }
 
 function reload(target: Tab) {
@@ -397,6 +432,26 @@ function reload(target: Tab) {
   }
   if (target.id === activeId.value) stopWaiting(target.id);
   target.key++;
+}
+
+const ZOOM_STEPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+const ZOOM_MIN = 0.25;
+const ZOOM_MAX = 3;
+async function applyZoom(target: Tab, zoom: number) {
+  target.zoom = zoom;
+  if (!target.opened) return;
+  try {
+    await invoke("agent_browser_set_zoom", { tabId: target.id, zoom });
+  } catch (e) {
+    target.error = String(e);
+  }
+}
+function stepZoom(target: Tab, dir: number) {
+  if (!nativeMode.value) return;
+  if (dir === 0) return void applyZoom(target, 1);
+  const i = ZOOM_STEPS.findIndex((z) => z >= target.zoom - 0.001);
+  const next = dir > 0 ? ZOOM_STEPS[Math.min(ZOOM_STEPS.length - 1, (ZOOM_STEPS[i] ?? 0) > target.zoom + 0.001 ? i : i + 1)] : ZOOM_STEPS[Math.max(0, i - 1)];
+  void applyZoom(target, next);
 }
 
 async function toggleDevtools() {
@@ -551,12 +606,24 @@ async function command(target: Tab, name: string, args: unknown): Promise<unknow
 /** Tool MCP vanta-browser dari agent (lihat browser.rs); semuanya bekerja di tab aktif. */
 async function exec(name: string, args: Record<string, unknown>): Promise<unknown> {
   if (!nativeChecked.value) await nativeCheckPromise;
+  if (disposed) throw new Error(t("Tab browser ditutup.", "The browser tab was closed."));
   const target = tab.value;
+  target.tools++;
+  try {
+    return await runTool(target, name, args);
+  } finally {
+    target.tools--;
+  }
+}
+
+async function runTool(target: Tab, name: string, args: Record<string, unknown>): Promise<unknown> {
+  let restore: Promise<void> | undefined;
   if (name !== "browser_navigate" && name !== "browser_selected" && name !== "browser_viewport") {
-    const restore = restoring;
+    restore = restoreTab();
+    const navigation = target.navigation;
     await restore;
-    if (disposed || target !== tab.value || restore !== restoring) throw new Error(t("Tab berubah.", "The tab changed."));
-    if (tabHasPage(target) && !readyTabs.has(target.id) && name !== "browser_reload") {
+    if (disposed || target !== tab.value || navigation !== target.navigation) throw new Error(t("Tab berubah.", "The tab changed."));
+    if (tabHasPage(target) && !readyTabs.has(target.id) && (name !== "browser_reload" || restore)) {
       await waitNav(target.id);
     }
   }
@@ -577,8 +644,10 @@ async function exec(name: string, args: Record<string, unknown>): Promise<unknow
     }
     case "browser_reload": {
       if (!tabHasPage(target)) throw new Error(t("Belum ada halaman yang terbuka.", "No page is open."));
-      reload(target);
-      await waitNav(target.id);
+      if (!restore) {
+        reload(target);
+        await waitNav(target.id);
+      }
       return basicStatus();
     }
     case "browser_selected": {
@@ -656,9 +725,14 @@ async function go(raw = typed.value, target = tab.value, wait = false) {
 
   if (nativeMode.value) {
     try {
+      if (target.closing) await target.closing;
+      if (disposed || !tabs.value.includes(target) || navigation !== target.navigation) {
+        if (wait) throw new Error(t("Tab berubah.", "The tab changed."));
+        return;
+      }
       checkOverlayBlocking();
       const bounds = getViewportBounds();
-      const canShow = props.visible && !overlayBlocking.value && bounds.valid && target.id === activeId.value;
+      const canShow = shown.value && !overlayBlocking.value && bounds.valid && target.id === activeId.value;
       readyTabs.delete(target.id);
       pendingNavs.get(target.id)?.finish(new Error(t("Navigasi diganti.", "Navigation was replaced.")));
       target.loading = true;
@@ -682,6 +756,7 @@ async function go(raw = typed.value, target = tab.value, wait = false) {
         return;
       }
       target.opened = true;
+      if (target.zoom !== 1) void applyZoom(target, target.zoom);
       target.url = normalized;
       if (target.id === activeId.value && !editing.value) typed.value = normalized;
       saveTabs();
@@ -920,7 +995,7 @@ let pollTimer: ReturnType<typeof setInterval> | null = null;
 let draining = false;
 
 async function pollNativeState() {
-  if (!nativeMode.value || disposed || draining || !props.visible) return;
+  if (!nativeMode.value || disposed || draining || !shown.value) return;
   const current = tab.value;
   if (!current.opened) return;
   draining = true;
@@ -931,7 +1006,7 @@ async function pollNativeState() {
       errors?: ErrorSummary;
       events?: Array<Record<string, unknown>>;
     }>("agent_browser_drain_events", { tabId: current.id });
-    if (disposed || current.id !== activeId.value) return;
+    if (disposed || !current.opened || current.id !== activeId.value) return;
     if (res?.url && res.url !== "about:blank" && res.url !== current.url) {
       current.url = res.url;
       if (!editing.value) typed.value = res.url;
@@ -941,6 +1016,7 @@ async function pollNativeState() {
     if (res?.errors) current.errors = res.errors;
     for (const ev of res?.events ?? []) {
       if (ev.type === "pick") await handlePickPayload(current, ev);
+      else if (ev.type === "zoom") stepZoom(current, Number(ev.dir ?? 0));
       else if (ev.type === "draw-state") drawCount.value = Math.max(0, Number(ev.count ?? 0));
       else if (ev.type === "cancel") {
         pointMode.value = null;
@@ -959,11 +1035,11 @@ function restartPollTimer() {
     clearInterval(pollTimer);
     pollTimer = null;
   }
-  if (!nativeMode.value || !props.visible) return;
+  if (!nativeMode.value || !shown.value || !tab.value.opened) return;
   // Saat mode pointing aktif, drain cepat (100ms); saat idle, cek ringkas tiap 1.5s untuk SPA URL & badge error.
   pollTimer = setInterval(() => { void pollNativeState(); }, pointMode.value ? 100 : 1500);
 }
-watch([nativeMode, () => props.visible, pointMode], restartPollTimer);
+watch([nativeMode, shown, () => tab.value.opened, pointMode], restartPollTimer);
 
 let resolveNativeCheck!: () => void;
 const nativeCheckPromise = new Promise<void>((r) => { resolveNativeCheck = r; });
@@ -978,10 +1054,7 @@ onMounted(async () => {
   } catch {
     nativeMode.value = false;
   }
-  nativeChecked.value = true;
-  resolveNativeCheck();
-
-  if (nativeMode.value) {
+  if (nativeMode.value && !disposed) {
     overlayObserver = new MutationObserver(() => {
       checkOverlayBlocking();
       if (overlayBlocking.value || document.querySelector(OVERLAY_SELECTOR)) {
@@ -991,7 +1064,7 @@ onMounted(async () => {
     overlayObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "data-state", "data-vanta-overlay", "aria-hidden", "hidden"] });
     const unlisten = await listen<{ tabId: string; type: string; event?: string; url?: string; title?: string }>("agent-browser-event", ({ payload }) => {
       const target = tabs.value.find((x) => x.id === payload.tabId);
-      if (!target) return;
+      if (!target || target.closing || (!target.opened && !target.loading)) return;
       if (payload.type === "load") {
         if (payload.event === "started") {
           target.loading = true;
@@ -1014,13 +1087,14 @@ onMounted(async () => {
       } else if (payload.type === "new-tab" && payload.url) {
         addTab(payload.url);
       }
-    });
-    if (disposed) unlisten();
+    }).catch(() => null);
+    if (disposed) unlisten?.();
     else unlistenNative = unlisten;
-    restartPollTimer();
   }
 
-  restoreTab();
+  nativeChecked.value = true;
+  resolveNativeCheck();
+  if (!disposed) restoreTab();
 });
 
 onBeforeUnmount(() => {
@@ -1051,7 +1125,8 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="flex min-h-0 min-w-0 flex-col bg-card" @keydown="pickerKey">
-    <div class="flex items-center gap-0.5 border-b px-1.5">
+    <Teleport to="#browser-titlebar" :disabled="!standalone">
+    <div class="flex min-w-0 items-center gap-0.5 px-1.5" :class="standalone ? 'h-full flex-1' : 'border-b'">
       <AppTooltip
         v-if="chatHidden"
         :text="chatStatus === 'ask' ? t('Chat agent · Butuh izin', 'Agent chat · Needs approval') : chatStatus === 'work' ? t('Chat agent · Bekerja…', 'Agent chat · Working…') : t('Buka chat agent', 'Open the agent chat')"
@@ -1079,6 +1154,7 @@ onBeforeUnmount(() => {
       <div ref="strip" class="flex min-w-0 items-end gap-0.5 self-end overflow-x-hidden pt-1" role="tablist" :aria-label="t('Tab browser', 'Browser tabs')" @scroll="updateArrows">
         <ContextActions v-for="x in tabs" :key="x.id" :items="() => tabMenu(x)">
           <div
+            data-window-no-drag
             class="group flex max-w-48 min-w-0 shrink-0 touch-none items-center rounded-t-md select-none"
             :class="[x.id === activeId ? 'bg-accent text-accent-foreground' : 'text-muted-foreground hover:bg-accent/50', dragId === x.id && 'opacity-60', dragId && 'cursor-grabbing']"
             @pointerdown.left="dragId = x.id"
@@ -1123,7 +1199,7 @@ onBeforeUnmount(() => {
           <Plus />
         </Button>
       </AppTooltip>
-      <div v-if="!proxy" class="my-0.5 ml-auto flex shrink-0 items-center gap-0.5 rounded-lg bg-muted p-0.5 text-muted-foreground" role="group" :aria-label="t('Mode pointing', 'Pointing mode')">
+      <div v-if="!proxy" data-window-no-drag class="my-0.5 ml-auto flex shrink-0 items-center gap-0.5 rounded-lg bg-muted p-0.5 text-muted-foreground" role="group" :aria-label="t('Mode pointing', 'Pointing mode')">
         <AppTooltip :text="pointMode === 'select' ? withShortcut(t('Batalkan pilih elemen', 'Cancel picking'), 'browserCancel') : t('Pilih elemen untuk dikirim ke agent', 'Pick an element to send to the agent')">
           <Button type="button" size="icon-xs" :variant="pointMode === 'select' ? 'default' : 'ghost'" class="size-7" :disabled="!tabHasPage(tab)" :aria-pressed="pointMode === 'select'" :aria-label="t('Pilih elemen', 'Pick element')" @click="togglePick('select')"><MousePointer2 class="size-4" /></Button>
         </AppTooltip>
@@ -1138,6 +1214,7 @@ onBeforeUnmount(() => {
         </AppTooltip>
       </div>
     </div>
+    </Teleport>
 
     <form class="flex items-center gap-1 border-b px-2 py-1.5" @submit.prevent="go()">
       <AppTooltip :text="t('Kembali', 'Back')">
@@ -1196,6 +1273,18 @@ onBeforeUnmount(() => {
           </DropdownMenuRadioGroup>
         </DropdownMenuContent>
       </DropdownMenu>
+
+      <div v-if="nativeMode" class="flex items-center">
+        <AppTooltip :text="t('Perkecil', 'Zoom out')">
+          <Button type="button" variant="ghost" size="icon-sm" :disabled="!tabHasPage(tab) || tab.zoom <= ZOOM_MIN" :aria-label="t('Perkecil', 'Zoom out')" @click="stepZoom(tab, -1)"><Minus /></Button>
+        </AppTooltip>
+        <AppTooltip :text="t('Kembali ke 100%', 'Reset to 100%')">
+          <Button type="button" variant="ghost" size="xs" class="min-w-11 tabular-nums" :disabled="!tabHasPage(tab)" @click="stepZoom(tab, 0)">{{ Math.round(tab.zoom * 100) }}%</Button>
+        </AppTooltip>
+        <AppTooltip :text="t('Perbesar', 'Zoom in')">
+          <Button type="button" variant="ghost" size="icon-sm" :disabled="!tabHasPage(tab) || tab.zoom >= ZOOM_MAX" :aria-label="t('Perbesar', 'Zoom in')" @click="stepZoom(tab, 1)"><Plus /></Button>
+        </AppTooltip>
+      </div>
 
       <AppTooltip v-if="nativeMode && !proxy" :text="devtoolsLabel">
         <Button

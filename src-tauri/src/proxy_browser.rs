@@ -192,7 +192,12 @@ fn open_window(
                 .is_some_and(|dev| dev.origin() == url.origin()))
     })
     .build()
-    {
+    .map(|window| {
+        #[cfg(target_os = "linux")]
+        let _ = window.with_webview(|view| crate::window_resize::attach(&view.inner()));
+        #[cfg(not(target_os = "linux"))]
+        let _ = window;
+    }) {
         windows.0.lock().unwrap().remove(&label);
         return Err(error.to_string());
     }

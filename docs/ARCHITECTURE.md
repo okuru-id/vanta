@@ -49,6 +49,10 @@ Setelah dua menit di tray, Vue memeriksa apakah halaman dapat dipulihkan, menung
 
 Melepas jendela terakhir tidak menghentikan proses Rust. Perintah keluar dari tray dan restart pembaruan tetap mengakhiri proses. WebKitGTK dapat mempertahankan proses jaringan bersama setelah renderer dilepas.
 
+Panel Agent, jendela browser terpisah, dan Browser Proxy memakai `AgentBrowser.vue`. Setelah 60 detik di latar belakang, `browserIdle.ts` melepas WebView native milik tab yang aman dimuat ulang. Tab terpilih tetap aktif selama terlihat atau diperlukan oleh pekerjaan agent. Navigasi, perintah browser, DevTools, pemutaran media, dan perubahan isian yang terdeteksi menunda pelepasan. Jika halaman gagal menjawab pemeriksaan, WebView tetap hidup.
+
+Daftar tab, pilihan aktif, dan URL terakhir termasuk perubahan rute SPA tetap tersimpan. Saat tab ditampilkan atau tool membutuhkan halamannya, Vanta membuat ulang WebView dari URL tersebut. Riwayat mundur/maju dan status JavaScript halaman yang dilepas tidak dipulihkan. Pemeriksaan isian hanya menyimpan penanda perubahan di halaman, tanpa menyalin nilai isian.
+
 ### 2.2 Sesi agent dan riwayat thread
 
 Membuka riwayat atau membuat thread kosong hanya memuat data lokal. Pengiriman pesan pertama, tombol Hubungkan agent, dan pemilihan profil atau model dapat memulai CLI lewat ACP. Thread baru dengan tugas awal dan worker yang dijadwalkan tetap langsung berjalan. Setelah proses berhenti, sesi baru menerima ringkasan percakapan lokal lewat pesan berikutnya. Status internal CLI sebelumnya tidak dipulihkan.
@@ -167,6 +171,55 @@ trait Provider {
 10. Tombol Hapus hanya ada di satu tempat dan selalu minta konfirmasi.
 11. Tailscale: default "Terima subnet routes" menyala; tampilkan subnet yang tersedia; perubahan langsung diterapkan dengan `tailscale set` saat sudah terhubung.
 12. **Komponen UI selalu dari shadcn-vue** (`ui/src/components/ui/`): Select, Combobox, DropdownMenu, Switch, dll. Tidak memakai elemen bawaan browser seperti `<select>`, `<datalist>`, atau checkbox HTML. Komponen yang belum ada ditambahkan dengan `npx shadcn-vue@latest add <nama>`; perilaku khusus dibungkus di komponen sendiri (mis. `GroupPicker.vue`).
+
+### Vanta Studio
+
+Tombol Studio di toolbar Agent membuka editor untuk proyek aktif. Semua thread dalam proyek memakai dokumen SQLite yang sama melalui `useDb` dengan kunci `vanta-studio-v2:<proyek>`. Dokumen memuat file, halaman, layer, dan gaya bersama. Proyek lama tanpa `styles` dibuka dengan pustaka gaya kosong. Posisi kanvas, seleksi, serta riwayat undo dan redo dikelola per halaman selama sesi editor.
+
+Studio menampilkan chat **Agent** di kiri, kanvas di tengah, dan panel desain di kanan. Tab **Layer** memuat file, halaman, dan daftar layer. **Pustaka**, **Desain**, dan **Prototipe** tersedia di panel yang sama. Jika lebar ruang kerja kurang dari 906 piksel, panel berpindah ke bawah kanvas dan chat tersedia di tab **Agent**.
+
+Seret pembatas atau fokuskan pembatas dan gunakan tombol panah untuk mengubah ukuran panel. Klik dua kali untuk memulihkan ukuran awal. `StudioPanels.vue` menyimpan lebar panel kiri dan kanan dalam piksel dan tinggi panel bawah dalam persen secara terpisah melalui `useDb("vanta-studio-panel")`.
+
+Nama frame, komponen, varian, dan instance disembunyikan di kanvas secara bawaan, termasuk pada proyek lama. Nama tetap tersedia di panel **Layer**. Sakelar **Pengaturan kanvas → Nama frame dan komponen** menyimpan pilihan per proyek di `vanta-studio-options:<proyek>` melalui `showNames`. Di tab **Prototipe**, ikon putar tetap menandai frame awal.
+
+Pustaka mengindeks komponen utama dari layer di semua file proyek. Setiap varian memiliki ID layer sendiri dan berbagi ID keluarga dengan varian lain. Instance menunjuk ke ID komponen utama dan menyimpan perubahan lokal. Identitas anak (`slot`) mempertahankan teks khusus ketika pengguna mengganti varian. Salinan layer terakhir tetap tersedia jika sumber dihapus. Pengguna bisa memilih **Lepas instance** untuk mengedit salinan tersebut.
+
+`ui/src/lib/studioLibrary.ts` menerapkan gaya warna dan tipografi sebelum menghitung ulang Auto Layout. Komponen yang dipakai di dalam komponen lain diperbarui lebih dahulu. Mengedit atribut warna atau tipografi secara langsung melepas kaitan gaya terkait pada layer tersebut. Perintah **Perbarui dari pilihan** di tab **Pustaka** mengubah gaya bersama di seluruh proyek.
+
+`AgentWorkspace.vue` memakai `Teleport` untuk menampilkan chat thread aktif di panel kiri atau tab **Agent**. Draf, antrean, dan sesi tetap tersedia saat berganti tab. Setiap pesan lokal dari panel ini mengikat `requestId` ke proyek, file, halaman, dan ID layer terpilih saat pengguna menekan **Kirim**. Mengganti seleksi setelah itu tidak mengalihkan permintaan yang sedang berjalan atau mengantre. Jika layer sudah dihapus, `studio_read` menandainya sebagai hilang.
+
+Server MCP thread memakai skema di `ui/src/lib/studioTools.json` dan pelaksana di `ui/src/lib/studioAgent.ts`. Studio memeriksa thread, giliran, dan halaman aktif. Tool selain `studio_read` memerlukan `revision` yang masih berlaku.
+
+- `studio_read` mengembalikan revisi, seleksi beserta posisi halaman datanya, layer, komponen, gaya, dan font. Ikuti `nextOffset` untuk membaca data selanjutnya.
+- `studio_apply` memvalidasi seluruh operasi sebelum mengubah desain. Studio menolak perubahan pada layer terkunci dan mencatat satu langkah undo untuk seluruh batch. Operasi `variant` menyalin komponen utama di halaman aktif melalui `addVariant` dan menjaga slot teks dalam keluarga yang sama. Tindakan **Tinjau** dan **Terapkan via Studio AI** menonaktifkan tool ini untuk giliran tersebut.
+- `studio_screenshot` mengirim PNG area seleksi atau seluruh isi yang terlihat jika seleksi kosong. Agent dapat memilih `layerId` atau `page: true`. `studioScreenshot.ts` menyalin elemen layer yang dirender, menghapus transformasi pan dan zoom, lalu memotong gambar sesuai batas area. Layer lain yang bertumpang tindih ikut terlihat. Gambar berukuran maksimal 1440 piksel pada sisi terpanjang dan tidak memuat panel, penggaris, atau penanda seleksi. Studio memeriksa kembali permintaan dan desain setelah render.
+- `studio_export` mengembalikan kode satu layer beserta turunan yang terlihat. Agent menggabungkan bagian `code` dengan mengikuti `nextOffset`. Tool ini tidak menulis file.
+
+**Ekspor kode** dan `studio_export` memakai generator yang sama di `studioExport.ts`. Auto Layout menjadi Flexbox, posisi bebas memakai koordinat lokal dan instance memakai nilai override saat ini. Hasilnya berupa HTML dengan CSS inline atau komponen Vue 3 dengan Tailwind CSS. Format Vue mengenali frame dan grup yang namanya diawali kata Button, Tombol, atau Badge dan mengimpor komponen shadcn-vue dari `@/components/ui/`. Ekspor memuat tampilan statis dan nama font. Proyek tujuan menyediakan font dan perilaku interaktif.
+
+**Simpan file** membuka dialog native. Perintah `save_studio_code` hanya membuat file baru berekstensi sesuai format, maksimal 1 MiB. **Terapkan via Studio AI** menyiapkan pesan agar Agent mengadaptasi kode ke workspace dengan izin sesi aktif. Pengguna bisa menambah instruksi atau membatalkan sebelum mengirimnya.
+
+#### Gambar, SVG, dan ikon
+
+- **Shift+I**, seret berkas ke kanvas, atau tempel gambar untuk membuat layer. **Isi dengan gambar** mempertahankan ukuran layer yang dipilih. Pustaka mengindeks gambar yang dipakai di semua halaman proyek.
+- `studioMedia.ts` memeriksa format dan dekode PNG, JPEG, WebP, dan SVG. Batas impor adalah 16 gambar sekaligus, 10 MiB per berkas, 40 megapiksel dan 16.384 piksel per sisi. Studio menyaring SVG dan merendernya sebagai gambar. Markup SVG impor tetap di luar DOM editor.
+- **Fit** menampilkan gambar utuh, **Cover** memenuhi layer, dan **Crop** menyimpan zoom relatif terhadap Cover serta posisi X/Y dalam persen. Seret pratinjau untuk mengatur posisi. `studioStyle.ts` menghitung tampilan yang sama untuk editor, pratinjau komponen, presentasi, dan ekspor kode.
+- **I** atau **Pustaka → Lucide** memuat katalog ikon saat dibuka. Pencarian mendukung nama Lucide dan kata kunci Indonesia untuk ikon umum. Ikon memakai SVG sebagai mask sehingga warna dan gradien layer dapat diubah di panel **Desain**.
+
+`studioAssets.ts` menyimpan data gambar di SQLite dengan kunci `studio-asset/vanta-studio-v2:<proyek>/<assetId>`. Layer menyimpan referensi dan pengaturan tampilan. Salinan dan riwayat undo berbagi aset. Saat editor dipasang atau dilepas, Studio memeriksa dokumen aktif dan salinan terakhir yang tersimpan sebelum membersihkan aset yang sudah tidak dipakai.
+
+**Salin** dan **Simpan file** pada ekspor kode menyertakan data gambar lengkap, termasuk bagian di luar potongan. Tool `studio_export` hanya menghasilkan referensi relatif `./assets/<assetId>.<ekstensi>`. Berkas tersebut perlu disediakan di proyek tujuan.
+
+#### Prototipe dan presentasi
+
+Di tab **Prototipe**, pilih frame awal lalu pilih satu frame atau layer di dalamnya. Seret titik biru ke frame tujuan atau atur **Saat diklik** di panel kanan. Garis utuh menandai navigasi dan garis putus-putus menandai overlay. Tersedia aksi membuka frame, membuka overlay, kembali, dan menutup overlay. Overlay dapat ditempatkan di atas, tengah, atau bawah layar.
+
+`StudioPage.flow` menyimpan ID frame awal dan satu interaksi klik per ID layer sumber. Koneksi berlaku dalam satu halaman. `studioPrototype.ts` memakai frame terluar sebagai layar. Frame bertingkat dan instance bisa menerima klik sebagai bagian dari layar tersebut. Interaksi pada instance bersifat lokal. Halaman tanpa `flow` tetap bisa dipresentasikan dari frame pertama yang terlihat.
+
+- `WorkspaceStudio.vue` menyimpan alur bersama layer dalam riwayat undo per halaman. Menghapus frame juga menghapus koneksi terkait. Menyembunyikan frame menonaktifkan koneksi sampai frame ditampilkan kembali.
+- Duplikasi halaman memetakan ulang semua ID, termasuk frame awal. Salin-tempel layer mempertahankan koneksi internal dan tujuan lain yang masih valid di halaman penerima.
+- Tombol putar atau **Shift+Enter** membuka presentasi dari salinan keadaan halaman saat itu. `StudioScreen.vue` merender layer dengan koordinat lokal frame dan gaya kanvas. `StudioPresentation.vue` menyimpan riwayat navigasi serta satu overlay aktif selama presentasi. Perpindahan layar menutup overlay. Transisi langsung, pudar, atau geser mengikuti preferensi pengurangan gerak sistem.
+- **H** menandai area klik, **←** kembali, dan **R** memulai ulang alur. **Esc** menutup overlay aktif atau keluar dari presentasi.
 
 ### Pencarian global
 

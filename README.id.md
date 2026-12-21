@@ -129,7 +129,7 @@ Semua operasi ini memerlukan Vanta dalam keadaan tidak terkunci.
 
 **Antigravity di macOS:** buka **Preferensi → Agent → Login** pada profil Antigravity bawaan. Akun Antigravity yang dipisahkan per profil hanya tersedia di Linux.
 
-**Penggunaan resource:** footer mengambil sampel CPU/RAM tiap 8 detik saat jendela terlihat. Saat belum ada profil Tailscale/NetBird dan tidak ada form tipe tersebut yang dibuka, Vanta tidak menjalankan CLI-nya untuk cek status.
+**Penggunaan resource** di bilah bawah diperbarui tiap 8 detik saat jendela terlihat. Klik angka RAM untuk melihat rincian proses Vanta dan WebView. Di Linux, panel juga menampilkan swap (SwapPss) dan total RAM ditambah swap. Tanda “—” berarti data tidak tersedia. Vanta hanya memeriksa status Tailscale atau NetBird jika profilnya ada atau formulirnya terbuka.
 
 ### Agent dari terminal
 

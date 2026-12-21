@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { Power, ShieldCheck } from "@lucide/vue";
+import { Power, ShieldCheck, Trash2 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import RemoteThreadSettings from "./RemoteThreadSettings.vue";
 import SettingRow from "./SettingRow.vue";
@@ -12,7 +12,7 @@ import { t } from "@/lib/i18n";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import SwitchField from "./SwitchField.vue";
 import {
-  clearTelegramAccess, telegramAllThreads, telegramProfile, telegramProfileId, telegramProfiles, telegramSharedIds, telegramWrites,
+  telegramAllThreads, telegramProfile, telegramProfileId, telegramProfiles, telegramSharedIds, telegramWrites,
 } from "@/lib/remoteAccess";
 
 const agentChoice = computed({
@@ -22,8 +22,8 @@ const agentChoice = computed({
   },
 });
 
-type Status = { enabled: boolean; username: string | null; error: string | null };
-const status = ref<Status>({ enabled: false, username: null, error: null });
+type Status = { enabled: boolean; username: string | null; error: string | null; hasToken: boolean; autoStart: boolean };
+const status = ref<Status>({ enabled: false, username: null, error: null, hasToken: false, autoStart: false });
 const token = ref("");
 const owner = useDb("vanta-telegram-owner-id", "");
 const ownerInput = ref(owner.value);
@@ -31,15 +31,17 @@ const busy = ref(false);
 const error = ref("");
 let timer: ReturnType<typeof setInterval>;
 
+const canStart = computed(() => !busy.value && !!ownerInput.value.trim() && (!!token.value.trim() || status.value.hasToken));
+
 async function refresh() {
   status.value = await invoke<Status>("telegram_status");
 }
 async function start() {
-  if (busy.value || !token.value.trim() || !ownerInput.value.trim()) return;
+  if (!canStart.value) return;
   busy.value = true;
   error.value = "";
   try {
-    await invoke("telegram_start", { token: token.value.trim(), owner: ownerInput.value.trim() });
+    await invoke("telegram_start", { token: token.value.trim() || null, owner: ownerInput.value.trim() });
     owner.value = ownerInput.value.trim();
     token.value = "";
     await refresh();
@@ -53,7 +55,18 @@ async function stop() {
   error.value = "";
   try {
     await invoke("telegram_stop");
-    clearTelegramAccess();
+    await refresh();
+  } catch (e) {
+    error.value = String(e);
+  } finally { busy.value = false; }
+}
+async function clearToken() {
+  if (busy.value) return;
+  busy.value = true;
+  error.value = "";
+  try {
+    await invoke("telegram_clear_token");
+    token.value = "";
     await refresh();
   } catch (e) {
     error.value = String(e);
@@ -62,7 +75,7 @@ async function stop() {
 onMounted(() => {
   void refresh().catch(e => { error.value = String(e); });
   timer = setInterval(() => {
-    if (status.value.enabled && !busy.value && !document.hidden) void refresh().catch(() => {});
+    if ((status.value.enabled || status.value.autoStart) && !busy.value && !document.hidden) void refresh().catch(() => {});
   }, 3500);
 });
 onUnmounted(() => { clearInterval(timer); token.value = ""; });
@@ -73,9 +86,13 @@ onUnmounted(() => { clearInterval(timer); token.value = ""; });
     <form v-if="!status.enabled" id="telegram-config" class="grid gap-6" @submit.prevent="start">
       <SettingRow
         id="telegram-token" :label="t('Token bot Telegram', 'Telegram bot token')"
-        :description="t('Gunakan token bot khusus dari @BotFather. Token hanya berada di memori selama bot aktif.', 'Use a dedicated token from @BotFather. The token is only held in memory while the bot is running.')"
+        :description="t('Gunakan token bot khusus dari @BotFather. Token disimpan di vanta.db (terenkripsi bila master password aktif) dan tetap ada saat app diperbarui atau diinstal ulang.', 'Use a dedicated token from @BotFather. The token is stored in vanta.db (encrypted when master password is enabled) and kept across updates and reinstalls.')"
       >
-        <Input id="telegram-token" v-model="token" type="password" autocomplete="off" spellcheck="false" required :disabled="busy" maxlength="110" />
+        <Input
+          id="telegram-token" v-model="token" type="password" autocomplete="off" spellcheck="false"
+          :required="!status.hasToken" :disabled="busy" maxlength="110"
+          :placeholder="status.hasToken ? t('Token tersimpan — kosongkan untuk memakai token lama', 'Saved token — leave blank to reuse') : ''"
+        />
       </SettingRow>
       <SettingRow
         id="telegram-owner" :label="t('ID pengguna Telegram', 'Telegram user ID')"
@@ -121,9 +138,14 @@ onUnmounted(() => { clearInterval(timer); token.value = ""; });
       id="telegram-access" :label="t('Bot Telegram', 'Telegram bot')"
       :description="t('Gunakan /threads lalu /use 1 untuk melanjutkan chat. Untuk thread baru, pilih Agent lewat /agent lalu kirim /new.', 'Use /threads and /use 1 to resume a chat. For a new thread, choose an agent with /agent and send /new.')"
     >
-      <Button v-if="!status.enabled" id="telegram-access" type="submit" form="telegram-config" class="justify-self-start" :disabled="busy || !token.trim() || !ownerInput.trim()">
-        <Power />{{ busy ? t("Menghubungkan…", "Connecting…") : t("Aktifkan bot", "Enable bot") }}
-      </Button>
+      <div v-if="!status.enabled" class="flex flex-wrap items-center gap-2">
+        <Button id="telegram-access" type="submit" form="telegram-config" :disabled="!canStart">
+          <Power />{{ busy ? t("Menghubungkan…", "Connecting…") : t("Aktifkan bot", "Enable bot") }}
+        </Button>
+        <Button v-if="status.hasToken" variant="outline" :disabled="busy" @click="clearToken">
+          <Trash2 />{{ t("Hapus token", "Remove token") }}
+        </Button>
+      </div>
       <Button v-else id="telegram-access" variant="outline" class="justify-self-start" :disabled="busy" @click="stop">
         {{ t("Matikan bot", "Disable bot") }}
       </Button>

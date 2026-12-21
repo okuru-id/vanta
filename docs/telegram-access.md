@@ -8,15 +8,17 @@ Bot berjalan dari Vanta di komputer. Tidak perlu pairing, QR, Tailscale, webhook
 2. Buka **Preferensi → Akses HP → Telegram**. Masukkan token bot dan **Telegram User ID** angka milikmu, bukan @username atau ID grup. Jika belum tahu ID akunmu, lihat `message.from.id` pada update chat privat dari bot milikmu memakai [Telegram Bot API](https://core.telegram.org/bots/api#getupdates). Hindari memberi token ke layanan pencari ID.
 3. Pilih thread induk satu per satu atau aktifkan **Bagikan semua thread induk**. Pilihan kedua mencakup thread baru dan yang dipulihkan dari arsip. Thread worker dan arsip tidak dapat dipilih. Pengaturan Browser HP tetap terpisah.
 4. Aktifkan **Izinkan tindakan jarak jauh** untuk mengobrol, memilih Agent, meninjau delegasi, atau menghentikan tugas. Secara bawaan, pemilik bot dapat memilih Agent lewat Telegram. Di **Agent untuk thread baru**, kamu juga bisa memilih profil langsung atau menonaktifkan `/agent` dan `/new`.
-5. Klik **Aktifkan bot**. Buka chat privat dengan username bot yang tampil dan kirim `/threads`. Biarkan Vanta berjalan dan terbuka kuncinya. Hanya ID pengguna terakhir yang tersimpan setelah bot dimatikan. Token, pilihan berbagi, dan izin berlaku selama sesi bot.
+5. Klik **Aktifkan bot**. Buka chat privat dengan username bot yang tampil dan kirim `/threads`. Biarkan Vanta berjalan dan terbuka kuncinya. Token, ID pengguna, pilihan berbagi, izin, dan pilihan Agent disimpan di `vanta.db` (terenkripsi bila master password aktif) sehingga tetap ada saat aplikasi dimulai ulang, diperbarui, atau diinstal ulang. Bila bot aktif sebelum Vanta ditutup atau dikunci, bot otomatis menyambung ulang setelah Vanta terbuka kembali. Klik **Matikan bot** untuk menghentikan sementara tanpa menghapus konfigurasi, atau **Hapus token** untuk menghapus token tersimpan.
 
 ## Chat langsung
 
-Kirim `/threads`, lalu pilih nomor yang muncul, misalnya `/use 3`. Ketik pesan biasa untuk melanjutkan percakapan. Jika sesi Agent sudah berhenti, Vanta memulainya kembali dengan konteks riwayat thread saat pesan dikirim. Pilihan thread di desktop tidak berubah.
+Kirim `/threads` untuk melihat daftar thread yang **dikelompokkan per project**, atau `/projects` untuk memilih project lewat tombol. Jika ada beberapa project, ketuk tombol project untuk membuka thread di dalamnya atau menekan **＋ Baru di sini** agar thread baru langsung berada di project tersebut.
+
+Kamu juga bisa **berpindah langsung dari chat tanpa command** lewat tombol keyboard bawah (`≡ Threads`, `📁 Projects`, `＋ Baru`, `🤖 Agent`) atau pesan natural seperti `"pindah ke project vanta"`, `"pindah ke thread 2"`, `"buka thread login"`, atau `"thread baru di project vanta"`. Setelah thread aktif dipilih, ketik pesan biasa untuk melanjutkan percakapan. Jika sesi Agent sudah berhenti, Vanta memulainya kembali dengan konteks riwayat thread saat pesan dikirim. Pilihan thread di desktop tidak berubah.
 
 Untuk memulai dari awal, kirim `/agent` lalu ketuk tombol Agent yang diinginkan. Tanda ✓ menunjukkan pilihan saat ini. Jika ada lebih dari 12 Agent, gunakan tombol **Berikutnya** dan **Sebelumnya**. Hanya menu terbaru yang aktif. Kirim `/agent` lagi untuk mengganti pilihan.
 
-Kamu juga bisa memilih dengan nomor atau nama, misalnya `/agent 2` atau `/agent MiniMax Code`. Jika beberapa profil bernama sama, gunakan tombol atau nomor. Pilihan ini muncul di pengaturan Vanta dan berlaku untuk thread baru selama sesi bot. Agent pada thread yang sudah ada tetap sama.
+Kamu juga bisa memilih dengan nomor atau nama, misalnya `/agent 2` atau `/agent MiniMax Code`. Jika beberapa profil bernama sama, gunakan tombol atau nomor. Pilihan ini muncul di pengaturan Vanta dan tersimpan untuk thread baru berikutnya. Agent pada thread yang sudah ada tetap sama.
 
 Setelah kamu memilih Agent, bot menampilkan model bawaan, persentase kuota tersisa per periode, dan waktu menuju reset jika tersedia. Vanta membaca data Codex dari log sesi, Antigravity dari laporan penggunaan akun, dan Claude dari sesi terakhir profil tersebut. Seperti di footer, periode yang sudah melewati waktu reset dianggap penuh kembali. Jika kuota masih dimuat, pilih ulang Agent untuk melihat hasilnya.
 
@@ -26,15 +28,16 @@ Kirim `/new` atau langsung `/new Jelaskan struktur proyek ini`. Bot memakai fold
 
 | Perintah | Hasil |
 | --- | --- |
-| `/threads` atau `/threads 2` | Menampilkan 20 thread per halaman beserta status dan tanda ✓ pada thread aktif. |
-| `/use 1` | Memilih thread untuk pesan berikutnya. |
-| `/agent` | Menampilkan tombol pilihan Agent. Ketuk satu tombol untuk melihat model dan sisa kuota. |
+| `/threads` atau `/threads 2` | Menampilkan daftar thread beserta tombol pilih cepat, status, dan tanda ✓ pada thread aktif. |
+| `/use 1` | Memilih thread untuk pesan berikutnya (atau ketuk tombol di `/threads`). |
+| `/agent` | Menampilkan tombol pilihan Agent. Ketuk satu tombol untuk melihat model dan sisa kuota, dengan tombol kembali ke daftar atau mulai `/new`. |
 | `/agent 2` atau `/agent Codex` | Memilih Agent untuk `/new` dan menampilkan model serta sisa kuota tanpa mengubah thread aktif. |
 | `/new` atau `/new pesan` | Membuat dan memilih thread baru, dengan pesan awal opsional. |
-| `/read 1` | Melihat status, worker aktif, dan sampai tiga cuplikan pesan terakhir tanpa berpindah thread. |
+| `/status` atau `/read` | Melihat status, worker aktif, dan sampai tiga cuplikan pesan terakhir thread aktif (atau `/read 1` untuk thread tertentu) lengkap dengan tombol aksi. |
+| `/stop` | Menghentikan tugas yang sedang berjalan pada thread aktif tanpa perlu menyalin kode. |
 | `/reply 1 pesan` | Mengirim satu pesan ke thread tertentu tanpa berpindah thread. |
-| `/approve kode` atau `/reject kode` | Memutuskan usulan yang ditampilkan lengkap oleh `/read`. |
-| `/cancel kode` | Meminta penghentian tugas yang ditampilkan oleh `/read`. |
+| `/approve kode` atau `/reject kode` | Memutuskan usulan yang ditampilkan lengkap oleh `/read` atau tombol **Setujui/Tolak**. |
+| `/cancel kode` | Meminta penghentian tugas yang ditampilkan oleh `/read` atau tombol **Hentikan**. |
 
 Kode aksi bukan kode pairing. Kode hanya mengikat keputusan ke usulan atau tugas tertentu, berlaku dua menit, dan sekali pakai. Jika usulan terlalu panjang untuk tampil utuh, tinjau dari desktop. Jika Agent meminta izin alat, tinjau permintaan di desktop. Bot tidak mendukung sesi dengan akses penuh, perintah terminal langsung, atau lampiran.
 

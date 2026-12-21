@@ -4,6 +4,34 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.3.5] - 2026-12-21
+
+### Ditambahkan
+
+- **Vanta Studio**: editor desain di dalam workspace Agent dengan chat Agent di kiri, kanvas di tengah, dan panel desain di kanan. Tab **Layer** memuat file, halaman, dan daftar layer; tersedia **Pustaka** komponen (varian, instance, gaya bersama), **Prototipe** (frame awal, interaksi klik, overlay), dan **Presentasi** (`Shift+Enter`, `H` untuk area klik, `←` kembali, `R` mulai ulang). Dokumen, pustaka gaya, dan gambar disimpan per proyek di SQLite Vanta.
+- **Impor gambar, SVG, dan ikon Lucide** ke kanvas lewat seret berkas, tempel, `Shift+I`, atau `I`. Fitur **Isi**, **Fit/Cover/Crop**, dan pencarian ikon dengan kata kunci Indonesia; SVG impor dirender sebagai gambar dan tidak masuk DOM editor.
+- **Ekspor kode** HTML dengan CSS inline atau komponen Vue 3 + Tailwind (mengenali tombol/badge shadcn-vue), lengkap dengan data gambar. **Simpan file** lewat dialog native dan **Terapkan via Studio AI** untuk menyesuaikan kode ke workspace.
+- **Tool MCP Studio** (`studio_read`, `studio_apply`, `studio_screenshot`, `studio_export`) dengan validasi revisi dan satu langkah undo per batch perubahan.
+- **Akses Telegram**: token, ID pengguna, pilihan thread, izin, dan pilihan Agent kini tersimpan di `vanta.db` (terenkripsi bila master password aktif) dan bot otomatis menyambung kembali setelah Vanta dibuka. `/threads` dikelompokkan per project, ada `/projects`, tombol cepat (`≡ Threads`, `📁 Projects`, `＋ Baru`, `🤖 Agent`), perpindahan lewat pesan seperti "pindah ke thread 2", serta `/status` dan `/stop` dengan tombol aksi.
+- **Zoom halaman di Agent Browser** (`Ctrl` + roda mouse, `Ctrl` + `+`/`-`/`0`) dan **zoom gambar** di pratinjau file serta lampiran chat (tombol zoom, roda mouse, geser/pan).
+
+### Diubah
+
+- **WebView tab browser yang menganggur dilepas otomatis** setelah 60 detik di latar belakang, lalu dimuat ulang dari URL terakhir saat tab ditampilkan atau dibutuhkan tool. Tab tersembunyi ditunda pemuatannya. Tab dengan perubahan isian, media berjalan, DevTools, atau sedang dipakai agent tetap hidup; riwayat mundur/maju halaman yang dilepas tidak dipulihkan.
+- **Rincian memori di bilah bawah** kini menampilkan RAM, swap (SwapPss, Linux), dan total RAM + swap terpisah, dengan tanda “—” bila data tidak tersedia. Footer tetap menampilkan RAM fisik.
+- **Jendela browser terpisah**: baris tab dan alat pilih pindah ke bilah judul, dan bilah judul kini dapat digeser atau klik ganda untuk memaksimalkan.
+- **Dialog Terminal → Snippets**: panah atas/bawah menyorot item lewat state sambil fokus tetap di kolom cari, `Enter` menjalankan item yang disorot, dan snippet yang terakhir dipakai tampil paling atas.
+- **Pemilih akun Agent** menampilkan akun satu provider sebagai tombol pill dengan tanda centang, bukan dropdown.
+- Riwayat balasan chat yang panjang dipratinjau di Rust sebelum dikirim ke WebKit, dan indikator **Working** tetap di atas balasan.
+- Jawaban AI muncul bertahap per kata dengan animasi Anime.js `scrambleText` yang mengikuti pengaturan kurangi gerakan.
+
+### Diperbaiki
+
+- **Jendela browser terpisah dapat di-resize di Linux**: pegangan resize dipasang ke child WebView jendela tersebut.
+- **Dropdown dan popup halaman tidak lagi tertutup** saat mode pointing aktif: overlay di penyorot elemen dipindah ke Shadow DOM sehingga DOM halaman tidak berubah saat kursor bergerak.
+- **Salin kode** di blok kode AI kini menampilkan toast error bila penyalinan gagal, dan gaya blok kode di mode gelap tidak lagi bergantung pada `:global`.
+- Dialog Snippets tidak lagi memindahkan fokus keluar dari kolom pencarian saat memilih dengan keyboard.
+
 ## [0.3.4] - 2026-12-20
 
 ### Ditambahkan
@@ -405,6 +433,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.3.5]: https://github.com/okuru-id/vanta/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/okuru-id/vanta/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/okuru-id/vanta/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/okuru-id/vanta/compare/v0.3.1...v0.3.2

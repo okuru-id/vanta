@@ -466,6 +466,56 @@ pub fn write_local_text(path: String, text: String, expected_revision: String) -
     result
 }
 
+// Studio exports can only create a new source file at a user-chosen destination.
+// No path from the design or MCP is accepted as a write target.
+#[tauri::command(async)]
+pub fn save_studio_code(
+    window: tauri::WebviewWindow,
+    filename: String,
+    code: String,
+) -> Result<bool, String> {
+    use tauri_plugin_dialog::DialogExt;
+    crate::db::require_unlocked()?;
+    valid_text(&code)?;
+    let (stem, ext) = filename.rsplit_once('.').ok_or("invalid_name")?;
+    if !matches!(ext, "vue" | "html")
+        || stem.is_empty()
+        || stem.len() > 80
+        || !stem.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return Err("invalid_name".into());
+    }
+    let Some(file) = window.dialog().file()
+        .set_parent(&window)
+        .set_file_name(&filename)
+        .add_filter(ext.to_uppercase(), &[ext])
+        .blocking_save_file()
+    else {
+        return Ok(false);
+    };
+    crate::db::require_unlocked()?;
+    let mut path = file.into_path().map_err(|_| "invalid_name")?;
+    if path.extension().is_none() {
+        path.set_extension(ext);
+    }
+    create_studio_file(&path, ext, &code)?;
+    Ok(true)
+}
+
+fn create_studio_file(path: &Path, ext: &str, code: &str) -> Result<(), String> {
+    if !path.is_absolute() || path.extension().and_then(|s| s.to_str()) != Some(ext) {
+        return Err("invalid_name".into());
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().ok_or("invalid_name")?)
+        .map_err(io_error)?;
+    tmp.write_all(code.as_bytes()).map_err(io_error)?;
+    tmp.persist_noclobber(path).map_err(|e| match e.error.kind() {
+        std::io::ErrorKind::AlreadyExists => "already_exists".to_owned(),
+        _ => io_error(e.error),
+    })?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,6 +535,18 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn studio_export_creates_only_new_files_of_the_chosen_type() {
+        let dir = Fixture::new();
+        let path = dir.0.join("StudioCard.vue");
+        assert_eq!(create_studio_file(&path, "html", "wrong"), Err("invalid_name".into()));
+        assert!(!path.exists());
+        create_studio_file(&path, "vue", "first").unwrap();
+        assert_eq!(create_studio_file(&path, "vue", "second"), Err("already_exists".into()));
+        assert_eq!(fs::read_to_string(path).unwrap(), "first");
+        assert_eq!(fs::read_dir(dir.0.as_path()).unwrap().count(), 1);
     }
 
     #[test]

@@ -48,6 +48,22 @@ if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
     push(s, (out ?? `${cmd}: tidak ada di simulasi, coba help\r\n`) + s.prompt);
   };
   const agents = new Map();
+  const studioReplies = new Map();
+  function studioTool(threadId, name, args) {
+    const id = next++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        studioReplies.delete(id);
+        reject(new Error("Studio tidak merespons."));
+      }, 4000);
+      studioReplies.set(id, ({ ok, result }) => {
+        clearTimeout(timer);
+        studioReplies.delete(id);
+        ok ? resolve(result) : reject(new Error(result));
+      });
+      emit("studio-tool", { id, threadId, name, args, expires: Date.now() + 4000 });
+    });
+  }
   const acpEmit = (acp, payload) => emit("acp-event", { run: acp.run, ...payload });
   // Effort hanya ada untuk model genap, seperti agent yang pilihannya bergantung pada model.
   const acpOptions = (acp) => {
@@ -189,7 +205,8 @@ if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
     },
     master_status: () => ({ enabled: !!master(), unlocked: !master() || unlocked }),
     remote_status: () => ({ enabled: false, paired: false }),
-    telegram_status: () => ({ enabled: false, username: null, error: null }),
+    telegram_status: () => ({ enabled: false, username: null, error: null, hasToken: false, autoStart: false }),
+    telegram_resume: () => false, telegram_clear_token: () => {},
     remote_start: desktopRemote, remote_pairing: desktopRemote, telegram_start: desktopRemote,
     master_unlock: async ({ password }) => { await checkMaster(password); unlocked = true; },
     master_lock: () => { unlocked = false; },
@@ -681,6 +698,7 @@ if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
       return {
         cpuPercent: 2.4,
         memoryBytes: vantaBytes + webviewBytes,
+        swapBytes: 64 * 1024 ** 2,
         memoryKind: "pss",
         memoryBreakdown: { vantaBytes, webviewBytes },
         dbSize: {
@@ -705,8 +723,17 @@ if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
     pet_import: () => { throw "Impor pet tidak tersedia di preview"; },
     pet_install: async () => { await sleep(600); throw "Tidak bisa menghubungi codex-pets.net dari preview"; },
     // Agent ACP tiruan: pikiran, rencana, tool call dengan izin, lalu jawaban bertahap.
+    save_studio_code: ({ filename, code }) => {
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob([code], { type: "text/plain;charset=utf-8" }));
+      link.download = filename;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      return true;
+    },
+    browser_tool_result: (reply) => studioReplies.get(reply.id)?.(reply),
     acp_start: async ({ run, command, cwd, thread }) => {
-      const acp = { run, turn: 0 };
+      const acp = { run, thread, turn: 0 };
       agents.set(run, acp);
       acpEmit(acp, { kind: "log", line: `[simulasi] ${command}` });
       await sleep(600);
@@ -809,6 +836,40 @@ if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
         }
       };
       me.cancelled = false;
+      const studio = text.match(/Vanta Studio AI, this turn only\. Use Vanta MCP studio_read with requestId "([\da-f-]+)"/);
+      if (studio) {
+        // Demo only. Exercise the same tool listener, schema, canvas and history as desktop.
+        const { revision, selection, components } = await studioTool(me.thread, "studio_read", { requestId: studio[1] });
+        await sleep(250);
+        if (me.cancelled || !agents.has(runId)) return { stopReason: "cancelled" };
+        const handoff = text.match(/Studio implementation, format "(vue|html)"/);
+        if (handoff) {
+          const { filename } = await studioTool(me.thread, "studio_export", { revision, format: handoff[1] });
+          await stream("agent_message_chunk", `Simulasi Studio AI. Kode ${filename} terbaca. Gunakan aplikasi desktop dengan profil Agent untuk mengubah file proyek.`);
+          return { stopReason: "end_turn" };
+        }
+        if (text.includes("Visual review only.")) {
+          const { __mcp_image } = await studioTool(me.thread, "studio_screenshot", { revision });
+          await stream("agent_message_chunk", `Simulasi Studio AI. Gambar tersedia (${__mcp_image.caption}) Gunakan profil Agent dengan dukungan gambar di aplikasi desktop untuk tinjauan visual.`);
+          return { stopReason: "end_turn" };
+        }
+        const title = text.split("\n\n").at(-1).slice(0, 100);
+        if (selection.length === 1 && /^(Buat varian baru dari komponen ini|Create a new variant of this component)/.test(title)) {
+          await studioTool(me.thread, "studio_apply", { revision, operations: [
+            { op: "variant", id: selection[0], variant: "Demo " + (components.length + 1), props: { fill: "#164e63" } },
+          ] });
+          await stream("agent_message_chunk", "Simulasi Studio AI. Varian contoh dibuat.");
+          return { stopReason: "end_turn" };
+        }
+        await studioTool(me.thread, "studio_apply", { revision, operations: [
+          { op: "create", ref: "demo", kind: "frame", props: { name: "Studio AI · Demo", fill: "#111827", width: 420, height: 248, radius: 20 } },
+          { op: "create", kind: "ellipse", parent: "demo", props: { x: 28, y: 32, width: 12, height: 12, fill: "#5eead4" } },
+          { op: "create", kind: "text", parent: "demo", props: { x: 52, y: 28, text: "VANTA STUDIO  /  DEMO", fontSize: 14, fontWeight: 700, fill: "#5eead4" } },
+          { op: "create", kind: "text", parent: "demo", props: { x: 28, y: 76, width: 364, height: 142, text: title, fontSize: 25, fontWeight: 600, fill: "#ffffff" } },
+        ] });
+        await stream("agent_message_chunk", "Simulasi Studio AI. Kartu contoh dibuat dari prompt. Gunakan aplikasi desktop dengan profil Agent untuk menghasilkan desain.");
+        return { stopReason: me.cancelled ? "cancelled" : "end_turn" };
+      }
       const parallel = text.startsWith(delegationInstructions(true));
       const team = parallel && text.slice(delegationInstructions(true).length).split("\n", 1)[0];
       if (team && team.startsWith(teamPrefix)) me.workers = JSON.parse(team.slice(teamPrefix.length)).workers;

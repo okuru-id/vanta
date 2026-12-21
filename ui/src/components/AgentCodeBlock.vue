@@ -146,6 +146,7 @@ function highlightShell(code: string): HighlightSegment[] {
 
 <script setup lang="ts">
 import { computed, h, onUnmounted, ref, shallowRef, watch } from "vue";
+import { toast } from "vue-sonner";
 import { Check, Copy, Play } from "@lucide/vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { Button } from "@/components/ui/button";
@@ -154,6 +155,7 @@ import { displayedCode, renderSearchText, type ResponseHighlights } from "@/lib/
 
 const props = defineProps<{
   code: string;
+  copyText?: string;
   lang?: string;
   runnable?: boolean;
   search?: ResponseHighlights;
@@ -210,7 +212,8 @@ function RenderedCode() {
 }
 
 async function copy() {
-  await navigator.clipboard.writeText(cleanedCode.value).catch(() => {});
+  try { await navigator.clipboard.writeText(props.copyText ?? cleanedCode.value); }
+  catch { toast.error(t("Gagal menyalin kode", "Could not copy code")); return; }
   copied.value = true;
   clearTimeout(copyTimer);
   copyTimer = setTimeout(() => {
@@ -298,7 +301,7 @@ onUnmounted(() => {
   --code-name: #205f9b;
   --code-type: #825a06;
 }
-:global(.dark) .md-code-block {
+.dark .md-code-block {
   --code-keyword: #c4a4ff;
   --code-string: #a2d49c;
   --code-number: #f3bc89;

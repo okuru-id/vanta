@@ -389,7 +389,7 @@ export function isKnownAccent(value: string): value is Accent {
   return isNamedAccent(value) || normalizeHexColor(value) !== null;
 }
 
-function relativeLuminance(hex: string): number {
+export function relativeLuminance(hex: string): number {
   const clean = hex.replace("#", "");
   const [r, g, b] = [0, 2, 4].map((offset) => {
     const channel = parseInt(clean.slice(offset, offset + 2), 16) / 255;

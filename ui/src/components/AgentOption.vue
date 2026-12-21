@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { Boxes, Check, ChevronDown, Cpu, Layers3, Search, ShieldCheck, Star } from "@lucide/vue";
-import AgentAccountDropdown from "@/components/AgentAccountDropdown.vue";
 import AgentLogo from "@/components/AgentLogo.vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { Button } from "@/components/ui/button";
@@ -386,14 +385,21 @@ function onKey(event: KeyboardEvent) {
                     </span>
                   </div>
 
-                  <div v-if="section.provider.accounts.length > 1" class="mb-1">
-                    <AgentAccountDropdown
-                      :provider="section.provider"
-                      :accounts="section.accounts"
-                      :active-value="switcher.value"
-                      :switch-disabled="switchDisabled"
-                      @select="value => value === switcher?.value ? (rail = section.provider.key) : pickSwitch(value)"
-                    />
+                  <div v-if="section.provider.accounts.length > 1" class="mb-1 flex flex-wrap gap-1 px-1">
+                    <AppTooltip v-for="acc in section.accounts" :key="acc.value" :text="acc.defaultModel ? `${acc.name} · ${defaultModelLabel(acc)}` : acc.name">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        :disabled="switchDisabled && acc.value !== switcher.value"
+                        :aria-pressed="acc.value === switcher.value"
+                        class="h-6 max-w-full gap-1 rounded-md border px-2 text-[11px]"
+                        :class="acc.value === switcher.value ? 'border-primary/40 bg-accent text-accent-foreground' : 'border-border/60 bg-muted/40 hover:bg-accent/70'"
+                        @click="acc.value === switcher.value ? (rail = section.provider.key) : pickSwitch(acc.value)"
+                      >
+                        <Check v-if="acc.value === switcher.value" class="size-3 shrink-0" />
+                        <span class="truncate">{{ acc.accountLabel }}</span>
+                      </Button>
+                    </AppTooltip>
                   </div>
 
                   <!-- Models of this provider -->
@@ -449,14 +455,20 @@ function onKey(event: KeyboardEvent) {
                   {{ selectedProvider.accounts.length }} {{ selectedProvider.team ? t("tim", "teams") : t("akun", "accounts") }}
                 </span>
               </div>
-              <AgentAccountDropdown
-                v-if="selectedAccounts.length"
-                :provider="selectedProvider"
-                :accounts="selectedAccounts"
-                :switch-disabled="switchDisabled"
-                @select="pickSwitch"
-              />
-              <p v-else class="p-2 text-muted-foreground">{{ t("Tidak ditemukan.", "No results.") }}</p>
+              <AppTooltip v-for="acc in selectedAccounts" :key="acc.value" :text="acc.name">
+                <Button
+                  variant="ghost"
+                  :disabled="switchDisabled"
+                  class="h-8 w-full justify-start gap-1.5 rounded !px-1.5 text-xs"
+                  @click="pickSwitch(acc.value)"
+                >
+                  <Layers3 v-if="acc.team" class="size-3.5 shrink-0" />
+                  <AgentLogo v-else :name="acc.name" :command="acc.command ?? ''" class="size-3.5 shrink-0" />
+                  <span class="truncate">{{ acc.accountLabel }}</span>
+                  <span v-if="acc.defaultModel" class="ml-auto truncate text-[10px] text-muted-foreground">{{ defaultModelLabel(acc) }}</span>
+                </Button>
+              </AppTooltip>
+              <p v-if="!selectedAccounts.length" class="p-2 text-muted-foreground">{{ t("Tidak ditemukan.", "No results.") }}</p>
             </template>
 
             <!-- View D: Active provider accounts, sub-provider filter, and live models -->
@@ -466,13 +478,22 @@ function onKey(event: KeyboardEvent) {
                   <span class="truncate">{{ selectedProvider.team ? t("Orkestrator", "Orchestrators") : t("Akun", "Accounts") }} · {{ selectedProvider.label }}</span>
                   <span class="ml-auto shrink-0 opacity-75">{{ selectedProvider.accounts.length }}</span>
                 </div>
-                <AgentAccountDropdown
-                  :provider="selectedProvider"
-                  :accounts="selectedAccounts"
-                  :active-value="switcher?.value"
-                  :switch-disabled="switchDisabled"
-                  @select="value => value !== switcher?.value && pickSwitch(value)"
-                />
+                <div class="flex flex-wrap gap-1 px-0.5">
+                  <AppTooltip v-for="acc in selectedAccounts" :key="acc.value" :text="acc.defaultModel ? `${acc.name} · ${defaultModelLabel(acc)}` : acc.name">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      :disabled="switchDisabled && acc.value !== switcher?.value"
+                      :aria-pressed="acc.value === switcher?.value"
+                      class="h-6 max-w-full gap-1 rounded-md border px-2 text-[11px]"
+                      :class="acc.value === switcher?.value ? 'border-primary/40 bg-accent text-accent-foreground' : 'border-border/60 bg-muted/40 hover:bg-accent/70'"
+                      @click="acc.value !== switcher?.value && pickSwitch(acc.value)"
+                    >
+                      <Check v-if="acc.value === switcher?.value" class="size-3 shrink-0" />
+                      <span class="truncate">{{ acc.accountLabel }}</span>
+                    </Button>
+                  </AppTooltip>
+                </div>
               </div>
 
               <!-- Model route sub-providers (e.g. Jcode's Anthropic/OpenAI/Google/OpenRouter) -->

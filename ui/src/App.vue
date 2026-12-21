@@ -104,6 +104,7 @@ import OpenvpnForm from "@/components/OpenvpnForm.vue";
 import NetbirdForm from "@/components/NetbirdForm.vue";
 import { createReusableTemplate, until, useDocumentVisibility, useElementSize, useEventListener, useTimeoutFn, useWindowSize } from "@vueuse/core";
 import TerminalPasswordDialog from "@/components/TerminalPasswordDialog.vue";
+import { Separator } from "@/components/ui/separator";
 import WindowControls from "@/components/WindowControls.vue";
 import TerminalSshMenu from "@/components/TerminalSshMenu.vue";
 import AgentTasks from "@/components/AgentTasks.vue";
@@ -410,6 +411,7 @@ const agentWorkspace = ref<{
   compose: (dir?: string, separate?: boolean, agent?: string) => void;
   current?: AgentThread;
   editorOpen: boolean;
+  studioShown: boolean;
   fullBrowser: boolean;
   browserInset: number;
   runningIds: string[];
@@ -538,6 +540,8 @@ const petStyle = computed(() => ({
         left: `clamp(0px, ${petPosition.value.x}px, max(0px, calc(100vw - ${browserRightInset.value}px - var(--pet-size) - ${browserRightInset.value ? "8px" : "0px"})))`,
         top: `clamp(0px, ${petPosition.value.y}px, calc(100vh - var(--pet-size)))`,
       }
+    : agentWorkspace.value?.studioShown
+    ? { "--pet-size": "2.75rem", right: "3.5rem", top: "calc(var(--app-header-height) + 0.25rem)" }
     : {
         right: browserRightInset.value ? `calc(${browserRightInset.value}px + 1rem)` : "1rem",
         bottom: `calc(${footerHeight.value}px + 1rem)`,
@@ -1887,6 +1891,7 @@ async function installUpdate() {
               <span class="hidden xl:inline">{{ updating === null ? newVersion : updating < 100 ? `${updating}%` : t("Memasang…", "Installing…") }}</span>
             </Button>
           </AppTooltip>
+          <Separator v-if="!isMac" orientation="vertical" class="mx-1 data-[orientation=vertical]:h-4" />
           <WindowControls v-if="!isMac" :mac="false" />
         </div>
       </header>

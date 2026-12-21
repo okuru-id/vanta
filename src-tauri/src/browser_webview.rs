@@ -284,6 +284,7 @@ mod linux_overlay {
                         !owner.starts_with(crate::proxy_browser::WINDOW_PREFIX),
                     );
                 }
+                crate::window_resize::attach(&child_wv);
                 child_wv.set_widget_name(&label);
                 if let Some(prev_parent) = child_wv
                     .parent()

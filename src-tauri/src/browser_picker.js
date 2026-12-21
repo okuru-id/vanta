@@ -132,7 +132,7 @@
         const idx = queuedEvents.findIndex((e) => e.type === "draw-state");
         if (idx >= 0) queuedEvents.splice(idx, 1);
         queuedEvents.push(msg);
-      } else if (msg.type === "pick" || msg.type === "cancel") {
+      } else if (msg.type === "pick" || msg.type === "cancel" || msg.type === "zoom") {
         queuedEvents.push(msg);
         if (queuedEvents.length > 50) queuedEvents.shift();
       }
@@ -220,6 +220,21 @@
     });
   }
 
+  // Zoom halaman: Ctrl + roda mouse / Ctrl +, -, 0. Native WebView tidak punya zoom bawaan.
+  const zoomStep = (dir) => send({ type: "zoom", dir });
+  window.addEventListener("wheel", (e) => {
+    if (!e.ctrlKey || !e.deltaY) return;
+    e.preventDefault();
+    zoomStep(e.deltaY < 0 ? 1 : -1);
+  }, { passive: false, capture: true });
+  window.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const dir = e.key === "+" || e.key === "=" ? 1 : e.key === "-" || e.key === "_" ? -1 : e.key === "0" ? 0 : null;
+    if (dir === null) return;
+    e.preventDefault();
+    zoomStep(dir);
+  }, true);
+
   window.addEventListener("keydown", (e) => {
     if (!on || e.isComposing || e.getModifierState("AltGraph")) return;
     const key = e.key === " " ? "Space" : e.key.length === 1 ? e.key.toUpperCase() : e.key;
@@ -253,6 +268,18 @@
   };
 
   const name = (el) => el.localName + (el.id ? `#${el.id}` : [...el.classList].slice(0, 1).map((c) => `.${c}`).join(""));
+  // Overlay hover di Shadow DOM (host dipasang sekali) agar DOM halaman tidak berubah tiap gerakan mouse,
+  // yang bisa menutup dropdown/popup milik halaman.
+  let overlayHost = null;
+  const overlayRoot = () => {
+    if (!overlayHost || !overlayHost.isConnected) {
+      overlayHost = document.createElement("div");
+      overlayHost.style.cssText = "all:initial;position:fixed;left:0;top:0;width:0;height:0;pointer-events:none;z-index:2147483647";
+      overlayHost.attachShadow({ mode: "open" });
+      document.documentElement.append(overlayHost);
+    }
+    return overlayHost.shadowRoot;
+  };
   window.addEventListener("mousemove", (e) => {
     if (!on || mode !== "select" || !(e.target instanceof Element)) {
       box?.remove(); tip?.remove(); box = tip = null;
@@ -264,7 +291,7 @@
       box.style.cssText = "position:fixed;pointer-events:none;z-index:2147483647;outline:1.5px solid #3b82f6;outline-offset:-1px;background:rgba(59,130,246,.08);border-radius:2px";
       tip = document.createElement("div");
       tip.style.cssText = "position:fixed;pointer-events:none;z-index:2147483647;max-width:320px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding:1px 6px;border-radius:4px;background:#3b82f6;color:#fff;font:500 11px/16px ui-monospace,SFMono-Regular,Menlo,monospace;box-shadow:0 2px 6px rgba(0,0,0,.25)";
-      document.documentElement.append(box, tip);
+      overlayRoot().append(box, tip);
     }
     Object.assign(box.style, { left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
     tip.textContent = `${name(e.target)}  ${Math.round(r.width)}×${Math.round(r.height)}`;
@@ -829,7 +856,24 @@
     "[contenteditable=true]",
   ].join(", ");
 
+  // Keep edited pages alive until the next document load. Never copy form values to the host.
+  let edited = false;
+  if (nativeMode) {
+    const markEdited = () => { edited = true; };
+    window.addEventListener("input", markEdited, { capture: true, once: true });
+    window.addEventListener("change", markEdited, { capture: true, once: true });
+  }
+
   const commands = {
+    idleUrl() {
+      if (document.readyState !== "complete" || edited || window.onbeforeunload ||
+          document.activeElement?.tagName === "IFRAME" || on || drawing || strokes.length) return null;
+      for (const media of document.querySelectorAll("audio,video")) {
+        if (!media.paused && !media.ended) return null;
+      }
+      // The last SPA route may have changed while polling was stopped in the background.
+      return location.href;
+    },
     status() {
       return {
         url: location.href,

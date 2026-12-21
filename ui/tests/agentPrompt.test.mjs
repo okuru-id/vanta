@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   delegationInstructions, fallbackPrefix, profileFallback, profileRequest,
-  taskInstructions, teamContext, teamPrefix,
+  studioInstructions, taskInstructions, teamContext, teamPrefix,
 } from "../src/lib/agentPrompt.ts";
 
 test("ordinary chat has a bounded prefix and a single parent ID", () => {
@@ -39,4 +39,27 @@ test("team context tracks visible roles and dependencies without local settings"
   assert.equal(teamContext(team, profiles), first);
   team.workflow.b.dependsOn = [];
   assert.notEqual(teamContext(team, profiles), first);
+});
+
+test("studio prompt binds a single-turn requestId to studio_read and studio_apply", () => {
+  const prompt = studioInstructions("req-42");
+  assert.match(prompt, /studio_read with requestId "req-42"/);
+  assert.match(prompt, /studio_apply/);
+  assert.ok(prompt.endsWith("\n\n"));
+});
+
+test("visual reviews ask for an actual image and keep changes off limits", () => {
+  const prompt = studioInstructions("req", "review");
+  assert.match(prompt, /studio_screenshot/);
+  assert.match(prompt, /Do not use studio_apply, edit files/);
+  assert.match(studioInstructions("req"), /Do not edit project files/);
+});
+
+test("implementation instructions are explicit and limited to the submitted design", () => {
+  for (const format of ["html", "vue"]) {
+    const prompt = studioInstructions("req", format);
+    assert.ok(prompt.includes(`format "${format}"`));
+    assert.match(prompt, /studio_export/);
+    assert.match(prompt, /Do not change the canvas/);
+  }
 });
