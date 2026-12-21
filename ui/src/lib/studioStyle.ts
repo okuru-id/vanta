@@ -1,5 +1,41 @@
 import type { CSSProperties } from "vue";
-import type { Box, ColorStyle, Layer, MeasureText, StudioImage } from "./studio";
+import type { Box, Kind, ShapeKind, ColorStyle, Layer, MeasureText, StudioImage } from "./studio";
+
+// Coordinates share a 100 × 100 viewBox for CSS fills and SVG outlines.
+const polygons = {
+  line: "0,0 100,0 100,100 0,100",
+  arrow: "0,32 62,32 62,0 100,50 62,100 62,68 0,68",
+  doubleArrow: "0,50 28,0 28,32 72,32 72,0 100,50 72,100 72,68 28,68 28,100",
+  chevron: "0,0 52,0 100,50 52,100 0,100 48,50",
+  triangle: "50,0 100,100 0,100",
+  diamond: "50,0 100,50 50,100 0,50",
+  pentagon: "50,0 100,38.2 80.9,100 19.1,100 0,38.2",
+  hexagon: "25,0 75,0 100,50 75,100 25,100 0,50",
+  octagon: "29.3,0 70.7,0 100,29.3 100,70.7 70.7,100 29.3,100 0,70.7 0,29.3",
+  star: "50,0 64,35 100,38 72,62 81,100 50,79 19,100 28,62 0,38 36,35",
+  cross: "33,0 67,0 67,33 100,33 100,67 67,67 67,100 33,100 33,67 0,67 0,33 33,33",
+  callout: "0,0 100,0 100,78 40,78 16,100 16,78 0,78",
+} satisfies Record<ShapeKind, string>;
+
+export function isShape(kind: Kind): kind is ShapeKind {
+  return Object.prototype.hasOwnProperty.call(polygons, kind);
+}
+
+export function shapeClip(kind: Kind) {
+  if (isShape(kind)) return "polygon(" + polygons[kind].split(" ").map(pair => pair.replace(",", "% ") + "%").join(", ") + ")";
+}
+
+export function shapeStroke(item: Layer) {
+  const s = item.stroke;
+  if (!isShape(item.kind) || !s || s.enabled === false) return;
+  return {
+    points: polygons[item.kind], fill: "none", stroke: s.color,
+    "stroke-width": 2 * s.width, "vector-effect": "non-scaling-stroke",
+    "stroke-linecap": s.style === "dotted" ? "round" : "butt",
+    "stroke-dasharray": s.style === "dotted" ? `0 ${3 * s.width}` :
+      s.style === "dashed" ? `${4 * s.width} ${2 * s.width}` : "none",
+  } as const;
+}
 
 function withAlpha(color: string, opacity = 100) {
   if (opacity === 100) return color;
@@ -80,27 +116,23 @@ export function imagePosition(box: Pick<Box, "width" | "height">, image: StudioI
 export function layerStyle(item: Layer, fontFamily?: string, source?: string): CSSProperties {
   const stroke = item.stroke?.enabled === false ? undefined : item.stroke;
   const shadow = item.shadow?.enabled === false ? undefined : item.shadow;
-  const paint = fillPaint(item);
   const style = layerBoxStyle(item);
   if (shadow) {
     const offset = `${shadow.x}px ${shadow.y}px`;
     const color = withAlpha(shadow.color, shadow.opacity);
-    if (item.kind === "text") style.filter = `drop-shadow(${offset} ${shadow.blur / 2}px ${color})`;
+    if (item.kind === "text" || isShape(item.kind)) style.filter = `drop-shadow(${offset} ${shadow.blur / 2}px ${color})`;
     else style.boxShadow = `${offset} ${shadow.blur}px ${color}`;
   }
   if (item.kind !== "text") {
-    style.background = paint;
-    if (item.image && source) {
-      const image = `url("${source}") ${imagePosition(item, item.image)} no-repeat`;
-      if (item.image.format === "lucide") style.mask = image;
-      else style.background = image + ", " + paint;
-    }
+    if (isShape(item.kind)) return style;
+    Object.assign(style, backgroundStyle(item, source));
     if (stroke) {
       style.outline = `${stroke.width}px ${stroke.style} ${stroke.color}`;
       style.outlineOffset = -stroke.width + "px";
     }
     return style;
   }
+  const paint = fillPaint(item);
   return {
     ...style, ...typography(item, fontFamily), textDecoration: item.underline ? "underline" : "none",
     textDecorationColor: item.gradient ? withAlpha(item.fill, item.fillOpacity) : undefined,
@@ -109,4 +141,15 @@ export function layerStyle(item: Layer, fontFamily?: string, source?: string): C
     WebkitTextStroke: stroke ? `${stroke.width}px ${stroke.color}` : undefined,
     paintOrder: "stroke fill",
   };
+}
+
+export function backgroundStyle(item: Layer, source?: string): CSSProperties {
+  const paint = fillPaint(item);
+  const style: CSSProperties = { background: paint, clipPath: shapeClip(item.kind) };
+  if (item.image && source) {
+    const image = `url("${source}") ${imagePosition(item, item.image)} no-repeat`;
+    if (item.image.format === "lucide") style.mask = image;
+    else style.background = image + ", " + paint;
+  }
+  return style;
 }

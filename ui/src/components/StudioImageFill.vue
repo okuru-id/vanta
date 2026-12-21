@@ -7,7 +7,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { t } from "@/lib/i18n";
 import type { Layer, StudioImage } from "@/lib/studio";
 import { useImageSource } from "@/lib/studioAssets";
-import { defaultCrop, imagePosition, imageSize } from "@/lib/studioStyle";
+import { shapeClip, defaultCrop, imagePosition, imageSize } from "@/lib/studioStyle";
 import StudioNumberField from "./StudioNumberField.vue";
 
 const props = defineProps<{ item: Layer }>();
@@ -24,6 +24,7 @@ const preview = computed(() => {
   return {
     aspectRatio: width + " / " + height, width: Math.min(100, width / height * 72) + "%",
     background: `url("${url.value}") ${imagePosition(props.item, { ...img, crop: draft.value ?? crop.value })} no-repeat`,
+    clipPath: shapeClip(props.item.kind),
     borderRadius: props.item.kind === "ellipse" ? "50%" : undefined,
   };
 });

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { shapeIcons } from "@/lib/studioShapes";
 import { computed, onDeactivated, ref } from "vue";
 import { Circle, Columns3, Component, Diamond, Eye, EyeOff, Frame, GripVertical, Group, Image, Lock, LockOpen, Rows3, Shapes, Square, Type } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -11,7 +12,7 @@ const emit = defineEmits<{
   fit: [item: SceneItem];
   commit: [layers: Layer[]];
 }>();
-const icons = { frame: Frame, group: Group, rectangle: Square, ellipse: Circle, text: Type };
+const icons = { ...shapeIcons, frame: Frame, group: Group, rectangle: Square, ellipse: Circle, text: Type };
 const rows = computed(() => layout(props.layers, true).filter(l => !l.instanceRoot));
 function icon(item: SceneItem) {
   if (item.component) return Component;

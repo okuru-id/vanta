@@ -61,6 +61,23 @@ test("one batch creates nested layers with Auto Layout and project styles in one
   assert.equal(previous[2].length, 2);
 });
 
+test("two Studio threads can read concurrently but must refresh after either edits", () => {
+  const { read, exec, apply, request, previous } = fixture();
+  const other = { ...request, requestId: crypto.randomUUID() };
+  const readOther = () => exec("studio_read", { requestId: other.requestId }, other);
+  const first = read().revision;
+  const second = readOther().revision;
+  assert.notEqual(first, second);
+  assert.equal(read().revision, first);
+  assert.equal(readOther().revision, second);
+  assert.throws(() => apply([frame], second), /changed/);
+  apply([frame], first);
+  const editOther = revision => exec("studio_apply", { revision, operations: [frame] }, other);
+  assert.throws(() => editOther(second), /changed/);
+  editOther(readOther().revision);
+  assert.equal(previous.length, 2);
+});
+
 test("reads are paged and revisions are scoped to one request and page", () => {
   const { read, exec, apply, view, request, previous } = fixture(Array.from({ length: 55 }, () => layer("ellipse", "dot", 0, 0)));
   const first = read(), last = read(first.nextOffset);
@@ -229,4 +246,14 @@ test("variant clones the selected main with its slot identity and validates the 
   assert.equal(page.layers[0].fill, card.fill);
   const [first, second] = read().components;
   assert.equal(first.texts[0].slot, second.texts[0].slot);
+});
+
+test("Studio creates all extra shapes in one batch and preserves their geometry on read", () => {
+  const kinds = ["line", "arrow", "doubleArrow", "chevron", "triangle", "diamond", "pentagon", "hexagon", "octagon", "star", "cross", "callout"];
+  const { apply, previous, read } = fixture();
+  apply(kinds.map(kind => ({ op: "create", kind, props: { fill: "#3388cc", rotation: 30 } })));
+  assert.equal(previous.length, 1);
+  const { layers } = read();
+  assert.deepEqual(layers.map(item => item.kind), kinds);
+  assert.ok(layers.every(item => item.width > 0 && item.height > 0 && item.rotation === 30));
 });

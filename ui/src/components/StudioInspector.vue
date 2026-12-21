@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isShape } from '@/lib/studioStyle';
 import { computed } from "vue";
 import {
   AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalSpaceBetween,
@@ -120,7 +121,7 @@ function setMode(axis: Axis, mode: SizeMode) {
           </StudioNumberField>
           <StudioNumberField id="studio-rotation" :label="t('Rotasi °', 'Rotation °')" :min="-100000" :value="active.rotation ?? 0"
             @change="emit('patch', { rotation: angle($event) })" />
-          <StudioNumberField v-if="active.kind !== 'text' && active.kind !== 'ellipse'" id="studio-radius" label="Radius"
+          <StudioNumberField v-if="active.kind !== 'text' && active.kind !== 'ellipse' && !isShape(active.kind)" id="studio-radius" label="Radius"
             :value="active.radius" @change="emit('patch', { radius: $event })" />
         </div>
         <p v-if="inFlow" class="text-xs leading-relaxed text-muted-foreground">

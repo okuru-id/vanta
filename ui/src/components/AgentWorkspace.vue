@@ -6,6 +6,7 @@ import {
 } from "@/lib/remoteAccess";
 import { locked } from "@/lib/master";
 import AppTooltip from "@/components/AppTooltip.vue";
+import StudioLoading from "./StudioLoading.vue";
 import { isRecordingShortcut, matchesShortcut } from "@/lib/shortcuts";
 import { dbDelete, dbGet, flushDb, useDb } from "@/lib/db";
 import { confirm } from "@/lib/confirm";
@@ -42,7 +43,9 @@ import { newThreadFileTabs, type ThreadFileTabs } from "@/lib/threadFileTabs";
 
 const AgentChat = defineAsyncComponent(() => import("./AgentChat.vue"));
 const AgentThreadFiles = defineAsyncComponent(() => import("./AgentThreadFiles.vue"));
-const WorkspaceStudio = defineAsyncComponent(() => import("./WorkspaceStudio.vue"));
+const loadStudio = () => import("./WorkspaceStudio.vue");
+function preloadStudio() { void loadStudio().catch(() => {}); }
+const WorkspaceStudio = defineAsyncComponent({ loader: loadStudio, loadingComponent: StudioLoading, delay: 0 });
 const AgentBrowser = defineAsyncComponent(() => import("./AgentBrowser.vue"));
 const AgentMap = defineAsyncComponent(() => import("./AgentMap.vue"));
 
@@ -234,10 +237,25 @@ const studioProject = computed(() => {
   const parent = thread.parentId && threadById.value.get(thread.parentId);
   return projectPath(parent || thread);
 });
-const openStudios = reactive(new Set<string>());
+type StudioEditor = InstanceType<typeof WorkspaceStudio>;
+// KeepAlive clears the visible ref on navigation. Keep each open project's
+// editor available to its own in-flight turns until explicitly closed.
+const openStudios = shallowReactive(new Map<string, StudioEditor | undefined>());
 const studioOpen = computed(() => studioProject.value !== null && openStudios.has(studioProject.value));
 const studioShown = computed(() => studioOpen.value && props.active && !props.floating && !historyParent.value);
-const studio = shallowRef<InstanceType<typeof WorkspaceStudio>>();
+const studio = shallowRef<StudioEditor>();
+watch(studio, editor => {
+  if (editor && openStudios.has(editor.target.project)) openStudios.set(editor.target.project, editor);
+}, { flush: "sync" });
+const studioActivity = computed(() => {
+  const target = studioShown.value && studio.value?.target;
+  if (!target) return;
+  for (const chat of chats.values()) {
+    const request = chat.studioActivity;
+    if (request && request.project === target.project && request.fileId === target.fileId &&
+        request.pageId === target.pageId) return request;
+  }
+});
 const studioPanel = ref("design");
 const studioChatOpen = ref(true);
 const studioChatHost = computed(() => studioShown.value && studio.value?.target.project === studioProject.value
@@ -258,7 +276,7 @@ function toggleStudio() {
   studioChatOpen.value = true;
   dismissHistory();
   if (!props.active || props.floating) emit("activate");
-  if (studioProject.value !== null) openStudios.add(studioProject.value);
+  if (studioProject.value !== null && !studioOpen.value) openStudios.set(studioProject.value, undefined);
 }
 
 const filesShown = computed(() => !studioShown.value && props.active && !props.floating && !!filePanel.value && !filePanel.value.behindBrowser);
@@ -396,11 +414,11 @@ const unlistenStudio = listen<{ id: number; threadId: string; name: string; args
   const reply = (ok: boolean, result: unknown) => invoke("browser_tool_result", { id, ok, result }).catch(() => {});
   function activeRequest() {
     const request = chats.get(threadId)?.getStudioRequest();
-    if (locked.value || !(Date.now() < expires) || !studioShown.value || !studio.value || current.value?.id !== threadId ||
-        !request || request.project !== studioProject.value) {
-      throw new Error("Studio tools require an active prompt from the Studio AI panel in this thread.");
+    const editor = request && openStudios.get(request.project);
+    if (locked.value || !(Date.now() < expires) || !request || !editor || editor.target.project !== request.project) {
+      throw new Error("Studio tools require an active Studio prompt in this thread and its project open in Studio.");
     }
-    return { request, editor: studio.value };
+    return { request, editor };
   }
   try {
     const { request, editor } = activeRequest();
@@ -648,7 +666,10 @@ function selectThreadById(id: string, revealChat = false) {
   if (!thread) return;
   selectThread(thread);
   if (revealChat) {
-    closeStudio();
+    if (studioOpen.value) {
+      studioChatOpen.value = true;
+      return;
+    }
     if (browserFull.value) browserFull.value = false;
     if (filesShown.value && !chatDocked.value) filePanels.delete(id);
   }
@@ -1693,7 +1714,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
           :variant="studioShown ? 'secondary' : 'ghost'"
           :aria-pressed="studioShown"
           aria-label="Vanta Studio"
-          @click="toggleStudio"
+          @pointerenter="preloadStudio" @focus="preloadStudio" @click="toggleStudio"
         >
           <PenTool />
         </Button>
@@ -1910,7 +1931,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
       :class="!studioShown && 'flex-col md:flex-row'"
       :style="{ '--agent-chat-dock-w': `${clampedChatDockWidth}px` }">
       <KeepAlive>
-        <WorkspaceStudio v-if="studioShown && studioProject !== null" ref="studio" :key="studioProject" :project="studioProject"
+        <WorkspaceStudio v-if="studioShown && studioProject !== null" ref="studio" :activity="studioActivity" :key="studioProject" :project="studioProject"
           v-model:panel="studioPanel" v-model:chat="studioChatOpen" :width="workspaceWidth" @implement="prepareImplementation" />
       </KeepAlive>
       <!-- Pindahkan chat yang sama agar draf, antrean, dan sesi Agent tetap hidup. -->

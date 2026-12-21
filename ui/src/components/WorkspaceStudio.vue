@@ -2,9 +2,12 @@
 import { computed, defineAsyncComponent, nextTick, onDeactivated, onMounted, ref, shallowReactive, shallowRef, watch } from "vue";
 import { useEventListener } from "@vueuse/core";
 import {
-  ChevronRight, Circle, ClipboardPaste, Component, Copy, Files, Frame, Hand, ImagePlus, Keyboard, Layers, Library, LoaderCircle, Maximize, Minus, MousePointer2,
-  PenTool, Play, Plus, Redo2, Scan, Shapes, SlidersHorizontal, Sparkles, Square, Type, Undo2, Workflow,
+  Smile, ChevronRight, ClipboardPaste, Component, Copy, Files, Frame, Hand, ImagePlus, Keyboard, Layers, Library, LoaderCircle, Maximize, Minus, MousePointer2,
+  PenTool, Play, Plus, Redo2, ScanSearch, Shapes, SlidersHorizontal, Sparkles, Type, Undo2, Workflow,
 } from "@lucide/vue";
+import StudioShapes from "./StudioShapes.vue";
+import { drawingLabels, type DrawingKind } from "@/lib/studioShapes";
+import { layerActivity, type CursorActivity } from "@/lib/studioCursor";
 import { toast } from "vue-sonner";
 import { Button } from "@/components/ui/button";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -25,7 +28,7 @@ import { createStudioTools, type StudioRequest, type StudioTarget } from "@/lib/
 import {
   arrange, bounds, cloneLayers, copyLayers, defaultLayout, groupLayers, hugsText, layer, layout, moveLayers, newProject,
   pasteLayers, patchLayer, pick, remapFlow, reorder, roots, subtree, ungroup,
-  type Axis, type CanvasOptions, type Interaction, type Kind, type Layer, type Point, type PrototypeFlow, type StudioImage, type StudioProject, type StudioStyle, type View,
+  toLocal, type Box, type Axis, type CanvasOptions, type Interaction, type Layer, type Point, type PrototypeFlow, type StudioImage, type StudioProject, type StudioStyle, type View,
 } from "@/lib/studio";
 import { cleanFlow, connect, prototypeGraph, setLink } from "@/lib/studioPrototype";
 import {
@@ -47,7 +50,7 @@ import StudioPrototype from "./StudioPrototype.vue";
 import StudioStyleDialog from "./StudioStyleDialog.vue";
 
 const StudioIcons = defineAsyncComponent(() => import("./StudioIcons.vue"));
-const props = defineProps<{ project: string; width: number }>();
+const props = defineProps<{ project: string; width: number; activity?: StudioRequest }>();
 const emit = defineEmits<{ implement: [format: StudioFormat] }>();
 const panel = defineModel<string>("panel", { required: true });
 // Agent chat: a left panel on wide layouts, the "agent" tab when stacked.
@@ -72,8 +75,10 @@ const project = useDb<StudioProject>(projectKey,
 const assets = provideStudioAssets(project, projectKey);
 const importer = ref<InstanceType<typeof StudioImporter>>();
 const images = computed(() => [...projectImages(project.value.files).values()].filter(image => image.format !== "lucide"));
+const shapesOpen = ref(false);
+const drawing = ref<DrawingKind>();
 const icons = ref<"insert" | "replace">();
-onDeactivated(() => { icons.value = undefined; });
+onDeactivated(() => { icons.value = undefined; drawing.value = undefined; });
 const options = useDb<CanvasOptions>(`vanta-studio-options:${props.project}`, {
   showNames: false, rulers: true, grid: false, spacing: 8, snapGrid: false, snapObjects: true,
 }, saveError);
@@ -139,7 +144,7 @@ const target = computed<StudioTarget>(() => ({
 const active = computed(() => selection.value.length === 1 ? layers.value.find(l => l.id === selection.value[0]) : undefined);
 const codeOpen = ref(false);
 watch(() => active.value?.id, () => { codeOpen.value = false; icons.value = undefined; });
-watch(() => page.value.id, () => { icons.value = undefined; });
+watch(() => page.value.id, () => { icons.value = undefined; drawing.value = undefined; });
 function exportFont(item: Layer) {
   const family = FONTS[item.fontFamily ?? (font.value as keyof typeof FONTS)]?.family.replace(/"/g, "'");
   return family && family !== "system-ui" ? `${family}, ${family.replace(" Variable", "")}, system-ui, sans-serif` : family;
@@ -206,7 +211,7 @@ const studioTools = createStudioTools();
 function runStudioTool(request: StudioRequest, name: string, args: unknown) {
   const surface = canvas.value, source = layers.value;
   if (!surface || surface.isDragging()) throw new Error("Canvas is busy. Retry after the current gesture.");
-  return studioTools({
+  const result = studioTools({
     target: target.value, layers: source, fontFamily: exportFont,
     async screenshot(area) {
       await nextTick();
@@ -220,11 +225,26 @@ function runStudioTool(request: StudioRequest, name: string, args: unknown) {
     },
     mains: mains.value, styles: styles.value, fonts: Object.keys(FONTS),
   }, request, name, args, (next, ids) => {
-    const added = next.some(item => !layers.value.some(old => old.id === item.id));
+    const previous = new Map(source.map(item => [item.id, item]));
+    const added = next.filter(item => !previous.has(item.id)).map(item => item.id);
     commit(next, ids);
-    if (added && selected.value.length) canvas.value?.fit(selected.value);
+    if (props.activity?.requestId === request.requestId) {
+      const actions = new Map<string, CursorActivity>();
+      const touched = new Set(ids);
+      for (const item of next) {
+        if (touched.has(item.id)) actions.set(item.id, layerActivity(previous.get(item.id), item));
+      }
+      surface.showAgentEdit({ ids, added, actions });
+    }
+    if (added.length && selected.value.length) canvas.value?.fit(selected.value);
     else canvas.value?.reveal(selected.value);
   });
+  if (props.activity?.requestId === request.requestId) {
+    if (name === "studio_read") surface.showAgentTool("read");
+    if (name === "studio_screenshot") surface.showAgentTool("capture");
+    if (name === "studio_export") surface.showAgentTool("code");
+  }
+  return result;
 }
 defineExpose({ target, chatHost, chatVisible, runStudioTool, showCode: () => { codeOpen.value = !!active.value; } });
 function history(redo = false) {
@@ -329,14 +349,20 @@ function stack(step: 1 | -1) {
   if (active.value) commit(reorder(layers.value, active.value, step));
 }
 
-const shapes = computed(() => ({
-  frame: { icon: Frame, label: "Frame", key: "F" },
-  rectangle: { icon: Square, label: t("Kotak", "Rectangle"), key: "R" },
-  ellipse: { icon: Circle, label: t("Elips", "Ellipse"), key: "O" },
-  text: { icon: Type, label: t("Teks", "Text"), key: "T" },
-}));
+function chooseShape(kind: DrawingKind) {
+  setHand(false);
+  drawing.value = kind;
+}
+function drawShape(box: Box, start: Point) {
+  const kind = drawing.value;
+  if (!kind) return;
+  const { parent } = mediaContainer(scene.value, start);
+  const item = layer(kind, drawingLabels()[kind], 0, 0, parent?.id);
+  insert({ ...item, ...toLocal(box, parent) });
+}
 function insert(item: Layer) {
   hand.value = false;
+  drawing.value = undefined;
   commit([...layers.value, item], [item.id]);
   canvas.value?.focus();
 }
@@ -353,6 +379,7 @@ function insertImages(images: StudioImage[], point?: Point) {
   const ink = dark ? "#f1f5f9" : "#1e293b";
   const items = placeImages(images, center, parent, ink);
   hand.value = false;
+  drawing.value = undefined;
   commit([...layers.value, ...items], items.map(item => item.id));
   if (!point && !parent) canvas.value?.fit(selected.value);
   else canvas.value?.reveal(selected.value);
@@ -364,11 +391,10 @@ function addFrame(name = "Mobile", width = 390, height = 844) {
   insert(item);
   canvas.value?.fit([item]);
 }
-function add(kind: Exclude<Kind, "group">) {
-  if (kind === "frame") return addFrame();
+function addText() {
   const parent = findContainer();
-  const item = layer(kind, shapes.value[kind].label, 0, 0, parent?.id);
-  if (kind === "text" && !parent && isDark.value) item.fill = "#f1f5f9";
+  const item = layer("text", t("Teks", "Text"), 0, 0, parent?.id);
+  if (!parent && isDark.value) item.fill = "#f1f5f9";
   const mid = parent ? { x: parent.width / 2, y: parent.height / 2 } : canvas.value!.midpoint();
   item.x = Math.round(mid.x - item.width / 2);
   item.y = Math.round(mid.y - item.height / 2);
@@ -434,7 +460,7 @@ function markSelection(key: "locked" | "hidden") {
   if (selection.value.length) commit(layers.value.map(l => selection.value.includes(l.id) ? { ...l, [key]: true } : l));
 }
 function resetZoom() { canvas.value?.zoom(1 / (session.value.view?.scale ?? 1)); }
-function setHand(value: boolean) { hand.value = value; canvas.value?.focus(); }
+function setHand(value: boolean) { drawing.value = undefined; hand.value = value; canvas.value?.focus(); }
 function setSpacing(event: Event) {
   const field = event.target as HTMLInputElement;
   if (Number.isFinite(field.valueAsNumber)) options.value.spacing = Math.max(1, Math.min(256, Math.round(field.valueAsNumber)));
@@ -465,7 +491,6 @@ const shortcuts = computed(() => [
 function keydown(e: KeyboardEvent) {
   if (presenting.value || e.defaultPrevented || e.isComposing || editing(e)) return;
   const key = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
-  const shape = (Object.keys(shapes.value) as Array<keyof typeof shapes.value>).find(k => shapes.value[k].key.toLowerCase() === key);
   if (mod && key === "z") history(e.shiftKey);
   else if (mod && key === "y") history(true);
   else if (mod && key === "d") duplicate();
@@ -488,8 +513,14 @@ function keydown(e: KeyboardEvent) {
     else icons.value = "insert";
   }
   else if (key === "v" || key === "h") setHand(key === "h");
-  else if (shape && !e.repeat) add(shape);
-  else if (key === "escape") { setHand(false); select([]); }
+  else if (!e.repeat && (key === "r" || key === "o")) chooseShape(key === "r" ? "rectangle" : "ellipse");
+  else if (!e.repeat && key === "f") addFrame();
+  else if (!e.repeat && key === "t") addText();
+  else if (key === "escape") {
+    if (!drawing.value && !shapesOpen.value) select([]);
+    shapesOpen.value = false;
+    setHand(false);
+  }
   else if (key === "delete" || key === "backspace") {
     if (!prototyping.value) remove();
     else if (active.value && page.value.flow?.links[active.value.id]) editLink(active.value.id);
@@ -519,26 +550,27 @@ function keydown(e: KeyboardEvent) {
       <template #chat>
         <div ref="chatHost" role="region" aria-label="Agent" class="flex min-h-0 flex-1 flex-col" />
       </template>
-      <StudioCanvas :key="page.id" ref="canvas" class="flex-1" v-model:view="session.view" v-model:selection="session.selection"
-        :layers="layers" :measure="textMetrics.measure" :options="options" :hand="hand" @commit="commit" @edit-text="editText"
+      <StudioCanvas :key="page.id" ref="canvas" :activity="activity" class="flex-1" v-model:view="session.view" v-model:selection="session.selection"
+        :layers="layers" :measure="textMetrics.measure" :options="options" :hand="hand" :drawing="drawing" @draw="drawShape" @commit="commit" @edit-text="editText"
         :prototype="prototyping ? graph : undefined" @connect="linkFrames" @drop-images="(files, point) => importer?.add(files, point)">
+        <StudioShapes v-if="shapesOpen" :active="drawing" @choose="chooseShape" @close="shapesOpen = false; canvas?.focus()" />
         <template #toolbar>
           <div role="group" :aria-label="t('Alat desain', 'Design tools')"
             class="studio-tools pointer-events-auto flex max-w-full items-center gap-0.5 rounded-2xl border bg-popover p-1.5 text-popover-foreground shadow-lg">
             <div class="flex min-w-0 max-w-full items-center gap-0.5">
-              <Button :variant="!hand ? 'default' : 'ghost'" size="icon-sm" :aria-pressed="!hand" :title="t('Pilih', 'Select') + ' (V)'" @click="setHand(false)"><MousePointer2 /></Button>
+              <Button :variant="!hand && !drawing ? 'default' : 'ghost'" size="icon-sm" :aria-pressed="!hand && !drawing" :title="t('Pilih', 'Select') + ' (V)'" @click="setHand(false)"><MousePointer2 /></Button>
               <Button :variant="hand ? 'default' : 'ghost'" size="icon-sm" :aria-pressed="hand" :title="t('Geser', 'Pan') + ' (H)'" @click="setHand(true)"><Hand /></Button>
               <Separator orientation="vertical" class="mx-1 data-[orientation=vertical]:h-5" />
-              <Button v-for="(tool, kind) in shapes" :key="kind" size="icon-sm" variant="ghost" :title="tool.label" :aria-label="tool.label"
-                :aria-keyshortcuts="tool.key" @click="add(kind)">
-                <component :is="tool.icon" />
-              </Button>
+              <Button size="icon-sm" variant="ghost" title="Frame (F)" aria-label="Frame" aria-keyshortcuts="F" @click="addFrame()"><Frame /></Button>
+              <Button size="icon-sm" :variant="drawing ? 'default' : shapesOpen ? 'secondary' : 'ghost'" :aria-expanded="shapesOpen"
+                :title="t('Bentuk', 'Shapes')" :aria-label="t('Bentuk', 'Shapes')" @click="shapesOpen = !shapesOpen"><Shapes /></Button>
+              <Button size="icon-sm" variant="ghost" :title="t('Teks', 'Text') + ' (T)'" :aria-label="t('Teks', 'Text')" aria-keyshortcuts="T" @click="addText()"><Type /></Button>
               <Button size="icon-sm" variant="ghost" :disabled="importer?.busy" :aria-label="t('Impor gambar', 'Import images')"
                 :title="t('Impor gambar', 'Import images') + ' (Shift+I) · PNG, JPG, WebP, SVG'" aria-keyshortcuts="Shift+I" @click="importer?.browse()">
                 <LoaderCircle v-if="importer?.busy" class="animate-spin" /><ImagePlus v-else />
               </Button>
               <Button size="icon-sm" variant="ghost" :disabled="importer?.busy" :aria-label="t('Ikon Lucide', 'Lucide icons')"
-                :title="t('Ikon Lucide', 'Lucide icons') + ' (I)'" aria-keyshortcuts="I" @click="icons = 'insert'"><Shapes /></Button>
+                :title="t('Ikon Lucide', 'Lucide icons') + ' (I)'" aria-keyshortcuts="I" @click="icons = 'insert'"><Smile /></Button>
               <Button size="icon-sm" variant="ghost" :disabled="!canCreate" :aria-label="t('Buat komponen', 'Create component')"
                 :aria-keyshortcuts="isMac ? 'Meta+Alt+K' : 'Control+Alt+K'"
                 :title="t('Buat komponen', 'Create component') + ' (' + modifier + '+Alt+K)'" @click="createComponent"><Component /></Button>
@@ -585,7 +617,7 @@ function keydown(e: KeyboardEvent) {
               <Button variant="ghost" size="sm" class="zoom-readout w-14 tabular-nums" title="100%" @click="resetZoom">{{ Math.round((session.view?.scale ?? 1) * 100) }}%</Button>
               <Button variant="ghost" size="icon-sm" title="Zoom in" @click="canvas?.zoom(1.25)"><Plus /></Button>
               <Button variant="ghost" size="icon-sm" :title="t('Tampilkan semua', 'Fit all')" @click="canvas?.fit()"><Maximize /></Button>
-              <Button variant="ghost" size="icon-sm" :title="t('Zoom ke pilihan', 'Zoom to selection')" :disabled="!selection.length" @click="canvas?.fitSelection()"><Scan /></Button>
+              <Button variant="ghost" size="icon-sm" :title="t('Zoom ke pilihan', 'Zoom to selection')" :disabled="!selection.length" @click="canvas?.fitSelection()"><ScanSearch /></Button>
             </div>
           </div>
         </template>

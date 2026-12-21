@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  copyPage, duplicate, layer, layout, newFile, newPage, newProject, reorder, zoomAt,
+  drawingBox, toLocal, copyPage, duplicate, layer, layout, newFile, newPage, newProject, reorder, zoomAt,
   arrange, bounds, center, copyLayers, groupLayers, marquee, moveLayers, pasteLayers, pick, refitGroups,
   reorderAt, resizeBox, resizeLayers, rotate, rotateLayers, snapDelta, subtree, ungroup,
   defaultLayout, reflow, reorderInFlow, patchLayer,
@@ -372,4 +372,23 @@ test("grouping a column of wide Fill layers keeps their order and both sizing ax
   assert.deepEqual([stack.width, stack.height], [388, 188]);
   assert.deepEqual([first.name, first.x, first.y, first.width, first.height], ["A", 32, 32, 356, 72]);
   assert.deepEqual([second.name, second.x, second.y, second.width, second.height], ["B", 32, 116, 356, 72]);
+});
+
+test("shape drag normalizes reverse corners and preserves world bounds in a rotated frame", () => {
+  const box = drawingBox("star", { x: 150, y: 170 }, { x: 80, y: 60 });
+  assert.deepEqual(box, { x: 80, y: 60, width: 70, height: 110 });
+  const frame = { ...layer("frame", "Frame", 20, 30), width: 200, height: 200, rotation: 90 };
+  const star = { ...layer("star", "Star", 0, 0, frame.id), ...toLocal(box, frame) };
+  const [, placed] = layout([frame, star]);
+  assert.deepEqual(center(placed), center(box));
+  assert.equal(placed.rotation, 0);
+});
+
+test("line and arrows follow drag direction", () => {
+  for (const kind of ["line", "arrow", "doubleArrow"]) {
+    const box = drawingBox(kind, { x: 10, y: 90 }, { x: 10, y: 10 });
+    assert.equal(box.width, 80);
+    assert.equal(box.rotation, -90);
+    assert.deepEqual(center(box), { x: 10, y: 50 });
+  }
 });

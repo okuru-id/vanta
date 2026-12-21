@@ -1,24 +1,30 @@
 <script setup lang="ts">
+import StudioShape from "./StudioShape.vue";
 import { computed, onActivated, onDeactivated, onMounted, ref, shallowRef, watch } from "vue";
-import { useElementSize, useEventListener } from "@vueuse/core";
+import { refAutoReset, useElementSize, useEventListener } from "@vueuse/core";
 import { Component, Diamond, Frame, ImagePlus, Play, RotateCw } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 import { useImageSource } from "@/lib/studioAssets";
 import { useStudioDrop } from "@/lib/studioDrop";
 import { FONTS } from "@/lib/theme";
-import { layerStyle } from "@/lib/studioStyle";
+import type { DrawingKind } from "@/lib/studioShapes";
+import { isShape, layerStyle, shapeClip } from "@/lib/studioStyle";
 import { captureDesign } from "@/lib/studioScreenshot";
 import { frameAt, type PrototypeGraph } from "@/lib/studioPrototype";
+import type { CursorActivity, CursorEdit } from "@/lib/studioCursor";
+import type { StudioRequest } from "@/lib/studioAgent";
+import StudioAgentCursor from "./StudioAgentCursor.vue";
 import StudioConnections from "./StudioConnections.vue";
 import {
-  bounds, center, layout, marquee, moveLayers, pick, reflow, reorderInFlow, resizeLayers, roots, rotateLayers, snapDelta, subtree, zoomAt,
+  bounds, center, drawingBox, layout, marquee, moveLayers, pick, reflow, reorderInFlow, resizeLayers, roots, rotateLayers, snapDelta, subtree, zoomAt,
   type Box, type CanvasOptions, type Guides, type Handle, type Layer, type MeasureText, type Point, type SceneItem, type View,
 } from "@/lib/studio";
 
 const source = useImageSource();
-const props = defineProps<{ layers: Layer[]; measure: MeasureText; options: CanvasOptions; hand: boolean; prototype?: PrototypeGraph }>();
+const props = defineProps<{ drawing?: DrawingKind; activity?: StudioRequest; layers: Layer[]; measure: MeasureText; options: CanvasOptions; hand: boolean; prototype?: PrototypeGraph }>();
 const emit = defineEmits<{
+  draw: [box: Box, start: Point];
   commit: [layers: Layer[]];
   editText: [id: string];
   connect: [source: string, target: string];
@@ -67,10 +73,16 @@ function focus() { canvas.value?.focus({ preventScroll: true }); }
 function zoom(factor: number, x = width.value / 2, y = height.value / 2) {
   if (!drag) viewport.value = zoomAt(view.value, factor, x, y);
 }
+let pendingFit: { box: Box; magnify: boolean } | undefined;
 function fit(items: Box[] = visible.value, magnify = false) {
   if (!items.length || !canvas.value) return;
   const box = bounds(items);
   const w = width.value, h = height.value;
+  // A cached canvas can receive Studio edits while ResizeObserver reports zero.
+  if (!w || !h) {
+    pendingFit = { box, magnify };
+    return;
+  }
   const scale = Math.max(.05, Math.min(magnify ? 6 : 1, (w - 96) / box.width, (h - 118) / box.height));
   viewport.value = { x: w / 2 - center(box).x * scale, y: h / 2 - center(box).y * scale, scale };
 }
@@ -92,6 +104,12 @@ function reveal(items: Box[]) {
 
 // Keep the same design point in the center as the sidebar or window changes size.
 watch([width, height], ([w, h], [oldW, oldH]) => {
+  if (pendingFit && w && h) {
+    const { box, magnify } = pendingFit;
+    pendingFit = undefined;
+    fit([box], magnify);
+    return;
+  }
   if (!viewport.value || !oldW || !oldH || !w || !h || drag) return;
   viewport.value = { ...view.value, x: view.value.x + (w - oldW) / 2, y: view.value.y + (h - oldH) / 2 };
 });
@@ -138,7 +156,7 @@ function ticks(origin: number, length: number) {
 const horizontal = computed(() => ticks(view.value.x, width.value));
 const vertical = computed(() => ticks(view.value.y, fullHeight.value));
 
-type Action = "move" | "pan" | "marquee" | "rotate" | "connect" | Handle;
+type Action = "draw" | "move" | "pan" | "marquee" | "rotate" | "connect" | Handle;
 interface Drag {
   pointer: number;
   action: Action;
@@ -157,7 +175,7 @@ function position(e: PointerEvent) {
 }
 
 function doubleClick(e: MouseEvent) {
-  if (props.prototype) return;
+  if (props.prototype || props.drawing) return;
   // Pointer capture routes the click to the canvas even when it began on a text layer.
   const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-layer="text"]');
   if (hit?.dataset.id && !handTool.value) emit("editText", hit.dataset.id);
@@ -172,6 +190,7 @@ function start(e: PointerEvent, action?: Action, frameId?: string) {
   const ids = selection.value;
   let next = ids, click = ids;
   if (e.button === 1 || handTool.value) action = "pan";
+  else if (props.drawing) action = "draw";
   if (!action) {
     const id = item && !(e.ctrlKey || e.metaKey || ids.includes(item.id)) ? item.outerGroup ?? item.id : item?.id;
     click = id ? pick(saved.value, ids, id, e.shiftKey) : e.shiftKey ? ids : [];
@@ -188,10 +207,13 @@ function start(e: PointerEvent, action?: Action, frameId?: string) {
     }
   }
   const items = saved.value.filter(l => next.includes(l.id));
-  if (action !== "pan" && action !== "marquee" && !items.length) return;
+  if (action !== "draw" && action !== "pan" && action !== "marquee" && !items.length) return;
   selection.value = next;
-  const moving = subtree(props.layers, next);
-  const targets = saved.value.filter(l => !l.concealed && !moving.has(l.id) && l.kind !== "group").map(l => bounds([l]));
+  let targets: Box[] = [];
+  if (action !== "draw" && action !== "pan" && action !== "marquee") {
+    const moving = subtree(props.layers, next);
+    targets = saved.value.filter(l => !l.concealed && !moving.has(l.id) && l.kind !== "group").map(l => bounds([l]));
+  }
   drag = { pointer: e.pointerId, action, start: position(e), origin: view.value, ids, click, items, targets, moved: false };
   panning.value = action === "pan";
   canvas.value!.setPointerCapture(e.pointerId);
@@ -211,6 +233,10 @@ function move(e: PointerEvent) {
   const a = world(start), b = world(point);
   if (action === "connect") {
     if (props.prototype) connection.value = { point: b, target: frameAt(props.prototype, items[0].id, b) };
+    return;
+  }
+  if (action === "draw") {
+    if (props.drawing) area.value = drawingBox(props.drawing, a, b);
     return;
   }
   if (action === "marquee") {
@@ -250,7 +276,13 @@ function finish(e?: PointerEvent) {
   const current = drag;
   drag = undefined;
   if (e?.type === "pointerup") {
-    if (current.action === "connect" && props.prototype) {
+    if (current.action === "draw" && props.drawing) {
+      const point = position(e);
+      if (Math.hypot(point.x - current.start.x, point.y - current.start.y) >= 3) {
+        const start = world(current.start);
+        emit("draw", drawingBox(props.drawing, start, world(point)), start);
+      }
+    } else if (current.action === "connect" && props.prototype) {
       const point = position(e);
       const source = current.items[0].id;
       const target = frameAt(props.prototype, source, world(point));
@@ -272,6 +304,7 @@ function finish(e?: PointerEvent) {
 }
 function cancel() { finish(); space.value = false; }
 watch(() => !!props.prototype, cancel);
+watch(() => props.drawing, cancel);
 function keydown(e: KeyboardEvent) {
   if (e.code === "Space") {
     space.value = true;
@@ -292,16 +325,26 @@ function screenshot(area: Box) {
   if (!plane.value || drag) throw new Error("Studio canvas unavailable.");
   return captureDesign(plane.value, area);
 }
-defineExpose({ zoom, fit, fitSelection, focus, midpoint, reveal, screenshot, isDragging: () => !!drag });
+const agentEdit = shallowRef<CursorEdit>();
+const agentTool = refAutoReset<CursorActivity | undefined>(undefined, 1500);
+watch(() => props.activity?.requestId, () => { agentTool.value = undefined; });
+function showAgentTool(tool: CursorActivity) {
+  agentTool.value = tool;
+}
+function showAgentEdit(edit: CursorEdit) {
+  agentEdit.value = edit;
+  showAgentTool(edit.actions.get(edit.ids[0]) ?? "delete");
+}
+defineExpose({ showAgentTool, showAgentEdit, zoom, fit, fitSelection, focus, midpoint, reveal, screenshot, isDragging: () => !!drag });
 </script>
 
 <template>
   <div class="@container/canvas relative min-h-0 min-w-0">
     <div ref="canvas" tabindex="0" aria-label="Canvas" class="canvas absolute inset-0 touch-none overflow-hidden bg-muted/60 outline-none select-none"
-      :class="{ 'with-grid': options.grid, 'hand-tool': handTool, panning }" :style="options.grid ? undefined : pattern"
+      :class="{ 'with-grid': options.grid, drawing: !!drawing, 'hand-tool': handTool, panning }" :style="options.grid ? undefined : pattern"
       @dblclick="doubleClick" @keydown="keydown" @pointerdown.prevent="start($event)" @pointermove="move" @pointerup="finish"
       @lostpointercapture="finish" @pointercancel="finish" @wheel.prevent="wheel">
-      <div v-if="!layers.length" :style="{ bottom: px(toolbarHeight) }" class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 p-5 text-center">
+      <div v-if="!layers.length && !drawing" :style="{ bottom: px(toolbarHeight) }" class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 p-5 text-center">
         <Frame class="mb-1 size-8 text-muted-foreground" />
         <h2 class="text-sm font-semibold">{{ t("Mulai dengan frame", "Start with a frame") }}</h2>
         <p class="max-w-56 text-xs leading-relaxed text-muted-foreground">{{ t("Pilih ukuran frame, seret gambar ke sini, atau tempel dari papan klip.", "Choose a frame size, drop an image here, or paste from the clipboard.") }}</p>
@@ -315,7 +358,10 @@ defineExpose({ zoom, fit, fitSelection, focus, midpoint, reveal, screenshot, isD
             class="absolute overflow-hidden break-words whitespace-pre-wrap"
             :class="{ 'shadow-md': item.kind === 'frame' && (!item.shadow || item.shadow.enabled === false) && item.fillOpacity !== 0,
               'pointer-events-none': item.blocked || (item.kind === 'group' && !item.autoLayout) }"
-            :style="layerStyle(item, item.fontFamily && FONTS[item.fontFamily]?.family, source(item.image))">{{ item.kind === 'text' ? item.text : '' }}</div>
+            :style="layerStyle(item, item.fontFamily && FONTS[item.fontFamily]?.family, source(item.image))">
+            <StudioShape v-if="isShape(item.kind)" :item="item" :source="source(item.image)" />
+            <template v-else-if="item.kind === 'text'">{{ item.text }}</template>
+            </div>
         </div>
       </div>
       <div v-if="options.grid" class="grid-lines pointer-events-none absolute inset-0" :style="pattern" />
@@ -349,9 +395,13 @@ defineExpose({ zoom, fit, fitSelection, focus, midpoint, reveal, screenshot, isD
       <div v-if="connection?.target" class="pointer-events-none absolute bg-blue-500/10 outline-2 outline-blue-500" :style="screenBox(connection.target)" />
       <StudioConnections v-if="prototype" :graph="prototype" :view="view" :hand="handTool"
         :selected="selected.length === 1 ? selected[0] : undefined" :dragging="connection" @start="start($event, 'connect')" />
-      <div v-if="area" class="pointer-events-none absolute border border-primary bg-primary/10" :style="screenBox(area)" />
+      <div v-if="area && drawing" class="pointer-events-none absolute bg-primary/60"
+        :style="{ ...screenBox(area), clipPath: shapeClip(drawing), borderRadius: drawing === 'ellipse' ? '50%' : undefined }" />
+      <div v-else-if="area" class="pointer-events-none absolute border border-primary bg-primary/10" :style="screenBox(area)" />
       <div v-if="guides.x !== undefined" class="guide absolute inset-y-0 w-px" :style="{ left: px(view.x + guides.x * view.scale) }" />
       <div v-if="guides.y !== undefined" class="guide absolute inset-x-0 h-px" :style="{ top: px(view.y + guides.y * view.scale) }" />
+      <StudioAgentCursor :activity="activity" :tool="agentTool" :edit="agentEdit" :items="visible" :plane="plane"
+        :view="view" :width="width" :height="height" />
       <svg v-if="options.rulers" aria-hidden="true" class="pointer-events-none absolute inset-0 size-full text-muted-foreground" font-size="9" fill="currentColor">
         <g v-for="(ticks, axis) in [horizontal, vertical]" :key="axis" :transform="axis ? 'rotate(90) translate(0,-18)' : undefined">
           <rect :width="axis ? fullHeight : width" height="18" fill="var(--background)" />
@@ -369,6 +419,9 @@ defineExpose({ zoom, fit, fitSelection, focus, midpoint, reveal, screenshot, isD
       <div class="flex items-center gap-2 rounded-lg bg-popover px-4 py-3 text-sm text-popover-foreground shadow">
         <ImagePlus class="size-5" />{{ t("Lepaskan untuk menambah gambar", "Drop to add images") }}
       </div>
+    </div>
+    <div class="pointer-events-none absolute inset-x-3 top-5" :style="{ bottom: px(toolbarHeight + 6) }">
+      <slot />
     </div>
     <div ref="toolbar" class="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center px-2 pb-4 @sm/canvas:px-6">
       <slot name="toolbar" />
@@ -388,6 +441,7 @@ defineExpose({ zoom, fit, fitSelection, focus, midpoint, reveal, screenshot, isD
   --line: color-mix(in srgb, var(--primary) 18%, transparent);
   background-image: linear-gradient(to right, var(--line) 1px, transparent 1px), linear-gradient(to bottom, var(--line) 1px, transparent 1px);
 }
+.drawing, .drawing * { cursor: crosshair !important; }
 .hand-tool, .hand-tool * { cursor: grab !important; }
 .panning, .panning * { cursor: grabbing !important; }
 .rotation { background: var(--background); color: var(--foreground); }

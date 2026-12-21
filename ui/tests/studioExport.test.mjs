@@ -111,3 +111,17 @@ test("local code embeds validated assets, agent code only references them by ID"
     }
   }
 });
+
+test("polygon exports preserve the fill, outline and shadow at any aspect ratio", () => {
+  const star = { ...layer("star", "Star", 0, 0), width: 190,
+    stroke: { width: 3, style: "dashed", color: "#123456" },
+    shadow: { x: 1, y: 2, blur: 8, opacity: 100, color: "#000000" } };
+  for (const format of ["vue", "html"]) {
+    const { code } = exportStudio([star], star.id, format);
+    assert.match(code, /clip-path: polygon\(50% 0%, 64% 35%/);
+    assert.match(code, /stroke-dasharray="12 6"/);
+    assert.match(code, /filter: drop-shadow/);
+    assert.match(code, /preserveAspectRatio="none"/);
+    if (format === "vue") assert.deepEqual(compileTemplate({ source: parse(code).descriptor.template.content, filename: "Star.vue", id: "star" }).errors, []);
+  }
+});

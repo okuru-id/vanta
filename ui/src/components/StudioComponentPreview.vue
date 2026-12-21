@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import StudioShape from "./StudioShape.vue";
 import { computed } from "vue";
 import { bounds, layout } from "@/lib/studio";
 import type { MainComponent } from "@/lib/studioLibrary";
-import { layerStyle } from "@/lib/studioStyle";
+import { isShape, layerStyle } from "@/lib/studioStyle";
 import { useImageSource } from "@/lib/studioAssets";
 import { FONTS } from "@/lib/theme";
 
@@ -23,7 +24,10 @@ const preview = computed(() => {
   <span aria-hidden="true" class="relative h-10 w-[46px] shrink-0 overflow-hidden rounded-md border bg-muted">
     <span class="absolute top-0 left-0 origin-top-left text-left font-normal" :style="{ transform: preview.transform }">
       <span v-for="item in preview.items" :key="item.id" class="absolute overflow-hidden break-words whitespace-pre-wrap"
-        :style="layerStyle(item, item.fontFamily && FONTS[item.fontFamily]?.family, source(item.image))">{{ item.kind === 'text' ? item.text : '' }}</span>
+        :style="layerStyle(item, item.fontFamily && FONTS[item.fontFamily]?.family, source(item.image))">
+        <StudioShape v-if="isShape(item.kind)" :item="item" :source="source(item.image)" />
+        <template v-else-if="item.kind === 'text'">{{ item.text }}</template>
+        </span>
     </span>
   </span>
 </template>

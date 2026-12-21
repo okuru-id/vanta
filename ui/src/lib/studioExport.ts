@@ -1,5 +1,5 @@
 import { childrenOf, layout, type Layer, type StudioImage } from "./studio";
-import { layerStyle, validImageSource } from "./studioStyle";
+import { backgroundStyle, isShape, shapeStroke, layerStyle, validImageSource } from "./studioStyle";
 
 export type StudioFormat = "vue" | "html";
 type FontFamily = (item: Layer) => string | undefined;
@@ -37,7 +37,7 @@ function component(item: Layer, inButton: boolean) {
 // Share the canvas paints and typography. Keep local transforms nested so the
 // browser does the same parent rotation as the flat editor scene.
 function attributes(item: Layer, parent: Layer | undefined, vue: boolean, widget: boolean, family?: string, source?: ImageSource) {
-  const url = item.image && imageUrl(item.image, source);
+  const url = !isShape(item.kind) && item.image ? imageUrl(item.image, source) : undefined;
   const style = layerStyle(item, family, url);
   const classes: string[] = [];
   const flow = item.autoLayout;
@@ -87,14 +87,27 @@ function attributes(item: Layer, parent: Layer | undefined, vue: boolean, widget
       if (flow.wrap) style.flexWrap = "wrap";
     }
   }
-  const css = Object.entries(style).filter(([, value]) => value != null).map(([key, value]) => {
+  const css = serializeStyle(style, url, item);
+  return (vue ? `class="${escape(classes.join(" "))}" ` : "") + `style="${escape(css)}"`;
+}
+
+function serializeStyle(style: ReturnType<typeof layerStyle>, url: string | undefined, item: Layer) {
+  return Object.entries(style).filter(([, value]) => value != null).map(([key, value]) => {
     // Exempt only the URL we generated above. Check the remaining paint too.
     const prefix = url && key === (item.image?.format === "lucide" ? "mask" : "background") ? `url("${url}")` : "";
     const rest = String(value).slice(prefix.length);
     if (!String(value).startsWith(prefix) || /[;{}<>\\]|url\s*\(/i.test(rest)) throw new Error("Invalid Studio style.");
     return key.replace(/[A-Z]/g, c => "-" + c.toLowerCase()) + ": " + value;
   }).join("; ");
-  return (vue ? `class="${escape(classes.join(" "))}" ` : "") + `style="${escape(css)}"`;
+}
+
+function renderShape(item: Layer, source?: ImageSource) {
+  const url = item.image && imageUrl(item.image, source);
+  const css = serializeStyle(backgroundStyle(item, url), url, item);
+  const stroke = shapeStroke(item);
+  const attrs = stroke && Object.entries(stroke).map(([key, value]) => key + '="' + escape(String(value)) + '"').join(" ");
+  const svg = attrs ? '<svg style="display: block" width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polygon ' + attrs + ' /></svg>' : "";
+  return '<span style="position: absolute; inset: 0; ' + escape(css) + '">' + svg + '</span>';
 }
 
 export function exportStudio(layers: Layer[], id: string, format: StudioFormat, family?: FontFamily, source?: ImageSource) {
@@ -118,7 +131,7 @@ export function exportStudio(layers: Layer[], id: string, format: StudioFormat, 
       const literal = escape(JSON.stringify(item.text), true);
       return vue ? `${start}\n${pad}  v-text='${literal}' />` : `${start}>${escape(item.text)}</span>`;
     }
-    const body = children.get(item.id)?.filter(child => !child.hidden)
+    const body = isShape(item.kind) ? renderShape(item, source) : children.get(item.id)?.filter(child => !child.hidden)
       .map(child => render(child, depth + 1, item, inline || !!widget, inButton || widget === "Button")).join("\n");
     return start + ">" + (body ? "\n" + body + "\n" + pad : "") + `</${tag}>`;
   }

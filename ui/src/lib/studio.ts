@@ -1,6 +1,7 @@
 import type { FONTS } from "./theme";
 
-export type Kind = "frame" | "rectangle" | "ellipse" | "text" | "group";
+export type ShapeKind = "line" | "arrow" | "doubleArrow" | "chevron" | "triangle" | "diamond" | "pentagon" | "hexagon" | "octagon" | "star" | "cross" | "callout";
+export type Kind = ShapeKind | "frame" | "rectangle" | "ellipse" | "text" | "group";
 export interface Point { x: number; y: number }
 export interface Box extends Point { width: number; height: number; rotation?: number }
 export interface View extends Point { scale: number }
@@ -88,6 +89,18 @@ export function layer(kind: Kind, name: string, x: number, y: number, parent?: s
   const [width, height, fill] = ({
     frame: [390, 844, "#ffffff"],
     rectangle: [160, 88, "#6366f1"],
+    line: [160, 4, "#6366f1"],
+    arrow: [160, 64, "#6366f1"],
+    doubleArrow: [180, 64, "#6366f1"],
+    chevron: [96, 112, "#6366f1"],
+    triangle: [120, 104, "#6366f1"],
+    diamond: [112, 112, "#6366f1"],
+    pentagon: [116, 110, "#6366f1"],
+    hexagon: [120, 104, "#6366f1"],
+    octagon: [112, 112, "#6366f1"],
+    star: [120, 114, "#6366f1"],
+    cross: [104, 104, "#6366f1"],
+    callout: [160, 112, "#6366f1"],
     ellipse: [100, 100, "#14b8a6"],
     text: [180, 40, "#222538"],
     group: [1, 1, "transparent"],
@@ -117,7 +130,19 @@ function toWorld(box: Box, parent: Box): Box {
     rotation: angle((box.rotation ?? 0) + (parent.rotation ?? 0)) };
 }
 
-function toLocal(box: Box, parent?: Box): Box {
+export function drawingBox(kind: ShapeKind | "rectangle" | "ellipse", a: Point, b: Point): Box {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  if (kind === "line" || kind === "arrow" || kind === "doubleArrow") {
+    const width = Math.max(1, Math.hypot(dx, dy));
+    const height = kind === "line" ? 4 : Math.max(1, Math.min(64, width * .4));
+    return { x: (a.x + b.x - width) / 2, y: (a.y + b.y - height) / 2,
+      width, height, rotation: Math.atan2(dy, dx) * 180 / Math.PI };
+  }
+  return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y),
+    width: Math.max(1, Math.abs(dx)), height: Math.max(1, Math.abs(dy)) };
+}
+
+export function toLocal(box: Box, parent?: Box): Box {
   const c = parent ? around(center(box), center(parent), -(parent.rotation ?? 0)) : center(box);
   return {
     x: round(c.x - (parent?.x ?? 0) - box.width / 2), y: round(c.y - (parent?.y ?? 0) - box.height / 2),

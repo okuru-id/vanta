@@ -269,7 +269,8 @@ function editPage(view: StudioView, operations: Operation[]) {
 }
 
 export function createStudioTools() {
-  let snapshot: Pick<StudioView, "layers" | "mains" | "styles"> & { revision: string; requestId: string } | undefined;
+  // Concurrent turns can read the same page. Release their snapshots with the turn.
+  const snapshots = new WeakMap<StudioRequest, Pick<StudioView, "layers" | "mains" | "styles"> & { revision: string }>();
   return (view: StudioView, request: StudioRequest, name: string, input: unknown, commit: (layers: Layer[], selected: string[]) => void) => {
     const { target, layers, mains, styles } = view;
     if (request.project !== target.project || request.fileId !== target.fileId || request.pageId !== target.pageId) {
@@ -278,14 +279,16 @@ export function createStudioTools() {
     const tool = tools.find(tool => tool.name === name);
     if (!tool) throw new Error("Unknown Studio tool.");
     check(tool.inputSchema, input, name);
-    const current = snapshot?.requestId === request.requestId && snapshot.layers === layers &&
+    const snapshot = snapshots.get(request);
+    const current = snapshot && snapshot.layers === layers &&
       snapshot.mains === mains && snapshot.styles === styles;
     const selection = request.selection.map(item => item.id);
     if (name === "studio_read") {
       const { requestId, offset = 0 } = input as { requestId: string; offset?: number };
       if (requestId !== request.requestId) throw new Error("This Studio request is no longer active.");
-      if (!current) snapshot = { requestId, layers, mains, styles, revision: crypto.randomUUID() };
-      return readPage(view, selection, snapshot!.revision, offset);
+      const revision = current ? snapshot.revision : crypto.randomUUID();
+      if (!current) snapshots.set(request, { layers, mains, styles, revision });
+      return readPage(view, selection, revision, offset);
     }
     const { revision, operations } = input as { revision: string; operations: Operation[] };
     if (!current || revision !== snapshot?.revision) throw new Error("Design changed. Call studio_read again.");
@@ -307,7 +310,7 @@ export function createStudioTools() {
     }
     if (name !== "studio_apply" || request.action) throw new Error("This Studio action is read-only.");
     const edit = editPage(view, operations);
-    snapshot = undefined;
+    snapshots.delete(request);
     commit(edit.layers, edit.selected);
     return { applied: edit.results, layerCount: edit.layers.length };
   };

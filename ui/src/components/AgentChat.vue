@@ -2300,7 +2300,8 @@ function getStudioRequest() {
   const turn = activeTurn;
   return turn?.submitted && !turn.cancelled && !turn.permissionDenied && turn.run === run && running.value ? turn.studio : undefined;
 }
-defineExpose({ getStudioRequest, prepareStudio, appendDraft, canReleaseIdle, remoteSnapshot, telegramReply, remoteReply, remoteDecide, remoteCancel, start, stop, send, sendWorker, deliver, note, loadHistory, getStartupQuota: () => startupQuota, getError: () => historyFailed.value ? historyError() : error.value, getWorkspaceDir: () => info.value?.cwd || props.thread.cwd, attach, footer, openSearch, focusFilePanelButton });
+const studioActivity = computed(() => busy.value ? activeTurn?.studio : undefined);
+defineExpose({ studioActivity, getStudioRequest, prepareStudio, appendDraft, canReleaseIdle, remoteSnapshot, telegramReply, remoteReply, remoteDecide, remoteCancel, start, stop, send, sendWorker, deliver, note, loadHistory, getStartupQuota: () => startupQuota, getError: () => historyFailed.value ? historyError() : error.value, getWorkspaceDir: () => info.value?.cwd || props.thread.cwd, attach, footer, openSearch, focusFilePanelButton });
 async function cancelTurn() {
   reports.length = 0;
   interrupt();
