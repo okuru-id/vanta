@@ -616,6 +616,30 @@ async function exec(name: string, args: Record<string, unknown>): Promise<unknow
   }
 }
 
+/** Isi halaman sebagai teks. Navigasi memutus skrip halaman, jadi dicoba lagi di halaman baru. */
+async function readPage(target: Tab, args: Record<string, unknown> = {}, retry = true): Promise<string> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    try {
+      const snap = (await command(target, "snapshot", args)) as { url: string; text: string; errors: ErrorSummary };
+      target.errors = snap.errors;
+      return `URL: ${nativeMode.value ? snap.url : target.url}\n${snap.text}`;
+    } catch (e) {
+      if (!retry || disposed || target !== tab.value || Date.now() > deadline) throw e;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+}
+
+/** Aksi sudah terjadi: kegagalan membaca halaman tidak boleh membuat agent mengulang aksinya. */
+async function withPage(target: Tab, message: string) {
+  try {
+    return `${message}\n\n${await readPage(target, { maxText: 5000 })}`;
+  } catch {
+    return `${message}\n\n${t("Aksi berhasil, tetapi halaman belum bisa dibaca. Jangan ulangi aksi; panggil browser_snapshot.", "The action succeeded, but the page cannot be read yet. Do not repeat it; call browser_snapshot.")}`;
+  }
+}
+
 async function runTool(target: Tab, name: string, args: Record<string, unknown>): Promise<unknown> {
   let restore: Promise<void> | undefined;
   if (name !== "browser_navigate" && name !== "browser_selected" && name !== "browser_viewport") {
@@ -631,7 +655,7 @@ async function runTool(target: Tab, name: string, args: Record<string, unknown>)
   switch (name) {
     case "browser_navigate": {
       await go(String(args.url ?? ""), target, true);
-      return basicStatus();
+      return withPage(target, t("Halaman dibuka.", "Page opened."));
     }
     case "browser_status": {
       if (!tabHasPage(target)) return t("Browser terbuka tanpa halaman.", "The browser is open without a page.");
@@ -686,22 +710,32 @@ async function runTool(target: Tab, name: string, args: Record<string, unknown>)
       if (!tabHasPage(target)) throw new Error(t("Belum ada halaman yang terbuka.", "No page is open."));
       const selector = typeof args.selector === "string" && args.selector.trim() ? args.selector.trim() : null;
       const fullPage = Boolean(args.fullPage);
+      // Baca dulu (menunggu halaman tenang), agar gambar dan ref berasal dari kondisi yang sama.
+      const page = await readPage(target, { maxText: 5000, ...(selector && { selector }) }, false).catch(() => "");
+      let image: { mimeType: string; data: string; caption: string };
       if (nativeMode.value) {
-        return invoke("agent_browser_screenshot", { tabId: target.id, selector, fullPage });
+        image = (await invoke<{ __mcp_image: typeof image }>("agent_browser_screenshot", { tabId: target.id, selector, fullPage })).__mcp_image;
+      } else {
+        const res = (await command(target, "screenshot", { selector, fullPage })) as { dataUrl?: string; caption?: string };
+        const match = res.dataUrl?.match(/^data:([^;]+);base64,(.+)$/);
+        if (!match) throw new Error(t("Gagal mengambil tangkapan layar halaman.", "Failed to capture page screenshot."));
+        image = { mimeType: match[1], data: match[2], caption: res.caption || target.url };
       }
-      const res = (await command(target, "screenshot", { selector, fullPage })) as { dataUrl?: string; caption?: string };
-      const match = res.dataUrl?.match(/^data:([^;]+);base64,(.+)$/);
-      if (!match) throw new Error(t("Gagal mengambil tangkapan layar halaman.", "Failed to capture page screenshot."));
-      return { __mcp_image: { mimeType: match[1], data: match[2], caption: res.caption || target.url } };
+      return { __mcp_image: { ...image, caption: page ? `${image.caption}\n\n${page}` : image.caption } };
     }
-    case "browser_snapshot": {
-      const snap = (await command(target, "snapshot", args)) as Record<string, unknown>;
-      if (!nativeMode.value) snap.url = target.url;
-      if (snap.errors && typeof snap.errors === "object") {
-        target.errors = snap.errors as ErrorSummary;
-      }
-      return snap;
+    case "browser_snapshot":
+      return readPage(target, args, false);
+    case "browser_click":
+    case "browser_select":
+    case "browser_press":
+      return withPage(target, String(await command(target, name.replace(/^browser_/, ""), args)));
+    case "browser_type": {
+      const message = String(await command(target, "type", args));
+      return args.submit ? withPage(target, message) : message;
     }
+    case "browser_wait":
+      await command(target, "wait", args);
+      return withPage(target, t("Ditemukan.", "Found."));
     default:
       return command(target, name.replace(/^browser_/, ""), args);
   }

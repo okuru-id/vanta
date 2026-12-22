@@ -7,6 +7,7 @@ import { termConfig, TERMINAL_FONT_SIZES } from "@/lib/terminal";
 import { newTab, panes, paneSessions, splitPane, type TermTab } from "@/lib/split";
 
 export const terminalBuffers = new Map<number, {
+  directoryUri?: string;
   read: (lines: number) => string;
   send: (command: string) => Promise<void>;
 }>();

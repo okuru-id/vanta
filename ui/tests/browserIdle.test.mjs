@@ -105,3 +105,39 @@ test("the native page guard keeps edits and playing media without sending form v
     assert.equal(probe(), null);
   }
 });
+
+test("browser refreshes layout after load and each later font batch", async () => {
+  const window = new EventTarget();
+  const fonts = new EventTarget();
+  const { promise, resolve } = Promise.withResolvers();
+  fonts.ready = promise;
+  const frames = [];
+  let updates = 0;
+  window.addEventListener("resize", () => updates++);
+  runInNewContext(picker, {
+    __vantaBridgeKey: "testBridge", window, document: { fonts }, Event,
+    requestAnimationFrame: callback => frames.push(callback),
+  });
+  window.dispatchEvent(new Event("load"));
+  fonts.dispatchEvent(new Event("loading"));
+  assert.equal(frames.length, 1);
+  const initial = frames.shift()();
+  assert.equal(frames.length, 0);
+  resolve();
+  await initial;
+  assert.equal(updates, 0);
+  frames.shift()();
+  assert.equal(updates, 1);
+
+  // A lazy menu loads a new font after the first batch has finished.
+  fonts.dispatchEvent(new Event("loading"));
+  await frames.shift()();
+  fonts.status = "loading";
+  frames.shift()();
+  assert.equal(updates, 1);
+  fonts.status = "loaded";
+  await frames.shift()();
+  frames.shift()();
+  assert.equal(updates, 2);
+  assert.equal(frames.length, 0);
+});

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { terminalThread } from "@/lib/terminalAgent";
+import { terminalThread, type TerminalContext } from "@/lib/terminalAgent";
 import {
   chooseTelegramAccount, chooseTelegramAgent, clearTelegramRuntime, remoteSharedIds, remoteWrites,
   telegramAccessProfile, telegramAllThreads, telegramModelPick, telegramModels, telegramProfile,
@@ -21,6 +21,7 @@ import { until, createReusableTemplate, useElementSize, useEventListener } from 
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
 import { Archive, ArchiveRestore, ArrowDown, ArrowUp, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, Globe, LoaderCircle, PenTool, History, Layers3, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
+import { studioSessions } from "@/lib/studioSessions";
 import type { StudioFormat } from "@/lib/studioExport";
 import type { LocalFileLink } from "./AgentMarkdown.vue";
 import ContextActions from "./ContextActions.vue";
@@ -29,9 +30,9 @@ import type { BrowserPick, BrowserTabs } from "./AgentBrowser.vue";
 import SwitchField from "./SwitchField.vue";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
@@ -50,7 +51,7 @@ const WorkspaceStudio = shallowRef<Awaited<ReturnType<typeof loadStudio>>["defau
 const AgentBrowser = defineAsyncComponent(() => import("./AgentBrowser.vue"));
 const AgentMap = defineAsyncComponent(() => import("./AgentMap.vue"));
 
-const props = defineProps<{ floating?: boolean; tasksOpen: boolean; active: boolean; inTray: boolean; traySleep: "awake" | "light" | "deep"; sidebarMini?: boolean }>();
+const props = defineProps<{ inTerminal?: boolean; tasksOpen: boolean; active: boolean; inTray: boolean; traySleep: "awake" | "light" | "deep"; sidebarMini?: boolean }>();
 const threadSectionOpen = defineModel<boolean>("threadSectionOpen", { required: true });
 const emit = defineEmits<{
   state: [running: boolean, busy: boolean, count: number, waiting: boolean];
@@ -242,16 +243,14 @@ const studioProject = computed(() => {
   return projectPath(parent || thread);
 });
 type StudioEditor = InstanceType<NonNullable<typeof WorkspaceStudio.value>>;
-// KeepAlive clears the visible ref on navigation. Keep each open project's
-// editor available to its own in-flight turns until explicitly closed.
-const openStudios = shallowReactive(new Map<string, StudioEditor | undefined>());
+const { open: openStudios, editors: studioEditors, forTurn: studioForTurn } = studioSessions<StudioEditor>();
 const studioOpen = computed(() => studioProject.value !== null && openStudios.has(studioProject.value));
-const studioRequested = computed(() => studioOpen.value && props.active && !props.floating && !historyParent.value);
+const studioRequested = computed(() => studioOpen.value && props.active && !props.inTerminal && !historyParent.value);
 const studioMount = ref(false);
 const studioShown = computed(() => studioRequested.value && studioMount.value);
 // Leave the current workspace interactive until the editor module is available.
 watch(() => studioRequested.value ? studioProject.value : null, (project, _, cleanup) => {
-  studioMount.value = project !== null && !!openStudios.get(project);
+  studioMount.value = project !== null && studioEditors.has(project);
   if (project === null || studioMount.value) return;
   let cancelled = false;
   const frame = requestAnimationFrame(async () => {
@@ -273,7 +272,7 @@ watch(() => studioRequested.value ? studioProject.value : null, (project, _, cle
 });
 const studio = shallowRef<StudioEditor>();
 watch(studio, editor => {
-  if (editor && openStudios.has(editor.target.project)) openStudios.set(editor.target.project, editor);
+  if (editor) studioEditors.set(editor.target.project, editor);
 }, { flush: "sync" });
 const studioActivity = computed(() => {
   const target = studioShown.value && studio.value?.target;
@@ -303,11 +302,35 @@ function toggleStudio() {
   if (studioRequested.value) return closeStudio();
   studioChatOpen.value = true;
   dismissHistory();
-  if (!props.active || props.floating) emit("activate");
-  if (studioProject.value !== null && !studioOpen.value) openStudios.set(studioProject.value, undefined);
+  if (!props.active || props.inTerminal) emit("activate");
+  if (studioProject.value !== null && !studioOpen.value) openStudios.add(studioProject.value);
 }
 
-const filesShown = computed(() => !studioShown.value && props.active && !props.floating && !!filePanel.value && !filePanel.value.behindBrowser);
+// A chat image (e.g. a browser screenshot) targeted at Studio. The editor mounts
+// asynchronously, so delivery waits until it is shown and its canvas can accept images.
+const pendingStudioImage = shallowRef<{ url: string; name: string } | null>(null);
+function deliverStudioImage() {
+  const pending = pendingStudioImage.value, editor = studio.value;
+  if (!pending || !studioShown.value || !editor) return;
+  pendingStudioImage.value = null;
+  void editor.insertImage(pending.url, pending.name);
+}
+watch([studioShown, studio], deliverStudioImage);
+watch(studioProject, () => { pendingStudioImage.value = null; });
+function requestStudioImage(url: string, name: string) {
+  if (studioProject.value === null) {
+    toast.error(t("Buka thread sebelum memasukkan gambar ke Studio.", "Open a thread before inserting an image into Studio."));
+    return;
+  }
+  studioChatOpen.value = true;
+  dismissHistory();
+  if (!props.active || props.inTerminal) emit("activate");
+  openStudios.add(studioProject.value);
+  pendingStudioImage.value = { url, name };
+  deliverStudioImage();
+}
+
+const filesShown = computed(() => !studioShown.value && props.active && !props.inTerminal && !!filePanel.value && !filePanel.value.behindBrowser);
 const editorOpen = computed(() => !!filePanel.value && !filePanel.value.behindBrowser && !historyParent.value);
 /** Cukup lebar untuk menaruh chat dan panel Thread files berdampingan (bukan bertumpuk). */
 const wideQuery = window.matchMedia("(min-width: 768px)");
@@ -317,14 +340,14 @@ wideQuery.addEventListener("change", onWideLayout);
 onUnmounted(() => wideQuery.removeEventListener("change", onWideLayout));
 /** Chat berada di panel kiri selama panel Thread files terbuka. */
 const chatDocked = computed(() => filesShown.value && wideLayout.value);
-const browserShown = computed(() => !studioShown.value && !props.floating && browserOpen.value && !detached.has(selected.value) && !filesShown.value);
+const browserShown = computed(() => !studioShown.value && !props.inTerminal && browserOpen.value && !detached.has(selected.value) && !filesShown.value);
 const fileWorkspace = computed(() => {
   const thread = current.value;
   return thread ? chats.get(thread.id)?.getWorkspaceDir() || thread.cwd : "";
 });
 function togglePanel(side: FileSide) {
   closeStudio();
-  if (props.floating) emit("activate");
+  if (props.inTerminal) emit("activate");
   const fromHistory = dismissHistory();
   if (!fromHistory && filesShown.value && filePanel.value?.side === side) return void closeFiles();
   if (current.value) filePanels.set(current.value.id, { side, behindBrowser: false });
@@ -333,14 +356,14 @@ function toggleBrowser() {
   if (detached.has(selected.value)) return closeDetached(selected.value);
   const fromHistory = dismissHistory();
   const visible = props.active && !fromHistory && browserShown.value;
-  if (!props.active || props.floating) emit("activate");
+  if (!props.active || props.inTerminal) emit("activate");
   if (!visible && filePanel.value) filePanel.value.behindBrowser = true;
   closeStudio();
   browserOpen.value = !visible;
 }
 let fileOpenSeq = 0;
 function openChatFile(thread: AgentThread, target: LocalFileLink) {
-  if (props.floating) emit("activate");
+  if (props.inTerminal) emit("activate");
   dismissHistory();
   if (selected.value !== thread.id) selected.value = thread.id;
   closeStudio();
@@ -441,12 +464,7 @@ const unlistenStudio = listen<{ id: number; threadId: string; name: string; args
   const { id, threadId, name, args, expires } = payload;
   const reply = (ok: boolean, result: unknown) => invoke("browser_tool_result", { id, ok, result }).catch(() => {});
   function activeRequest() {
-    const request = chats.get(threadId)?.getStudioRequest();
-    const editor = request && openStudios.get(request.project);
-    if (locked.value || !(Date.now() < expires) || !request || !editor || editor.target.project !== request.project) {
-      throw new Error("Studio tools require an active Studio prompt in this thread and its project open in Studio.");
-    }
-    return { request, editor };
+    return studioForTurn(chats.get(threadId)?.getStudioRequest(), locked.value, expires);
   }
   try {
     const { request, editor } = activeRequest();
@@ -904,7 +922,9 @@ watch([activeCount, busy, chatStatus],
   ([count, working, status]) => emit("state", count > 0, working, count, status === "ask"), { immediate: true });
 
 const terminalDialog = ref(false);
-async function askFromTerminal(text: string, cwd: string, home: string) {
+const terminalContext = ref<TerminalContext>();
+async function askFromTerminal(text: string, cwd: string, home: string, context?: TerminalContext) {
+  terminalContext.value = context;
   const match = terminalThread(activeThreads.value, selected.value, cwd, home,
     id => !(flowStates.has(id) && inActiveBatch(id)));
   if (!match) {
@@ -913,6 +933,7 @@ async function askFromTerminal(text: string, cwd: string, home: string) {
     return;
   }
   const { id } = match;
+  match.sshTarget = context?.target;
   emit("showTerminalAgent");
   selectThread(match);
   if (browserFull.value) browserFull.value = false;
@@ -924,7 +945,7 @@ async function askFromTerminal(text: string, cwd: string, home: string) {
 
 function compose(dir?: string, separate?: boolean, agent?: string, fromTerminal = false) {
   terminalDialog.value = fromTerminal;
-  if (!props.floating && !fromTerminal) emit("activate");
+  if (!props.inTerminal && !fromTerminal) emit("activate");
   if (separate !== undefined) worktree.value = separate;
   const currentTeam = teamOptions.value.find(option => option.orchestrator.id === current.value?.orchestrator?.id);
   profileId.value = agent || (currentTeam && !isSignedOut(currentTeam.coordinator) ? currentTeam.value : "");
@@ -1160,7 +1181,10 @@ async function createThread(profileKey: string, cwd: string, initialTask: string
   }
   if (team) thread.orchestrator = snapshotTeam(team.orchestrator);
   threads.value.unshift(thread);
-  if (terminalDialog.value) emit("showTerminalAgent");
+  if (terminalDialog.value) {
+    thread.sshTarget = terminalContext.value?.target;
+    emit("showTerminalAgent");
+  }
   selectThread(thread);
   dialog.value = false;
   await nextTick();
@@ -1877,65 +1901,63 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
                   ><Archive /></Button>
                 </AppTooltip>
               </DialogTrigger>
-              <DialogContent class="w-[calc(100%-2rem)] gap-0 overflow-hidden p-0 sm:max-w-lg">
-                <DialogHeader class="gap-0 border-b bg-muted/20 px-5 py-4 pr-12">
-                  <div class="flex items-start gap-3">
-                    <span class="grid size-9 shrink-0 place-items-center rounded-lg border bg-background text-muted-foreground shadow-xs" aria-hidden="true">
-                      <Archive class="size-4" />
-                    </span>
-                    <div class="min-w-0 flex-1 space-y-1">
-                      <DialogTitle class="flex flex-wrap items-center gap-2 text-base">
-                        {{ t("Arsip thread", "Archived threads") }}
-                        <Badge v-if="archivedThreads.length" variant="secondary" class="h-5 px-1.5 text-[11px] tabular-nums">{{ archivedThreads.length }}</Badge>
-                      </DialogTitle>
-                      <DialogDescription class="text-xs leading-relaxed">
-                        {{ t("Thread arsip tidak tampil di daftar. Pulihkan untuk membukanya lagi, atau hapus permanen beserta riwayat chatnya.", "Archived threads are hidden from the list. Restore one to reopen it, or delete it permanently along with its chat history.") }}
-                      </DialogDescription>
-                    </div>
-                  </div>
+              <DialogContent
+                class="flex flex-col gap-0 overflow-hidden pt-5 sm:max-w-2xl"
+                :class="{ 'h-[min(42rem,80dvh)]': archivedThreads.length > 5 }"
+              >
+                <DialogHeader class="shrink-0 gap-1 text-left">
+                  <DialogTitle class="flex items-center gap-2">
+                    <Archive class="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    {{ t("Arsip thread", "Archived threads") }}
+                  </DialogTitle>
+                  <DialogDescription class="pr-6 text-xs">
+                    {{ t("Pulihkan thread untuk membukanya kembali di daftar utama.", "Restore a thread to reopen it in the main list.") }}
+                  </DialogDescription>
                 </DialogHeader>
-                <div v-if="archivedThreads.length" class="px-5 py-3">
-                  <div class="relative">
-                    <Search class="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-                    <Input
-                      v-model="archiveSearch"
-                      type="search"
-                      class="h-8 pl-8 text-sm"
-                      :aria-label="t('Cari arsip', 'Search archive')"
-                      :placeholder="t('Cari arsip…', 'Search archive…')"
-                    />
-                  </div>
-                </div>
-                <ul v-if="shownArchivedThreads.length" class="overlay-scroll max-h-[50vh] space-y-1.5 overflow-y-auto px-5 pb-4">
+                <InputGroup v-if="archivedThreads.length" class="mt-4 mb-2 shrink-0">
+                  <InputGroupInput
+                    v-model="archiveSearch"
+                    type="search"
+                    :aria-label="t('Cari arsip', 'Search archive')"
+                    :placeholder="t('Cari di arsip…', 'Search archive…')"
+                  />
+                  <InputGroupAddon><Search aria-hidden="true" /></InputGroupAddon>
+                </InputGroup>
+                <ul
+                  v-if="shownArchivedThreads.length"
+                  :key="archiveSearch.trim()"
+                  class="overlay-scroll -mx-3 min-h-0 grow divide-y overflow-y-auto overscroll-contain pl-3"
+                >
                   <li
                     v-for="thread in shownArchivedThreads"
                     :key="thread.id"
-                    class="flex min-w-0 items-center gap-3 rounded-lg border border-border/60 bg-card px-3 py-2.5 transition-colors hover:border-border hover:bg-accent/40"
+                    class="flex min-w-0 items-center gap-2 px-1 py-3 transition-colors hover:bg-accent/40 focus-within:bg-accent/40 sm:gap-3"
                   >
-                    <span class="grid size-7 shrink-0 place-items-center rounded-md bg-muted/40 ring-1 ring-border/50" aria-hidden="true">
+                    <span class="hidden size-7 min-[420px]:grid shrink-0 place-items-center rounded-md bg-muted/40 ring-1 ring-border/50" aria-hidden="true">
                       <AgentLogo :name="thread.profile.name" :command="thread.profile.command" class="size-4" />
                     </span>
                     <div class="min-w-0 flex-1">
-                      <AppTooltip :text="thread.title"><p class="truncate text-sm font-medium">{{ thread.title }}</p></AppTooltip>
-                      <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-                        <span class="truncate">{{ thread.profile.name }}</span>
+                      <AppTooltip :text="thread.title"><p class="line-clamp-2 text-sm leading-5 font-medium text-pretty">{{ thread.title }}</p></AppTooltip>
+                      <div class="mt-1 flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                        <span class="max-w-full truncate">{{ thread.profile.name }}</span>
                         <span aria-hidden="true">·</span>
-                        <AppTooltip :text="thread.cwd"><span class="truncate">{{ projectName(projectPath(thread)) }}</span></AppTooltip>
-                        <template v-if="archivedDate(thread)">
-                          <span aria-hidden="true">·</span>
-                          <span class="shrink-0 tabular-nums">{{ archivedDate(thread) }}</span>
-                        </template>
+                        <AppTooltip :text="thread.cwd"><span class="max-w-full truncate">{{ projectName(projectPath(thread)) }}</span></AppTooltip>
+                        <span v-if="archivedDate(thread)" class="shrink-0 tabular-nums">
+                          <span class="mr-1.5 hidden sm:inline" aria-hidden="true">·</span>{{ archivedDate(thread) }}
+                        </span>
                       </div>
                     </div>
                     <div class="flex shrink-0 items-center gap-1">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        class="h-7 gap-1 px-2 text-xs"
-                        :aria-label="t(`Pulihkan ${thread.title}`, `Restore ${thread.title}`)"
-                        @click="restoreThread(thread)"
-                      ><ArchiveRestore class="size-3.5" /><span class="hidden sm:inline">{{ t("Pulihkan", "Restore") }}</span></Button>
+                      <AppTooltip :text="t('Pulihkan', 'Restore')">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          class="gap-1.5 max-sm:size-8 max-sm:p-0"
+                          :aria-label="t(`Pulihkan ${thread.title}`, `Restore ${thread.title}`)"
+                          @click="restoreThread(thread)"
+                        ><ArchiveRestore /><span class="hidden sm:inline">{{ t("Pulihkan", "Restore") }}</span></Button>
+                      </AppTooltip>
                       <AppTooltip :text="t('Hapus permanen', 'Delete permanently')">
                         <Button
                           type="button"
@@ -1949,11 +1971,11 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
                     </div>
                   </li>
                 </ul>
-                <p v-else class="px-5 pt-2 pb-6 text-center text-sm text-muted-foreground">
-                  {{ archiveSearch.trim() ? t("Tidak ada hasil.", "No results.") : t("Belum ada thread yang diarsipkan.", "No archived threads yet.") }}
+                <p v-else class="grid flex-1 place-items-center py-6 text-center text-sm text-muted-foreground">
+                  {{ archiveSearch.trim() ? t("Tidak ada thread yang cocok.", "No matching threads.") : t("Belum ada thread yang diarsipkan.", "No archived threads yet.") }}
                 </p>
-                <DialogFooter v-if="archivedThreads.length" class="gap-2 border-t bg-muted/20 px-5 py-3 sm:justify-between">
-                  <span class="text-xs text-muted-foreground tabular-nums">
+                <DialogFooter v-if="archivedThreads.length" class="shrink-0 flex-row items-center justify-between sm:justify-between">
+                  <span role="status" class="text-xs text-muted-foreground tabular-nums">
                     {{ archiveSearch.trim()
                       ? t(`${shownArchivedThreads.length} dari ${archivedThreads.length} thread`, `${shownArchivedThreads.length} of ${archivedThreads.length} threads`)
                       : t(`${archivedThreads.length} thread diarsipkan`, `${archivedThreads.length} archived threads`) }}
@@ -1963,6 +1985,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
                     size="sm"
                     variant="outline"
                     class="h-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    :disabled="!!archiveSearch.trim()"
                     @click="deleteAllArchived"
                   ><Trash2 />{{ t("Hapus semua", "Delete all") }}</Button>
                 </DialogFooter>
@@ -2107,7 +2130,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
         <AgentChat v-for="item in mountedThreads" v-show="selected === item.id" :key="item.id"
           :ref="el => { if (el) chats.set(item.id, el as InstanceType<typeof AgentChat>); else chats.delete(item.id); }"
           :thread="item" :profiles="profiles" :branch="gitBranches[item.cwd]" :visible="searchableThread === item.id" :can-find="searchableThread === item.id"
-          @studio-code="studio?.showCode()" :studio="studioChatHost && selected === item.id ? studio?.target : undefined" :floating="floating" :compact="floating || studioChat" :tasks-open="tasksOpen"
+          @studio-code="studio?.showCode()" @studio-image="(url, name) => requestStudioImage(url, name)" :studio="studioChatHost && selected === item.id ? studio?.target : undefined" :terminal-context="inTerminal ? terminalContext : undefined" :in-terminal="inTerminal" :compact="inTerminal || studioChat" :tasks-open="tasksOpen"
           :file-panel="filesShown && !historyParent ? filePanel?.side : undefined"
           :workers="teamWorkers(item.orchestrator)" :teams="teamChoices" :delegating="batches.has(item.id)" :workflow-worker="flowStates.has(item.id) && inActiveBatch(item.id)" :waiting-for-prerequisites="flowStates.get(item.id) === 'waiting'"
           @start-session="startThread(item)" @title="item.title = $event" @model="(id, label) => setThreadModel(item, id, label)" @state="states[item.id] = $event" @failure="emit('failure')"
@@ -2165,7 +2188,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
         />
       </AppTooltip>
       <AgentThreadFiles
-        v-if="active && !floating && current && filePanel"
+        v-if="active && !inTerminal && current && filePanel"
         :key="current.id"
         :visible="filesShown && !historyParent"
         :cwd="fileWorkspace"
@@ -2265,12 +2288,13 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
             <div class="flex gap-2">
               <div class="relative min-w-0 flex-1">
                 <Folder class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-                <Input id="thread-folder" v-model="folder" class="pl-9 font-mono text-[13px]" spellcheck="false" placeholder="~" />
+                <Input id="thread-folder" :readonly="terminalDialog && !!terminalContext" v-model="folder" class="pl-9 font-mono text-[13px]" spellcheck="false" placeholder="~" />
               </div>
-              <Button type="button" variant="outline" @click="browse()"><FolderOpen />{{ t("Pilih", "Browse") }}</Button>
+              <Button type="button" variant="outline" :disabled="terminalDialog && !!terminalContext" @click="browse()"><FolderOpen />{{ t("Pilih", "Browse") }}</Button>
             </div>
           </Field>
-          <SwitchField id="thread-worktree" v-model="worktree" :label="t('Git worktree terpisah', 'Separate git worktree')"
+          <p v-if="terminalDialog && terminalContext" class="break-all text-xs text-muted-foreground">{{ terminalContext.target }}</p>
+          <SwitchField v-else id="thread-worktree" v-model="worktree" :label="t('Git worktree terpisah', 'Separate git worktree')"
             :description="t('Thread bekerja di branch vanta/… dan folder sendiri, sehingga folder utama tidak berubah.', 'The thread works on a vanta/… branch in its own folder, so the main folder stays unchanged.')" />
           <Field class="gap-1.5"><FieldLabel for="thread-task">{{ t("Pesan pertama", "First message") }}<span class="font-normal text-muted-foreground">({{ t("opsional", "optional") }})</span></FieldLabel>
             <Textarea id="thread-task" v-model="task" rows="4" class="resize-none" :placeholder="t('Mis. Jelaskan struktur proyek ini', 'E.g. Explain this project structure')" />

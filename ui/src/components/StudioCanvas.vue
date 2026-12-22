@@ -422,6 +422,11 @@ useEventListener(window, "blur", cancel);
 onMounted(() => { if (!viewport.value) fit(); });
 onActivated(focus);
 onDeactivated(cancel);
+function prepareForTool() {
+  // A hidden KeepAlive canvas may have paused midway through its first paint.
+  // Screenshots await nextTick before cloning the completed layer plane.
+  if (!paintFrame && limit.value !== Infinity) limit.value = Infinity;
+}
 function screenshot(area: Box) {
   if (!plane.value || drag) throw new Error("Studio canvas unavailable.");
   return captureDesign(plane.value, area);
@@ -436,7 +441,7 @@ function showAgentEdit(edit: CursorEdit) {
   agentEdit.value = edit;
   showAgentTool(edit.actions.get(edit.ids[0]) ?? "delete");
 }
-defineExpose({ showAgentTool, showAgentEdit, zoom, fit, fitSelection, focus, midpoint, reveal, screenshot, isBusy: () => !!drag || limit.value !== Infinity });
+defineExpose({ prepareForTool, showAgentTool, showAgentEdit, zoom, fit, fitSelection, focus, midpoint, reveal, screenshot, isBusy: () => !!drag || limit.value !== Infinity });
 </script>
 
 <template>

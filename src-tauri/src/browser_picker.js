@@ -13,12 +13,42 @@
     window.__vantaPicker = true;
   }
 
+  // Font menu bisa dimuat setelah font awal, termasuk saat navigasi SPA.
+  // Tunggu satu frame agar perubahan CSS memicu pemuatan font sebelum
+  // membaca ready, lalu beri komponen waktu untuk memasang listener resize.
+  if (document.fonts) {
+    let pending = false;
+    const refreshLayout = () => {
+      if (pending) return;
+      pending = true;
+      requestAnimationFrame(async () => {
+        await document.fonts.ready;
+        requestAnimationFrame(() => {
+          pending = false;
+          if (document.fonts.status === "loading") return refreshLayout();
+          window.dispatchEvent(new Event("resize"));
+        });
+      });
+    };
+    document.fonts.addEventListener("loading", refreshLayout);
+    window.addEventListener("load", refreshLayout, { once: true });
+  }
+
   const shotLib = () => (typeof __vantaShotMod !== "undefined" && __vantaShotMod) || window.__vantaShot || null;
 
   // --- Capture console & network sejak t=0 (sebelum skrip halaman berjalan) ---
   const MAX_BUFFER = 200;
   const consoleLogs = [];
   const networkLogs = [];
+  // Waktu mulai request yang belum selesai, dipakai settle().
+  const inflight = new Set();
+  const track = () => {
+    const entry = { started: Date.now() };
+    inflight.add(entry);
+    return () => inflight.delete(entry);
+  };
+  let leavingAt = 0;
+  window.addEventListener("beforeunload", () => { leavingAt = Date.now(); });
   const pushRing = (arr, item) => {
     arr.push(item);
     if (arr.length > MAX_BUFFER) arr.splice(0, arr.length - MAX_BUFFER);
@@ -65,8 +95,10 @@
       const started = Date.now();
       const method = ((init && init.method) || (input instanceof Request ? input.method : "GET") || "GET").toUpperCase();
       const url = typeof input === "string" ? input : (input instanceof Request ? input.url : String(input));
+      const done = track();
       return origFetch(input, init).then(
         (res) => {
+          done();
           pushRing(networkLogs, {
             time: started,
             method,
@@ -78,6 +110,7 @@
           return res;
         },
         (err) => {
+          done();
           pushRing(networkLogs, {
             time: started,
             method,
@@ -116,6 +149,7 @@
             ...(failed ? { error: "XHR network error" } : {}),
           });
         };
+        this.addEventListener("loadend", track(), { once: true });
         this.addEventListener("load", () => record(false), { once: true });
         this.addEventListener("error", () => record(true), { once: true });
         this.addEventListener("timeout", () => record(true), { once: true });
@@ -754,7 +788,16 @@
   }, true);
 
   // --- Sistem Ref (@e1, @e2, ...) & Perintah Otomasi Agent ---
+  // Ref menempel pada elemen selama halaman hidup, jadi ref lama tidak pernah pindah ke elemen lain.
   const refMap = new Map();
+  const refOf = new WeakMap();
+  let refCount = 0;
+  const assignRef = (el) => {
+    let ref = refOf.get(el);
+    if (!ref) refOf.set(el, ref = `@e${++refCount}`);
+    refMap.set(ref, el);
+    return ref;
+  };
   const resolveEl = (selOrRef) => {
     const raw = String(selOrRef || "").trim();
     if (!raw) throw new Error("Selector atau ref elemen wajib diisi.");
@@ -777,25 +820,30 @@
     return r.width > 0 && r.height > 0 && cs.visibility !== "hidden" && cs.display !== "none" && cs.opacity !== "0";
   };
 
+  const clean = (text, max) => String(text || "").replace(/\s+/g, " ").trim().slice(0, max);
+  const isChoice = (el) => /^(radio|checkbox|switch)$/.test(el.getAttribute("role") || (el.localName === "input" ? el.type : ""));
+
   const accessibleLabel = (el) => {
+    const max = isChoice(el) ? 200 : 100;
     const labelledBy = el.getAttribute("aria-labelledby");
-    if (labelledBy) {
-      const text = labelledBy.split(/\s+/).map((id) => document.getElementById(id)?.innerText || "").join(" ").trim();
-      if (text) return text.replace(/\s+/g, " ").slice(0, 100);
+    const candidates = [
+      () => labelledBy && labelledBy.split(/\s+/).map((id) => document.getElementById(id)?.innerText || "").join(" "),
+      () => [...(el.labels || [])].map((l) => l.innerText).join(" "),
+      () => el.getAttribute("aria-label"),
+      () => el.localName !== "select" && el.innerText,
+      () => el.placeholder,
+      () => el.title,
+      () => el.getAttribute("alt"),
+      () => el.querySelector("img[alt]:not([alt=''])")?.alt || el.querySelector("svg title")?.textContent,
+      // Radio/checkbox tanpa label: pakai teks baris pembungkusnya.
+      () => isChoice(el) && (el.parentElement?.innerText || el.parentElement?.parentElement?.innerText),
+      () => el.getAttribute("name"),
+    ];
+    for (const get of candidates) {
+      const text = clean(get(), max);
+      if (text) return text;
     }
-    if (el.id) {
-      const forLabel = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-      if (forLabel?.innerText?.trim()) return forLabel.innerText.trim().replace(/\s+/g, " ").slice(0, 100);
-    }
-    return (
-      el.getAttribute("aria-label") ||
-      el.innerText ||
-      el.placeholder ||
-      el.title ||
-      el.getAttribute("alt") ||
-      el.getAttribute("name") ||
-      ""
-    ).trim().replace(/\s+/g, " ").slice(0, 100);
+    return "";
   };
 
   const roleOf = (el) => {
@@ -807,7 +855,9 @@
     if (tag === "select") return "select";
     if (tag === "textarea") return "textarea";
     if (tag === "input") return `input:${(el.getAttribute("type") || "text").toLowerCase()}`;
-    return tag;
+    if (tag === "summary") return "button";
+    if (el.isContentEditable) return "textbox";
+    return "klik";
   };
 
   const formatRefLine = (ref, el) => {
@@ -826,6 +876,10 @@
     if (label) line += ` ${JSON.stringify(label)}`;
     if (val) line += ` value=${JSON.stringify(val)}`;
     if (href) line += ` -> ${href}`;
+    if (el.localName === "select") {
+      const names = [...el.options].slice(0, 15).map((o) => clean(o.text, 40));
+      line += ` options=${JSON.stringify(names)}${el.options.length > 15 ? "…" : ""}`;
+    }
     if (flags.length) line += ` (${flags.join(", ")})`;
     return line;
   };
@@ -856,6 +910,130 @@
     "[contenteditable=true]",
   ].join(", ");
 
+  const OVERLAY_QUERY = "[role=listbox],[role=menu],[role=alert],[role=status]";
+  const isModal = (el) => {
+    if (el.getAttribute("aria-modal") === "true") return true;
+    try { return el.matches(":modal"); } catch { return false; }
+  };
+  const activeDialog = () =>
+    [...document.querySelectorAll("dialog[open],[role=dialog],[role=alertdialog]")].filter((el) => isModal(el) && visible(el)).pop();
+
+  /**
+   * Outline halaman sesuai urutan baca: teks dan kontrol (dengan ref) dalam satu daftar,
+   * sehingga konteks tiap tombol/input terlihat dari baris di sekitarnya.
+   */
+  const outline = (roots, { maxText, interactiveOnly, viewportOnly }) => {
+    const lines = [];
+    let buf = "";
+    let size = 0;
+    let refs = 0;
+    let truncated = false;
+    const add = (line) => {
+      if (truncated) return;
+      if (size + line.length > maxText) { truncated = true; return; }
+      lines.push(line);
+      size += line.length + 1;
+    };
+    const flush = (prefix = "") => {
+      const text = clean(buf.replace(/(\s*\|\s*)+$/, ""), 600);
+      buf = "";
+      if (text && !interactiveOnly) add(prefix + text);
+    };
+    const onScreen = (r) => r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth;
+    const walk = (node, quiet, pointer) => {
+      if (truncated) return;
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (!quiet && node.data.trim()) {
+          if (viewportOnly) {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            if (!onScreen(range.getBoundingClientRect())) return;
+          }
+          buf += node.data;
+        } else if (!quiet) buf += " ";
+        return;
+      }
+      if (!(node instanceof Element) || /^(script|style|noscript|template|head|option)$/.test(node.localName)) return;
+      const el = node;
+      const tag = el.localName;
+      const cs = getComputedStyle(el);
+      if (cs.display === "none") return;
+      const choice = isChoice(el);
+      // Radio/checkbox kustom sering menyembunyikan input asli dengan opacity 0.
+      if (cs.opacity === "0" && !choice) return;
+      const known = el.matches(INTERACTIVE_QUERY);
+      if (!known && (el.hasAttribute("inert") || el.getAttribute("aria-hidden") === "true")) return;
+      const shown = cs.visibility === "visible";
+      const rect = el.getBoundingClientRect();
+      const control = tag === "label" ? el.control : null;
+      const choiceLabel = control && isChoice(control);
+      const hiddenChoice = choiceLabel && getComputedStyle(control).display === "none";
+      const clickable = cs.cursor === "pointer" && !pointer && !control && tag !== "body" && tag !== "html";
+      const interactive = (known || hiddenChoice || clickable) && shown && rect.width > 0 && rect.height > 0;
+      if (interactive && (!viewportOnly || onScreen(rect))) {
+        flush();
+        if (refs >= 200) { truncated = true; return; }
+        refs++;
+        const line = formatRefLine(assignRef(el), el);
+        add(hiddenChoice ? line.replace("[klik]", `[input:${control.type}]`) + (control.checked ? " (checked)" : "") : line);
+      }
+      if (tag === "img" && !quiet && !interactive && el.alt && (!viewportOnly || onScreen(rect))) buf += ` [gambar: ${clean(el.alt, 80)}] `;
+      if (/^(input|textarea|select|svg|canvas)$/.test(tag)) return;
+      const block = !/^(inline|contents|table-cell)/.test(cs.display);
+      if (block) flush();
+      const mute = quiet || interactive || !!choiceLabel || !shown;
+      const kids = el.shadowRoot ? el.shadowRoot.childNodes
+        : tag === "slot" && el.assignedNodes().length ? el.assignedNodes() : el.childNodes;
+      for (const kid of kids) {
+        // visibility bisa dibuka lagi oleh anak elemen, tetapi teks langsung ikut induknya.
+        walk(kid, kid.nodeType === Node.TEXT_NODE ? mute : quiet || interactive || !!choiceLabel, pointer || cs.cursor === "pointer");
+      }
+      if (cs.display === "table-cell" && buf.trim()) buf += " | ";
+      const level = /^h([1-6])$/.exec(tag)?.[1];
+      if (block) flush(level ? "#".repeat(Number(level)) + " " : "");
+    };
+    for (const root of roots) {
+      walk(root, false, false);
+      flush();
+    }
+    return { lines, truncated };
+  };
+
+  /** Tunggu DOM, request baru, dan navigasi tenang; false bila masih sibuk saat batas habis. */
+  const settle = (maxMs = 4000) => new Promise((resolve) => {
+    const start = Date.now();
+    let last = start;
+    const observer = new MutationObserver(() => { last = Date.now(); });
+    observer.observe(document, {
+      subtree: true, childList: true, characterData: true,
+      attributes: true, attributeFilter: ["class", "hidden", "open", "disabled", "aria-expanded", "data-state"],
+    });
+    const timer = setInterval(() => {
+      const now = Date.now();
+      // Abaikan long-poll dan unduhan: hanya request/navigasi yang baru dimulai yang ditunggu.
+      const busy = document.readyState === "loading" || now - leavingAt < 4000 ||
+        [...inflight].some((r) => now - r.started < 3000);
+      const quiet = !busy && now - last >= 150;
+      if (!quiet && now - start < maxMs) return;
+      clearInterval(timer);
+      observer.disconnect();
+      resolve(quiet);
+    }, 50);
+  });
+
+  // Gambar untuk agent: cukup terbaca, tetapi ringan bagi model kecil.
+  const agentImage = (source) => {
+    const scale = Math.min(1, 1280 / source.width, 4000 / source.height);
+    if (scale === 1) return source.toDataURL("image/png");
+    const out = document.createElement("canvas");
+    out.width = Math.max(1, Math.round(source.width * scale));
+    out.height = Math.max(1, Math.round(source.height * scale));
+    const ctx = out.getContext("2d");
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(source, 0, 0, out.width, out.height);
+    return out.toDataURL("image/png");
+  };
+
   // Keep edited pages alive until the next document load. Never copy form values to the host.
   let edited = false;
   if (nativeMode) {
@@ -882,32 +1060,41 @@
         errors: errorSummary(),
       };
     },
-    snapshot(args = {}) {
-      refMap.clear();
-      const interactiveOnly = Boolean(args.interactiveOnly);
-      const maxText = Math.min(Math.max(Number(args.maxText) || 8000, 0), 20000);
-      const els = [...document.querySelectorAll(INTERACTIVE_QUERY)].filter(visible).slice(0, 200);
-      const elements = els.map((el, idx) => {
-        const ref = `@e${idx + 1}`;
-        refMap.set(ref, el);
-        return formatRefLine(ref, el);
-      });
-      const out = {
+    async snapshot({ selector: sel, interactiveOnly = false, maxText, wait = true } = {}) {
+      const settled = wait ? await settle() : true;
+      for (const [ref, el] of refMap) if (!el.isConnected) refMap.delete(ref);
+      const limit = Math.min(Math.max(Number(maxText) || 8000, 500), 20000);
+      const dialog = sel ? null : activeDialog();
+      const roots = sel ? [resolveEl(sel)] : dialog
+        ? [dialog, ...[...document.querySelectorAll(OVERLAY_QUERY)].filter((el) => !dialog.contains(el) && visible(el))]
+        : [document.body].filter(Boolean);
+      const options = { maxText: limit, interactiveOnly: Boolean(interactiveOnly) };
+      let result = outline(roots, options);
+      const cut = result.truncated;
+      // Halaman panjang: utamakan yang sedang terlihat, bukan sekadar bagian awal DOM.
+      if (cut && !sel) result = outline(roots, { ...options, viewportOnly: true });
+      const errors = errorSummary();
+      const maxY = Math.max(0, (document.documentElement?.scrollHeight || 0) - innerHeight);
+      const notes = [`Judul: ${document.title}`];
+      if (maxY) notes.push(`Gulir: ${Math.round(scrollY)}/${maxY}px`);
+      if (errors.consoleErrors || errors.networkFailed) notes.push(`Error: console ${errors.consoleErrors}, network ${errors.networkFailed}`);
+      if (dialog) notes.push("Dialog terbuka: hanya isi dialog yang ditampilkan.");
+      if (!settled) notes.push("Halaman masih memuat; panggil browser_wait bila isi belum lengkap.");
+      if (cut) notes.push(sel ? "Isi dipotong; naikkan maxText." : "Halaman panjang: hanya bagian yang terlihat. Gulir lalu snapshot lagi, atau isi selector.");
+      return {
         url: location.href,
         title: document.title,
-        viewport: { width: innerWidth, height: innerHeight },
-        scroll: {
-          x: Math.round(scrollX),
-          y: Math.round(scrollY),
-          maxY: Math.max(0, (document.documentElement?.scrollHeight || 0) - innerHeight),
-        },
-        errors: errorSummary(),
-        elements,
+        errors,
+        text: [...notes, "", ...(result.lines.length ? result.lines : ["(tidak ada isi yang terlihat)"])].join("\n"),
       };
-      if (!interactiveOnly && maxText > 0) {
-        out.text = (document.body?.innerText || "").trim().slice(0, maxText);
-      }
-      return out;
+    },
+    async elementRect({ selector: sel } = {}) {
+      const el = resolveEl(sel);
+      el.scrollIntoView({ behavior: "instant", block: "center", inline: "center" });
+      await new Promise((r) => setTimeout(r, 60));
+      const r = el.getBoundingClientRect();
+      const fits = r.width > 0 && r.height > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth + 1 && r.bottom <= innerHeight + 1;
+      return { fits, rect: { x: r.left, y: r.top, width: r.width, height: r.height }, width: innerWidth, height: innerHeight };
     },
     html({ selector: sel } = {}) {
       const el = sel ? resolveEl(sel) : document.body;
@@ -915,6 +1102,9 @@
     },
     click({ selector: sel } = {}) {
       const el = resolveEl(sel);
+      if (el.matches(":disabled") || el.getAttribute("aria-disabled") === "true") {
+        throw new Error(`${sel} (${accessibleLabel(el) || name(el)}) sedang nonaktif; lengkapi isian yang diwajibkan lebih dulu.`);
+      }
       el.scrollIntoView({ behavior: "instant", block: "center" });
       const r = el.getBoundingClientRect();
       const opts = { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
@@ -1057,7 +1247,7 @@
       const fullCanvas = await shot.domToCanvas(ctx);
       if (sel || fullPage) {
         return {
-          dataUrl: fullCanvas.toDataURL("image/png"),
+          dataUrl: agentImage(fullCanvas),
           caption: sel ? `Screenshot elemen ${sel} (${location.href})` : `Screenshot halaman penuh (${location.href})`,
         };
       }
@@ -1074,7 +1264,7 @@
       octx.fillRect(0, 0, out.width, out.height);
       octx.drawImage(fullCanvas, -br.left * sx, -br.top * sy, innerWidth * sx, innerHeight * sy, 0, 0, out.width, out.height);
       return {
-        dataUrl: out.toDataURL("image/png"),
+        dataUrl: agentImage(out),
         caption: `Screenshot viewport (${location.href})`,
       };
     },

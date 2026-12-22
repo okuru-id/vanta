@@ -37,7 +37,7 @@
   },
   {
     "name": "studio_apply",
-    "description": "Apply one undoable batch to the Studio page just read. Read again after each batch. create needs kind, instance needs componentId, update/delete need id. To create a component variant use op=variant with id of a main component on this page, a unique variant name in variant, and optional props for the new root. ref names a new layer for later parent/id use in this batch. Use props for editable fields. Example operations [{\"op\":\"create\",\"ref\":\"card\",\"kind\":\"frame\",\"props\":{\"width\":320,\"height\":120}},{\"op\":\"create\",\"kind\":\"text\",\"parent\":\"card\",\"props\":{\"x\":16,\"y\":16,\"text\":\"Hello\"}}]. Use only for changes requested in Studio AI.",
+    "description": "Apply one undoable batch to the Studio page just read. Read again after each batch. create needs kind, instance needs componentId, update/delete need id. Use op=component with id (existing layer ID or earlier create ref) to turn a layer and its children into a main component in place, even in an empty library. Optional props.name and variant (default Default). Read again before inserting instances using its componentId. To create a component variant use op=variant with id of a main component on this page, a unique variant name in variant, and optional props for the new root. ref names a new layer for later parent/id use in this batch. Use props for editable fields. Example operations [{\"op\":\"create\",\"ref\":\"card\",\"kind\":\"frame\",\"props\":{\"width\":320,\"height\":120}},{\"op\":\"create\",\"kind\":\"text\",\"parent\":\"card\",\"props\":{\"x\":16,\"y\":16,\"text\":\"Hello\"}}]. Use only for changes requested in Studio AI.",
     "inputSchema": {
       "type": "object", "additionalProperties": false, "required": ["revision", "operations"],
       "properties": {
@@ -47,7 +47,7 @@
           "items": {
             "type": "object", "additionalProperties": false, "required": ["op"],
             "properties": {
-              "op": { "type": "string", "enum": ["create", "instance", "variant", "update", "delete"] },
+              "op": { "type": "string", "enum": ["create", "component", "instance", "variant", "update", "delete"] },
               "id": { "type": "string", "minLength": 1, "maxLength": 128 },
               "ref": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$" },
               "kind": { "type": "string", "enum": ["frame", "rectangle", "ellipse", "line", "arrow", "doubleArrow", "chevron", "triangle", "diamond", "pentagon", "hexagon", "octagon", "star", "cross", "callout", "tooltip", "tag", "bookmark", "ribbon",  "text", "group"] },
@@ -129,6 +129,20 @@
             }
           }
         }
+      }
+    }
+  },
+  {
+    "name": "studio_image",
+    "description": "Insert one image into the Studio page as a new layer at the revision from studio_read and return its layer id. Provide exactly one source: path (a local PNG, JPG, WebP or SVG file, max 10 MiB) or data (base64) with mimeType. Optional name sets the layer name. The image is centered in the selected frame or group, otherwise at the canvas center. Use only for images the user asked to add to the design. Call studio_read again afterwards to verify.",
+    "inputSchema": {
+      "type": "object", "additionalProperties": false, "required": ["revision"],
+      "properties": {
+        "revision": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "path": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "data": { "type": "string", "minLength": 1 },
+        "mimeType": { "type": "string", "enum": ["image/png", "image/jpeg", "image/webp", "image/svg+xml"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 128 }
       }
     }
   }

@@ -364,6 +364,11 @@ const observer = new ResizeObserver(() => {
 onMounted(async () => {
   await nextTick(); // tunggu v-show pembungkus; selama tersembunyi, fit() dan focus() gagal
   if (disposed) return;
+  term.parser.registerOscHandler(7, uri => {
+    const buffer = props.pane && terminalBuffers.get(props.pane);
+    if (buffer) buffer.directoryUri = uri.length <= 4096 ? uri : "";
+    return false;
+  });
   term.loadAddon(fit);
   term.open(el.value!);
   fit.fit();

@@ -4,7 +4,7 @@ import {
   bounds, defaultLayout, layer, layout, patchLayer, subtree, type Box, type Kind, type Layer, type StudioStyle,
 } from "./studio";
 import {
-  addVariant, componentSlots, insertInstance, localPatch, recordOverrides, stylePatch, wouldRecurse, type MainComponent,
+  addVariant, componentSlots, insertInstance, localPatch, makeComponent, recordOverrides, stylePatch, wouldRecurse, type MainComponent,
 } from "./studioLibrary";
 
 export interface StudioTarget {
@@ -16,17 +16,24 @@ export interface StudioTarget {
   selection: Pick<Layer, "id" | "name" | "kind" | "width" | "height" | "component">[];
 }
 export interface StudioRequest extends StudioTarget { requestId: string; action?: "review" | StudioFormat }
+export interface StudioImageInput {
+  path?: string;
+  data?: string;
+  mimeType?: "image/png" | "image/jpeg" | "image/webp" | "image/svg+xml";
+  name?: string;
+}
 interface StudioView {
   target: StudioTarget;
   layers: Layer[];
   screenshot: (area: Box) => Promise<string>;
+  importImages: (input: StudioImageInput) => Promise<{ layers: Layer[]; selected: string[] }>;
   fontFamily: (item: Layer) => string | undefined;
   mains: MainComponent[];
   styles: StudioStyle[];
   fonts: string[];
 }
 interface Operation {
-  op: "create" | "instance" | "variant" | "update" | "delete";
+  op: "create" | "component" | "instance" | "variant" | "update" | "delete";
   variant?: string;
   ref?: string;
   id?: string;
@@ -176,7 +183,7 @@ function editPage(view: StudioView, operations: Operation[]) {
   }
   const results = operations.map(({ op, ref, id, kind, componentId, parent, variant, props = {}, texts }) => {
     const creating = op === "create" || op === "instance";
-    if (!!variant !== (op === "variant")) throw new Error("Only variant operations require a variant name.");
+    if (op !== "component" && !!variant !== (op === "variant")) throw new Error("Invalid variant name for this operation.");
     if (creating ? id || !!kind !== (op === "create") || !!componentId !== (op === "instance")
       : !id || ref || kind || componentId || parent) throw new Error(`Invalid fields for ${op}.`);
     if (ref && (refs.has(ref) || view.layers.some(l => l.id === ref))) throw new Error("Duplicate ref.");
@@ -202,6 +209,12 @@ function editPage(view: StudioView, operations: Operation[]) {
     } else {
       item = lookup(id);
       editable(item);
+    }
+    if (op === "component") {
+      const result = makeComponent(layers, [item.id], item.name, variant?.trim() ?? "Default");
+      if (!result) throw new Error("Cannot convert an instance or nested main component into a main component.");
+      layers = result.layers;
+      item = lookup(result.id);
     }
     if (op === "variant") {
       const family = item.component?.family;
@@ -307,6 +320,19 @@ export function createStudioTools() {
       // Keep UTF-16 surrogate pairs together across JSON replies.
       if (/[\uD800-\uDBFF]/.test(code[end - 1])) end--;
       return { layerId: id, filename, code: code.slice(offset, end), nextOffset: end < code.length ? end : undefined };
+    }
+    if (name === "studio_image") {
+      const { revision, path, data, mimeType, name: imageName } = input as StudioImageInput & { revision: string };
+      if (!current || revision !== snapshot?.revision) throw new Error("Design changed. Call studio_read again.");
+      if (!!path === !!data) throw new Error("Provide path or data, not both.");
+      if (data && !mimeType) throw new Error("data requires mimeType.");
+      // importImages revalidates that the page did not change while reading or storing.
+      // Other tools stay synchronous; only this one returns a Promise.
+      return view.importImages({ path, data, mimeType, name: imageName }).then(result => {
+        snapshots.delete(request);
+        commit(result.layers, result.selected);
+        return { inserted: result.selected.length, layerIds: result.selected };
+      });
     }
     if (name !== "studio_apply" || request.action) throw new Error("This Studio action is read-only.");
     const edit = editPage(view, operations);

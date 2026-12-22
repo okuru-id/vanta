@@ -15,7 +15,7 @@ const hooks = registerHooks({
   },
 });
 globalThis.addEventListener = () => {};
-const { trackTokenSession, tokenTotals, resetTokenUsage } = await import("../src/lib/tokenUsage.ts");
+const { trackTokenSession, tokenTotals, resetTokenUsage, savedAgentContext, savedAgentSession, saveAgentSession } = await import("../src/lib/tokenUsage.ts");
 delete globalThis.addEventListener;
 hooks.deregister();
 
@@ -90,5 +90,51 @@ test("shrinking or unchanged context (such as /compact) skips fallback estimatio
     assert.equal(nextTurn.tokens, 900);
     assert.equal(nextTurn.estimated, true);
     assert.equal(tokenTotals.value.tokens, 900);
+  });
+});
+
+test("context detail merges final counters and prompt continuations without counting updates twice", async t => {
+  await withMockTauri(t, async () => {
+    const session = trackTokenSession("thread-context", "codex");
+    const turn = session.startTurn();
+    session.recordContext({ used: 240, size: 2000 });
+    turn.record({ input: 30, cacheRead: 20 });
+    turn.record({ input: 20, output: 15, total: 55, cacheRead: 20 }, true);
+    turn.continuePrompt();
+    turn.record({ input: 40, output: 15, total: 65, cacheRead: 10 }, true);
+    turn.finish();
+    assert.equal(turn.context, 240);
+    assert.deepEqual(turn.report, { input: 60, output: 30, total: 120, cacheRead: 30 });
+    assert.equal(turn.tokens, 120);
+    const next = session.startTurn();
+    assert.equal(next.context, undefined);
+    session.recordContext({ used: 340 });
+    next.finish();
+    assert.equal(next.context, 340);
+    assert.equal(next.report, undefined);
+  });
+});
+
+test("per-agent context is kept per thread when switching agents", async (t) => {
+  await withMockTauri(t, async () => {
+    trackTokenSession("thread-switch", "pi").recordContext({ used: 1200, size: 128000 });
+    saveAgentSession("thread-switch", "pi", {
+      turns: 2, points: [{ turn: 1, used: 1200 }, { turn: 2, used: 1200 }],
+      characters: { messages: 10 }, cacheRead: 0, cacheInput: 0,
+    });
+    trackTokenSession("thread-switch", "claude").recordContext({ used: 500, size: 200000 });
+
+    assert.deepEqual(savedAgentContext("thread-switch", "pi"), { used: 1200, size: 128000 });
+    assert.deepEqual(savedAgentContext("thread-switch", "claude"), { used: 500, size: 200000 });
+    assert.equal(savedAgentContext("thread-switch", "unknown"), undefined);
+    assert.equal(savedAgentContext("thread-other", "pi"), undefined);
+    assert.equal(savedAgentSession("thread-switch", "pi").turns, 2);
+    assert.equal(savedAgentSession("thread-switch", "claude"), undefined);
+
+    // Giliran baru agent yang sama melanjutkan statistik yang dipulihkan.
+    saveAgentSession("thread-switch", "pi", {
+      ...savedAgentSession("thread-switch", "pi"), turns: 3,
+    });
+    assert.equal(savedAgentSession("thread-switch", "pi").turns, 3);
   });
 });

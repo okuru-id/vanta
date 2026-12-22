@@ -328,6 +328,30 @@ export function turnMarks(entries: AgentEntry[], segments: TurnSegment[], textAt
   return marks;
 }
 
+/** Most scroll frames stay in the same message. Only measure its boundaries
+ * then fall back to a binary search for larger jumps. */
+export function readingMarkIndex(
+  marks: readonly { i: number }[], previous: number, from: number, to: number,
+  passedLine: (entry: number) => boolean,
+) {
+  const passed = (index: number) => {
+    const entry = marks[index].i;
+    return entry < from || (entry < to && passedLine(entry));
+  };
+  let lo = 0, hi = marks.length;
+  if (previous >= 0 && previous < hi) {
+    if (!passed(previous)) hi = previous;
+    else if (previous + 1 === hi || !passed(previous + 1)) return previous;
+    else lo = previous + 2;
+  }
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (passed(mid)) lo = mid + 1;
+    else hi = mid;
+  }
+  return marks.length ? Math.max(0, lo - 1) : -1;
+}
+
 export function validationExit(tool: AcpToolCall) {
   const raw = tool.rawOutput as { exitCode?: unknown; exit_code?: unknown } | null;
   const code = raw?.exitCode ?? raw?.exit_code;

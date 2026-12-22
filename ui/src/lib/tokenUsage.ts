@@ -1,6 +1,7 @@
 import { computed, nextTick } from "vue";
 import { flushDb, useDb } from "@/lib/db";
 import type { AcpPromptResult } from "@/types";
+import type { SessionContext } from "./sessionContext";
 
 interface LegacyThreadTokens {
   agent: string;
@@ -22,6 +23,7 @@ interface AgentUsage {
   contextUsed: number;
   contextSize: number;
   contextUpdated: number;
+  session?: SessionContext;
 }
 interface ThreadUsage { agents: Record<string, AgentUsage> }
 type StoredThreadUsage = ThreadUsage | LegacyThreadTokens;
@@ -50,6 +52,24 @@ function agentUsage(thread: string, agent: string): AgentUsage {
     usage.agents = { ...usage.agents, [agent]: { tokens: 0, turns: 0, cost: 0, contextUsed: 0, contextSize: 0, contextUpdated: 0 } };
   }
   return usage.agents[agent];
+}
+
+/** Konteks terakhir yang dilaporkan agent di thread, sampai sesi barunya melaporkan usage sendiri. */
+export function savedAgentContext(thread: string, agent: string): ContextUsage | undefined {
+  const saved = savedUsage.value[thread];
+  const usage = saved && agentsOf(saved)[agent];
+  if (!usage?.contextUpdated) return undefined;
+  return { used: usage.contextUsed || undefined, size: usage.contextSize };
+}
+
+/** Statistik konteks per giliran agent di thread, dipulihkan saat beralih agent. */
+export function savedAgentSession(thread: string, agent: string): SessionContext | undefined {
+  const saved = savedUsage.value[thread];
+  return saved ? agentsOf(saved)[agent]?.session : undefined;
+}
+
+export function saveAgentSession(thread: string, agent: string, session: SessionContext) {
+  agentUsage(thread, agent).session = session;
 }
 
 export const usageByThread = computed(() => Object.entries(savedUsage.value).flatMap(([id, usage]) => {
@@ -141,6 +161,7 @@ export function trackTokenSession(thread: string, agent: string) {
       const startContextUsed = used ?? 0;
       const startContextUpdates = contextUpdates;
       let snapshot: UsageReport = {};
+      let prior: UsageReport = {};
       let completed = 0;
       let reported = false;
       let estimated = false;
@@ -182,13 +203,24 @@ export function trackTokenSession(thread: string, agent: string) {
         record({ total: delta }, true);
         estimated = true;
       }
+      function counters() {
+        const result = { ...prior };
+        for (const field of usageFields) {
+          const value = snapshot[field];
+          if (value !== undefined) result[field] = (result[field] ?? 0) + value;
+        }
+        return result;
+      }
       return {
         record,
         finish,
+        get context() { return contextUpdates > startContextUpdates ? used : undefined; },
+        get report() { return reported && !estimated ? counters() : undefined; },
         get tokens() { return reported ? previousTotal : null; },
         get estimated() { return estimated; },
         // Permintaan lanjutan otomatis masih bagian dari prompt yang sama.
         continuePrompt() {
+          prior = counters();
           completed = previousTotal;
           snapshot = {};
         },

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { reactive } from "vue";
+import { studioSessions } from "../src/lib/studioSessions.ts";
 import { layer, newProject, layout } from "../src/lib/studio.ts";
 
 const hooks = registerHooks({
@@ -256,4 +257,79 @@ test("Studio creates all extra shapes in one batch and preserves their geometry 
   const { layers } = read();
   assert.deepEqual(layers.map(item => item.kind), kinds);
   assert.ok(layers.every(item => item.width > 0 && item.height > 0 && item.rotation === 30));
+});
+
+test("component promotes an existing frame in place and exposes its slots for instances", () => {
+  const card = layer("frame", "Card", 32, 48);
+  const label = layer("text", "Title", 4, 8, card.id);
+  const { apply, read, page, previous } = fixture([card, label]);
+  assert.equal(read().components.length, 0);
+  apply([{ op: "component", id: card.id, props: { name: "Base card" } }]);
+  const [main] = read().components;
+  assert.deepEqual([main.id, main.name, main.variant], [card.id, "Base card", "Default"]);
+  assert.equal(page.layers[1].parent, card.id);
+  assert.equal(previous[0][0].component, undefined);
+  assert.equal(previous[0][0].name, "Card");
+  apply([{ op: "instance", componentId: main.id, texts: [{ slot: main.texts[0].slot, text: "Sales" }] }]);
+  const copy = page.layers.find(l => l.instance);
+  assert.equal(copy.instance.mainId, card.id);
+  assert.equal(copy.instance.texts[main.texts[0].slot], "Sales");
+  for (const id of [card.id, label.id, copy.id]) {
+    assert.throws(() => apply([{ op: "component", id }]), /main component/);
+  }
+});
+
+test("component accepts a create ref and rejects locked or nested targets atomically", () => {
+  const { apply, read, previous } = fixture();
+  const base = { op: "component", id: "screen", variant: " Light " };
+  apply([frame, title, base, { op: "variant", id: "screen", variant: "Dark" }]);
+  assert.deepEqual(read().components.map(c => c.variant), ["Light", "Dark"]);
+  assert.deepEqual(previous, [[]]);
+
+  const parent = layer("frame", "Parent", 0, 0);
+  const child = layer("frame", "Child", 0, 0, parent.id);
+  const nested = fixture([parent, child]);
+  assert.throws(() => nested.apply([{ ...base, id: child.id }, { ...base, id: parent.id }]), /main component/);
+  assert.equal(nested.previous.length, 0);
+  assert.equal(nested.read().components.length, 0);
+  const locked = fixture([{ ...parent, locked: true }, child]);
+  assert.throws(() => locked.apply([{ ...base, id: child.id }]), /locked/);
+});
+
+test("closing Studio between read and apply keeps the original turn and revision across projects", async () => {
+  const { open, editors, forTurn } = studioSessions();
+  const { request, view, exec, page } = fixture();
+  const expires = Date.now() + 60_000;
+  const route = (name, args) => {
+    const turn = forTurn(request, false, expires);
+    return turn.editor.exec(name, args, turn.request);
+  };
+  open.add(request.project);
+  editors.set(request.project, { target: view.target, exec });
+  const { revision } = route("studio_read", { requestId: request.requestId });
+  open.delete(request.project);
+  open.add("/other");
+  editors.set("/other", { target: { project: "/other" }, exec: () => assert.fail("wrong project") });
+  route("studio_apply", { revision, operations: [frame, title] });
+  assert.equal(page.layers.length, 2);
+  const next = route("studio_read", { requestId: request.requestId });
+  view.screenshot = async () => "image-data";
+  const capture = await route("studio_screenshot", { revision: next.revision, layerId: page.layers[0].id });
+  assert.equal(capture.__mcp_image.data, "image-data");
+  assert.equal(open.has(request.project), false);
+  open.add(request.project);
+  assert.equal(route("studio_read", { requestId: request.requestId }).revision, next.revision);
+});
+
+test("cached editors deny missing, locked, expired and mismatched Studio turns", () => {
+  const { editors, forTurn } = studioSessions();
+  const { request, view } = fixture();
+  const expires = Date.now() + 60_000;
+  editors.set(request.project, { target: view.target });
+  assert.throws(() => forTurn(undefined, false, expires), /active Studio prompt/);
+  assert.throws(() => forTurn(request, true, expires), /active Studio prompt/);
+  assert.throws(() => forTurn(request, false, 0), /active Studio prompt/);
+  assert.throws(() => forTurn({ ...request, project: "/unknown" }, false, expires), /active Studio prompt/);
+  view.target.project = "/other";
+  assert.throws(() => forTurn(request, false, expires), /active Studio prompt/);
 });

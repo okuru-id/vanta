@@ -118,6 +118,7 @@ import { isLinux, isMac } from "@/lib/os";
 const isDevBuild = ref(import.meta.env.DEV);
 const appName = computed(() => isDevBuild.value ? "Vanta Dev" : "Vanta");
 import ConnectionKindPicker from "@/components/ConnectionKindPicker.vue";
+import type { TerminalContext } from "@/lib/terminalAgent";
 import { closePane, paneDirs, paneSessions, newTab, restoreTab, saveLocalTabs, tabTitle, splitPane, type SavedTab, type TermTab } from "@/lib/split";
 import { proxyAgentNames, type ProxyAgentLaunch } from "@/lib/proxy-apps";
 import { FONT_SIZES, WINDOW_RADII, fontLigatures, fontSize, setFontLigatures, setFontSize, type FontSize, isMonoFont, setWindowBorder, setWindowRadius, windowBorder, windowRadius, type WindowRadius } from "@/lib/theme";
@@ -405,7 +406,7 @@ const termKey = computed({
 const shownTerm = computed(() => terms.value.find((x) => x.key === termKey.value));
 const agentWorkspace = ref<{
   $el: HTMLElement;
-  askFromTerminal: (text: string, cwd: string, home: string) => void;
+  askFromTerminal: (text: string, cwd: string, home: string, context?: TerminalContext) => void;
   canSleep: () => boolean;
   activeThreads: AgentThread[];
   footer: InstanceType<typeof AgentWorkspace>["footer"];
@@ -476,38 +477,67 @@ const displayedPetSheet = computed(() => petSheetUrl.value || (robotPet.value ? 
 /** Server untuk halaman transfer file. */
 const transferHost = ref<Profile | null>(null);
 const showTerm = computed(() => termKey.value !== 0);
-const floatingAgent = ref(false);
+const terminalAgentOpen = ref(false);
 let terminalFocus: HTMLElement | null = null;
 watch(termKey, () => {
-  floatingAgent.value = false;
+  terminalAgentOpen.value = false;
   terminalFocus = null;
 });
-const agentPanelLabel = computed(() => floatingAgent.value
+const agentPanelLabel = computed(() => terminalAgentOpen.value
   ? t("Sembunyikan panel Agent", "Hide Agent panel")
   : t("Tampilkan panel Agent", "Show Agent panel"));
 let terminalRequest = 0;
+const terminalBinding = ref<{ pane: number; session: number; target: string | null }>();
+function shellTarget(session: number) {
+  return invoke<string | null>("shell_ssh_target", { session });
+}
+// Only observe the pane while its Agent panel is open. A changed foreground
+// connection must not keep a composer bound to the previous host or project.
+watch([terminalAgentOpen, terminalBinding], ([open, binding], _, cleanup) => {
+  if (!open || !binding) return;
+  const { pane, session, target } = binding;
+  let stopped = false;
+  let timer: number;
+  async function check() {
+    const current = shownTerm.value?.id ? target : await shellTarget(session).catch(() => undefined);
+    if (stopped) return;
+    if (shownTerm.value?.pane !== pane || paneSessions.get(pane) !== session || current !== target) {
+      closeTerminalAgent();
+      return;
+    }
+    timer = window.setTimeout(check, 1200);
+  }
+  cleanup(() => { stopped = true; clearTimeout(timer); });
+  void check();
+});
 async function askFromTerminal(text = "", pane = shownTerm.value?.pane) {
   const tab = shownTerm.value;
   if (!tab || pane == null) return;
   const request = ++terminalRequest;
   const session = paneSessions.get(pane);
-  if (!floatingAgent.value) terminalFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  if (!terminalAgentOpen.value) terminalFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   try {
+    const host = shownHost.value;
+    const target = tab.id
+      ? host?.kind === "ssh" ? `profile ${host.user}@${host.host}:${host.port} id=${tab.id}` : `profile ${tab.id}`
+      : session != null ? await shellTarget(session) : null;
     const [cwd, home] = await Promise.all([
-      tab.id ? invoke<string>("agent_ssh_dir")
+      target ? invoke<string>("agent_ssh_dir", { target })
         : session != null ? invoke<string | null>("shell_cwd", { session }) : null,
       homeDir(),
     ]);
-    if (request !== terminalRequest || tab !== shownTerm.value || (!tab.id && session !== paneSessions.get(pane))) return;
+    if (request !== terminalRequest || tab !== shownTerm.value || session !== paneSessions.get(pane)) return;
     if (!cwd) toast.warning(t("Folder terminal tidak terbaca. Pilih folder kerja.", "Terminal folder unavailable. Choose a working folder."));
-    agentWorkspace.value?.askFromTerminal(text, cwd ?? "", home);
+    terminalBinding.value = session == null ? undefined : { pane, session, target };
+    const context = target && session != null ? { target, tab: tab.key, pane, session, profile: tab.id || undefined } : undefined;
+    agentWorkspace.value?.askFromTerminal(text, cwd ?? "", home, context);
   } catch (err) {
     toast.error(t("Gagal menyiapkan folder Agent", "Could not prepare the Agent folder"), { description: String(err) });
   }
 }
-function closeFloatingAgent() {
+function closeTerminalAgent() {
   terminalRequest++;
-  floatingAgent.value = false;
+  terminalAgentOpen.value = false;
   terminalFocus?.focus({ preventScroll: true });
   terminalFocus = null;
 }
@@ -1897,9 +1927,10 @@ async function installUpdate() {
         </div>
       </header>
 
-      <!-- Saat terminal tampil, area sesi memenuhi ruang konten tanpa bingkai. -->
+      <div v-show="showTerm || view === 'agent'" class="@container/workspace flex min-h-0 min-w-0 flex-1">
+      <div class="flex min-h-0 min-w-0 flex-1 flex-col @[48rem]/workspace:flex-row">
       <div
-        :class="showTerm ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : 'contents'"
+        v-show="showTerm" class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         :style="showTerm ? { background: THEMES[termConfig.theme].colors.background, color: THEMES[termConfig.theme].colors.foreground } : undefined"
       >
       <nav v-if="sidebarMini && showTerm" aria-label="Terminal" class="flex shrink-0 items-center gap-1 border-b border-current/10 p-1">
@@ -1920,11 +1951,11 @@ async function installUpdate() {
           @mousedown.prevent>
           <AppTooltip :text="agentPanelLabel">
             <Button type="button" size="icon-sm" class="size-7"
-              :variant="floatingAgent ? 'secondary' : 'ghost'"
+              :variant="terminalAgentOpen ? 'secondary' : 'ghost'"
               :aria-label="agentPanelLabel"
-              :aria-expanded="floatingAgent"
+              :aria-expanded="terminalAgentOpen"
               aria-controls="agent-workspace-panel"
-              @click="floatingAgent ? closeFloatingAgent() : askFromTerminal()"
+              @click="terminalAgentOpen ? closeTerminalAgent() : askFromTerminal()"
             >
               <Sparkles class="size-4" aria-hidden="true" />
             </Button>
@@ -1994,13 +2025,13 @@ async function installUpdate() {
       <!-- v-show, bukan v-if: agent tetap hidup saat pindah menu. -->
       <div
         id="agent-workspace-panel"
-        v-show="view === 'agent' || floatingAgent"
-        class="flex min-h-0 flex-col"
-        :class="floatingAgent
-          ? 'absolute right-3 bottom-3 z-20 h-[min(42rem,calc(100%-6rem))] w-[min(28rem,calc(100%-1.5rem))] overflow-hidden rounded-xl border bg-card shadow-2xl'
+        v-show="view === 'agent' || terminalAgentOpen"
+        class="flex min-h-0 min-w-0 flex-col"
+        :class="terminalAgentOpen
+          ? 'h-1/2 shrink-0 overflow-hidden border-t bg-card @[48rem]/workspace:h-auto @[48rem]/workspace:w-[clamp(22rem,38%,32rem)] @[48rem]/workspace:border-t-0 @[48rem]/workspace:border-l'
           : 'flex-1'"
       >
-        <div v-show="floatingAgent" class="flex h-10 shrink-0 items-center gap-1 border-b pr-1.5 pl-3">
+        <div v-show="terminalAgentOpen" class="flex h-10 shrink-0 items-center gap-1 border-b pr-1.5 pl-3">
           <Sparkles class="size-4 text-muted-foreground" />
           <div id="terminal-agent-header" class="flex min-w-0 flex-1 items-center">
             <strong v-if="!agentWorkspace?.current" class="ml-2 text-sm">Agent</strong>
@@ -2009,15 +2040,15 @@ async function installUpdate() {
             <Button variant="ghost" size="icon-sm" :aria-label="t('Buka halaman Agent', 'Open Agent page')" @click="openMenu('agent')"><ArrowUpRight /></Button>
           </AppTooltip>
           <AppTooltip :text="t('Tutup panel Agent', 'Close Agent panel')">
-            <Button variant="ghost" size="icon-sm" :aria-label="t('Tutup panel Agent', 'Close Agent panel')" @click="closeFloatingAgent"><X /></Button>
+            <Button variant="ghost" size="icon-sm" :aria-label="t('Tutup panel Agent', 'Close Agent panel')" @click="closeTerminalAgent"><X /></Button>
           </AppTooltip>
         </div>
         <AgentWorkspace
           ref="agentWorkspace"
-          :floating="floatingAgent"
-          @show-terminal-agent="floatingAgent = showTerm"
+          :in-terminal="terminalAgentOpen"
+          @show-terminal-agent="terminalAgentOpen = showTerm"
           v-model:thread-section-open="threadSectionOpen"
-          :active="desktopReady && (view === 'agent' || floatingAgent) && uiVisible"
+          :active="desktopReady && (view === 'agent' || terminalAgentOpen) && uiVisible"
           :in-tray="inTray"
           :tray-sleep="traySleep"
           :tasks-open="tasksOpen"
@@ -2028,6 +2059,9 @@ async function installUpdate() {
           @manage-agents="preferenceTab = 'agent'; openMenu('preferences')"
           @run-command="(command, cwd) => runSnippet(0, command, cwd)"
         />
+      </div>
+
+      </div>
       </div>
 
       <!-- Hanya isi halaman yang di-scroll; header tetap di luar. -->

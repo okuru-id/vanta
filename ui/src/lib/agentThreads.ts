@@ -75,6 +75,7 @@ export interface DelegatedTask {
 }
 
 export interface AgentThread {
+  sshTarget?: string;
   id: string;
   /** Waktu diarsipkan; riwayat, task, dan worktree tetap tersimpan. */
   archivedAt?: number;

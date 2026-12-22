@@ -241,6 +241,15 @@ pub fn shell_open(terminals: State<'_, Terminals>, cols: u16, rows: u16, cwd: Op
     terminals.open(cmd, cols, rows)
 }
 
+#[tauri::command(async)]
+pub fn shell_ssh_target(terminals: State<'_, Terminals>, session: u32) -> Option<String> {
+    let pid = terminals.0.lock().unwrap().get(&session)?.pid()?;
+    #[cfg(target_os = "linux")]
+    { crate::terminal_ssh::target(pid) }
+    #[cfg(not(target_os = "linux"))]
+    { let _ = pid; None }
+}
+
 /// Folder kerja shell lokal di sesi ini, supaya panel hasil split mulai di folder yang sama.
 /// None bila tidak diketahui (sesi sudah selesai, atau Windows).
 #[tauri::command(async)]

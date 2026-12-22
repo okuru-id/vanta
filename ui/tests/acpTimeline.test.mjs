@@ -1,9 +1,27 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { normalizeResponse, upsertTool, activityOf, categoryOf, validationExit, validationResults, turnSegments, aggregateTurn, conversationRows, countVisibleRows, historyWindowStart, turnMarks, turnStartFor } from "../src/lib/acpTimeline.ts";
+import { normalizeResponse, upsertTool, activityOf, categoryOf, validationExit, validationResults, turnSegments, aggregateTurn, conversationRows, countVisibleRows, historyWindowStart, readingMarkIndex, turnMarks, turnStartFor } from "../src/lib/acpTimeline.ts";
 import { changedFiles, previewDiff } from "../src/lib/acpDiff.ts";
 
 const kinds = (rows) => rows.map(r => r.kind === "turn" ? "TURN" : r.entry.role === "agent" || r.entry.role === "user" ? `${r.entry.role}:${r.entry.text}` : r.entry.role);
+
+test("scrolling within a message measures only its boundaries, never unloaded entries", () => {
+  const marks = Array.from({ length: 10_000 }, (_, n) => ({ i: n * 3 }));
+  const measured = [];
+  const read = (previous, line) => readingMarkIndex(marks, previous, 27000, 27060, i => {
+    assert.ok(i >= 27000 && i < 27060);
+    measured.push(i);
+    return i <= line;
+  });
+  assert.equal(read(9004, 27014), 9004);
+  assert.deepEqual(measured, [27012, 27015]);
+  assert.equal(read(9004, 27045), 9015);
+  assert.equal(read(9015, 27000), 9000);
+  assert.equal(read(-1, 26999), 8999);
+  assert.equal(read(9999, 28000), 9019);
+  assert.equal(readingMarkIndex(marks, 0, 0, 24, () => false), 0);
+  assert.equal(readingMarkIndex([], -1, 0, 0, () => false), -1);
+});
 
 test("tool updates merge by toolCallId within the turn and never duplicate", () => {
   const entries = [];

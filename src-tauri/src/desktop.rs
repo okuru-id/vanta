@@ -5,7 +5,7 @@ use tauri::{AppHandle, Emitter, Manager};
 #[cfg(target_os = "linux")]
 static INJECTED_WEBVIEW_ENV: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
 
-/// Setel batas memori JSC dan glibc untuk proses anak WebKitGTK sebelum thread lain dimulai.
+/// Setel batas memori dan transport frame sebelum Tauri membuat WebView pertama.
 /// Variabel yang disuntikkan Vanta dilepas kembali saat menjalankan terminal atau agent CLI.
 #[cfg(target_os = "linux")]
 pub(crate) fn configure_webview_env() {
@@ -34,6 +34,11 @@ pub(crate) fn configure_webview_env() {
                 std::env::set_var(key, value);
                 injected.push(key);
             }
+        }
+        const SHM: &str = "WEBKIT_DMABUF_RENDERER_FORCE_SHM";
+        if std::env::var_os(SHM).is_none() && crate::webkit_refresh::use_shared_memory() {
+            std::env::set_var(SHM, "1");
+            injected.push(SHM);
         }
         injected
     });
@@ -291,6 +296,7 @@ fn configure(app: &tauri::AppHandle, w: &tauri::WebviewWindow) {
                 ctx.set_cache_model(CacheModel::DocumentViewer);
             }
             if let Some(settings) = webview.settings() {
+                crate::webkit_refresh::follow_display(&settings);
                 settings.set_enable_page_cache(false);
                 settings.set_enable_offline_web_application_cache(false);
                 settings.set_enable_dns_prefetching(false);

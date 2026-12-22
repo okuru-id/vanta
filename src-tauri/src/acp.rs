@@ -436,10 +436,15 @@ impl Acp {
     }
 }
 
-/// Folder lokal bersama untuk pertanyaan SSH, terpisah dari repositori pengguna.
+/// Folder lokal per tujuan SSH, terpisah dari repositori pengguna.
 #[tauri::command(async)]
-pub fn agent_ssh_dir(app: AppHandle) -> Result<String, String> {
-    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("SSH");
+pub fn agent_ssh_dir(app: AppHandle, target: String) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let label: String = target.chars().take(48).map(|c| {
+        if c.is_ascii_alphanumeric() || "-_.".contains(c) { c } else { '_' }
+    }).collect();
+    let key = format!("{:x}", Sha256::digest(target.as_bytes()));
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("SSH").join(format!("{label}-{}", &key[..16]));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.to_string_lossy().into_owned())
 }

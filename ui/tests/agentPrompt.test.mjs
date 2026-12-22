@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  delegationInstructions, fallbackPrefix, profileFallback, profileRequest,
+  browserScreenshots, inlineImages, delegationInstructions, fallbackPrefix, profileFallback, profileRequest,
   studioInstructions, taskInstructions, teamContext, teamPrefix,
 } from "../src/lib/agentPrompt.ts";
 
@@ -52,7 +52,16 @@ test("visual reviews ask for an actual image and keep changes off limits", () =>
   const prompt = studioInstructions("req", "review");
   assert.match(prompt, /studio_screenshot/);
   assert.match(prompt, /Do not use studio_apply, edit files/);
-  assert.match(studioInstructions("req"), /Do not edit project files/);
+  assert.doesNotMatch(prompt, /inspect or edit project files/);
+});
+
+test("Studio chat supports project and mixed tasks without requiring canvas access for code", () => {
+  const prompt = studioInstructions("req");
+  assert.match(prompt, /project work, canvas work, or both/);
+  assert.match(prompt, /inspect or edit project files/);
+  assert.match(prompt, /Skip Studio tools/);
+  assert.match(prompt, /design-only requests, leave project files unchanged/);
+  assert.doesNotMatch(prompt, /Do not edit project files/);
 });
 
 test("implementation instructions are explicit and limited to the submitted design", () => {
@@ -62,4 +71,20 @@ test("implementation instructions are explicit and limited to the submitted desi
     assert.match(prompt, /studio_export/);
     assert.match(prompt, /Do not change the canvas/);
   }
+});
+
+test("only Draw screenshots accompany quotes on image-capable agents", () => {
+  const region = "data:image/png;base64,YQ==";
+  const draw = "data:image/jpeg;base64,Yg==";
+  const { shots, drawings } = browserScreenshots([
+    { kind: "region", image: region }, { kind: "draw", image: draw }, { kind: "draw" },
+  ], region.length);
+  assert.deepEqual(shots, [region, "", ""]);
+  assert.deepEqual(drawings, [draw]);
+  assert.deepEqual(inlineImages(false, [region], drawings), []);
+  assert.deepEqual(inlineImages(true, [region, undefined], drawings), [
+    { mimeType: "image/png", data: "YQ==" },
+    { mimeType: "image/jpeg", data: "Yg==" },
+  ]);
+  assert.deepEqual(inlineImages(true, [], ["data:image/svg+xml;base64,YQ==", "data:image/png;base64,", ""]), []);
 });

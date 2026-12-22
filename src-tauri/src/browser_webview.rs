@@ -157,6 +157,22 @@ fn clamp_zoom(zoom: f64) -> f64 {
     }
 }
 
+/// Batas gambar untuk agent: terbaca, tetapi tetap ringan bagi model kecil.
+#[cfg(target_os = "linux")]
+const AGENT_IMAGE_MAX: (i32, i32) = (1280, 4000);
+
+/// Ukuran baru agar `(w, h)` muat di `max`, atau None bila sudah muat.
+#[cfg(any(target_os = "linux", test))]
+fn fit_size(w: i32, h: i32, max: (i32, i32)) -> Option<(i32, i32)> {
+    let scale = (max.0 as f64 / w as f64).min(max.1 as f64 / h as f64);
+    (scale < 1.0).then(|| {
+        (
+            ((w as f64 * scale).round() as i32).max(1),
+            ((h as f64 * scale).round() as i32).max(1),
+        )
+    })
+}
+
 /// Compute pixel crop rectangle on a captured surface `(surface_w, surface_h)` from CSS logical
 /// coordinates `(crop)` within a viewport `(viewport_w, viewport_h)`.
 pub(crate) fn compute_crop_rect(
@@ -271,7 +287,10 @@ mod linux_overlay {
         let (tx_child, rx_child) = tokio::sync::oneshot::channel();
         child
             .with_webview(move |child_platform| {
-                use webkit2gtk::{SettingsExt, WebViewExt};
+                use webkit2gtk::{
+                    SettingsExt, UserContentInjectedFrames, UserContentManagerExt, UserStyleLevel,
+                    UserStyleSheet, WebViewExt,
+                };
                 let overlay =
                     OVERLAYS.with(|slot| slot.borrow().get(&owner).and_then(|w| w.upgrade()));
                 let Some(overlay) = overlay else {
@@ -280,9 +299,21 @@ mod linux_overlay {
                 };
                 let child_wv = child_platform.inner();
                 if let Some(settings) = WebViewExt::settings(&child_wv) {
+                    crate::webkit_refresh::follow_display(&settings);
                     settings.set_enable_developer_extras(
                         !owner.starts_with(crate::proxy_browser::WINDOW_PREFIX),
                     );
+                }
+                // Use grayscale smoothing like Chrome on Linux. A user-level default
+                // lets the page override it and leaves font weights and metrics intact.
+                if let Some(manager) = WebViewExt::user_content_manager(&child_wv) {
+                    manager.add_style_sheet(&UserStyleSheet::new(
+                        ":root { -webkit-font-smoothing: antialiased; }",
+                        UserContentInjectedFrames::AllFrames,
+                        UserStyleLevel::User,
+                        &[],
+                        &[],
+                    ));
                 }
                 crate::window_resize::attach(&child_wv);
                 child_wv.set_widget_name(&label);
@@ -369,10 +400,13 @@ mod linux_overlay {
     }
 
     /// Capture a native PNG screenshot of the visible WebKitGTK viewport, optionally cropped to
-    /// a CSS logical rectangle `(rect, viewport_w, viewport_h)`.
+    /// a CSS logical rectangle `(rect, viewport_w, viewport_h)`. `max_size` shrinks the result;
+    /// `full_page` captures the whole document instead of the viewport.
     pub(super) async fn native_png_snapshot(
         child: &Webview,
         crop: Option<(LogicalBounds, f64, f64)>,
+        max_size: Option<(i32, i32)>,
+        full_page: bool,
     ) -> Result<Vec<u8>, String> {
         use webkit2gtk::{SnapshotOptions, SnapshotRegion, WebViewExt};
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -383,7 +417,11 @@ mod linux_overlay {
                 let child_wv = platform.inner();
                 let tx_cb = tx.clone();
                 child_wv.snapshot(
-                    SnapshotRegion::Visible,
+                    if full_page {
+                        SnapshotRegion::FullDocument
+                    } else {
+                        SnapshotRegion::Visible
+                    },
                     SnapshotOptions::NONE,
                     gtk::gio::Cancellable::NONE,
                     move |result| {
@@ -408,6 +446,14 @@ mod linux_overlay {
                                     .ok_or_else(|| {
                                         "Gagal mengonversi tangkapan layar.".to_string()
                                     })?;
+                            let pixbuf = match max_size.and_then(|max| super::fit_size(cw, ch, max)) {
+                                Some((w, h)) => pixbuf
+                                    .scale_simple(w, h, gtk::gdk_pixbuf::InterpType::Bilinear)
+                                    .ok_or_else(|| {
+                                        "Gagal mengecilkan tangkapan layar.".to_string()
+                                    })?,
+                                None => pixbuf,
+                            };
                             pixbuf
                                 .save_to_bufferv("png", &[])
                                 .map_err(|e| e.to_string())
@@ -939,25 +985,57 @@ pub(crate) async fn agent_browser_screenshot(
     let full_page = full_page.unwrap_or(false);
     let has_selector = selector.as_deref().is_some_and(|s| !s.trim().is_empty());
 
-    // On Linux, use WebKitGTK's native GPU/compositor snapshot for crisp viewport screenshots.
+    // On Linux, use WebKitGTK's native snapshot. The DOM renderer below is much slower and only
+    // handles elements larger than the viewport.
     #[cfg(target_os = "linux")]
-    if !has_selector && !full_page {
+    {
         let (_, webview) = get_tab_and_webview(&caller, &state, &tab_id)?;
-        let url = webview.url().map(|u| u.to_string()).unwrap_or_default();
-        if let Ok(png) = linux_overlay::native_png_snapshot(&webview, None).await {
-            if !png.is_empty() {
-                return Ok(json!({
-                    "__mcp_image": {
-                        "data": BASE64.encode(&png),
-                        "mimeType": "image/png",
-                        "caption": format!("Screenshot viewport ({url})"),
-                    }
-                }));
+        let crop = if has_selector {
+            let found = agent_browser_exec(
+                caller.clone(),
+                state.clone(),
+                tab_id.clone(),
+                "elementRect".into(),
+                json!({ "selector": selector }),
+            )
+            .await?;
+            let rect = serde_json::from_value::<LogicalBounds>(found["rect"].clone()).ok();
+            rect.filter(|_| found["fits"] == true).map(|rect| {
+                (
+                    rect,
+                    found["width"].as_f64().unwrap_or(1.0),
+                    found["height"].as_f64().unwrap_or(1.0),
+                )
+            })
+        } else {
+            None
+        };
+        if !has_selector || crop.is_some() {
+            let url = webview.url().map(|u| u.to_string()).unwrap_or_default();
+            let caption = match selector.as_deref().filter(|_| has_selector) {
+                Some(selector) => format!("Screenshot elemen {selector} ({url})"),
+                None if full_page => format!("Screenshot halaman penuh ({url})"),
+                None => format!("Screenshot viewport ({url})"),
+            };
+            let full = full_page && !has_selector;
+            if let Ok(png) =
+                linux_overlay::native_png_snapshot(&webview, crop, Some(AGENT_IMAGE_MAX), full)
+                    .await
+            {
+                if !png.is_empty() {
+                    return Ok(json!({
+                        "__mcp_image": {
+                            "data": BASE64.encode(&png),
+                            "mimeType": "image/png",
+                            "caption": caption,
+                        }
+                    }));
+                }
             }
         }
     }
 
-    // Fallback (non-Linux, element selector, or fullPage): capture via in-page modern-screenshot.
+    // Fallback (non-Linux, oversized element, or failed native capture): capture via in-page modern-screenshot.
     let result = agent_browser_exec(
         caller,
         state,
@@ -1004,6 +1082,8 @@ pub(crate) async fn agent_browser_crop_screenshot(
         let png = linux_overlay::native_png_snapshot(
             &webview,
             Some((rect, viewport_width, viewport_height)),
+            None,
+            false,
         )
         .await?;
         if png.is_empty() {
@@ -1034,6 +1114,13 @@ pub(crate) fn parse_data_url(url: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_images_shrink_but_never_grow() {
+        assert_eq!(fit_size(1920, 1000, (1280, 4000)), Some((1280, 667)));
+        assert_eq!(fit_size(1280, 8000, (1280, 4000)), Some((640, 4000)));
+        assert_eq!(fit_size(800, 600, (1280, 4000)), None);
+    }
 
     #[test]
     fn test_normalize_url_accepts_local_and_public_sites() {

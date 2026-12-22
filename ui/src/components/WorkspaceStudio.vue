@@ -24,9 +24,10 @@ import { isMac } from "@/lib/os";
 import { FONTS, font, fontLigatures, isDark } from "@/lib/theme";
 import { createTextMeasurer } from "@/lib/studioStyle";
 import { provideStudioAssets } from "@/lib/studioAssets";
-import { mediaContainer, placeImages, projectImages, replaceImage } from "@/lib/studioMedia";
+import { mediaContainer, placeImages, projectImages, readImage, replaceImage } from "@/lib/studioMedia";
+import { invoke } from "@tauri-apps/api/core";
 import { relativeLuminance } from "@/lib/themePalettes";
-import { createStudioTools, type StudioRequest, type StudioTarget } from "@/lib/studioAgent";
+import { createStudioTools, type StudioImageInput, type StudioRequest, type StudioTarget } from "@/lib/studioAgent";
 import {
   arrange, bounds, cloneLayers, copyLayers, defaultLayout, groupLayers, hugsText, layer, layout, moveLayers, newProject,
   pasteLayers, patchLayer, pick, remapFlow, reorder, roots, subtree, ungroup,
@@ -243,11 +244,12 @@ function commitCopies(result: { layers: Layer[]; ids: string[]; remap: Map<strin
     ? { start: flow?.start, links: { ...flow?.links, ...copied.links } } : flow);
 }
 const studioTools = createStudioTools();
-function runStudioTool(request: StudioRequest, name: string, args: unknown) {
+async function runStudioTool(request: StudioRequest, name: string, args: unknown) {
   const surface = canvas.value, source = layers.value;
+  surface?.prepareForTool();
   if (!surface || surface.isBusy()) throw new Error("Canvas is busy. Retry after loading or the current gesture.");
-  const result = studioTools({
-    target: target.value, layers: source, fontFamily: exportFont,
+  const result = await studioTools({
+    target: target.value, layers: source, fontFamily: exportFont, importImages,
     async screenshot(area) {
       await nextTick();
       await assets.ready();
@@ -281,7 +283,7 @@ function runStudioTool(request: StudioRequest, name: string, args: unknown) {
   }
   return result;
 }
-defineExpose({ target, chatHost, chatVisible, runStudioTool, showCode: () => { codeOpen.value = !!active.value; } });
+defineExpose({ target, chatHost, chatVisible, runStudioTool, insertImage, showCode: () => { codeOpen.value = !!active.value; } });
 function history(redo = false) {
   const state = session.value;
   const from = redo ? "future" : "past", to = redo ? "past" : "future";
@@ -405,6 +407,43 @@ function insert(item: Layer) {
   canvas.value?.focus();
 }
 function canImport() { return !!canvas.value && !canvas.value.isBusy() && !presenting.value; }
+function decodeBase64(data: string) {
+  const bin = atob(data);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+// Agent studio_image: read a local file or base64 payload, store the asset and
+// place the layer. Revalidates the page after every await so a concurrent edit
+// aborts instead of overwriting the user's changes.
+async function importImages(input: StudioImageInput) {
+  const source = layers.value;
+  const current = () => layers.value === source && canImport();
+  const file = input.path
+    ? new File([await invoke<ArrayBuffer>("agent_read_file", { path: input.path })], input.name || input.path.split(/[\\\\/]/).pop() || "Image")
+    : new File([decodeBase64(input.data!)], input.name || "Image", { type: input.mimeType });
+  const batch = [await readImage(file)];
+  if (!current()) throw new Error("Design changed during import. Call studio_read again.");
+  const images = await assets.store(batch, current);
+  if (!images || !current()) throw new Error("Design changed during import. Call studio_read again.");
+  const container = findContainer();
+  const center = container ? { x: container.width / 2, y: container.height / 2 } : canvas.value!.midpoint();
+  const items = placeImages(images, center, container);
+  return { layers: [...source, ...items], selected: items.map(item => item.id) };
+}
+// Data URL from a browser screenshot or chat image, inserted through the normal importer.
+async function insertImage(url: string, name: string) {
+  const blob = await (await fetch(url)).blob();
+  const file = new File([blob], name || "Screenshot.png", { type: blob.type });
+  for (let attempt = 0; attempt < 100 && !canImport(); attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  if (!canImport()) {
+    toast.error(t("Kanvas Studio belum siap. Coba lagi.", "The Studio canvas is not ready. Try again."));
+    return;
+  }
+  await importer.value?.add([file]);
+}
 function chooseIcon(file: File) {
   void importer.value?.add([file], undefined, icons.value === "replace", true);
   icons.value = undefined;
@@ -660,6 +699,11 @@ function keydown(e: KeyboardEvent) {
                   <LoaderCircle v-if="importer?.busy" class="animate-spin" /><Smile v-else />
                 </Button>
               </StudioToolMenu>
+              <Button size="icon-sm" variant="ghost" :disabled="importer?.busy"
+                :title="t('Impor gambar', 'Import images') + ' (Shift+I)'" :aria-label="t('Impor gambar', 'Import images')"
+                aria-keyshortcuts="Shift+I" @click="importer?.browse()">
+                <LoaderCircle v-if="importer?.busy" class="animate-spin" /><ImagePlus v-else />
+              </Button>
               <Popover>
                 <PopoverTrigger as-child>
                   <Button variant="ghost" size="icon-sm" :title="t('Pintasan', 'Shortcuts')" :aria-label="t('Pintasan', 'Shortcuts')"><Keyboard /></Button>

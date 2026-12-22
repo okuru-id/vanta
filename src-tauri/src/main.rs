@@ -57,12 +57,16 @@ mod task;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod singbox;
 mod ssh;
+#[cfg(target_os = "linux")]
+mod terminal_ssh;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod supervise;
 mod tailscale;
 mod tray;
 mod desktop;
 mod update;
+#[cfg(target_os = "linux")]
+mod webkit_refresh;
 #[cfg(windows)]
 mod win;
 #[cfg(target_os = "linux")]
@@ -303,6 +307,7 @@ fn main() {
             ssh::ssh_open,
             ssh::shell_open,
             ssh::shell_cwd,
+            ssh::shell_ssh_target,
             ssh::scp_run,
             ssh::ssh_read,
             ssh::ssh_write,
@@ -318,7 +323,7 @@ fn main() {
             ssh::paste,
             ssh::mono_fonts,
             file_editor::read_local_text, file_editor::write_local_text, file_editor::read_thread_preview, file_editor::save_studio_code,
-            file_editor::read_thread_workbook,
+            file_editor::read_thread_workbook, file_editor::save_context_stats,
             thread_line_blame::agent_line_blame,
             thread_git::thread_git_status, thread_git::thread_git_diff,
             thread_search::thread_search_files, thread_search::thread_search_text, thread_search::global_file_index,

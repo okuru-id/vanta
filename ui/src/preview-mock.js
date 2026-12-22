@@ -658,7 +658,8 @@ if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
       return n;
     },
     shell_cwd: () => "/home/contoh",
-    agent_ssh_dir: () => "/home/contoh/.local/share/id.okuru.vanta/SSH",
+    shell_ssh_target: () => null,
+    agent_ssh_dir: ({ target }) => "/home/contoh/.local/share/id.okuru.vanta/SSH/" + encodeURIComponent(target),
     scp_run: () => new Promise((r) => setTimeout(r, 800)),
     ssh_read: async ({ session }) => {
       const s = sessions[session];
@@ -723,6 +724,7 @@ if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
     pet_import: () => { throw "Impor pet tidak tersedia di preview"; },
     pet_install: async () => { await sleep(600); throw "Tidak bisa menghubungi codex-pets.net dari preview"; },
     // Agent ACP tiruan: pikiran, rencana, tool call dengan izin, lalu jawaban bertahap.
+    save_context_stats: ({ data }) => commands.save_studio_code({ filename: "vanta-context.json", code: data }),
     save_studio_code: ({ filename, code }) => {
       const link = document.createElement("a");
       link.href = URL.createObjectURL(new Blob([code], { type: "text/plain;charset=utf-8" }));

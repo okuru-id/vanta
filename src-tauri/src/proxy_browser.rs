@@ -38,6 +38,7 @@ pub(crate) fn allows_app_command(webview: &str, command: &str) -> bool {
                 | "agent_browser_open"
                 | "agent_browser_close"
                 | "agent_browser_set_bounds"
+                | "agent_browser_set_zoom"
                 | "agent_browser_reload"
                 | "agent_browser_exec"
                 | "agent_browser_drain_events"
@@ -194,7 +195,14 @@ fn open_window(
     .build()
     .map(|window| {
         #[cfg(target_os = "linux")]
-        let _ = window.with_webview(|view| crate::window_resize::attach(&view.inner()));
+        let _ = window.with_webview(|view| {
+            use webkit2gtk::WebViewExt;
+            let webview = view.inner();
+            if let Some(settings) = webview.settings() {
+                crate::webkit_refresh::follow_display(&settings);
+            }
+            crate::window_resize::attach(&webview);
+        });
         #[cfg(not(target_os = "linux"))]
         let _ = window;
     }) {
@@ -345,6 +353,11 @@ mod tests {
     fn separate_windows_limit_agent_access() {
         for label in ["proxy-browser-a", "detached-browser-b"] {
             assert!(allows_app_command(label, "agent_browser_set_bounds"));
+            assert!(allows_app_command(label, "agent_browser_set_zoom"));
+            assert!(!allows_app_command(
+                &format!("{label}-page"),
+                "agent_browser_set_zoom"
+            ));
             assert!(!allows_app_command(label, "agent_browser_close_all"));
             assert!(!allows_app_command(label, "detach_browser"));
         }
@@ -369,6 +382,10 @@ mod tests {
         ));
         assert!(!allows_app_command("proxy-browser-a-page", "kv_get"));
         assert!(!allows_app_command("agent-browser-tab1", "kv_get"));
+        assert!(!allows_app_command(
+            "agent-browser-tab1",
+            "agent_browser_set_zoom"
+        ));
         assert!(!allows_app_command(
             "agent-browser-tab1",
             "agent_browser_exec"

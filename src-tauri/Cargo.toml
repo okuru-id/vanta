@@ -60,6 +60,7 @@ keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 # Versi yang sama dengan milik tauri (untuk with_webview dan event GDK).
 webkit2gtk = { version = "2", features = ["v2_34"] }
 gtk = "0.18"
+dlopen2 = "0.8"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 arboard = { version = "3", default-features = false }

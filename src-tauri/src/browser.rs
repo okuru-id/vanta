@@ -660,35 +660,35 @@ fn mcp_session(stream: TcpStream, app: &AppHandle, secret: &str) -> std::io::Res
     Ok(())
 }
 
-const INSTRUCTIONS: &str = "Browser bawaan Vanta (native WebView) untuk thread ini. Buka situs lokal (http://localhost:PORT) maupun publik (https://...), gunakan browser_snapshot untuk mendapatkan ref ringkas (@e1, @e2) lalu klik/ketik/pilih dengan ref tersebut. Gunakan browser_screenshot, browser_console, browser_network, dan browser_viewport untuk verifikasi visual & debugging.";
+const INSTRUCTIONS: &str = "Browser bawaan Vanta untuk thread ini (situs lokal maupun publik). Alur: browser_navigate, lalu browser_click/type/select dengan ref @eN. navigate, click, select, press, wait, dan type+submit sudah menunggu halaman tenang dan mengembalikan isi terbaru beserta ref-nya, jadi jangan panggil browser_snapshot, browser_wait, atau browser_screenshot setelahnya. Pakai browser_screenshot hanya untuk memeriksa tampilan visual.";
 
 fn tools() -> Value {
     let obj = |props: Value, required: &[&str]| json!({ "type": "object", "properties": props, "required": required });
     json!([
-        { "name": "browser_navigate", "description": "Buka URL lokal (http://localhost:PORT/...) atau situs publik (https://...) di browser Vanta; panel browser dibuka bila tertutup. Hasil: url dan judul halaman.",
+        { "name": "browser_navigate", "description": "Buka URL lokal (http://localhost:PORT/...) atau situs publik (https://...) di browser Vanta; panel browser dibuka bila tertutup. Hasil: isi halaman beserta ref @eN, tidak perlu snapshot lagi.",
           "inputSchema": obj(json!({ "url": { "type": "string" } }), &["url"]) },
         { "name": "browser_status", "description": "URL, judul, ukuran viewport, dan ringkasan error console/network halaman yang sedang terbuka.", "inputSchema": obj(json!({}), &[]) },
-        { "name": "browser_snapshot", "description": "Snapshot ringkas halaman: daftar elemen interaktif dengan ref pendek (@e1, @e2, ...), ringkasan error console/network, dan teks terlihat. Gunakan ref @eN pada browser_click/type/hover/select/html.",
-          "inputSchema": obj(json!({ "interactiveOnly": { "type": "boolean" }, "maxText": { "type": "integer" } }), &[]) },
+        { "name": "browser_snapshot", "description": "Baca halaman sebagai teks berurutan: judul, isi, dan kontrol dengan ref (@e1 [button] \"Simpan\"). Bila dialog terbuka, hanya isi dialog. Ref tetap berlaku selama elemennya ada. selector membatasi ke satu bagian.",
+          "inputSchema": obj(json!({ "selector": { "type": "string" }, "interactiveOnly": { "type": "boolean" }, "maxText": { "type": "integer" } }), &[]) },
         { "name": "browser_html", "description": "outerHTML elemen (ref @eN atau selector CSS) atau seluruh body bila kosong; dipotong 20.000 karakter.",
           "inputSchema": obj(json!({ "selector": { "type": "string" } }), &[]) },
-        { "name": "browser_click", "description": "Klik elemen berdasarkan ref (@e1) dari browser_snapshot atau selector CSS.", "inputSchema": obj(json!({ "selector": { "type": "string" } }), &["selector"]) },
+        { "name": "browser_click", "description": "Klik elemen (ref @e1 atau selector CSS), tunggu halaman tenang, lalu kembalikan isi terbaru beserta ref.", "inputSchema": obj(json!({ "selector": { "type": "string" } }), &["selector"]) },
         { "name": "browser_hover", "description": "Arahkan kursor (hover) ke elemen berdasarkan ref (@e1) atau selector CSS.", "inputSchema": obj(json!({ "selector": { "type": "string" } }), &["selector"]) },
-        { "name": "browser_type", "description": "Isi input/textarea (ref @e1 atau selector CSS) dengan teks; clear=false untuk menambah tanpa menghapus; submit=true menekan Enter / mengirim form.",
+        { "name": "browser_type", "description": "Isi input/textarea (ref @e1 atau selector CSS) dengan teks; clear=false untuk menambah tanpa menghapus; submit=true mengirim form dan mengembalikan isi terbaru.",
           "inputSchema": obj(json!({ "selector": { "type": "string" }, "text": { "type": "string" }, "submit": { "type": "boolean" }, "clear": { "type": "boolean" } }), &["selector", "text"]) },
-        { "name": "browser_select", "description": "Pilih opsi pada elemen <select> (ref @e1 atau selector CSS) berdasarkan value atau teks label.",
+        { "name": "browser_select", "description": "Pilih opsi pada elemen <select> (ref @e1 atau selector CSS) berdasarkan value atau teks label; mengembalikan isi terbaru.",
           "inputSchema": obj(json!({ "selector": { "type": "string" }, "value": { "type": "string" } }), &["selector", "value"]) },
-        { "name": "browser_press", "description": "Tekan tombol keyboard (Enter, Escape, Tab, ArrowDown, dll.) pada elemen aktif atau target (ref @e1 / selector CSS).",
+        { "name": "browser_press", "description": "Tekan tombol keyboard (Enter, Escape, Tab, ArrowDown, dll.) pada elemen aktif atau target (ref @e1 / selector CSS); mengembalikan isi terbaru.",
           "inputSchema": obj(json!({ "key": { "type": "string" }, "selector": { "type": "string" } }), &["key"]) },
         { "name": "browser_scroll", "description": "Gulir halaman (direction: up/down/left/right/top/bottom, amount piksel) atau gulir hingga elemen (ref @e1 / selector CSS) terlihat.",
           "inputSchema": obj(json!({ "direction": { "type": "string", "enum": ["up", "down", "left", "right", "top", "bottom"] }, "amount": { "type": "integer" }, "selector": { "type": "string" } }), &[]) },
-        { "name": "browser_wait", "description": "Tunggu hingga elemen (ref @e1 / selector CSS) terlihat atau teks tertentu muncul di halaman (default 10 detik, maks 30 detik).",
+        { "name": "browser_wait", "description": "Tunggu hingga elemen (ref @e1 / selector CSS) terlihat atau teks tertentu muncul di halaman (default 10 detik, maks 30 detik); mengembalikan isi terbaru.",
           "inputSchema": obj(json!({ "selector": { "type": "string" }, "text": { "type": "string" }, "timeoutMs": { "type": "integer" } }), &[]) },
         { "name": "browser_console", "description": "Baca log console (error, warn, info, log, uncaught exception, unhandled rejection) yang tertangkap sejak halaman dimuat.",
           "inputSchema": obj(json!({ "level": { "type": "string", "enum": ["all", "error", "warn", "info", "log"] }, "limit": { "type": "integer" }, "clear": { "type": "boolean" } }), &[]) },
         { "name": "browser_network", "description": "Baca daftar request fetch/XHR beserta status HTTP dan durasinya; failedOnly=true hanya menampilkan error/4xx/5xx.",
           "inputSchema": obj(json!({ "failedOnly": { "type": "boolean" }, "limit": { "type": "integer" }, "clear": { "type": "boolean" } }), &[]) },
-        { "name": "browser_screenshot", "description": "Ambil tangkapan layar PNG viewport aktif (atau elemen tertentu / fullPage=true) untuk verifikasi visual.",
+        { "name": "browser_screenshot", "description": "Gambar viewport (atau elemen / fullPage=true) beserta isi teks dan ref-nya. Hanya untuk memeriksa tampilan; untuk membaca atau mengoperasikan halaman cukup browser_snapshot.",
           "inputSchema": obj(json!({ "selector": { "type": "string" }, "fullPage": { "type": "boolean" } }), &[]) },
         { "name": "browser_viewport", "description": "Ubah mode ukuran layar responsif browser (preset: fit/desktop, tablet, mobile, atau lebar/tinggi kustom).",
           "inputSchema": obj(json!({ "preset": { "type": "string", "enum": ["fit", "desktop", "tablet", "mobile"] }, "width": { "type": "integer" }, "height": { "type": "integer" } }), &[]) },
@@ -778,7 +778,7 @@ mod tests {
                 assert!(names.insert(name), "duplicate tool name");
             }
         }
-        for name in ["studio_read", "studio_apply", "studio_screenshot", "studio_export", "terminal_list", "terminal_open", "terminal_read", "terminal_command", "ssh_command",
+        for name in ["studio_read", "studio_apply", "studio_screenshot", "studio_export", "studio_image", "terminal_list", "terminal_open", "terminal_read", "terminal_command", "ssh_command",
             "terminal_split", "terminal_rename", "terminal_close", "sftp_list", "sftp_upload", "sftp_download",
             "sftp_mkdir", "sftp_rename", "sftp_delete", "tunnel_open", "tunnel_list", "tunnel_close",
             "database_connect", "database_query", "settings_get", "settings_set",

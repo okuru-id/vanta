@@ -72,7 +72,15 @@ test("long agent answers are stubbed offscreen and rehydrated when visible", asy
     assert.equal(cmd, "chat_history_page");
     const { before, visibleFrom: start = 0 } = args;
     if (before != null) reads.push([start, before]);
-    return new TextEncoder().encode(JSON.stringify({ start, entries: saved.slice(start, before) })).buffer;
+    // Rust returns previews in the initial index and full text on explicit page reads.
+    const entries = saved.slice(start, before);
+    if (before == null) {
+      for (let i = 0; i < entries.length - 128; i++) {
+        const entry = entries[i];
+        entries[i] = { ...entry, text: entry.text.slice(0, 160), pendingContent: true };
+      }
+    }
+    return new TextEncoder().encode(JSON.stringify({ start, entries })).buffer;
   } } };
   t.after(() => { delete globalThis.window; });
   const long = i => ({ role: "agent", text: `answer ${i} ` + "x".repeat(5000), promptTokens: i });
