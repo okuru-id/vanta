@@ -4,6 +4,20 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.3.7] - 2026-12-23
+
+### Diubah
+
+- **Peringkasan otomatis riwayat agent kini mati secara bawaan**, juga setelah memperbarui dari 0.3.6. Aktifkan lewat **Pengaturan → Keamanan → Ringkas riwayat lama otomatis** bila ingin database tetap kecil. Riwayat yang sudah diringkas 0.3.6 hanya bisa kembali dari backup yang lebih lama.
+- **Bersihkan riwayat lama** kini menjelaskan bahwa pesan yang sangat panjang juga dipotong permanen, bukan hanya isi tool.
+- Memasang master password menghapus salinan pengaman database yang belum terenkripsi.
+
+### Diperbaiki
+
+- **Pemulihan database yang gagal tidak lagi merusak data yang ada**: backup diperiksa dan dicoba dibuka sebelum database aktif diganti, dan database lama dipasang kembali bila penggantinya gagal dibuka.
+- **Database sebelum pemulihan disimpan** sebagai `vanta-before-restore-….db` di folder konfigurasi (3 salinan terakhir) dan bisa dipilih lagi lewat **Pulihkan…**. Tanpa master password, salinan ini memuat rahasia tanpa enkripsi.
+- Backup lama yang dipulihkan tidak lagi langsung diringkas saat Vanta dibuka.
+
 ## [0.3.6] - 2026-12-23
 
 ### Ditambahkan
@@ -466,6 +480,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.3.7]: https://github.com/okuru-id/vanta/compare/v0.3.6...v0.3.7
 [0.3.6]: https://github.com/okuru-id/vanta/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/okuru-id/vanta/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/okuru-id/vanta/compare/v0.3.3...v0.3.4
