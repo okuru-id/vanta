@@ -2,13 +2,15 @@
 import { type ShallowRef, computed, defineAsyncComponent, markRaw, toRaw, nextTick, onBeforeUnmount, onMounted, onDeactivated, ref, shallowReactive, shallowRef, watch } from "vue";
 import { useEventListener } from "@vueuse/core";
 import {
-  Square, Circle, RectangleHorizontal, TextCursorInput, CreditCard, Pill, Smile, ChevronRight, ClipboardPaste, Component, Copy, Files, Frame, Hand, ImagePlus, Keyboard, Layers, Library, LoaderCircle, Maximize, Minus, MousePointer2,
-  PenTool, Play, Plus, Redo2, ScanSearch, Shapes, SlidersHorizontal, Sparkles, Type, Undo2, Workflow,
+  Smile, ChevronDown, ChevronRight, ClipboardPaste, Component, Copy, Files, Frame, Hand, ImagePlus, Keyboard, Layers, Library, LoaderCircle, Maximize, Minus, MousePointer2,
+  PenTool, Play, Plus, Redo2, ScanSearch, Pin, Fullscreen, SlidersHorizontal, Sparkles, Type, Undo2, Workflow,
 } from "@lucide/vue";
 import StudioDock, { type Side } from "./StudioDock.vue";
 import StudioToolMenu from "./StudioToolMenu.vue";
+import StudioShapeIcon from "./StudioShapeIcon.vue";
+import StudioShapePicker from "./StudioShapePicker.vue";
 import StudioShapes from "./StudioShapes.vue";
-import { framePresets, shapeIcons, drawingKind, drawingLabels, isPreset, presets, type DrawingKind } from "@/lib/studioShapes";
+import { createDrawing, drawingLabels, framePresets, shapeKeys, shapeSize, type DrawingKind } from "@/lib/studioShapes";
 import { layerActivity, type CursorActivity } from "@/lib/studioCursor";
 import { toast } from "vue-sonner";
 import { Button } from "@/components/ui/button";
@@ -22,16 +24,17 @@ import { useDb } from "@/lib/db";
 import { t } from "@/lib/i18n";
 import { isMac } from "@/lib/os";
 import { FONTS, font, fontLigatures, isDark } from "@/lib/theme";
-import { createTextMeasurer } from "@/lib/studioStyle";
+import { createTextMeasurer, textRuns } from "@/lib/studioStyle";
 import { provideStudioAssets } from "@/lib/studioAssets";
-import { mediaContainer, placeImages, projectImages, readImage, replaceImage } from "@/lib/studioMedia";
+import { dataFile, decodeBase64, mediaContainer, placeImages, projectImages, readImage, replaceImage, type ImportedImage } from "@/lib/studioMedia";
 import { invoke } from "@tauri-apps/api/core";
 import { relativeLuminance } from "@/lib/themePalettes";
-import { createStudioTools, type StudioImageInput, type StudioRequest, type StudioTarget } from "@/lib/studioAgent";
+import { captureDesign } from "@/lib/studioScreenshot";
+import { createStudioTools, type StudioAgentPresence, type StudioImageInput, type StudioRequest, type StudioTarget } from "@/lib/studioAgent";
 import {
-  arrange, bounds, cloneLayers, copyLayers, defaultLayout, groupLayers, hugsText, layer, layout, moveLayers, newProject,
+  arrange, bounds, center, cloneLayers, copyLayers, defaultLayout, groupLayers, hugsText, layer, layout, moveLayers, newProject,
   pasteLayers, patchLayer, pick, remapFlow, reorder, roots, subtree, ungroup,
-  toLocal, type Box, type Axis, type CanvasOptions, type Interaction, type Layer, type Point, type PrototypeFlow, type StudioImage, type StudioProject, type StudioStyle, type View,
+  toLocal, type Box, type Axis, type CanvasOptions, type Interaction, type Layer, type Point, type PrototypeFlow, type StudioImage, type StudioProject, type SceneItem, type StudioStyle, type View,
 } from "@/lib/studio";
 import { cleanFlow, connect, prototypeGraph, setLink } from "@/lib/studioPrototype";
 import {
@@ -41,20 +44,21 @@ import {
 import StudioLoading from "./StudioLoading.vue";
 import StudioCanvas from "./StudioCanvas.vue";
 import StudioCodeDialog from "./StudioCodeDialog.vue";
-import type { StudioFormat } from "@/lib/studioExport";
+import { fileName, type ImageFormat, type StudioFormat } from "@/lib/studioExport";
 import StudioComponentControls from "./StudioComponentControls.vue";
 import StudioDocuments from "./StudioDocuments.vue";
 import StudioInspector from "./StudioInspector.vue";
 import StudioImporter from "./StudioImporter.vue";
 import StudioLayers from "./StudioLayers.vue";
 import StudioLibrary from "./StudioLibrary.vue";
+import StudioPlane from "./StudioPlane.vue";
 import StudioPanels from "./StudioPanels.vue";
 import StudioPresentation from "./StudioPresentation.vue";
 import StudioPrototype from "./StudioPrototype.vue";
 import StudioStyleDialog from "./StudioStyleDialog.vue";
 
 const StudioIcons = defineAsyncComponent(() => import("./StudioIcons.vue"));
-const props = defineProps<{ project: string; width: number; activity?: StudioRequest }>();
+const props = defineProps<{ project: string; width: number; agents: StudioAgentPresence[] }>();
 const emit = defineEmits<{ implement: [format: StudioFormat] }>();
 const panel = defineModel<string>("panel", { required: true });
 // Agent chat: a left panel on wide layouts, the "agent" tab when stacked.
@@ -85,6 +89,9 @@ const assets = provideStudioAssets(project, projectKey);
 const importer = ref<InstanceType<typeof StudioImporter>>();
 const images = computed(() => [...projectImages(project.value.files).values()].filter(image => image.format !== "lucide"));
 const shapesOpen = ref(false);
+const shapeMenu = ref(false);
+const focused = ref(false);
+function toggleFocus() { focused.value = !focused.value; canvas.value?.focus(); }
 const toolbarSide = useDb<Side>("vanta-studio-toolbar-side", "bottom");
 const drawing = ref<DrawingKind>();
 const icons = ref<"insert" | "replace">();
@@ -166,11 +173,11 @@ interface Session {
   future: Snapshot[];
 }
 const sessions = new Map<string, Session>();
-const session = computed(() => {
-  const id = page.value.id;
+function sessionOf(id: string) {
   if (!sessions.has(id)) sessions.set(id, shallowReactive({ view: shallowRef<View | null>(null), selection: [], past: [], future: [] }));
   return sessions.get(id)!;
-});
+}
+const session = computed(() => sessionOf(page.value.id));
 const selection = computed(() => session.value.selection);
 const selected = computed(() => scene.value.filter(l => selection.value.includes(l.id)));
 const target = computed<StudioTarget>(() => ({
@@ -185,44 +192,125 @@ function exportFont(item: Layer) {
   const family = FONTS[item.fontFamily ?? (font.value as keyof typeof FONTS)]?.family.replace(/"/g, "'");
   return family && family !== "system-ui" ? `${family}, ${family.replace(" Variable", "")}, system-ui, sans-serif` : family;
 }
+const exportItems = computed(() => selected.value.filter(l => !l.concealed));
+const exportArea = computed(() => exportItems.value.length ? bounds(exportItems.value) : undefined);
+const exporting = ref(false);
+async function exportImage(format: ImageFormat, scale = 1) {
+  const surface = canvas.value, area = exportArea.value;
+  if (!surface || !area || exporting.value) return;
+  const ids = exportItems.value.map(l => l.id), source = layers.value;
+  const filename = fileName(active.value?.name ?? page.value.name, format);
+  exporting.value = true;
+  try {
+    surface.prepareForTool();
+    await assets.ready();
+    await nextTick();
+    const data = format === "png" ? await surface.screenshot(area, { ids: subtree(source, ids), scale })
+      : (await import("@/lib/studioSvg")).exportSvg(source, ids, area, {
+        family: exportFont, source: assets.source, runs: item => textRuns(item, exportFont(item)),
+      });
+    if (await invoke<boolean>("save_studio_image", { filename, data })) toast.success(t("Gambar tersimpan", "Image saved"));
+  } catch (error) {
+    if (error === "already_exists") toast.error(t("File sudah ada. Pilih nama baru.", "File exists. Choose a new name."));
+    else if (error === "invalid_name") toast.error(t(`Gunakan ekstensi .${format}`, `Use the .${format} extension`));
+    else if (error === "too_large") toast.error(t("Gambar melebihi 50 MiB.", "Image exceeds 50 MiB."));
+    else toast.error(t("Gagal mengekspor gambar", "Could not export image"));
+  } finally { exporting.value = false; }
+}
+const transferring = ref(false);
+let closed = false;
+onBeforeUnmount(() => { closed = true; });
+async function saveDocument() {
+  if (transferring.value) return;
+  const { id, name } = file.value;
+  transferring.value = true;
+  try {
+    const { exportDocument } = await import("@/lib/studioDocument");
+    const { data, count } = await exportDocument(project.value, id, async images => {
+      images.forEach(assets.source);
+      await assets.ready();
+      return images.map(assets.source);
+    });
+    if (await invoke<boolean>("save_studio_document", { filename: fileName(name, "json"), data })) {
+      toast.success(t("Dokumen tersimpan", "Document saved"), { description: count > 1
+        ? t(`Termasuk ${count - 1} file lain yang memuat komponennya.`, `Includes ${count - 1} more file(s) that define its components.`) : undefined });
+    }
+  } catch (error) {
+    if (error === "already_exists") toast.error(t("File sudah ada. Pilih nama baru.", "File exists. Choose a new name."));
+    else if (error === "invalid_name") toast.error(t("Gunakan ekstensi .json", "Use the .json extension"));
+    else if (error === "too_large") toast.error(t("Dokumen melebihi 100 MiB.", "Document exceeds 100 MiB."));
+    else toast.error(t("Gagal mengekspor dokumen", "Could not export document"));
+  } finally { transferring.value = false; }
+}
+async function openDocument(source: File) {
+  if (transferring.value) return;
+  transferring.value = true;
+  try {
+    const { documentLimit, linkAssets, parseDocument } = await import("@/lib/studioDocument");
+    if (source.size > documentLimit) throw new Error("too_large");
+    const { files, styles, assets: rows } = parseDocument(await source.text(), Object.keys(FONTS));
+    const batch: ImportedImage[] = [];
+    for (const row of rows) batch.push(await readImage(dataFile(row.source, "Image")));
+    const images = await assets.store(batch, () => !closed);
+    if (!images) return;
+    linkAssets(files, new Map(rows.map((row, i) => [row.assetId, images[i]])));
+    const names = new Set(project.value.files.map(f => f.name));
+    for (const item of files) {
+      const base = item.name;
+      for (let index = 2; names.has(item.name); index++) item.name = `${base} ${index}`;
+      names.add(item.name);
+    }
+    project.value.styles = [...project.value.styles ?? [], ...styles];
+    project.value.files = [...project.value.files, ...files];
+    // Leave the page alone when the user started a gesture or presentation meanwhile.
+    if (canImport()) project.value.fileId = files[0].id;
+    toast.success(t(`“${files[0].name}” diimpor`, `Imported “${files[0].name}”`));
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "";
+    toast.error(t("Impor dibatalkan. Desain Anda tidak berubah.", "Import canceled. Your designs are unchanged."), { description:
+      reason === "too_large" ? t("Dokumen atau gambarnya terlalu besar.", "The document or one of its images is too large.")
+      : reason === "version" ? t("Dokumen dibuat oleh versi Vanta yang berbeda. Perbarui Vanta, lalu coba lagi.", "The document comes from a different Vanta version. Update Vanta and try again.")
+      : t("Berkas bukan dokumen Vanta Studio yang utuh, atau asetnya gagal disimpan.", "The file is not a complete Vanta Studio document, or its assets could not be saved.") });
+  } finally { transferring.value = false; }
+}
 const canCreate = computed(() => canCreateComponent(layers.value, selection.value));
 const instanceTexts = computed(() => active.value?.instance
   ? scene.value.filter(l => l.instanceRoot === active.value?.id && l.kind === "text") : []);
 const canGroup = computed(() => selected.value.length > 1 && selected.value.every(l => l.parent === selected.value[0].parent));
 const parentLayer = computed(() => layers.value.find(l => l.id === active.value?.parent));
-function findContainer(sources: string[] = []) {
-  let item = active.value;
+function findContainer(sources: string[] = [], item = active.value, all = layers.value) {
   let target: Layer | undefined;
   while (item) {
     if (item.instance || item.component && sources.length && wouldRecurse(mains.value, item.id, sources)) target = undefined;
     else if (!target && (item.kind === "frame" || item.autoLayout)) target = item;
     const parent = item.parent;
-    item = layers.value.find(l => l.id === parent);
+    item = all.find(l => l.id === parent);
   }
   return target;
 }
 watch(() => page.value.id, () => { hand.value = false; }, { flush: "post" });
 
-function snapshot(style?: StyleEdit): Snapshot {
-  return { layers: layers.value, selection: selection.value, style, flow: page.value.flow };
+function snapshot(style?: StyleEdit, doc = page.value): Snapshot {
+  return { layers: doc.layers, selection: sessionOf(doc.id).selection, style, flow: doc.flow };
 }
 function select(ids: string[]) {
   session.value.selection = ids;
   canvas.value?.focus();
 }
-function commit(next: Layer[], ids = selection.value, merge = false, style?: StyleEdit, flow = page.value.flow) {
-  if (next === layers.value && !style && flow === page.value.flow) return;
-  const state = session.value;
+function commit(next: Layer[], ids = selection.value, merge = false, style?: StyleEdit, flow = page.value.flow, doc = page.value) {
+  if (next === doc.layers && !style && flow === doc.flow) return;
+  const state = sessionOf(doc.id);
   const inverse = style && editStyle(project.value, style);
   if (style && !inverse) return;
-  if (!merge) state.past = [...state.past.slice(-79), snapshot(inverse)];
+  if (!merge) state.past = [...state.past.slice(-79), snapshot(inverse, doc)];
   state.future = [];
-  if (next !== layers.value || style) {
-    page.value.layers = recordOverrides(layers.value, next);
-    refreshLibrary(project.value, page.value, textMetrics.measure, !!style);
+  if (next !== doc.layers || style) {
+    doc.layers = recordOverrides(doc.layers, next);
+    refreshLibrary(project.value, doc, textMetrics.measure, !!style);
   }
-  page.value.flow = cleanFlow(scene.value, flow);
-  state.selection = roots(scene.value, ids);
+  const items = doc === page.value ? scene.value : layout(doc.layers);
+  doc.flow = cleanFlow(items, flow);
+  state.selection = roots(items, ids);
 }
 function changeFlow(flow: PrototypeFlow) {
   commit(layers.value, selection.value, false, undefined, flow);
@@ -243,44 +331,82 @@ function commitCopies(result: { layers: Layer[]; ids: string[]; remap: Map<strin
   commit(result.layers, result.ids, false, undefined, copied
     ? { start: flow?.start, links: { ...flow?.links, ...copied.links } } : flow);
 }
-const studioTools = createStudioTools();
-async function runStudioTool(request: StudioRequest, name: string, args: unknown) {
-  const surface = canvas.value, source = layers.value;
-  surface?.prepareForTool();
-  if (!surface || surface.isBusy()) throw new Error("Canvas is busy. Retry after loading or the current gesture.");
-  const result = await studioTools({
-    target: target.value, layers: source, fontFamily: exportFont, importImages,
-    async screenshot(area) {
+const visibleAgents = computed(() => props.agents.filter(({ request }) => request.pageId === page.value.id));
+const busyDocuments = computed(() => new Set(props.agents.flatMap(({ request }) => [request.fileId, request.pageId])));
+// Renders a page that is not open, mounted only while it is captured.
+const offscreen = shallowRef<SceneItem[]>();
+const offscreenPlane = ref<HTMLElement>();
+let captures: Promise<unknown> = Promise.resolve();
+function capturePage(items: SceneItem[], area: Box) {
+  const job = captures.then(async () => {
+    offscreen.value = items.filter(item => !item.concealed);
+    try {
       await nextTick();
       await assets.ready();
       await nextTick();
-      const data = await surface.screenshot(area);
-      if (surface !== canvas.value || source !== layers.value || surface.isBusy()) {
-        throw new Error("Design changed during capture. Call studio_read again.");
-      }
-      return data;
+      if (!offscreenPlane.value) throw new Error("Studio closed during capture.");
+      return await captureDesign(offscreenPlane.value, area);
+    } finally { offscreen.value = undefined; }
+  });
+  captures = job.catch(() => {});
+  return job;
+}
+// Editing a file replaces its object, so look the page up again after every await.
+function requestPage({ fileId, pageId }: StudioRequest) {
+  const owner = project.value.files.find(f => f.id === fileId);
+  const doc = owner?.pages.find(p => p.id === pageId);
+  if (!owner || !doc) throw new Error("The Studio page was deleted. Tell the user to open another page and send a new request.");
+  return { owner, doc };
+}
+const studioTools = createStudioTools();
+async function runStudioTool(request: StudioRequest, name: string, args: unknown) {
+  const { owner, doc } = requestPage(request);
+  const source = doc.layers;
+  const surface = doc === page.value ? canvas.value : undefined;
+  if (doc === page.value) {
+    surface?.prepareForTool();
+    if (!surface || surface.isBusy()) throw new Error("Canvas is busy. Retry after loading or the current gesture.");
+  }
+  const { requestId } = request;
+  const result = await studioTools({
+    target: { ...request, file: owner.name, page: doc.name }, layers: source, fontFamily: exportFont,
+    importImages: input => importImages(input, request),
+    async screenshot(area) {
+      if (!surface) return capturePage(layout(source), area);
+      await nextTick();
+      await assets.ready();
+      await nextTick();
+      return surface.screenshot(area);
     },
     mains: mains.value, styles: styles.value, fonts: Object.keys(FONTS),
   }, request, name, args, (next, ids) => {
-    const previous = new Map(source.map(item => [item.id, item]));
+    const { doc } = requestPage(request);
+    const previous = new Map(doc.layers.map(item => [item.id, item]));
     const added = next.filter(item => !previous.has(item.id)).map(item => item.id);
-    commit(next, ids);
-    if (props.activity?.requestId === request.requestId) {
+    const opened = doc === page.value;
+    const before = new Map(opened ? scene.value.map(item => [item.id, item]) : []);
+    // Several agents would fight over the selection and camera. Leave both to the user.
+    const alone = visibleAgents.value.length < 2;
+    commit(next, opened && !alone ? selection.value : ids, false, undefined, doc.flow, doc);
+    if (opened) {
       const actions = new Map<string, CursorActivity>();
       const touched = new Set(ids);
       for (const item of next) {
         if (touched.has(item.id)) actions.set(item.id, layerActivity(previous.get(item.id), item));
       }
-      surface.showAgentEdit({ ids, added, actions });
+      canvas.value?.showAgentEdit(requestId, { ids, added, actions, before });
+      if (alone) {
+        // Show new artboards whole, then keep the camera still while their sections are built.
+        const artboards = selected.value.filter(item => !item.depth && added.includes(item.id));
+        if (artboards.length) canvas.value?.fit(artboards);
+        else canvas.value?.reveal(selected.value);
+      }
     }
-    if (added.length && selected.value.length) canvas.value?.fit(selected.value);
-    else canvas.value?.reveal(selected.value);
+    return { layers: doc.layers, mains: mains.value, styles: styles.value };
   });
-  if (props.activity?.requestId === request.requestId) {
-    if (name === "studio_read") surface.showAgentTool("read");
-    if (name === "studio_screenshot") surface.showAgentTool("capture");
-    if (name === "studio_export") surface.showAgentTool("code");
-  }
+  if (name === "studio_read") surface?.showAgentTool(requestId, "read");
+  if (name === "studio_screenshot") surface?.showAgentTool(requestId, "capture");
+  if (name === "studio_export") surface?.showAgentTool(requestId, "code");
   return result;
 }
 defineExpose({ target, chatHost, chatVisible, runStudioTool, insertImage, showCode: () => { codeOpen.value = !!active.value; } });
@@ -314,6 +440,7 @@ function patch(change: Partial<Layer>, merge = false) {
   commit(next, selection.value, merge);
 }
 async function editText(id: string) {
+  focused.value = false;
   panel.value = "design";
   const root = scene.value.find(l => l.id === id)?.instanceRoot;
   select([root ?? id]);
@@ -388,53 +515,64 @@ function stack(step: 1 | -1) {
 
 function chooseShape(kind: DrawingKind) {
   setHand(false);
-  lastShape.value = kind;
+  shapeMenu.value = false;
+  if (kind !== "frame" && kind !== "text") lastShape.value = kind;
   drawing.value = kind;
 }
-function drawShape(box: Box, start: Point) {
+// Readable text or icon color on the container, or on the canvas itself.
+function inkOn(parent?: Layer) {
+  const dark = parent?.fill.startsWith("#") && parent.fillOpacity !== 0 ? relativeLuminance(parent.fill) < .22 : isDark.value;
+  return dark ? "#f1f5f9" : "#1e293b";
+}
+function drawShape(drawn: Box | undefined, start: Point) {
   const kind = drawing.value;
   if (!kind) return;
   const { parent } = mediaContainer(scene.value, start);
-  const item = layer(drawingKind(kind), drawingLabels()[kind], 0, 0, parent?.id);
-  if (kind === "rectangle") item.radius = 0;
-  if (isPreset(kind)) Object.assign(item, structuredClone(presets[kind]));
-  insert({ ...item, ...toLocal(box, parent) });
+  const size = shapeSize(kind);
+  const box = toLocal(drawn ?? { x: start.x - size.width / 2, y: start.y - size.height / 2, ...size }, parent);
+  // Whole pixels keep edges sharp. Lines keep their exact end points.
+  if (!box.rotation && !["line", "arrow", "doubleArrow"].includes(kind)) {
+    const right = Math.round(box.x + box.width), bottom = Math.round(box.y + box.height);
+    box.x = Math.round(box.x);
+    box.y = Math.round(box.y);
+    box.width = Math.max(1, right - box.x);
+    box.height = Math.max(1, bottom - box.y);
+  }
+  const [item, ...children] = createDrawing(kind, box, parent?.id);
+  if (kind === "text") Object.assign(item, { fill: inkOn(parent), heightMode: "hug", widthMode: drawn ? "fixed" : "hug" });
+  insert(item, children);
+  if (kind === "text") void editText(item.id);
+  else if (!prototyping.value && !(stacked.value && chat.value)) panel.value = "design";
 }
-function insert(item: Layer) {
+function insert(item: Layer, children: Layer[] = []) {
   hand.value = false;
   drawing.value = undefined;
-  commit([...layers.value, item], [item.id]);
+  commit([...layers.value, item, ...children], [item.id]);
   canvas.value?.focus();
 }
 function canImport() { return !!canvas.value && !canvas.value.isBusy() && !presenting.value; }
-function decodeBase64(data: string) {
-  const bin = atob(data);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return bytes;
-}
 // Agent studio_image: read a local file or base64 payload, store the asset and
-// place the layer. Revalidates the page after every await so a concurrent edit
-// aborts instead of overwriting the user's changes.
-async function importImages(input: StudioImageInput) {
-  const source = layers.value;
-  const current = () => layers.value === source && canImport();
+// place the layer. Appends to the layers present after the awaits, so edits made
+// by the user or another agent in the meantime are kept.
+async function importImages(input: StudioImageInput, request: StudioRequest) {
+  const editable = () => requestPage(request).doc !== page.value || canImport();
   const file = input.path
     ? new File([await invoke<ArrayBuffer>("agent_read_file", { path: input.path })], input.name || input.path.split(/[\\\\/]/).pop() || "Image")
     : new File([decodeBase64(input.data!)], input.name || "Image", { type: input.mimeType });
   const batch = [await readImage(file)];
-  if (!current()) throw new Error("Design changed during import. Call studio_read again.");
-  const images = await assets.store(batch, current);
-  if (!images || !current()) throw new Error("Design changed during import. Call studio_read again.");
-  const container = findContainer();
-  const center = container ? { x: container.width / 2, y: container.height / 2 } : canvas.value!.midpoint();
-  const items = placeImages(images, center, container);
-  return { layers: [...source, ...items], selected: items.map(item => item.id) };
+  const images = editable() ? await assets.store(batch, editable) : undefined;
+  if (!images || !editable()) throw new Error("Canvas is busy. Retry after the current gesture.");
+  const { doc } = requestPage(request);
+  const ids = sessionOf(doc.id).selection;
+  const container = findContainer([], ids.length === 1 ? doc.layers.find(l => l.id === ids[0]) : undefined, doc.layers);
+  const middle = container ? { x: container.width / 2, y: container.height / 2 } : doc === page.value ? canvas.value!.midpoint()
+    : doc.layers.length ? center(bounds(layout(doc.layers))) : { x: 0, y: 0 };
+  const items = placeImages(images, middle, container);
+  return { layers: [...doc.layers, ...items], selected: items.map(item => item.id) };
 }
 // Data URL from a browser screenshot or chat image, inserted through the normal importer.
 async function insertImage(url: string, name: string) {
-  const blob = await (await fetch(url)).blob();
-  const file = new File([blob], name || "Screenshot.png", { type: blob.type });
+  const file = dataFile(url, name || "Screenshot.png");
   for (let attempt = 0; attempt < 100 && !canImport(); attempt++) {
     await new Promise(resolve => setTimeout(resolve, 100));
   }
@@ -452,9 +590,7 @@ function insertImages(images: StudioImage[], point?: Point) {
   const container = findContainer();
   const { parent, center } = point ? mediaContainer(scene.value, point) :
     { parent: container, center: container ? { x: container.width / 2, y: container.height / 2 } : canvas.value!.midpoint() };
-  const dark = parent?.fill.startsWith("#") && parent.fillOpacity !== 0 ? relativeLuminance(parent.fill) < .22 : isDark.value;
-  const ink = dark ? "#f1f5f9" : "#1e293b";
-  const items = placeImages(images, center, parent, ink);
+  const items = placeImages(images, center, parent, inkOn(parent));
   hand.value = false;
   drawing.value = undefined;
   commit([...layers.value, ...items], items.map(item => item.id));
@@ -467,16 +603,6 @@ function addFrame(name = "Mobile", width = 390, height = 844) {
   const item = { ...layer("frame", name, box ? Math.ceil(box.x + box.width) + 64 : 0, 0), width, height };
   insert(item);
   canvas.value?.fit([item]);
-}
-function addText() {
-  const parent = findContainer();
-  const item = layer("text", t("Teks", "Text"), 0, 0, parent?.id);
-  if (!parent && isDark.value) item.fill = "#f1f5f9";
-  const mid = parent ? { x: parent.width / 2, y: parent.height / 2 } : canvas.value!.midpoint();
-  item.x = Math.round(mid.x - item.width / 2);
-  item.y = Math.round(mid.y - item.height / 2);
-  insert(item);
-  canvas.value?.reveal(selected.value);
 }
 function createComponent() {
   if (!canCreate.value) return;
@@ -554,39 +680,19 @@ const menuSide = computed(() => ({ bottom: "top", top: "bottom", left: "right", 
 const pointerTools = computed(() => [
   { label: t("Pilih", "Select"), icon: MousePointer2, shortcut: "V", checked: !hand.value && !drawing.value, run: () => setHand(false) },
   { label: t("Geser", "Pan"), icon: Hand, shortcut: "H", checked: hand.value, run: () => setHand(true) },
+  { label: t("Salin", "Copy"), icon: Copy, shortcut: modifier + "+C", divider: true, disabled: !selection.value.length, run: copy },
+  { label: t("Tempel", "Paste"), icon: ClipboardPaste, shortcut: modifier + "+V", disabled: !clipboard.value, run: paste },
 ]);
 const frameTools = framePresets.map(([name, w, h, icon]) => ({
   label: name, icon, shortcut: w + " × " + h, run: () => addFrame(name, w, h),
 }));
 const lastShape = ref<DrawingKind>("rectangle");
-const drawingIcons = { rectangle: Square, ellipse: Circle, ...shapeIcons,
-  button: RectangleHorizontal, pill: Pill, input: TextCursorInput, card: CreditCard };
-const shapeKeys: Partial<Record<DrawingKind, string>> = { rectangle: "R", ellipse: "O", line: "L", arrow: "Shift+L" };
-function shapeItems(kinds: DrawingKind[]) {
-  const labels = drawingLabels();
-  return kinds.map(kind => ({ label: labels[kind], icon: drawingIcons[kind], shortcut: shapeKeys[kind],
-    checked: lastShape.value === kind, run: () => chooseShape(kind) }));
-}
-const shapeTools = computed(() => [
-  ...shapeItems(["rectangle", "line", "arrow", "ellipse", "triangle", "star"]),
-  { label: t("Panel bentuk", "Shapes panel"), icon: Shapes, divider: true, checked: shapesOpen.value,
-    run: () => { shapesOpen.value = !shapesOpen.value; } },
-]);
-const shapeGroups = computed(() => [
-  { label: "UI/UX", icon: CreditCard, items: shapeItems(["button", "pill", "input", "card", "tooltip", "tag", "bookmark", "ribbon"]) },
-  { label: t("Bentuk lainnya", "More shapes"), icon: Shapes,
-    items: shapeItems(["diamond", "pentagon", "hexagon", "octagon", "cross", "chevron", "doubleArrow", "callout"]) },
-]);
+const shapeArmed = computed(() => !!drawing.value && drawing.value !== "frame" && drawing.value !== "text");
+const shapeTitle = computed(() => drawingLabels()[lastShape.value] + (shapeKeys[lastShape.value] ? ` (${shapeKeys[lastShape.value]})` : ""));
 const assetTools = computed(() => [
   { label: t("Ikon Lucide", "Lucide icons"), icon: Smile, shortcut: "I", disabled: importer.value?.busy, run: () => { icons.value = "insert"; } },
   { label: t("Impor gambar", "Import images"), icon: ImagePlus, shortcut: "Shift+I", disabled: importer.value?.busy, run: () => importer.value?.browse() },
   { label: t("Buat komponen", "Create component"), icon: Component, shortcut: modifier + "+Alt+K", disabled: !canCreate.value, run: createComponent },
-]);
-const zoomTools = computed(() => [
-  { label: "Zoom in", icon: Plus, run: () => canvas.value?.zoom(1.25) },
-  { label: "Zoom out", icon: Minus, run: () => canvas.value?.zoom(.8) },
-  { label: t("Tampilkan semua", "Fit all"), icon: Maximize, shortcut: "Shift+1", run: () => canvas.value?.fit() },
-  { label: t("Zoom ke pilihan", "Zoom to selection"), icon: ScanSearch, shortcut: "Shift+2", disabled: !selection.value.length, run: () => canvas.value?.fitSelection() },
 ]);
 const shortcuts = computed(() => [
   ["Shift + Enter", t("Mulai presentasi", "Present prototype")],
@@ -594,6 +700,9 @@ const shortcuts = computed(() => [
   ["Shift + drag", t("Kunci proporsi atau sudut 45°", "Constrain proportions or snap to 45°")],
   ["L / Shift + L", t("Garis / Panah", "Line / Arrow")],
   ["V / H", t("Pilih / Geser", "Select / Pan")], ["F R O T", t("Frame, kotak, elips, teks", "Frame, rectangle, ellipse, text")],
+  [t("Seret / klik", "Drag / click"), t("Gambar bebas / ukuran bawaan", "Draw freely / default size")],
+  ["Enter", t("Taruh alat aktif di tengah", "Place active tool in the center")],
+  [modifier + " + \\", t("Fokus kanvas", "Focus canvas")],
   ["Shift + 1 / 2", t("Semua / pilihan", "Fit all / selection")], ["Shift + R / G", t("Penggaris / Grid", "Rulers / Grid")],
   ["Space", t("Geser kanvas", "Pan canvas")],
   ["Shift + ↔", t("Geser 10 piksel", "Nudge 10 pixels")],
@@ -619,8 +728,10 @@ function keydown(e: KeyboardEvent) {
   else if (mod && e.shiftKey && key === "l") markSelection("locked");
   else if (mod && e.shiftKey && key === "h") markSelection("hidden");
   else if (mod && key === "0") resetZoom();
+  else if (mod && !e.shiftKey && !e.altKey && e.code === "Backslash") toggleFocus();
   else if (mod || e.altKey) return;
   else if (e.shiftKey && key === "enter") present();
+  else if (key === "enter" && drawing.value && e.target instanceof Element && e.target.classList.contains("canvas")) drawShape(undefined, canvas.value!.midpoint());
   else if (e.shiftKey && e.code === "Digit1") canvas.value?.fit();
   else if (e.shiftKey && e.code === "Digit2") canvas.value?.fitSelection();
   else if (e.shiftKey && key === "a" && !e.repeat) toggleLayout();
@@ -633,8 +744,8 @@ function keydown(e: KeyboardEvent) {
   else if (key === "v" || key === "h") setHand(key === "h");
   else if (!e.repeat && (key === "r" || key === "o")) chooseShape(key === "r" ? "rectangle" : "ellipse");
   else if (!e.repeat && key === "l") chooseShape(e.shiftKey ? "arrow" : "line");
-  else if (!e.repeat && key === "f") addFrame();
-  else if (!e.repeat && key === "t") addText();
+  else if (!e.repeat && key === "f") chooseShape("frame");
+  else if (!e.repeat && key === "t") chooseShape("text");
   else if (key === "escape") {
     if (!drawing.value && !shapesOpen.value) select([]);
     shapesOpen.value = false;
@@ -665,12 +776,12 @@ function keydown(e: KeyboardEvent) {
   <section class="studio flex min-h-0 min-w-0 flex-1 flex-col border-t" @keydown="keydown" @copy="copyEvent" @cut="copyEvent" @paste="pasteEvent">
     <StudioImporter ref="importer" :key="page.id" :selection="selection" :store="assets.store" :can-edit="canImport"
       @insert="insertImages" @fill="active && patch(replaceImage(active, $event))" @paste="paste" />
-    <StudioPanels :width="width" :stacked="stacked">
+    <StudioPanels :width="width" :stacked="stacked" :focused="focused">
       <template #chat>
         <div ref="chatHost" role="region" aria-label="Agent" class="flex min-h-0 flex-1 flex-col" />
       </template>
       <div v-if="!canvasReady" class="relative flex-1"><StudioLoading /></div>
-      <StudioCanvas v-else :toolbar-side="toolbarSide" :key="page.id" ref="canvas" :activity="activity" class="flex-1" :viewport="session.view" v-model:selection="session.selection"
+      <StudioCanvas v-else :toolbar-side="toolbarSide" :key="page.id" ref="canvas" :agents="visibleAgents" class="flex-1" :viewport="session.view" v-model:selection="session.selection"
         :layers="layers" :saved="scene" :measure="textMetrics.measure" :options="options" :hand="hand" :drawing="drawing" @draw="drawShape" @commit="commit" @edit-text="editText"
         :prototype="prototyping ? graph : undefined" @connect="linkFrames" @drop-images="(files, point) => importer?.add(files, point)">
         <StudioShapes v-if="shapesOpen" :active="drawing" @choose="chooseShape" @close="shapesOpen = false; canvas?.focus()" />
@@ -681,29 +792,37 @@ function keydown(e: KeyboardEvent) {
             <div class="flex min-w-0 max-w-full items-center gap-0.5">
               <StudioDock v-model="toolbarSide" grip />
               <StudioToolMenu :side="menuSide" :label="t('Alat navigasi', 'Navigation tools')" :items="pointerTools" @close-auto-focus.prevent="canvas?.focus()">
-                <Button size="icon-sm" :variant="drawing ? 'ghost' : 'default'" :title="hand ? t('Geser', 'Pan') : t('Pilih', 'Select')" @click="setHand(hand)">
+                <Button size="icon-sm" :variant="drawing ? 'ghost' : 'default'" :title="hand ? t('Geser', 'Pan') + ' (H)' : t('Pilih', 'Select') + ' (V)'" @click="setHand(hand)">
                   <Hand v-if="hand" /><MousePointer2 v-else />
                 </Button>
               </StudioToolMenu>
               <StudioToolMenu :side="menuSide" :label="t('Ukuran frame', 'Frame sizes')" :items="frameTools">
-                <Button size="icon-sm" variant="ghost" title="Frame (F)" aria-label="Frame" aria-keyshortcuts="F" @click="addFrame()"><Frame /></Button>
+                <Button size="icon-sm" :variant="drawing === 'frame' ? 'default' : 'ghost'" :aria-pressed="drawing === 'frame'" title="Frame (F)" aria-label="Frame" aria-keyshortcuts="F" @click="chooseShape('frame')"><Frame /></Button>
               </StudioToolMenu>
-              <StudioToolMenu :side="menuSide" :label="t('Bentuk', 'Shapes')" :items="shapeTools" :groups="shapeGroups" @close-auto-focus.prevent="canvas?.focus()">
-                <Button size="icon-sm" :variant="drawing ? 'default' : 'ghost'" :title="drawingLabels()[lastShape]" :aria-pressed="!!drawing" @click="chooseShape(lastShape)">
-                  <component :is="drawingIcons[lastShape]" />
+              <div class="flex shrink-0 items-center">
+                <Button size="icon-sm" :variant="shapeArmed ? 'default' : 'ghost'" :title="shapeTitle" :aria-label="shapeTitle" :aria-pressed="shapeArmed" @click="chooseShape(lastShape)">
+                  <StudioShapeIcon :kind="lastShape" />
                 </Button>
-              </StudioToolMenu>
-              <Button size="icon-sm" variant="ghost" :title="t('Teks', 'Text') + ' (T)'" aria-keyshortcuts="T" @click="addText()"><Type /></Button>
+                <Popover v-model:open="shapeMenu">
+                  <PopoverTrigger as-child>
+                    <Button variant="ghost" size="icon-xs" class="h-8 w-4 data-[state=open]:bg-accent" :title="t('Bentuk', 'Shapes')" :aria-label="t('Bentuk', 'Shapes')"><ChevronDown /></Button>
+                  </PopoverTrigger>
+                  <PopoverContent :side="menuSide" align="start" :side-offset="12" :collision-padding="8"
+                    class="max-h-(--reka-popover-content-available-height) w-auto overflow-y-auto rounded-xl p-3" @close-auto-focus.prevent="canvas?.focus()">
+                    <StudioShapePicker :active="shapeArmed ? drawing : undefined" class="w-44" @choose="chooseShape" />
+                    <Separator class="my-2" />
+                    <Button variant="ghost" size="sm" class="w-full justify-start text-xs" @click="shapeMenu = false; shapesOpen = !shapesOpen">
+                      <Pin data-icon="inline-start" />{{ shapesOpen ? t("Lepas dari kanvas", "Unpin from canvas") : t("Sematkan di kanvas", "Pin to canvas") }}
+                    </Button>
+                  </PopoverContent>
+                </Popover>
+              </div>
+              <Button size="icon-sm" :variant="drawing === 'text' ? 'default' : 'ghost'" :aria-pressed="drawing === 'text'" :title="t('Teks', 'Text') + ' (T)'" aria-keyshortcuts="T" @click="chooseShape('text')"><Type /></Button>
               <StudioToolMenu :side="menuSide" :label="t('Aset', 'Assets')" :items="assetTools">
                 <Button size="icon-sm" variant="ghost" :disabled="importer?.busy" :title="t('Ikon Lucide', 'Lucide icons') + ' (I)'" @click="icons = 'insert'">
                   <LoaderCircle v-if="importer?.busy" class="animate-spin" /><Smile v-else />
                 </Button>
               </StudioToolMenu>
-              <Button size="icon-sm" variant="ghost" :disabled="importer?.busy"
-                :title="t('Impor gambar', 'Import images') + ' (Shift+I)'" :aria-label="t('Impor gambar', 'Import images')"
-                aria-keyshortcuts="Shift+I" @click="importer?.browse()">
-                <LoaderCircle v-if="importer?.busy" class="animate-spin" /><ImagePlus v-else />
-              </Button>
               <Popover>
                 <PopoverTrigger as-child>
                   <Button variant="ghost" size="icon-sm" :title="t('Pintasan', 'Shortcuts')" :aria-label="t('Pintasan', 'Shortcuts')"><Keyboard /></Button>
@@ -743,11 +862,15 @@ function keydown(e: KeyboardEvent) {
             <div class="flex min-w-0 max-w-full items-center gap-0.5 rounded-lg bg-muted">
               <Button variant="ghost" size="icon-sm" title="Undo" :disabled="!session.past.length" @click="history()"><Undo2 /></Button>
               <Button variant="ghost" size="icon-sm" title="Redo" :disabled="!session.future.length" @click="history(true)"><Redo2 /></Button>
-              <Button variant="ghost" size="icon-sm" :title="t('Salin', 'Copy')" :disabled="!selection.length" @click="copy"><Copy /></Button>
-              <Button variant="ghost" size="icon-sm" :title="t('Tempel', 'Paste')" :disabled="!clipboard" @click="paste"><ClipboardPaste /></Button>
-              <StudioToolMenu :side="menuSide" label="Zoom" :items="zoomTools">
-                <Button variant="ghost" size="sm" class="zoom-readout w-14 tabular-nums" title="100%" @click="resetZoom">{{ Math.round(scale * 100) }}%</Button>
-              </StudioToolMenu>
+              <div role="group" aria-label="Zoom" class="zoom-tools flex shrink-0 items-center">
+                <Button variant="ghost" size="icon-sm" :title="t('Perkecil', 'Zoom out')" :aria-label="t('Perkecil', 'Zoom out')" @click="canvas?.zoom(.8)"><Minus /></Button>
+                <Button variant="ghost" size="sm" class="zoom-readout w-11 px-0 tabular-nums" :title="t('Kembali ke 100%', 'Reset to 100%') + ` (${modifier}+0)`" @click="resetZoom">{{ Math.round(scale * 100) }}%</Button>
+                <Button variant="ghost" size="icon-sm" :title="t('Perbesar', 'Zoom in')" :aria-label="t('Perbesar', 'Zoom in')" @click="canvas?.zoom(1.25)"><Plus /></Button>
+              </div>
+              <Button variant="ghost" size="icon-sm" :title="t('Tampilkan semua', 'Fit all') + ' (Shift+1)'" :aria-label="t('Tampilkan semua', 'Fit all')" @click="canvas?.fit()"><Maximize /></Button>
+              <Button variant="ghost" size="icon-sm" class="zoom-selection" :disabled="!selection.length" :title="t('Zoom ke pilihan', 'Zoom to selection') + ' (Shift+2)'" :aria-label="t('Zoom ke pilihan', 'Zoom to selection')" @click="canvas?.fitSelection()"><ScanSearch /></Button>
+              <Button :variant="focused ? 'default' : 'ghost'" size="icon-sm" :aria-pressed="focused" :aria-label="t('Fokus kanvas', 'Focus canvas')"
+                :title="t('Fokus kanvas', 'Focus canvas') + ` (${modifier}+\\)`" @click="toggleFocus"><Fullscreen /></Button>
             </div>
           </div>
         </template>
@@ -780,7 +903,7 @@ function keydown(e: KeyboardEvent) {
             <div ref="chatHost" class="flex min-h-0 flex-1 flex-col" />
           </TabsContent>
           <TabsContent :inert="!canvasReady" value="layers" class="flex min-h-0 flex-col">
-            <StudioDocuments v-model="project" :file="file" :page="page" @removed="ids => ids.forEach(id => sessions.delete(id))" />
+            <StudioDocuments v-model="project" :busy="busyDocuments" :transferring="transferring" :file="file" :page="page" @export="saveDocument" @import="openDocument" @removed="ids => ids.forEach(id => sessions.delete(id))" />
             <h3 class="px-3 py-2 text-xs font-semibold">{{ t("Layer", "Layers") }}
               <span class="ml-1 font-normal text-muted-foreground tabular-nums">{{ scene.filter(l => !l.instanceRoot).length }}</span>
             </h3>
@@ -798,7 +921,7 @@ function keydown(e: KeyboardEvent) {
               :in-flow="selected.some(l => l.inFlow)" :styles="styles" @toggle-layout="toggleLayout"
               @create-style="kind => styleDialog?.show(kind)"
               @frame="addFrame" @patch="patch" @group="group" @ungroup="split" @arrange="align" @reorder="stack"
-              @duplicate="duplicate" @remove="remove" @code="codeOpen = true" @image="importer?.browse(true)" @icon="icons = 'replace'">
+              @duplicate="duplicate" @remove="remove" @code="codeOpen = true" :export-area="exportArea" :exporting="exporting" @export="exportImage" @image="importer?.browse(true)" @icon="icons = 'replace'">
               <StudioComponentControls v-if="active && (active.component || active.instance)" :item="active" :mains="mains" :texts="instanceTexts"
                 @add-variant="newVariant" @insert="placeInstance" @patch="patch" @locate="locateMain" @detach="commit(detachInstance(layers, active.id))" />
             </StudioInspector>
@@ -815,6 +938,9 @@ function keydown(e: KeyboardEvent) {
     <StudioIcons v-if="icons" @close="icons = undefined" @choose="chooseIcon" />
     <StudioCodeDialog v-if="active" v-model="codeOpen" :active="active" :layers="layers" :font-family="exportFont"
       @implement="emit('implement', $event)" />
+    <div v-if="offscreen" aria-hidden="true" class="pointer-events-none fixed top-0 -left-[200vw] size-0 overflow-hidden">
+      <div ref="offscreenPlane" class="absolute left-0 top-0 origin-top-left"><StudioPlane :items="offscreen" :saved="offscreen" /></div>
+    </div>
     <StudioStyleDialog ref="styleDialog" :active="active" :styles="styles" @save="saveStyle" />
   </section>
 </template>
@@ -831,8 +957,13 @@ function keydown(e: KeyboardEvent) {
   width: 5rem;
 }
 .studio-tools:is([data-side=left], [data-side=right]) > div { flex-shrink: 0; }
-.studio-tools:is([data-side=left], [data-side=right]) .zoom-readout { width: 3rem; }
+.studio-tools:is([data-side=left], [data-side=right]) .zoom-tools { flex-wrap: wrap; justify-content: center; width: 100%; gap: .125rem; }
+.studio-tools:is([data-side=left], [data-side=right]) .zoom-readout { order: 1; width: 100%; }
 .studio-tools:is([data-side=left], [data-side=right]) .tool-divider { display: none; }
+/* Shift+2 still works when a narrow canvas needs the space. */
+@container canvas (max-width: 40rem) {
+  .studio-tools:is([data-side=top], [data-side=bottom]) .zoom-selection { display: none; }
+}
 @container canvas (max-width: 38rem) {
   .tool-divider { display: none; }
 }

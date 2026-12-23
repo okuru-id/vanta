@@ -475,14 +475,58 @@ pub fn save_studio_code(
     code: String,
 ) -> Result<bool, String> {
     let (stem, ext) = filename.rsplit_once('.').ok_or("invalid_name")?;
-    if !matches!(ext, "vue" | "html")
-        || stem.is_empty()
-        || stem.len() > 80
-        || !stem.bytes().all(|b| b.is_ascii_alphanumeric())
-    {
+    if !matches!(ext, "vue" | "html") || !valid_export_stem(stem) {
         return Err("invalid_name".into());
     }
     save_text_export(window, &filename, ext, &code)
+}
+
+fn valid_export_stem(stem: &str) -> bool {
+    !stem.is_empty() && stem.len() <= 80 && stem.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+#[tauri::command(async)]
+pub fn save_studio_image(window: tauri::WebviewWindow, filename: String, data: String) -> Result<bool, String> {
+    let (stem, ext) = filename.rsplit_once('.').ok_or("invalid_name")?;
+    if !valid_export_stem(stem) {
+        return Err("invalid_name".into());
+    }
+    let bytes = match ext {
+        "png" => decode_png(&data)?,
+        "svg" if data.len() > MAX_IMAGE => return Err("too_large".into()),
+        "svg" if data.starts_with("<svg ") => data.into_bytes(),
+        "svg" => return Err("invalid_image".into()),
+        _ => return Err("invalid_name".into()),
+    };
+    save_export(window, &filename, ext, &bytes)
+}
+
+// Matches documentLimit in studioDocument.ts.
+const MAX_DOCUMENT: usize = 100 * 1024 * 1024;
+#[tauri::command(async)]
+pub fn save_studio_document(window: tauri::WebviewWindow, filename: String, data: String) -> Result<bool, String> {
+    if !filename.strip_suffix(".json").is_some_and(valid_export_stem) {
+        return Err("invalid_name".into());
+    }
+    if data.len() > MAX_DOCUMENT {
+        return Err("too_large".into());
+    }
+    if !data.starts_with(r#"{"format":"vanta-studio","#) {
+        return Err("invalid_document".into());
+    }
+    save_export(window, &filename, "json", data.as_bytes())
+}
+
+const MAX_IMAGE: usize = 50 * 1024 * 1024;
+fn decode_png(data: &str) -> Result<Vec<u8>, String> {
+    if data.len() > MAX_IMAGE.div_ceil(3) * 4 {
+        return Err("too_large".into());
+    }
+    let bytes = STANDARD.decode(data).map_err(|_| "invalid_image")?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("invalid_image".into());
+    }
+    Ok(bytes)
 }
 
 #[tauri::command(async)]
@@ -491,9 +535,13 @@ pub fn save_context_stats(window: tauri::WebviewWindow, data: String) -> Result<
 }
 
 fn save_text_export(window: tauri::WebviewWindow, filename: &str, ext: &str, code: &str) -> Result<bool, String> {
+    valid_text(code)?;
+    save_export(window, filename, ext, code.as_bytes())
+}
+
+fn save_export(window: tauri::WebviewWindow, filename: &str, ext: &str, bytes: &[u8]) -> Result<bool, String> {
     use tauri_plugin_dialog::DialogExt;
     crate::db::require_unlocked()?;
-    valid_text(code)?;
     let Some(file) = window.dialog().file()
         .set_parent(&window)
         .set_file_name(filename)
@@ -507,17 +555,17 @@ fn save_text_export(window: tauri::WebviewWindow, filename: &str, ext: &str, cod
     if path.extension().is_none() {
         path.set_extension(ext);
     }
-    create_export_file(&path, ext, code)?;
+    create_export_file(&path, ext, bytes)?;
     Ok(true)
 }
 
-fn create_export_file(path: &Path, ext: &str, code: &str) -> Result<(), String> {
+fn create_export_file(path: &Path, ext: &str, bytes: &[u8]) -> Result<(), String> {
     if !path.is_absolute() || path.extension().and_then(|s| s.to_str()) != Some(ext) {
         return Err("invalid_name".into());
     }
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().ok_or("invalid_name")?)
         .map_err(io_error)?;
-    tmp.write_all(code.as_bytes()).map_err(io_error)?;
+    tmp.write_all(bytes).map_err(io_error)?;
     tmp.persist_noclobber(path).map_err(|e| match e.error.kind() {
         std::io::ErrorKind::AlreadyExists => "already_exists".to_owned(),
         _ => io_error(e.error),
@@ -547,13 +595,22 @@ mod tests {
     }
 
     #[test]
+    fn studio_png_requires_png_data() {
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        assert_eq!(decode_png(&STANDARD.encode(png)).unwrap(), png);
+        for bad in ["not base64!".to_owned(), STANDARD.encode("<svg/>")] {
+            assert_eq!(decode_png(&bad), Err("invalid_image".into()));
+        }
+    }
+
+    #[test]
     fn studio_export_creates_only_new_files_of_the_chosen_type() {
         let dir = Fixture::new();
         let path = dir.0.join("StudioCard.vue");
-        assert_eq!(create_export_file(&path, "html", "wrong"), Err("invalid_name".into()));
+        assert_eq!(create_export_file(&path, "html", b"wrong"), Err("invalid_name".into()));
         assert!(!path.exists());
-        create_export_file(&path, "vue", "first").unwrap();
-        assert_eq!(create_export_file(&path, "vue", "second"), Err("already_exists".into()));
+        create_export_file(&path, "vue", b"first").unwrap();
+        assert_eq!(create_export_file(&path, "vue", b"second"), Err("already_exists".into()));
         assert_eq!(fs::read_to_string(path).unwrap(), "first");
         assert_eq!(fs::read_dir(dir.0.as_path()).unwrap().count(), 1);
     }
@@ -563,9 +620,9 @@ mod tests {
         let dir = Fixture::new();
         let data = r#"{"turns":2}"#;
         let path = dir.0.join("vanta-context.json");
-        assert_eq!(create_export_file(&path.with_extension("html"), "json", data), Err("invalid_name".into()));
-        create_export_file(&path, "json", data).unwrap();
-        assert_eq!(create_export_file(&path, "json", "{}"), Err("already_exists".into()));
+        assert_eq!(create_export_file(&path.with_extension("html"), "json", data.as_bytes()), Err("invalid_name".into()));
+        create_export_file(&path, "json", data.as_bytes()).unwrap();
+        assert_eq!(create_export_file(&path, "json", b"{}"), Err("already_exists".into()));
         assert_eq!(fs::read_to_string(path).unwrap(), data);
     }
 

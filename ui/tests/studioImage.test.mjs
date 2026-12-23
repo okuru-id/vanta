@@ -32,11 +32,11 @@ test("studio_image inserts at the read revision and spends it", async () => {
   let received;
   const { tools, request, view } = setup(async input => { received = input; return inserted; });
   const commits = [];
-  const commit = (layers, selected) => commits.push({ layers, selected });
+  const commit = (layers, selected) => { commits.push({ layers, selected }); };
   const { revision } = await tools(view, request, "studio_read", { requestId: "r1" });
   const result = await tools(view, request, "studio_image", { revision, path: "/tmp/photo.png" }, commit);
   assert.deepEqual(received, { path: "/tmp/photo.png", data: undefined, mimeType: undefined, name: undefined });
-  assert.deepEqual(result, { inserted: 1, layerIds: [item.id] });
+  assert.deepEqual(result, { inserted: 1, layerIds: [item.id], revision: undefined });
   assert.deepEqual(commits, [inserted]);
   assert.throws(() => tools(view, request, "studio_image", { revision, path: "/tmp/photo.png" }, commit), /studio_read/);
 });

@@ -35,20 +35,20 @@ function arrowPoints(double: boolean, width: number, height: number) {
   return [...end, ...start].join(" ");
 }
 
-function points(kind: ShapeKind, box?: Pick<Box, "width" | "height">) {
+export function shapePoints(kind: ShapeKind, box?: Pick<Box, "width" | "height">) {
   if (box && (kind === "arrow" || kind === "doubleArrow")) return arrowPoints(kind === "doubleArrow", box.width, box.height);
   return polygons[kind];
 }
 
 export function shapeClip(kind: Kind, box?: Pick<Box, "width" | "height">) {
-  if (isShape(kind)) return "polygon(" + points(kind, box).split(" ").map(pair => pair.replace(",", "% ") + "%").join(", ") + ")";
+  if (isShape(kind)) return "polygon(" + shapePoints(kind, box).split(" ").map(pair => pair.replace(",", "% ") + "%").join(", ") + ")";
 }
 
 export function shapeStroke(item: Layer) {
   const s = item.stroke;
   if (!isShape(item.kind) || !s || s.enabled === false) return;
   return {
-    points: points(item.kind, item), fill: "none", stroke: s.color,
+    points: shapePoints(item.kind, item), fill: "none", stroke: s.color,
     "stroke-width": 2 * s.width, "vector-effect": "non-scaling-stroke",
     "stroke-linecap": s.style === "dotted" ? "round" : "butt",
     "stroke-dasharray": s.style === "dotted" ? `0 ${3 * s.width}` :
@@ -136,6 +136,57 @@ export function createTextMeasurer(family: (item: Layer) => string | undefined) 
     }
   };
   return { measure, prime, clear: () => cache.clear() };
+}
+
+export interface TextRun { text: string; x: number; y: number }
+
+// Record where the WebView placed each line, so other renderers need no line breaking.
+// Justified words and tabs are positioned separately. y is the alphabetic baseline.
+export function textRuns(item: Layer, family?: string): TextRun[] {
+  const element = document.createElement("div");
+  element.className = "invisible pointer-events-none fixed left-0 top-0 break-words whitespace-pre-wrap";
+  Object.assign(element.style, typography(item, family), { width: item.width + "px" });
+  const marker = document.createElement("span");
+  marker.style.cssText = "display:inline-block;width:0;height:0";
+  const node = document.createTextNode(item.text);
+  element.append(node);
+  document.body.append(element);
+  try {
+    const origin = element.getBoundingClientRect();
+    const range = document.createRange();
+    const lines: (TextRun & { top: number; open: boolean })[] = [];
+    let index = 0;
+    for (const char of item.text) {
+      const start = index;
+      index += char.length;
+      const line = lines.at(-1);
+      if (/[\r\n\t]/.test(char) || item.textAlign === "justify" && char === " ") {
+        if (line) line.open = false;
+        continue;
+      }
+      range.setStart(node, start);
+      range.setEnd(node, index);
+      const boxes = [...range.getClientRects()];
+      // A space at a wrap can report an empty box on the next line.
+      const box = boxes.find(box => box.width) ?? (char === " " ? undefined : boxes[0]);
+      if (!box) continue;
+      const x = box.left - origin.left, top = box.top - origin.top;
+      if (line?.open && Math.abs(line.top - top) < item.fontSize / 2) {
+        line.text += char;
+        line.x = Math.min(line.x, x);
+      } else lines.push({ text: char, x, y: 0, top, open: true });
+    }
+    // Measure the baseline alone. A marker beside the text could change its wrapping.
+    node.data = "x";
+    element.style.width = "max-content";
+    range.selectNodeContents(node);
+    const top = range.getBoundingClientRect().top;
+    element.append(marker);
+    const baseline = marker.getBoundingClientRect().bottom - top;
+    return lines.filter(line => line.text.trim()).map(line => ({ text: line.text.trimEnd(), x: line.x, y: line.top + baseline }));
+  } finally {
+    element.remove();
+  }
 }
 
 export function layerBoxStyle(item: Layer): CSSProperties {

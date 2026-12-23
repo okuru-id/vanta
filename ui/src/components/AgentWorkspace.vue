@@ -21,6 +21,7 @@ import { until, createReusableTemplate, useElementSize, useEventListener } from 
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
 import { Archive, ArchiveRestore, ArrowDown, ArrowUp, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, CornerDownRight, Folder, FolderOpen, FolderPlus, GitBranch, Globe, LoaderCircle, PenTool, History, Layers3, Plus, Search, Network, ShieldAlert, Square, Trash2, X } from "@lucide/vue";
+import type { StudioRequest } from "@/lib/studioAgent";
 import { studioSessions } from "@/lib/studioSessions";
 import type { StudioFormat } from "@/lib/studioExport";
 import type { LocalFileLink } from "./AgentMarkdown.vue";
@@ -274,14 +275,16 @@ const studio = shallowRef<StudioEditor>();
 watch(studio, editor => {
   if (editor) studioEditors.set(editor.target.project, editor);
 }, { flush: "sync" });
-const studioActivity = computed(() => {
-  const target = studioShown.value && studio.value?.target;
-  if (!target) return;
-  for (const chat of chats.values()) {
+// Every thread with a live Studio turn in this project, on any page.
+const studioAgents = computed(() => {
+  const working: { request: StudioRequest; thread: AgentThread }[] = [];
+  for (const [id, chat] of studioShown.value ? chats : []) {
     const request = chat.studioActivity;
-    if (request && request.project === target.project && request.fileId === target.fileId &&
-        request.pageId === target.pageId) return request;
+    const thread = threadById.value.get(id);
+    if (request && thread && request.project === studioProject.value) working.push({ request, thread });
   }
+  return working.map(({ request, thread }) => ({ request,
+    name: working.filter(item => item.thread.profile.name === thread.profile.name).length > 1 ? thread.title : thread.profile.name }));
 });
 const studioPanel = ref("design");
 const studioChatOpen = ref(true);
@@ -2114,7 +2117,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
       :class="!studioShown && 'flex-col md:flex-row'"
       :style="{ '--agent-chat-dock-w': `${clampedChatDockWidth}px` }">
       <KeepAlive>
-        <WorkspaceStudio v-if="WorkspaceStudio && studioMount && studioProject !== null" ref="studio" :activity="studioActivity" :key="studioProject" :project="studioProject"
+        <WorkspaceStudio v-if="WorkspaceStudio && studioMount && studioProject !== null" ref="studio" :agents="studioAgents" :key="studioProject" :project="studioProject"
           v-model:panel="studioPanel" v-model:chat="studioChatOpen" :width="workspaceWidth" @implement="prepareImplementation" />
       </KeepAlive>
       <!-- Pindahkan chat yang sama agar draf, antrean, dan sesi Agent tetap hidup. -->

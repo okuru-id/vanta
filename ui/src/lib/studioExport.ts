@@ -2,6 +2,7 @@ import { childrenOf, layout, type Layer, type StudioImage } from "./studio";
 import { backgroundStyle, isShape, shapeStroke, layerStyle, validImageSource } from "./studioStyle";
 
 export type StudioFormat = "vue" | "html";
+export type ImageFormat = "png" | "svg";
 type FontFamily = (item: Layer) => string | undefined;
 type ImageSource = (image: StudioImage) => string | undefined;
 
@@ -23,7 +24,7 @@ function escape(value: string, single = false) {
   return single ? encoded.replace(/'/g, "&#39;") : encoded.replace(/"/g, "&quot;");
 }
 
-function fileName(name: string, format: StudioFormat) {
+export function fileName(name: string, format: StudioFormat | ImageFormat | "json") {
   const base = name.match(/[a-z0-9]+/gi)?.map(word => word[0].toUpperCase() + word.slice(1)).join("").slice(0, 64);
   return `${base?.startsWith("Studio") ? base : "Studio" + (base || "Design")}.${format}`;
 }

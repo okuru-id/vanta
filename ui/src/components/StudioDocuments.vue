@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onDeactivated, ref } from "vue";
-import { Check, ChevronDown, Copy, Ellipsis, FilePlus2, FileText, Files, Pencil, Plus, Trash2 } from "@lucide/vue";
+import { computed, onDeactivated, ref, shallowRef } from "vue";
+import { Check, ChevronDown, Copy, Ellipsis, FileDown, FilePlus2, FileUp, FileText, Files, Pencil, Plus, Sparkles, Trash2 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -14,8 +14,16 @@ import { copyPage, newFile, newPage, type StudioFile, type StudioPage, type Stud
 import { t } from "@/lib/i18n";
 
 const project = defineModel<StudioProject>({ required: true });
-const props = defineProps<{ file: StudioFile; page: StudioPage }>();
-const emit = defineEmits<{ removed: [ids: string[]] }>();
+const props = defineProps<{ file: StudioFile; page: StudioPage; busy: Set<string>; transferring: boolean }>();
+const emit = defineEmits<{ removed: [ids: string[]]; export: []; import: [file: File] }>();
+const input = shallowRef<InstanceType<typeof Input>>();
+const inputKey = ref(0);
+function picked(event: Event) {
+  const file = (event.target as HTMLInputElement).files?.[0];
+  // Recreate the field so choosing the same file again fires change.
+  inputKey.value++;
+  if (file) emit("import", file);
+}
 type Entry = "file" | "page";
 type Action = "new" | "rename" | "delete";
 const dialog = ref<{ entry: Entry; action: Action; title: string }>();
@@ -84,7 +92,7 @@ onDeactivated(() => { dialog.value = undefined; });
           <DropdownMenuGroup>
             <DropdownMenuLabel>{{ t("File desain", "Design files") }}</DropdownMenuLabel>
             <DropdownMenuItem v-for="f in project.files" :key="f.id" @select="project = { ...project, fileId: f.id }">
-              <FileText /><span class="flex-1 truncate">{{ f.name }}</span><Check v-if="f.id === file.id" />
+              <FileText /><span class="flex-1 truncate">{{ f.name }}</span><Sparkles v-if="busy.has(f.id)" class="text-primary" :aria-label="t('Agent bekerja di sini', 'Agent working here')" /><Check v-if="f.id === file.id" />
             </DropdownMenuItem>
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
@@ -94,6 +102,11 @@ onDeactivated(() => { dialog.value = undefined; });
             <DropdownMenuItem variant="destructive" :disabled="project.files.length === 1" @select="promptFor('file', 'delete')">
               <Trash2 />{{ titles.file.delete }}
             </DropdownMenuItem>
+          </DropdownMenuGroup>
+          <DropdownMenuSeparator />
+          <DropdownMenuGroup>
+            <DropdownMenuItem :disabled="transferring" @select="emit('export')"><FileDown />{{ t("Ekspor file (JSON)", "Export file (JSON)") }}</DropdownMenuItem>
+            <DropdownMenuItem :disabled="transferring" @select="input?.$el.click()"><FileUp />{{ t("Impor file (JSON)", "Import file (JSON)") }}</DropdownMenuItem>
           </DropdownMenuGroup>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -124,9 +137,12 @@ onDeactivated(() => { dialog.value = undefined; });
         :variant="p.id === page.id ? 'secondary' : 'ghost'" :aria-current="p.id === page.id ? 'page' : undefined"
         @click="updateFile({ pageId: p.id })" @dblclick="promptFor('page', 'rename')">
         <FileText data-icon="inline-start" /><span class="truncate">{{ p.name }}</span>
+        <Sparkles v-if="busy.has(p.id)" class="ml-auto text-primary motion-safe:animate-pulse" role="img" :aria-label="t('Agent bekerja di sini', 'Agent working here')" />
       </Button>
     </div>
   </div>
+  <Input :key="inputKey" ref="input" type="file" class="hidden" accept=".json,application/json" tabindex="-1"
+    :aria-label="t('Pilih dokumen JSON', 'Choose a JSON document')" @change="picked" />
   <Separator />
   <Dialog :open="!!dialog" @update:open="!$event && (dialog = undefined)">
     <DialogContent v-if="dialog" class="sm:max-w-sm">

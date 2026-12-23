@@ -322,7 +322,7 @@ fn main() {
             ssh::ssh_close,
             ssh::paste,
             ssh::mono_fonts,
-            file_editor::read_local_text, file_editor::write_local_text, file_editor::read_thread_preview, file_editor::save_studio_code,
+            file_editor::read_local_text, file_editor::write_local_text, file_editor::read_thread_preview, file_editor::save_studio_code, file_editor::save_studio_image, file_editor::save_studio_document,
             file_editor::read_thread_workbook, file_editor::save_context_stats,
             thread_line_blame::agent_line_blame,
             thread_git::thread_git_status, thread_git::thread_git_diff,

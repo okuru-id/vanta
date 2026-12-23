@@ -134,7 +134,7 @@ function toWorld(box: Box, parent: Box): Box {
     rotation: angle((box.rotation ?? 0) + (parent.rotation ?? 0)) };
 }
 
-export function drawingBox(kind: ShapeKind | "rectangle" | "ellipse", a: Point, b: Point, constrain = false, scale = 1): Box {
+export function drawingBox(kind: Kind, a: Point, b: Point, constrain = false, scale = 1): Box {
   let dx = b.x - a.x, dy = b.y - a.y;
   if (kind === "line" || kind === "arrow" || kind === "doubleArrow") {
     const width = Math.max(1, Math.hypot(dx, dy));
@@ -570,10 +570,12 @@ export function resizeLayers(layers: Layer[], scene: SceneItem[], selected: Scen
 }
 
 export function arrange(layers: Layer[], scene: SceneItem[], selected: SceneItem[], axis: Axis, mode: 0 | .5 | 1 | "space") {
-  if (selected.length < (mode === "space" ? 3 : 2) || selected.some(l => l.inFlow)) return layers;
+  // A single layer aligns to its container.
+  const container = selected.length === 1 ? scene.find(l => l.id === selected[0].parent) : undefined;
+  if (selected.length < (mode === "space" ? 3 : container ? 1 : 2) || selected.some(l => l.inFlow)) return layers;
   const size = axis === "x" ? "width" : "height";
   const boxes = selected.map(item => ({ item, box: bounds([item]) })).sort((a, b) => a.box[axis] - b.box[axis]);
-  const area = bounds(selected);
+  const area = bounds(container ? [container] : selected);
   const gap = (area[size] - boxes.reduce((sum, l) => sum + l.box[size], 0)) / (boxes.length - 1);
   let cursor = area[axis];
   const changes = new Map<string, Box>();

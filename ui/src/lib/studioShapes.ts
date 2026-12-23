@@ -1,6 +1,6 @@
 import { Monitor, Smartphone, Tablet, Tag, Bookmark, Ribbon, MessageSquareMore, Minus, ArrowRight, MoveHorizontal, ChevronRight, Triangle, Diamond, Pentagon, Hexagon, Octagon, Star, Plus, MessageSquare } from "@lucide/vue";
 import { t } from "./i18n";
-import type { Layer, ShapeKind } from "./studio";
+import { layer, type AutoLayout, type Box, type Layer, type ShapeKind } from "./studio";
 
 export const shapeIcons = {
   line: Minus,
@@ -42,31 +42,60 @@ export function shapeLabels() {
   } satisfies Record<ShapeKind, string>;
 }
 
-// Keep UI presets as ordinary rectangles so their paint and corners remain editable.
-export const presets = {
-  button: { radius: 8, fill: "#4f46e5" },
-  pill: { radius: 9999, fill: "#14b8a6" },
-  input: { radius: 6, fill: "#ffffff", stroke: { width: 1, color: "#94a3b8", style: "solid" } },
-  card: { radius: 16, fill: "#ffffff", shadow: { x: 0, y: 4, blur: 16, color: "#0f172a", opacity: 15 } },
-} satisfies Record<string, Partial<Layer>>;
+// UI elements start with a label in Auto Layout, so they resize well and code export
+// recognizes buttons and badges. A card is a frame, so layers drawn on it nest inside.
+type UiElement = { kind: "group" | "frame"; width: number; height: number; layer: Partial<Layer>; text?: Partial<Layer> };
+const centered: AutoLayout = { direction: "x", gap: 8, paddingX: 12, paddingY: 0, justify: "center", align: "center", wrap: false };
+const elements = {
+  button: { kind: "group", width: 120, height: 40, layer: { radius: 8, fill: "#4f46e5", autoLayout: centered },
+    text: { fontSize: 14, fontWeight: 600, fill: "#ffffff" } },
+  badge: { kind: "group", width: 64, height: 24, layer: { radius: 9999, fill: "#0f766e", autoLayout: { ...centered, paddingX: 8 } },
+    text: { fontSize: 12, fontWeight: 600, fill: "#ffffff" } },
+  input: { kind: "group", width: 240, height: 40, layer: { radius: 6, fill: "#ffffff", stroke: { width: 1, color: "#94a3b8", style: "solid" },
+    autoLayout: { ...centered, justify: "start" } }, text: { fontSize: 14, fill: "#64748b" } },
+  card: { kind: "frame", width: 280, height: 180, layer: { radius: 16, fill: "#ffffff",
+    shadow: { x: 0, y: 4, blur: 16, color: "#0f172a", opacity: 15 } } },
+} satisfies Record<string, UiElement>;
 
-export type DrawingKind = ShapeKind | "rectangle" | "ellipse" | keyof typeof presets;
-export function drawingKind(kind: DrawingKind) {
-  return isPreset(kind) ? "rectangle" : kind;
+export type DrawingKind = ShapeKind | "rectangle" | "ellipse" | "frame" | "text" | keyof typeof elements;
+export const shapeKeys: Partial<Record<DrawingKind, string>> = { rectangle: "R", ellipse: "O", line: "L", arrow: "Shift+L" };
+export function isUi(kind: DrawingKind): kind is keyof typeof elements {
+  return Object.prototype.hasOwnProperty.call(elements, kind);
 }
-export function isPreset(kind: DrawingKind): kind is keyof typeof presets {
-  return Object.hasOwnProperty.call(presets, kind);
+export function drawingKind(kind: DrawingKind) {
+  return isUi(kind) ? elements[kind].kind : kind;
+}
+export function drawingRadius(kind: DrawingKind) {
+  return isUi(kind) ? elements[kind].layer.radius : 0;
+}
+// Size used when the canvas is clicked instead of dragged.
+export function shapeSize(kind: DrawingKind) {
+  const { width, height } = isUi(kind) ? elements[kind] : layer(kind, "", 0, 0);
+  return { width, height };
 }
 export function drawingLabels() {
   return {
     button: t("Tombol", "Button"),
-    pill: t("Kapsul", "Pill"),
-    input: t("Kolom input", "Input field"),
+    badge: "Badge",
+    input: "Input",
     card: t("Kartu", "Card"),
     rectangle: t("Kotak", "Rectangle"),
     ellipse: t("Elips", "Ellipse"),
+    frame: "Frame",
+    text: t("Teks", "Text"),
     ...shapeLabels(),
   } satisfies Record<DrawingKind, string>;
+}
+export function createDrawing(kind: DrawingKind, box: Box, parent?: string): Layer[] {
+  const label = drawingLabels()[kind];
+  const item = { ...layer(drawingKind(kind), label, 0, 0, parent), ...box };
+  if (kind === "rectangle") item.radius = 0;
+  if (!isUi(kind)) return [item];
+  const element: UiElement = elements[kind];
+  Object.assign(item, structuredClone(element.layer));
+  if (!element.text) return [item];
+  const text = kind === "input" ? "Placeholder" : label;
+  return [item, { ...layer("text", text, 0, 0, item.id), widthMode: "hug", heightMode: "hug", ...element.text }];
 }
 
 export const framePresets = [["Mobile", 390, 844, Smartphone], ["Tablet", 768, 1024, Tablet], ["Desktop", 1440, 900, Monitor]] as const;

@@ -9,14 +9,15 @@ static INJECTED_WEBVIEW_ENV: std::sync::OnceLock<Vec<&'static str>> = std::sync:
 /// Variabel yang disuntikkan Vanta dilepas kembali saat menjalankan terminal atau agent CLI.
 #[cfg(target_os = "linux")]
 pub(crate) fn configure_webview_env() {
-    const DEFAULTS: [(&str, &str); 9] = [
+    const DEFAULTS: [(&str, &str); 10] = [
         // JSC menskalakan ambang GC dari total RAM fisik; batasi ketat agar WebKitWebProcess
         // bertahan di kisaran ~100 MB+ tanpa mematikan proses webview.
         ("JSC_forceRAMSize", "134217728"),
         ("JSC_aggressiveHeapThresholdInMB", "48"),
         ("JSC_criticalGCMemoryThreshold", "0.75"),
-        // Nonaktifkan FTL JIT (tier-4 B3/Air): menghemat puluhan MiB buffer JIT & arena kompilator;
-        // LLInt + Baseline + DFG JIT tetap aktif agar UI responsif.
+        // JIT memakan ±70 MiB saat agent aktif; JavaScript berjalan di interpreter.
+        // Jalankan dengan JSC_useJIT=1 untuk mengaktifkannya kembali (tetap tanpa FTL).
+        ("JSC_useJIT", "0"),
         ("JSC_useFTLJIT", "0"),
         // Batasi thread painting Skia agar arena driver/command-buffer tetap kecil
         // tanpa mematikan akselerasi GPU (menghindari bug resize WebKitGTK 2.52+).
@@ -40,8 +41,35 @@ pub(crate) fn configure_webview_env() {
             std::env::set_var(SHM, "1");
             injected.push(SHM);
         }
+        const EGL: &str = "__EGL_VENDOR_LIBRARY_FILENAMES";
+        const MESA: &str = "/usr/share/glvnd/egl_vendor.d/50_mesa.json";
+        if std::env::var_os(EGL).is_none()
+            && std::path::Path::new(MESA).exists()
+            && displays_avoid_nvidia(std::path::Path::new("/sys/class/drm"))
+        {
+            std::env::set_var(EGL, MESA);
+            injected.push(EGL);
+        }
         injected
     });
+}
+
+/// Di laptop hybrid, EGL memilih NVIDIA walau layar tersambung ke GPU lain. Driver-nya
+/// menambah puluhan MiB, jadi pakai Mesa bila tidak ada layar aktif di NVIDIA.
+#[cfg(target_os = "linux")]
+fn displays_avoid_nvidia(drm: &std::path::Path) -> bool {
+    let mut vendors = std::fs::read_dir(drm)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            std::fs::read_to_string(path.join("status")).is_ok_and(|s| s.trim() == "connected")
+        })
+        .map(|path| std::fs::read_to_string(path.join("device/device/vendor")).unwrap_or_default())
+        .peekable();
+    // Vendor yang tidak terbaca dianggap tidak aman: biarkan pilihan bawaan sistem.
+    vendors.peek().is_some() && vendors.all(|v| !v.trim().is_empty() && v.trim() != "0x10de")
 }
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -362,6 +390,26 @@ fn configure(app: &tauri::AppHandle, w: &tauri::WebviewWindow) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mesa_only_when_no_display_uses_nvidia() {
+        let root = std::env::temp_dir().join(format!("vanta-drm-{}", std::process::id()));
+        let add = |name: &str, status: &str, vendor: &str| {
+            let dir = root.join(name).join("device/device");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(root.join(name).join("status"), status).unwrap();
+            std::fs::write(dir.join("vendor"), vendor).unwrap();
+        };
+        assert!(!super::displays_avoid_nvidia(&root));
+        add("card1-HDMI-A-1", "disconnected\n", "0x10de\n");
+        add("card2-eDP-1", "connected\n", "0x8086\n");
+        let internal_only = super::displays_avoid_nvidia(&root);
+        add("card1-HDMI-A-1", "connected\n", "0x10de\n");
+        let external = super::displays_avoid_nvidia(&root);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(internal_only && !external);
+    }
+
     use super::*;
 
     #[test]

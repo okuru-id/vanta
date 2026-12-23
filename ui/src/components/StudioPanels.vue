@@ -6,7 +6,7 @@ import { useDb } from "@/lib/db";
 import { t } from "@/lib/i18n";
 import { matchesShortcut } from "@/lib/shortcuts";
 
-const props = defineProps<{ width: number; stacked: boolean }>();
+const props = defineProps<{ width: number; stacked: boolean; focused: boolean }>();
 type Side = "chat" | "sidebar";
 const chatPanel = ref<InstanceType<typeof SplitterPanel>>();
 const sidebar = ref<InstanceType<typeof SplitterPanel>>();
@@ -52,6 +52,7 @@ function resizeKey(side: Side, event: KeyboardEvent) {
     reset(side);
   }
 }
+// Focus mode only hides the panels. Their sizes, chat draft and tabs stay mounted.
 const handleClass = "z-10 shrink-0 data-[state=drag]:bg-primary data-[state=hover]:bg-primary";
 const handleTitle = computed(() => t("Geser untuk ubah ukuran · Klik 2x untuk reset", "Drag to resize · Double-click to reset"));
 </script>
@@ -60,10 +61,10 @@ const handleTitle = computed(() => t("Geser untuk ubah ukuran · Klik 2x untuk r
   <ResizablePanelGroup :key="String(stacked)" :direction="stacked ? 'vertical' : 'horizontal'" :keyboard-resize-by="2" class="min-h-0 flex-1">
     <template v-if="!stacked">
       <ResizablePanel id="studio-chat" ref="chatPanel" :order="1" :min-size="chatMin" :max-size="chatMax"
-        :default-size="chatSize(sizes.chatWidth)" class="flex min-h-0 min-w-0 flex-col bg-card">
+        :default-size="chatSize(sizes.chatWidth)" :class="{ hidden: focused }" class="flex min-h-0 min-w-0 flex-col bg-card">
         <slot name="chat" />
       </ResizablePanel>
-      <ResizableHandle id="studio-chat-handle" with-handle :class="handleClass"
+      <ResizableHandle v-show="!focused" id="studio-chat-handle" with-handle :class="handleClass"
         :aria-label="t('Ubah lebar panel Agent', 'Resize Agent panel width')" :title="handleTitle"
         @dragging="!$event && rememberSize()" @keydown.stop="resizeKey('chat', $event)"
         @keyup.left.right.up.down.home.end="rememberSize" @dblclick="reset('chat')" />
@@ -71,13 +72,13 @@ const handleTitle = computed(() => t("Geser untuk ubah ukuran · Klik 2x untuk r
     <ResizablePanel id="studio-canvas" :order="2" :min-size="stacked ? 30 : px(320)" class="flex min-h-0 min-w-0">
       <slot />
     </ResizablePanel>
-    <ResizableHandle id="studio-sidebar-handle" with-handle :class="handleClass"
+    <ResizableHandle v-show="!focused" id="studio-sidebar-handle" with-handle :class="handleClass"
       :aria-label="stacked ? t('Ubah tinggi panel Studio', 'Resize Studio panel height') : t('Ubah lebar panel Studio', 'Resize Studio panel width')"
       :title="handleTitle"
       @dragging="!$event && rememberSize()" @keydown.stop="resizeKey('sidebar', $event)"
       @keyup.left.right.up.down.home.end="rememberSize" @dblclick="reset('sidebar')" />
     <ResizablePanel id="studio-sidebar" ref="sidebar" :order="3" :min-size="sidebarMin" :max-size="sidebarMax"
-      :default-size="sidebarSize(sizes)" class="flex min-h-0 min-w-0 flex-col bg-card">
+      :default-size="sidebarSize(sizes)" :class="{ hidden: focused }" class="flex min-h-0 min-w-0 flex-col bg-card">
       <slot name="panel" :stacked="stacked" />
     </ResizablePanel>
   </ResizablePanelGroup>

@@ -58,6 +58,19 @@ function dataUrl(blob: Blob) {
   });
 }
 
+// The app's CSP blocks fetch() on data URLs.
+export function dataFile(url: string, name: string) {
+  const [, type, data] = /^data:([^;,]+);base64,(.+)$/s.exec(url) ?? [];
+  if (!data) throw new Error("invalid");
+  return new File([decodeBase64(data)], name, { type });
+}
+export function decodeBase64(data: string) {
+  const bin = atob(data);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
 export async function readImage(file: File, icon = false): Promise<ImportedImage> {
   if (file.size > imageLimit) throw new Error("too_large");
   const format = imageFormat(new Uint8Array(await file.slice(0, 256).arrayBuffer()));

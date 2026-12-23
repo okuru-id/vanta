@@ -445,3 +445,15 @@ test("text probes share one layout pass and reuse sizes across equivalent layers
   assert.equal(reads, 4);
   assert.equal(attached.size, 0);
 });
+
+test("a single layer aligns to its container, and top-level layers stay put", () => {
+  const frame = { ...layer("frame", "Frame", 50, 40), width: 400, height: 300 };
+  const box = { ...layer("rectangle", "Box", 10, 10, frame.id), width: 100, height: 60 };
+  const layers = [frame, box];
+  const scene = layout(layers);
+  const right = arrange(layers, scene, [scene[1]], "x", 1);
+  assert.equal(right[1].x, 300);
+  assert.equal(arrange(right, layout(right), [layout(right)[1]], "y", .5)[1].y, 120);
+  assert.equal(arrange(layers, scene, [scene[1]], "x", "space"), layers);
+  assert.equal(arrange(layers, scene, [scene[0]], "x", 0), layers);
+});

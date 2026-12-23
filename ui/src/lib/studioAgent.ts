@@ -16,6 +16,8 @@ export interface StudioTarget {
   selection: Pick<Layer, "id" | "name" | "kind" | "width" | "height" | "component">[];
 }
 export interface StudioRequest extends StudioTarget { requestId: string; action?: "review" | StudioFormat }
+// An agent working on a page of this project. The name tells parallel agents apart.
+export interface StudioAgentPresence { request: StudioRequest; name: string }
 export interface StudioImageInput {
   path?: string;
   data?: string;
@@ -126,7 +128,7 @@ function readPage(view: StudioView, selection: string[], revision: string, offse
   };
 }
 
-async function screenshot(view: StudioView, ids: string[]) {
+async function screenshot(view: StudioView, ids: string[], shared: boolean) {
   const visible = layout(view.layers).filter(item => !item.concealed);
   const wanted = new Set(ids);
   const items = ids.length ? visible.filter(item => wanted.has(item.id)) : visible;
@@ -135,7 +137,8 @@ async function screenshot(view: StudioView, ids: string[]) {
   const data = await view.screenshot(area);
   return { __mcp_image: {
     mimeType: "image/png", data,
-    caption: `Studio crop at (${Math.round(area.x)}, ${Math.round(area.y)}), ${Math.round(area.width)} × ${Math.round(area.height)} design pixels.`,
+    caption: `Studio crop at (${Math.round(area.x)}, ${Math.round(area.y)}), ${Math.round(area.width)} × ${Math.round(area.height)} design pixels.` +
+      (shared ? " The page also contains newer changes by the user or another agent." : ""),
   } };
 }
 
@@ -281,10 +284,52 @@ function editPage(view: StudioView, operations: Operation[]) {
   return { layers, selected, results };
 }
 
+const stageLimit = 12;
+type Library = Pick<StudioView, "layers" | "mains" | "styles">;
+const same = (a?: Layer, b?: Layer) => a === b || !!a && !!b && JSON.stringify(a) === JSON.stringify(b);
+const byId = (layers: Layer[]) => new Map(layers.map(item => [item.id, item]));
+
+// Layers added, edited or removed by the user or another agent since this agent read them.
+function foreignLayers(known: Layer[], layers: Layer[]) {
+  const foreign = new Set<string>();
+  if (known === layers) return foreign;
+  const before = byId(known), after = byId(layers);
+  for (const id of new Set([...before.keys(), ...after.keys()])) if (!same(before.get(id), after.get(id))) foreign.add(id);
+  return foreign;
+}
+// Parallel work is safe as long as nobody else changed the layers an operation builds on.
+function rejectConflicts(known: Layer[], layers: Layer[], foreign: Set<string>, operations: Operation[]) {
+  if (!foreign.size) return;
+  const before = byId(known), after = byId(layers);
+  const childOf = (parent?: string) => (item: Layer) => item.parent === parent;
+  for (const { op, id, parent, props } of operations) {
+    let ids: string[] = [];
+    if (op === "update") ids = [id!];
+    else if (id) ids = [...subtree(known, [id]), ...subtree(layers, [id])];
+    // New content must not land on siblings the agent has never seen. Roots without x get free space.
+    else if (parent ? before.has(parent) || after.has(parent) : props?.x !== undefined) {
+      ids = [...parent ? [parent] : [], ...[...known, ...layers].filter(childOf(parent)).map(item => item.id)];
+    }
+    const conflict = ids.find(key => foreign.has(key));
+    if (conflict) {
+      const name = (after.get(conflict) ?? before.get(conflict))!.name;
+      throw new Error(`Design changed: layer "${name}" was edited by the user or another agent. Nothing was applied. Call studio_read again.`);
+    }
+  }
+}
 export function createStudioTools() {
   // Concurrent turns can read the same page. Release their snapshots with the turn.
-  const snapshots = new WeakMap<StudioRequest, Pick<StudioView, "layers" | "mains" | "styles"> & { revision: string }>();
-  return (view: StudioView, request: StudioRequest, name: string, input: unknown, commit: (layers: Layer[], selected: string[]) => void) => {
+  // known holds the layers as this agent last saw them, which can lag behind the page.
+  const snapshots = new WeakMap<StudioRequest, Library & { known: Layer[]; revision: string }>();
+  function advance(request: StudioRequest, known: Layer[], foreign: Set<string>, next: Library | void) {
+    snapshots.delete(request);
+    if (!next) return;
+    const revision = crypto.randomUUID();
+    snapshots.set(request, { ...next, revision, known: foreign.size
+      ? [...next.layers.filter(item => !foreign.has(item.id)), ...known.filter(item => foreign.has(item.id))] : next.layers });
+    return revision;
+  }
+  return (view: StudioView, request: StudioRequest, name: string, input: unknown, commit: (layers: Layer[], selected: string[]) => Library | void) => {
     const { target, layers, mains, styles } = view;
     if (request.project !== target.project || request.fileId !== target.fileId || request.pageId !== target.pageId) {
       throw new Error("The Studio page has changed. Return to the original page and send a new request.");
@@ -293,27 +338,30 @@ export function createStudioTools() {
     if (!tool) throw new Error("Unknown Studio tool.");
     check(tool.inputSchema, input, name);
     const snapshot = snapshots.get(request);
-    const current = snapshot && snapshot.layers === layers &&
+    const current = snapshot && snapshot.layers === layers && snapshot.known === layers &&
       snapshot.mains === mains && snapshot.styles === styles;
     const selection = request.selection.map(item => item.id);
     if (name === "studio_read") {
       const { requestId, offset = 0 } = input as { requestId: string; offset?: number };
       if (requestId !== request.requestId) throw new Error("This Studio request is no longer active.");
       const revision = current ? snapshot.revision : crypto.randomUUID();
-      if (!current) snapshots.set(request, { layers, mains, styles, revision });
+      if (!current) snapshots.set(request, { layers, mains, styles, revision, known: layers });
       return readPage(view, selection, revision, offset);
     }
     const { revision, operations } = input as { revision: string; operations: Operation[] };
-    if (!current || revision !== snapshot?.revision) throw new Error("Design changed. Call studio_read again.");
+    if (!snapshot || revision !== snapshot.revision) throw new Error("Design changed. Call studio_read again.");
+    const { known } = snapshot;
+    const foreign = foreignLayers(known, layers);
     if (name === "studio_screenshot") {
       const { layerId, page } = input as { layerId?: string; page?: boolean };
       if (page && layerId) throw new Error("Specify page or layerId, not both.");
-      return screenshot(view, page ? [] : layerId ? [layerId] : selection);
+      return screenshot(view, page ? [] : layerId ? [layerId] : selection, foreign.size > 0);
     }
     if (name === "studio_export") {
       const { layerId, format, offset = 0 } = input as { layerId?: string; format: StudioFormat; offset?: number };
       if (!layerId && selection.length !== 1) throw new Error("Provide a single layerId to export.");
       const id = layerId ?? selection[0];
+      rejectConflicts(known, layers, foreign, [{ op: "component", id }]);
       const { filename, code } = exportStudio(layers, id, format, view.fontFamily);
       if (offset >= code.length) throw new Error("Invalid code offset.");
       let end = offset + 16000;
@@ -322,22 +370,28 @@ export function createStudioTools() {
       return { layerId: id, filename, code: code.slice(offset, end), nextOffset: end < code.length ? end : undefined };
     }
     if (name === "studio_image") {
-      const { revision, path, data, mimeType, name: imageName } = input as StudioImageInput & { revision: string };
-      if (!current || revision !== snapshot?.revision) throw new Error("Design changed. Call studio_read again.");
+      const { path, data, mimeType, name: imageName } = input as StudioImageInput;
       if (!!path === !!data) throw new Error("Provide path or data, not both.");
       if (data && !mimeType) throw new Error("data requires mimeType.");
-      // importImages revalidates that the page did not change while reading or storing.
+      // importImages appends to the layers present once the file has been stored.
       // Other tools stay synchronous; only this one returns a Promise.
       return view.importImages({ path, data, mimeType, name: imageName }).then(result => {
-        snapshots.delete(request);
-        commit(result.layers, result.selected);
-        return { inserted: result.selected.length, layerIds: result.selected };
+        const next = commit(result.layers, result.selected);
+        // Other agents may have edited the page while the file was loading.
+        const added = new Set(result.selected);
+        const changed = foreignLayers(known, result.layers.filter(item => !added.has(item.id)));
+        return { inserted: result.selected.length, layerIds: result.selected, revision: advance(request, known, changed, next) };
       });
     }
     if (name !== "studio_apply" || request.action) throw new Error("This Studio action is read-only.");
+    // The user watches the canvas. Refuse a whole design in one call, but keep bulk edits.
+    if (operations.filter(({ op }) => op === "create" || op === "instance").length > stageLimit) {
+      throw new Error(`Nothing was applied. Build in stages: at most ${stageLimit} new layers per studio_apply. Send the frame and main containers first, then one section per call using the returned revision and layer IDs.`);
+    }
+    rejectConflicts(known, layers, foreign, operations);
     const edit = editPage(view, operations);
-    snapshots.delete(request);
-    commit(edit.layers, edit.selected);
-    return { applied: edit.results, layerCount: edit.layers.length };
+    const next = commit(edit.layers, edit.selected);
+    // A staged build continues from its own edit and still notices everyone else's.
+    return { applied: edit.results, layerCount: edit.layers.length, revision: advance(request, known, foreign, next) };
   };
 }

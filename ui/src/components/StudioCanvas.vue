@@ -1,19 +1,19 @@
 <script setup lang="ts">
 import StudioPlane from "./StudioPlane.vue";
 import type { Side } from "./StudioDock.vue";
-import { type ShallowRef, computed, defineComponent, useSlots, onActivated, onDeactivated, onMounted, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { markRaw, reactive, type ShallowRef, computed, defineComponent, useSlots, onActivated, onDeactivated, onMounted, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { refAutoReset, useTimeoutFn, useEventListener, useResizeObserver } from "@vueuse/core";
 import { Component, Diamond, Frame, ImagePlus, Play, RotateCw, ZoomIn, ZoomOut } from "@lucide/vue";
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 import { useStudioDrop } from "@/lib/studioDrop";
-import { drawingKind, isPreset, presets, type DrawingKind } from "@/lib/studioShapes";
+import { drawingKind, drawingRadius, type DrawingKind } from "@/lib/studioShapes";
 import { shapeClip } from "@/lib/studioStyle";
-import { captureDesign } from "@/lib/studioScreenshot";
+import { captureDesign, type PngExport } from "@/lib/studioScreenshot";
 import { frameAt, type PrototypeGraph } from "@/lib/studioPrototype";
 import type { CursorActivity, CursorEdit } from "@/lib/studioCursor";
-import type { StudioRequest } from "@/lib/studioAgent";
+import type { StudioAgentPresence, StudioRequest } from "@/lib/studioAgent";
 import StudioAgentCursor from "./StudioAgentCursor.vue";
 import StudioConnections from "./StudioConnections.vue";
 import {
@@ -21,9 +21,10 @@ import {
   type Box, type CanvasOptions, type Guides, type Handle, type Layer, type MeasureText, type Point, type SceneItem, type View,
 } from "@/lib/studio";
 
-const props = defineProps<{ viewport: ShallowRef<View | null>; toolbarSide: Side; drawing?: DrawingKind; activity?: StudioRequest; layers: Layer[]; saved: SceneItem[]; measure: MeasureText; options: CanvasOptions; hand: boolean; prototype?: PrototypeGraph }>();
+const props = defineProps<{ viewport: ShallowRef<View | null>; toolbarSide: Side; drawing?: DrawingKind; agents: StudioAgentPresence[]; layers: Layer[]; saved: SceneItem[]; measure: MeasureText; options: CanvasOptions; hand: boolean; prototype?: PrototypeGraph }>();
 const emit = defineEmits<{
-  draw: [box: Box, start: Point];
+  // A click without a drag has no box.
+  draw: [box: Box | undefined, start: Point];
   commit: [layers: Layer[]];
   editText: [id: string];
   connect: [source: string, target: string];
@@ -278,11 +279,19 @@ function doubleClick(e: MouseEvent) {
   if (hit?.dataset.id && !handTool.value) emit("editText", hit.dataset.id);
 }
 
+// The only label of a button selects the button. Ctrl or double-click reaches the text.
+function labelOwner(item: SceneItem) {
+  if (item.kind !== "text" || !item.inFlow) return;
+  const parent = props.saved.find(l => l.id === item.parent);
+  return parent?.kind === "group" && !parent.blocked && props.saved.filter(l => l.parent === parent.id).length === 1 ? parent.id : undefined;
+}
+
 function start(e: PointerEvent, action?: Action, frameId?: string) {
   if (drag || e.button > 1) return;
   if (limit.value !== Infinity && e.button !== 1 && !handTool.value) return;
   flushNavigation();
   focus();
+  if (e.button !== 1 && !handTool.value) agentCursors.value?.forEach(cursor => cursor?.finish());
   const hit = frameId ?? (e.target as Element).closest<HTMLElement>("[data-id]")?.dataset.id;
   const child = props.saved.find(l => l.id === hit);
   const item = child?.instanceRoot ? props.saved.find(l => l.id === child.instanceRoot) : child;
@@ -291,13 +300,14 @@ function start(e: PointerEvent, action?: Action, frameId?: string) {
   if (e.button === 1 || handTool.value) action = "pan";
   else if (props.drawing) action = "draw";
   if (!action) {
-    const id = item && !(e.ctrlKey || e.metaKey || ids.includes(item.id)) ? item.outerGroup ?? item.id : item?.id;
+    const direct = !item || e.ctrlKey || e.metaKey || ids.includes(item.id);
+    const id = direct ? item?.id : item.outerGroup ?? labelOwner(item) ?? item.id;
     click = id ? pick(props.saved, ids, id, e.shiftKey) : e.shiftKey ? ids : [];
     if (props.prototype && id) {
       selection.value = click;
       return;
     }
-    if (id && (frameId || id !== hit || (item?.kind !== "frame" && !item?.autoLayout) || ids.includes(id))) {
+    if (id && (frameId || id !== hit || item?.kind !== "frame" || item.depth > 0 || ids.includes(id))) {
       action = "move";
       next = ids.includes(id) ? ids : click;
     } else {
@@ -382,7 +392,7 @@ function finish(e?: PointerEvent) {
       if (Math.hypot(point.x - current.start.x, point.y - current.start.y) >= 3) {
         const start = world(current.start);
         emit("draw", drawingBox(drawingKind(props.drawing), start, world(point), e.shiftKey, current.origin.scale), start);
-      }
+      } else emit("draw", undefined, world(current.start));
     } else if (current.action === "connect" && props.prototype) {
       const point = position(e);
       const source = current.items[0].id;
@@ -427,19 +437,49 @@ function prepareForTool() {
   // Screenshots await nextTick before cloning the completed layer plane.
   if (!paintFrame && limit.value !== Infinity) limit.value = Infinity;
 }
-function screenshot(area: Box) {
+function screenshot(area: Box, png?: PngExport) {
   if (!plane.value || drag) throw new Error("Studio canvas unavailable.");
-  return captureDesign(plane.value, area);
+  return captureDesign(plane.value, area, png);
 }
-const agentEdit = shallowRef<CursorEdit>();
-const agentTool = refAutoReset<CursorActivity | undefined>(undefined, 1500);
-watch(() => props.activity?.requestId, () => { agentTool.value = undefined; });
-function showAgentTool(tool: CursorActivity) {
-  agentTool.value = tool;
+// One cursor per working agent. It stays until its last edit has been drawn.
+interface AgentCursor { request: StudioRequest; name: string; color: number; live: boolean; building: boolean; tool?: CursorActivity; edit?: CursorEdit }
+const cursorColors = [undefined, "#0d9488", "#c2410c", "#be185d", "#7e22ce"];
+const agentCursors = ref<InstanceType<typeof StudioAgentCursor>[]>();
+const cursors = reactive(new Map<string, AgentCursor>());
+const building = computed(() => [...cursors.values()].some(cursor => cursor.building));
+watch(() => props.agents, agents => {
+  const live = new Map(agents.map(agent => [agent.request.requestId, agent]));
+  for (const [id, cursor] of cursors) {
+    cursor.live = live.has(id);
+    if (!cursor.live && !cursor.building) cursors.delete(id);
+  }
+  for (const [id, { request, name }] of live) {
+    if (cursors.has(id)) { cursors.get(id)!.name = name; continue; }
+    const used = new Set([...cursors.values()].map(cursor => cursor.color));
+    const free = cursorColors.findIndex((_, index) => !used.has(index));
+    cursors.set(id, { request: markRaw(request), name, color: Math.max(0, free), live: true, building: false });
+  }
+}, { immediate: true });
+function setBuilding(id: string, value: boolean) {
+  const cursor = cursors.get(id);
+  if (!cursor) return;
+  cursor.building = value;
+  if (!value && !cursor.live) cursors.delete(id);
 }
-function showAgentEdit(edit: CursorEdit) {
-  agentEdit.value = edit;
-  showAgentTool(edit.actions.get(edit.ids[0]) ?? "delete");
+const toolTimers = new Map<string, ReturnType<typeof setTimeout>>();
+onBeforeUnmount(() => toolTimers.forEach(clearTimeout));
+function showAgentTool(id: string, tool: CursorActivity) {
+  const cursor = cursors.get(id);
+  if (!cursor) return;
+  cursor.tool = tool;
+  clearTimeout(toolTimers.get(id));
+  toolTimers.set(id, setTimeout(() => { cursor.tool = undefined; toolTimers.delete(id); }, 1500));
+}
+function showAgentEdit(id: string, edit: CursorEdit) {
+  const cursor = cursors.get(id);
+  if (!cursor) return;
+  cursor.edit = markRaw(edit);
+  showAgentTool(id, edit.actions.get(edit.ids[0]) ?? "delete");
 }
 defineExpose({ prepareForTool, showAgentTool, showAgentEdit, zoom, fit, fitSelection, focus, midpoint, reveal, screenshot, isBusy: () => !!drag || limit.value !== Infinity });
 </script>
@@ -454,7 +494,7 @@ defineExpose({ prepareForTool, showAgentTool, showAgentEdit, zoom, fit, fitSelec
       <div v-if="!layers.length && !drawing" :style="inset" class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 p-5 text-center">
         <Frame class="mb-1 size-8 text-muted-foreground" />
         <h2 class="text-sm font-semibold">{{ t("Mulai dengan frame", "Start with a frame") }}</h2>
-        <p class="max-w-56 text-xs leading-relaxed text-muted-foreground">{{ t("Pilih ukuran frame, seret gambar ke sini, atau tempel dari papan klip.", "Choose a frame size, drop an image here, or paste from the clipboard.") }}</p>
+        <p class="max-w-56 text-xs leading-relaxed text-muted-foreground">{{ t("Tekan F lalu seret di kanvas, seret gambar ke sini, atau tempel dari papan klip.", "Press F and drag on the canvas, drop an image here, or paste from the clipboard.") }}</p>
       </div>
       <div v-if="view.scale === zoomLimit" :style="inset"
         class="pointer-events-none absolute inset-0 z-50 grid place-items-center">
@@ -485,11 +525,11 @@ defineExpose({ prepareForTool, showAgentTool, showAgentEdit, zoom, fit, fitSelec
         <Diamond v-else-if="item.instance" data-icon="inline-start" />
         <span v-if="options.showNames" class="truncate text-muted-foreground">{{ item.name }}<template v-if="item.component"> · {{ item.component.variant }}</template></span>
       </Button>
-      <template v-if="selected.length > 1">
+      <template v-if="selected.length > 1 && !building">
         <div v-for="item in selected" :key="item.id" class="pointer-events-none absolute outline outline-primary/65" :style="screenBox(item)" />
       </template>
       <div v-if="prototype && selectionBox" class="pointer-events-none absolute outline-2 outline-blue-500" :style="screenBox(selectionBox)" />
-      <div v-else-if="selectionBox" class="selection pointer-events-none absolute outline-2 outline-primary" :style="screenBox(selectionBox)">
+      <div v-else-if="selectionBox && !building" class="selection pointer-events-none absolute outline-2 outline-primary" :style="screenBox(selectionBox)">
         <div v-if="padding && (padding.paddingX || padding.paddingY)" class="absolute border border-dashed border-primary/60"
           :style="{ inset: px(padding.paddingY * view.scale) + ' ' + px(padding.paddingX * view.scale) }" />
         <Button v-for="handle in handles" :key="handle" variant="outline" size="icon-xs"
@@ -505,14 +545,19 @@ defineExpose({ prepareForTool, showAgentTool, showAgentEdit, zoom, fit, fitSelec
       <div v-if="connection?.target" class="pointer-events-none absolute bg-blue-500/10 outline-2 outline-blue-500" :style="screenBox(connection.target)" />
       <StudioConnections v-if="prototype" :graph="prototype" :view="view" :hand="handTool"
         :selected="selected.length === 1 ? selected[0] : undefined" :dragging="connection" @start="start($event, 'connect')" />
-      <div v-if="area && drawing" class="pointer-events-none absolute bg-primary/60"
+      <div v-if="area && drawing" class="pointer-events-none absolute" :class="drawing === 'frame' || drawing === 'text' ? 'border border-primary bg-primary/10' : 'bg-primary/60'"
         :style="{ ...screenBox(area), clipPath: shapeClip(drawingKind(drawing), area),
-          borderRadius: drawing === 'ellipse' ? '50%' : isPreset(drawing) ? px(presets[drawing].radius * view.scale) : undefined }" />
+          borderRadius: drawing === 'ellipse' ? '50%' : px((drawingRadius(drawing) ?? 0) * view.scale) }" />
       <div v-else-if="area" class="pointer-events-none absolute border border-primary bg-primary/10" :style="screenBox(area)" />
+      <div v-if="area && drawing" class="pointer-events-none absolute mt-2 -translate-x-1/2 rounded bg-primary px-1.5 py-0.5 text-[10px] whitespace-nowrap text-primary-foreground tabular-nums"
+        :style="{ left: px(view.x + center(area).x * view.scale), top: px(view.y + (bounds([area]).y + bounds([area]).height) * view.scale) }">
+        {{ Math.round(area.width) }} × {{ Math.round(area.height) }}
+      </div>
       <div v-if="guides.x !== undefined" class="guide absolute inset-y-0 w-px" :style="{ left: px(view.x + guides.x * view.scale) }" />
       <div v-if="guides.y !== undefined" class="guide absolute inset-x-0 h-px" :style="{ top: px(view.y + guides.y * view.scale) }" />
-      <StudioAgentCursor :activity="activity" :tool="agentTool" :edit="agentEdit" :items="visible" :plane="plane"
-        :view="view" :width="fullWidth" :height="fullHeight" />
+      <StudioAgentCursor v-for="[id, cursor] in cursors" :key="id" ref="agentCursors" :activity="cursor.live ? cursor.request : undefined"
+        :name="cursors.size > 1 ? cursor.name : undefined" :color="cursorColors[cursor.color]" :tool="cursor.tool" :edit="cursor.edit"
+        :items="visible" :plane="plane" :view="view" :width="fullWidth" :height="fullHeight" @building="setBuilding(id, $event)" />
       <svg v-if="options.rulers" aria-hidden="true" class="pointer-events-none absolute inset-0 size-full text-muted-foreground" font-size="9" fill="currentColor">
         <g v-for="(ticks, axis) in [horizontal, vertical]" :key="axis" :transform="axis ? 'rotate(90) translate(0,-18)' : undefined">
           <rect :width="axis ? fullHeight : fullWidth" height="18" fill="var(--background)" />

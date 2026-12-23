@@ -1,8 +1,8 @@
 # Roadmap Vanta Studio
 
-Diperbarui 21 Desember 2026 berdasarkan [Vanta 0.3.5](../CHANGELOG.md#035---2026-12-21).
+Diperbarui 23 Desember 2026 berdasarkan [Vanta 0.3.5](../CHANGELOG.md#035---2026-12-21).
 
-**Tahap 1–7.4 selesai.** Prioritas berikutnya adalah ekspor PNG dan SVG, lalu pemindahan dokumen desain antarproyek melalui JSON.
+**Tahap 1–7.8 selesai.** Prioritas berikutnya adalah rendering kanvas dan pemakaian GPU.
 
 ## Fitur yang sudah tersedia
 
@@ -18,21 +18,16 @@ Diperbarui 21 Desember 2026 berdasarkan [Vanta 0.3.5](../CHANGELOG.md#035---2026
 | 7.2 | SVG | Studio menyaring SVG dan menampilkannya sebagai gambar vektor. |
 | 7.3 | Isi gambar | Fit, Cover dan Crop dengan zoom serta posisi X/Y. |
 | 7.4 | Ikon | Pustaka Lucide dengan pencarian nama dan kata kunci bahasa Indonesia untuk ikon umum. |
+| 7.5 | Ekspor PNG | Simpan frame atau seleksi sebagai PNG transparan 1×–4× dari tab Desain. |
+| 7.6 | Ekspor SVG | Simpan frame atau seleksi sebagai SVG mandiri. Bentuk, teks dan ikon tetap vektor, gambar disertakan. Font tidak disertakan. |
+| 7.7 | Ekspor dokumen | Simpan file desain sebagai JSON beserta halaman, gaya, komponen, prototipe dan aset. File lain yang memuat komponennya ikut disertakan. |
+| 7.8 | Impor dokumen | Tambahkan file JSON sebagai desain baru. Dokumen rusak ditolak tanpa mengubah proyek. |
 
 Chat Agent berada di kiri, kanvas di tengah, dan tab Layer, Pustaka, Desain serta Prototipe di kanan. Ukuran panel tersimpan. Pada ruang kerja sempit, chat tersedia sebagai tab di bawah kanvas. Nama frame dan komponen disembunyikan secara bawaan dan bisa diaktifkan melalui Pengaturan kanvas.
 
-Studio juga sudah bisa mengekspor kode HTML/CSS dan Vue 3/Tailwind. Agent dapat membaca dan mengubah desain, mengambil tangkapan layar PNG, serta menghasilkan kode. Ekspor PNG pada tahap 7.5 akan menyediakan perintah bagi pengguna untuk menyimpan gambar langsung dari editor.
+Studio juga sudah bisa mengekspor kode HTML/CSS dan Vue 3/Tailwind. Agent dapat membaca dan mengubah desain, mengambil tangkapan layar PNG, serta menghasilkan kode.
 
-## Tahap 7.5–7.8 yang belum dikerjakan
-
-Berikut usulan kriteria selesai untuk setiap tahap.
-
-- [ ] **7.5 — Ekspor PNG.** Simpan frame atau seleksi sebagai PNG. Ukuran hasil mengikuti area desain dan skala ekspor, terlepas dari zoom kanvas. Penanda seleksi, label editor dan garis prototipe tidak ikut tersimpan.
-- [ ] **7.6 — Ekspor SVG.** Simpan frame atau seleksi sebagai SVG yang bisa dibuka tanpa akses ke SQLite Vanta. Pertahankan bentuk dan ikon sebagai vektor serta sertakan gambar yang dipakai.
-- [ ] **7.7 — Ekspor dokumen JSON.** Sertakan versi format, file, halaman, layer, gaya, komponen, varian, instance, interaksi dan data aset. Simpan setiap aset sekali meski dipakai banyak layer.
-- [ ] **7.8 — Impor dokumen JSON.** Periksa versi, struktur, referensi dan aset sebelum menyimpan. Cegah benturan ID dan pertahankan dokumen tujuan jika impor gagal.
-
-### Uji penerimaan lintas proyek
+## Uji penerimaan lintas proyek
 
 1. Buat desain dua halaman dengan gambar yang dipotong, ikon, gaya bersama, instance dengan teks khusus dan koneksi prototipe.
 2. Ekspor desain ke JSON dan impor ke proyek lain. Tutup lalu buka kembali proyek tujuan.

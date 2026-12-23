@@ -84,5 +84,5 @@ export function provideStudioAssets(project: Ref<StudioProject>, projectKey: str
       for (const id of added.keys()) await invoke("kv_set", { key: key(id), value: null }).catch(() => {});
     }
   }
-  return { store, ready: () => Promise.all(loading.values()) };
+  return { store, source, ready: () => Promise.all(loading.values()) };
 }

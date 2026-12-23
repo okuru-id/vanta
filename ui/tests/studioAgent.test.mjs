@@ -30,6 +30,7 @@ function fixture(layers = [], styles = []) {
     page.layers = recordOverrides(page.layers, next);
     refreshLibrary(project, page);
     Object.assign(view, { layers: page.layers, selection: selected, mains: components(project) });
+    return view;
   });
   const read = (offset = 0) => exec("studio_read", { requestId: request.requestId, offset });
   const apply = (operations, revision = read().revision) => exec("studio_apply", { revision, operations });
@@ -62,7 +63,7 @@ test("one batch creates nested layers with Auto Layout and project styles in one
   assert.equal(previous[2].length, 2);
 });
 
-test("two Studio threads can read concurrently but must refresh after either edits", () => {
+test("two Studio threads keep separate revisions and can both add artboards", () => {
   const { read, exec, apply, request, previous } = fixture();
   const other = { ...request, requestId: crypto.randomUUID() };
   const readOther = () => exec("studio_read", { requestId: other.requestId }, other);
@@ -73,10 +74,10 @@ test("two Studio threads can read concurrently but must refresh after either edi
   assert.equal(readOther().revision, second);
   assert.throws(() => apply([frame], second), /changed/);
   apply([frame], first);
-  const editOther = revision => exec("studio_apply", { revision, operations: [frame] }, other);
-  assert.throws(() => editOther(second), /changed/);
-  editOther(readOther().revision);
+  exec("studio_apply", { revision: second, operations: [frame] }, other);
   assert.equal(previous.length, 2);
+  const [a, b] = read().layers;
+  assert.ok(b.x >= a.x + a.width);
 });
 
 test("reads are paged and revisions are scoped to one request and page", () => {
@@ -90,8 +91,8 @@ test("reads are paged and revisions are scoped to one request and page", () => {
     assert.throws(() => exec("studio_read", { requestId: request.requestId }, { ...request, [key]: "elsewhere" }), /page has changed/);
   }
   assert.throws(() => exec("studio_apply", { revision: first.revision, operations: [frame] }, { ...request, requestId: "other" }), /changed/);
-  view.layers = [...view.layers];
-  assert.throws(() => apply([frame], first.revision), /changed/);
+  view.layers = view.layers.map((item, index) => index ? item : { ...item, fill: "#000000" });
+  assert.throws(() => apply([{ op: "update", id: view.layers[0].id, props: { x: 5 } }], first.revision), /"dot" was edited/);
   const fresh = read();
   apply([frame], fresh.revision);
   assert.throws(() => apply([frame], fresh.revision), /changed/);
@@ -176,7 +177,7 @@ test("a queued review stays bound to the submitted selection and cannot edit", a
 test("screenshots reject stale revisions, unrelated DOM, hidden content and missing selections", async () => {
   const hidden = { ...layer("frame", "hidden", 0, 0), hidden: true };
   const child = layer("text", "secret", 0, 0, hidden.id);
-  const { read, exec, view, request } = fixture([hidden, child, layer("text", "other", 0, 0)]);
+  const { read, exec, request } = fixture([hidden, child, layer("text", "other", 0, 0)]);
   request.selection = [{ id: "deleted" }];
   const { revision, selectedLayers } = read();
   assert.ok(selectedLayers[0].missing);
@@ -185,8 +186,8 @@ test("screenshots reject stale revisions, unrelated DOM, hidden content and miss
   for (const args of [{}, { layerId: child.id }, { layerId: "elsewhere" }]) {
     await assert.rejects(exec("studio_screenshot", { revision, ...args }), /visible/);
   }
-  view.layers = [...view.layers];
-  assert.throws(() => exec("studio_screenshot", { revision }), /changed/);
+  read();
+  assert.throws(() => exec("studio_screenshot", { revision: "stale" }), /changed/);
 });
 
 test("studio_export returns the submitted instance with overrides, never writes or changes the selection", () => {
@@ -249,11 +250,13 @@ test("variant clones the selected main with its slot identity and validates the 
   assert.equal(first.texts[0].slot, second.texts[0].slot);
 });
 
-test("Studio creates all extra shapes in one batch and preserves their geometry on read", () => {
+test("Studio creates all extra shapes in two stages and preserves their geometry on read", () => {
   const kinds = ["line", "arrow", "doubleArrow", "chevron", "triangle", "diamond", "pentagon", "hexagon", "octagon", "star", "cross", "callout", "tooltip", "tag", "bookmark", "ribbon"];
   const { apply, previous, read } = fixture();
-  apply(kinds.map(kind => ({ op: "create", kind, props: { fill: "#3388cc", rotation: 30 } })));
-  assert.equal(previous.length, 1);
+  const operations = kinds.map(kind => ({ op: "create", kind, props: { fill: "#3388cc", rotation: 30 } }));
+  const { revision } = apply(operations.slice(0, 12));
+  apply(operations.slice(12), revision);
+  assert.equal(previous.length, 2);
   const { layers } = read();
   assert.deepEqual(layers.map(item => item.kind), kinds);
   assert.ok(layers.every(item => item.width > 0 && item.height > 0 && item.rotation === 30));
@@ -332,4 +335,58 @@ test("cached editors deny missing, locked, expired and mismatched Studio turns",
   assert.throws(() => forTurn({ ...request, project: "/unknown" }, false, expires), /active Studio prompt/);
   view.target.project = "/other";
   assert.throws(() => forTurn(request, false, expires), /active Studio prompt/);
+});
+
+test("a staged build continues from the revision returned by its own edit", () => {
+  const { apply, exec, request, page } = fixture();
+  const first = apply([frame]);
+  const second = apply([{ ...title, parent: first.applied[0].id }], first.revision);
+  assert.equal(page.layers.length, 2);
+  assert.throws(() => apply([frame], first.revision), /changed/);
+  const other = { ...request, requestId: crypto.randomUUID() };
+  const { revision } = exec("studio_read", { requestId: other.requestId }, other);
+  exec("studio_apply", { revision, operations: [{ op: "update", id: first.applied[0].id, props: { name: "Renamed" } }] }, other);
+  assert.throws(() => apply([{ ...title, parent: first.applied[0].id }], second.revision), /changed/);
+});
+
+test("agents on separate frames never block each other, but shared layers do", async () => {
+  const left = layer("frame", "Left", 0, 0), right = layer("frame", "Right", 500, 0);
+  const label = layer("text", "Label", 10, 10, right.id);
+  const { exec, request, page, view } = fixture([left, right, label]);
+  const other = { ...request, requestId: crypto.randomUUID() };
+  let mine = exec("studio_read", { requestId: request.requestId }).revision;
+  let theirs = exec("studio_read", { requestId: other.requestId }, other).revision;
+  const me = operations => { mine = exec("studio_apply", { revision: mine, operations }).revision; };
+  const them = operations => { theirs = exec("studio_apply", { revision: theirs, operations }, other).revision; };
+  const text = (parent, props = {}) => ({ op: "create", kind: "text", parent, props: { text: "Hi", ...props } });
+  me([text(left.id)]);
+  them([text(right.id), { op: "update", id: label.id, props: { text: "Theirs" } }]);
+  me([text(left.id)]);
+  them([text(right.id)]);
+  assert.equal(page.layers.filter(item => item.parent === left.id).length, 2);
+  assert.equal(page.layers.filter(item => item.parent === right.id).length, 3);
+  // Own edits must not hide what the other agent changed before them.
+  const count = page.layers.length;
+  assert.throws(() => me([{ op: "update", id: label.id, props: { text: "Mine" } }]), /"Label" was edited/);
+  assert.throws(() => me([{ op: "delete", id: right.id }]), /edited by the user or another agent/);
+  assert.throws(() => me([text(right.id)]), /edited by/);
+  assert.throws(() => exec("studio_export", { revision: mine, layerId: right.id, format: "html" }), /edited by/);
+  assert.equal(page.layers.length, count);
+  exec("studio_export", { revision: mine, layerId: left.id, format: "html" });
+  view.screenshot = async () => "PNG";
+  assert.match((await exec("studio_screenshot", { revision: mine, layerId: left.id })).__mcp_image.caption, /newer changes/);
+  mine = exec("studio_read", { requestId: request.requestId }).revision;
+  me([{ op: "update", id: label.id, props: { text: "Mine" } }]);
+  assert.equal(page.layers.find(item => item.id === label.id).text, "Mine");
+  assert.throws(() => them([{ op: "update", id: label.id, props: { x: 1 } }]), /edited by/);
+});
+
+test("a whole design in one call is refused without changes, while bulk edits still work", () => {
+  const { apply, page } = fixture(Array.from({ length: 20 }, () => layer("ellipse", "dot", 0, 0)));
+  const dots = Array.from({ length: 13 }, () => ({ op: "create", kind: "ellipse" }));
+  assert.throws(() => apply(dots), /at most 12 new layers/);
+  assert.equal(page.layers.length, 20);
+  apply(page.layers.map(({ id }) => ({ op: "update", id, props: { fill: "#112233" } })));
+  apply(dots.slice(1));
+  assert.equal(page.layers.length, 32);
 });
