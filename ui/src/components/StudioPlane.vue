@@ -6,14 +6,14 @@ import { isShape, layerStyle } from "@/lib/studioStyle";
 import type { SceneItem } from "@/lib/studio";
 
 // Pan and zoom only change the parent transform, never the layer list.
-defineProps<{ items: SceneItem[]; saved: SceneItem[] }>();
+defineProps<{ items: SceneItem[] }>();
 const source = useImageSource();
 </script>
 
 <template>
-  <!-- Only artboards get a default shadow. Drafts only change geometry and order. Committed edits invalidate saved. -->
+  <!-- Only artboards get a default shadow. Unchanged layers keep their object (reuseItems) and skip rendering. -->
   <div v-for="item in items" :key="item.id"
-    v-memo="[saved, item.x, item.y, item.width, item.height, item.rotation, source(item.image)]"
+    v-memo="[item, source(item.image)]"
     :data-id="item.id" :data-layer="item.kind"
     class="absolute overflow-hidden break-words whitespace-pre-wrap"
     :class="{ 'shadow-md': item.kind === 'frame' && !item.depth && (!item.shadow || item.shadow.enabled === false) && item.fillOpacity !== 0,

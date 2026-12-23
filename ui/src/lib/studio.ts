@@ -198,6 +198,19 @@ export function layout(layers: Layer[], frontFirst = false) {
   return result;
 }
 
+// Every edit rebuilds the scene. Keep the previous object for layers that look the
+// same, so only the changed ones render again.
+export function reuseItems(next: SceneItem[], previous: SceneItem[] = []) {
+  const known = new Map(previous.map(item => [item.id, item]));
+  return next.map(item => {
+    const old = known.get(item.id);
+    if (!old) return item;
+    for (const key in item) if (item[key as keyof SceneItem] !== old[key as keyof SceneItem]) return item;
+    for (const key in old) if (!(key in item)) return item;
+    return old;
+  });
+}
+
 export function bounds(items: Box[]): Box {
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
   for (const item of items) {

@@ -4,7 +4,7 @@ import {
   drawingBox, toLocal, copyPage, duplicate, layer, layout, newFile, newPage, newProject, reorder, zoomAt,
   arrange, bounds, center, copyLayers, groupLayers, marquee, moveLayers, pasteLayers, pick, refitGroups,
   reorderAt, resizeBox, resizeLayers, rotate, rotateLayers, snapDelta, subtree, ungroup,
-  defaultLayout, reflow, reorderInFlow, patchLayer,
+  defaultLayout, reflow, reorderInFlow, patchLayer, reuseItems,
 } from "../src/lib/studio.ts";
 import { createTextMeasurer, fillPaint, layerStyle } from "../src/lib/studioStyle.ts";
 
@@ -15,6 +15,21 @@ test("moving a frame preserves local positions and previous snapshots", () => {
   assert.deepEqual([moved[1].x, moved[1].y], [-93, 38]);
   assert.equal(text.x, 7);
   assert.equal(frame.x, 20);
+});
+
+test("an edit keeps the scene objects of layers that look the same", () => {
+  const frame = layer("frame", "Mobile", 20, 30);
+  const text = layer("text", "Title", 7, 8, frame.id);
+  const other = { ...layer("rectangle", "Other", 500, 0), shadow: { x: 0, y: 4, blur: 8, color: "#000000", opacity: 25 } };
+  const before = layout([frame, text, other]);
+  const edited = reuseItems(layout([frame, { ...text, text: "New" }, { ...other }]), before);
+  assert.deepEqual(edited.map((item, i) => item === before[i]), [true, false, true]);
+  assert.equal(edited[1].text, "New");
+  // Children move with their frame. Removed properties count as a change.
+  const { shadow, ...flat } = other;
+  const moved = layout([{ ...frame, x: 0 }, text, flat]);
+  assert.deepEqual(reuseItems(moved, before), moved);
+  assert.ok(reuseItems(moved, before).every((item, i) => item !== before[i]));
 });
 
 test("duplicate gives the frame independent children and keeps stacking scoped", () => {

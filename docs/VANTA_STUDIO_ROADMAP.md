@@ -2,7 +2,7 @@
 
 Diperbarui 23 Desember 2026 berdasarkan [Vanta 0.3.5](../CHANGELOG.md#035---2026-12-21).
 
-**Tahap 1–7.8 selesai.** Prioritas berikutnya adalah rendering kanvas dan pemakaian GPU.
+**Tahap 1–7.8 selesai.** Rendering kanvas sudah diukur dan hambatan terbesarnya diperbaiki.
 
 ## Fitur yang sudah tersedia
 
@@ -37,9 +37,25 @@ Studio juga sudah bisa mengekspor kode HTML/CSS dan Vue 3/Tailwind. Agent dapat 
 ## Rendering dan prioritas GPU
 
 - [x] **Zoom 5–600%.** Di atas 100%, WebView menggambar teks dan bentuk dengan CSS `zoom`. Pan tetap memakai koordinat layar. Studio tidak membuat bitmap sebesar dokumen untuk zoom. Tangkapan layar Agent menghapus zoom sebelum memotong area desain.
-- [ ] **Ukur kondisi awal.** Rekam waktu frame persentil ke-95, RAM proses dan memori GPU saat pan, zoom berulang, mengedit teks serta masuk tray. Gunakan halaman yang sama dengan 100 dan 1.000 layer, termasuk SVG dan gambar raster.
-- [ ] **Pilih GPU saat Studio dibuka.** Prototipe renderer native dengan `wgpu` untuk area kanvas. Enumerasi adapter yang kompatibel dengan permukaan jendela. Dahulukan GPU diskret yang berhasil membuat perangkat dan menampilkan frame uji. Jika gagal, coba GPU terintegrasi, kemudian kembali ke WebView. Hormati pilihan GPU eksplisit pengguna. Tampilkan nama adapter aktif dan alasan fallback di diagnostik. Hindari mengubah lingkungan GPU seluruh aplikasi, terminal atau Agent.
+- [x] **Ukur kondisi awal.** `python3 scripts/bench-studio.py` menjalankan editor asli di WebKitGTK dengan setelan proses dari `desktop.rs`, pada 100 dan 1.000 layer yang memuat gambar raster dan SVG. Hasilnya ada di bawah.
+- [x] **Perbaiki temuan pengukuran.** Edit hanya merender layer yang berubah. Zoom keluar menurunkan resolusi raster selama gestur. Lapisan GPU kanvas dipertahankan sampai pan selesai.
+- [ ] **Pilih GPU saat Studio dibuka (ditunda).** Pengukuran belum mendukungnya: saat pan, GPU terpakai sekitar 25%, dan menyembunyikan semua layer hanya memangkas waktu frame dari sekitar 20 ke 17 ms. Pertimbangkan lagi jika ada halaman nyata yang dibatasi GPU. Prototipe renderer native dengan `wgpu` untuk area kanvas. Enumerasi adapter yang kompatibel dengan permukaan jendela. Dahulukan GPU diskret yang berhasil membuat perangkat dan menampilkan frame uji. Jika gagal, coba GPU terintegrasi, kemudian kembali ke WebView. Hormati pilihan GPU eksplisit pengguna. Tampilkan nama adapter aktif dan alasan fallback di diagnostik. Hindari mengubah lingkungan GPU seluruh aplikasi, terminal atau Agent.
 - [ ] **Batasi penggunaan memori.** Gambar hanya objek yang memotong area pandang termasuk rotasi dan bayangan. Batasi ukuran target render pada ukuran fisik panel. Bagikan tekstur berdasarkan ID aset dan keluarkan tekstur yang paling lama tidak dipakai saat batas cache tercapai. Hentikan penggambaran saat tidak ada perubahan atau panel tersembunyi. Lepas sumber daya saat Studio ditutup.
 - [ ] **Verifikasi sebelum aktivasi bawaan.** Uji perangkat Intel saja dan Intel + NVIDIA. Pastikan RTX dipakai pada sistem hibrida melalui penghitung aktivitas GPU proses. Simulasikan kegagalan inisialisasi dan kehilangan perangkat saat mengedit. Pastikan desain, undo, seleksi, pemenggalan teks dan screenshot Agent tetap konsisten termasuk saat masuk tray. Bandingkan dengan pengukuran awal dan periksa apakah memori stabil setelah beberapa siklus buka dan tutup.
+
+### Hasil pengukuran, 23 Desember 2026
+
+Halaman 1.000 layer, grafis Intel, layar 1920 px 144 Hz, WebKitGTK 2.52. Waktu dalam milidetik per frame.
+
+| Skenario | Sebelum | Sesudah |
+| --- | --- | --- |
+| Mengetik teks, median | 436 | 96 |
+| Pan seluruh halaman, persentil ke-95 | 186 | 25 |
+| Pan 100%, persentil ke-95 | 20 | 25 |
+| Zoom 5–600%, persentil ke-95 | 36 | 42 |
+| Menyeret layer, persentil ke-95 | 19 | 19 |
+| Memori GPU tertinggi yang tercatat | 4.293 MiB | 816 MiB |
+
+Selisih beberapa milidetik termasuk variasi antarpengukuran. RAM proses web sekitar 320–345 MiB. CPU dan GPU hampir nol saat jendela disembunyikan. Satu frame sekitar 260 ms masih muncul saat pan dimulai dengan semua layer terlihat, karena WebKit menggambar ulang seluruh halaman. Pengujian NVIDIA belum dilakukan.
 
 Lihat [Arsitektur Vanta Studio](ARCHITECTURE.md#vanta-studio) untuk detail penyimpanan, integrasi Agent dan batasan implementasi.

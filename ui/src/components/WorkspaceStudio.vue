@@ -33,7 +33,7 @@ import { captureDesign } from "@/lib/studioScreenshot";
 import { createStudioTools, type StudioAgentPresence, type StudioImageInput, type StudioRequest, type StudioTarget } from "@/lib/studioAgent";
 import {
   arrange, bounds, center, cloneLayers, copyLayers, defaultLayout, groupLayers, hugsText, layer, layout, moveLayers, newProject,
-  pasteLayers, patchLayer, pick, remapFlow, reorder, roots, subtree, ungroup,
+  pasteLayers, patchLayer, pick, remapFlow, reorder, reuseItems, roots, subtree, ungroup,
   toLocal, type Box, type Axis, type CanvasOptions, type Interaction, type Layer, type Point, type PrototypeFlow, type StudioImage, type StudioProject, type SceneItem, type StudioStyle, type View,
 } from "@/lib/studio";
 import { cleanFlow, connect, prototypeGraph, setLink } from "@/lib/studioPrototype";
@@ -102,7 +102,7 @@ const options = useDb<CanvasOptions>(`vanta-studio-options:${props.project}`, {
 const file = computed(() => project.value.files.find(f => f.id === project.value.fileId)!);
 const page = computed(() => file.value.pages.find(p => p.id === file.value.pageId)!);
 const layers = computed(() => page.value.layers);
-const scene = computed(() => layout(layers.value));
+const scene = computed<SceneItem[]>(previous => reuseItems(layout(layers.value), previous));
 const canvas = ref<InstanceType<typeof StudioCanvas>>();
 const chatHost = ref<HTMLElement>();
 const tabs = computed(() => [
@@ -939,7 +939,7 @@ function keydown(e: KeyboardEvent) {
     <StudioCodeDialog v-if="active" v-model="codeOpen" :active="active" :layers="layers" :font-family="exportFont"
       @implement="emit('implement', $event)" />
     <div v-if="offscreen" aria-hidden="true" class="pointer-events-none fixed top-0 -left-[200vw] size-0 overflow-hidden">
-      <div ref="offscreenPlane" class="absolute left-0 top-0 origin-top-left"><StudioPlane :items="offscreen" :saved="offscreen" /></div>
+      <div ref="offscreenPlane" class="absolute left-0 top-0 origin-top-left"><StudioPlane :items="offscreen" /></div>
     </div>
     <StudioStyleDialog ref="styleDialog" :active="active" :styles="styles" @save="saveStyle" />
   </section>

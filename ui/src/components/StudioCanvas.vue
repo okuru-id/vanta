@@ -2,7 +2,7 @@
 import StudioPlane from "./StudioPlane.vue";
 import type { Side } from "./StudioDock.vue";
 import { markRaw, reactive, type ShallowRef, computed, defineComponent, useSlots, onActivated, onDeactivated, onMounted, onBeforeUnmount, ref, shallowRef, watch } from "vue";
-import { refAutoReset, useTimeoutFn, useEventListener, useResizeObserver } from "@vueuse/core";
+import { useTimeoutFn, useEventListener, useResizeObserver } from "@vueuse/core";
 import { Component, Diamond, Frame, ImagePlus, Play, RotateCw, ZoomIn, ZoomOut } from "@lucide/vue";
 import { Alert, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -17,7 +17,7 @@ import type { StudioAgentPresence, StudioRequest } from "@/lib/studioAgent";
 import StudioAgentCursor from "./StudioAgentCursor.vue";
 import StudioConnections from "./StudioConnections.vue";
 import {
-  bounds, center, drawingBox, layout, marquee, moveLayers, pick, reflow, reorderInFlow, resizeLayers, roots, rotateLayers, snapDelta, subtree, zoomAt, MIN_ZOOM, MAX_ZOOM,
+  bounds, center, drawingBox, layout, marquee, moveLayers, pick, reflow, reorderInFlow, resizeLayers, reuseItems, roots, rotateLayers, snapDelta, subtree, zoomAt, MIN_ZOOM, MAX_ZOOM,
   type Box, type CanvasOptions, type Guides, type Handle, type Layer, type MeasureText, type Point, type SceneItem, type View,
 } from "@/lib/studio";
 
@@ -67,7 +67,7 @@ const cx = computed(() => width.value / 2 + (props.toolbarSide === "left" ? thic
 const cy = computed(() => height.value / 2 + (props.toolbarSide === "top" ? thickness.value : 0));
 const inset = computed(() => ({ [props.toolbarSide]: thickness.value + "px" }));
 const draft = shallowRef<Layer[]>();
-const scene = computed(() => draft.value ? layout(reflow(draft.value, props.measure)) : props.saved);
+const scene = computed(() => draft.value ? reuseItems(layout(reflow(draft.value, props.measure)), props.saved) : props.saved);
 const visible = computed(() => scene.value.filter(l => !l.concealed));
 // Keep the full scene for fit and selection, but spread initial DOM creation
 // across frames. Subsequent edits always render the complete snapshot.
@@ -117,12 +117,21 @@ const handTool = computed(() => props.hand || space.value || panning.value);
 let pendingView: View | undefined;
 let wheelRect: DOMRect | undefined;
 let navigationFrame = 0;
-const navigating = refAutoReset(false, 160);
+const navigating = ref(false);
+// While navigating, the page keeps its own GPU layer. Leaving that state repaints every
+// layer, which can take longer than the delay itself. Hold it during a pan and count
+// from the next frame, or a large page would repaint on every step.
+const { start: settle, stop: keepMoving } = useTimeoutFn(() => {
+  if (panning.value) settle();
+  else navigating.value = false;
+}, 160, { immediate: false });
 // Keep layout stable during gestures. Once idle, let WebKit paint text
 // and vectors at the target resolution instead of stretching a cached bitmap.
 const paintZoom = ref(Math.max(1, view.value.scale));
 watch([navigating, () => view.value.scale], ([moving, scale]) => {
-  if (!moving) paintZoom.value = Math.max(1, scale);
+  // Zooming out reveals more of the page. At the old resolution its textures would
+  // grow with the square of the zoom, up to several GiB.
+  if (!moving || paintZoom.value > 2 * scale) paintZoom.value = Math.max(1, scale);
 });
 function flushNavigation() {
   if (!navigationFrame) return;
@@ -130,6 +139,8 @@ function flushNavigation() {
   navigationFrame = 0;
   wheelRect = undefined;
   navigating.value = true;
+  keepMoving();
+  requestAnimationFrame(() => settle());
   viewport.value = pendingView!;
   pendingView = undefined;
 }
@@ -511,7 +522,7 @@ defineExpose({ prepareForTool, showAgentTool, showAgentEdit, zoom, fit, fitSelec
         :style="{ transform: `translate(${view.x}px,${view.y}px) scale(${view.scale / paintZoom})`,
           willChange: navigating ? 'transform' : undefined }">
         <div ref="plane" class="absolute left-0 top-0 origin-top-left" :style="{ zoom: paintZoom }">
-          <StudioPlane :items="rendered" :saved="saved" />
+          <StudioPlane :items="rendered" />
         </div>
       </div>
       <div v-if="options.grid" class="grid-lines pointer-events-none absolute inset-0" :style="pattern" />
