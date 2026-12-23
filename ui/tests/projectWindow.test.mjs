@@ -7,7 +7,7 @@ const projects = (count, size) => new Map(Array.from({ length: count }, (_, i) =
 
 test("sidebar mounts only nearby rows even for one project containing 1000 threads", () => {
   const layout = projectLayout(projects(1, 1000), () => true, 16);
-  assert.equal(layout.height, 29031);
+  assert.equal(layout.height, 25031);
   const [start] = projectWindow(layout, 0, 300, null);
   assert.equal(start.rows[0], 0);
   const [end] = projectWindow(layout, layout.height, 300, null);
@@ -39,7 +39,7 @@ test("visible threads have no gaps at all font sizes or project boundaries", () 
 
 test("dragging keeps the source handle mounted without retaining its threads", () => {
   const layout = projectLayout(projects(100, 10), () => true, 16);
-  assert.equal(layout.height, 32298);
+  assert.equal(layout.height, 28298);
   const tail = projectWindow(layout, layout.height, 295, "0");
   assert.deepEqual(tail.map(x => x.index), [0, 98, 99]);
   assert.deepEqual(tail[0].rows, []);

@@ -1,7 +1,7 @@
 /** Keep one block per project so collapsing and reordering don't depend on mounted rows. */
 export function projectLayout<T>(projects: Map<string, T[]>, expanded: (path: string) => boolean, rem: number) {
   const header = 2 * rem; // h-8
-  const stride = 1.75 * rem + 1; // size-7 options button and space-y-px
+  const stride = 1.5 * rem + 1; // h-6 thread button and space-y-px
   const blocks = [];
   let top = 0;
   for (const [path, families] of projects) {
