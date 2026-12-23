@@ -1,6 +1,6 @@
 # Roadmap Vanta Studio
 
-Diperbarui 23 Desember 2026 berdasarkan [Vanta 0.3.5](../CHANGELOG.md#035---2026-12-21).
+Diperbarui 23 Desember 2026 berdasarkan [Vanta 0.3.6](../CHANGELOG.md#036---2026-12-23).
 
 **Tahap 1–7.8 selesai.** Rendering kanvas sudah diukur dan hambatan terbesarnya diperbaiki.
 

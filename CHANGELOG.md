@@ -4,6 +4,39 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.3.6] - 2026-12-23
+
+### Ditambahkan
+
+- **Ekspor gambar dari Studio**: simpan frame atau seleksi sebagai PNG transparan 1×–4× atau SVG mandiri dari tab **Desain**. Font tidak disertakan dalam SVG.
+- **Ekspor dan impor file desain (JSON)** beserta halaman, gaya, komponen, prototipe, dan gambarnya. Dokumen rusak ditolak tanpa mengubah proyek.
+- **Beberapa Agent dapat mengerjakan Studio bersamaan** dalam satu proyek, termasuk di halaman yang tidak sedang dibuka. Bentrokan diperiksa per layer dan setiap Agent punya kursor bernama.
+- **Kursor Agent di kanvas** menggambar, mengetik, dan memindahkan layer. Agent kini membangun desain bertahap, maksimal 12 layer baru per langkah.
+- **Palet bentuk Studio** dengan lebih banyak bentuk dan elemen UI (Tombol, Badge, Input, Kartu). Seret untuk menentukan ukuran atau klik untuk ukuran bawaan. **Fokus kanvas** (`Ctrl`/`⌘` + `\`) menyembunyikan panel samping.
+- **Gambar chat ke Studio**: masukkan tangkapan layar dari chat ke kanvas. Agent dapat menambahkan gambar lewat tool `studio_image`.
+- **Panel konteks sesi** menampilkan pemakaian token, rasio cache, dan perkiraan kategori, dengan tampilan Raw dan ekspor JSON.
+- **Backup dan pemulihan database** di **Pengaturan → Keamanan**, dalam berkas terkompresi. Backup memuat data rahasia, jadi simpan di tempat aman.
+- **Agent dari terminal SSH** mengenali server tujuan, termasuk SSH manual dan `gcloud compute ssh` di Linux.
+- **Telegram**: `/account` dan `/model` untuk mengganti akun dan model. `/agent` kini memilih Agent dahulu, lalu akunnya.
+- **Hapus semua thread arsip** sekaligus dari dialog **Arsip thread**, dengan konfirmasi. Worktree tidak ikut dihapus.
+- **Detail pointing** di chat menampilkan selektor, ukuran, dan teks elemen yang ditunjuk di browser.
+
+### Diubah
+
+- **Riwayat lama agent diringkas otomatis** paling sering sekali seminggu agar database tetap kecil. Di setiap thread, 50 entri terbaru tetap utuh; entri lebih lama yang melebihi 4 KiB diringkas **permanen**, termasuk gambar, diff, dan keluaran tool di dalamnya.
+- **Studio lebih ringan pada halaman besar**: edit hanya menggambar ulang layer yang berubah, pan tidak lagi tersendat di tengah gestur, dan zoom keluar memakai jauh lebih sedikit memori GPU. Pada halaman uji 1.000 layer, waktu proses per ketukan teks turun dari 436 ke 96 ms.
+- **Zoom Studio hingga 600% tetap tajam**, dengan tombol langsung di toolbar sebagai pengganti dropdown.
+- **Tangkapan browser untuk agent lebih cepat**: gambar dibatasi 1280 piksel dan teks halaman dibaca sesuai urutannya.
+- **Layar dengan laju tinggi** kini diikuti di Linux, tidak lagi terbatas 60 Hz.
+- Pemakaian memori chat berkurang selama giliran agent yang panjang.
+
+### Diperbaiki
+
+- Jarak antarproyek di sidebar thread kini seragam, berapa pun jumlah thread di dalamnya.
+- Chat tetap mengikuti balasan terbaru saat isinya berubah tinggi.
+- Pemakaian sumber daya di bilah bawah tidak lagi kosong setelah jendela disembunyikan.
+- Memasukkan gambar chat ke Studio tidak lagi diblokir kebijakan keamanan aplikasi.
+
 ## [0.3.5] - 2026-12-21
 
 ### Ditambahkan
@@ -433,6 +466,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.3.6]: https://github.com/okuru-id/vanta/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/okuru-id/vanta/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/okuru-id/vanta/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/okuru-id/vanta/compare/v0.3.2...v0.3.3
