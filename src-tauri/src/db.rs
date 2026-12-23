@@ -36,6 +36,8 @@ const PLAIN_KV: &[&str] = &[
     "vanta-window-radius", "vanta-window-border",
     TASK_NOTIFICATIONS_KEY, TASK_NOTIFICATION_SOUND_KEY,
 ];
+/// Peringkasan otomatis riwayat agent; mati kecuali pengguna mengaktifkannya.
+const HISTORY_AUTO_TRIM_KEY: &str = "vanta-history-auto-trim";
 const MIN_PASSWORD: usize = 8;
 
 pub(crate) fn db_path() -> std::path::PathBuf {
@@ -371,6 +373,7 @@ pub fn master_enable(password: String) -> Result<(), String> {
     ENABLED.store(true, Ordering::SeqCst);
     compact(&c);
     remove_legacy_files();
+    remove_plain_safety_copies(db_path().parent().unwrap_or(std::path::Path::new(".")));
     Ok(())
 }
 
@@ -514,7 +517,8 @@ fn unpack_backup(src: &std::path::Path, out: &std::path::Path) -> Result<(), Str
         return Err(tr("File bukan backup database Vanta", "The file is not a Vanta database backup").into());
     }
     output.flush().map_err(|e| e.to_string())?;
-    Ok(())
+    // File ini menggantikan database aktif lewat rename: isinya harus sudah sampai di disk.
+    output.get_ref().sync_all().map_err(|e| e.to_string())
 }
 
 fn validate_backup(path: &std::path::Path) -> Result<(), String> {
@@ -541,23 +545,124 @@ fn validate_backup(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
+const SAFETY_PREFIX: &str = "vanta-before-restore-";
+/// Jumlah salinan pengaman yang disimpan; yang lebih lama dihapus.
+const SAFETY_KEEP: usize = 3;
+
+/// Salinan database sebelum pemulihan, dari yang paling lama.
+fn safety_copies(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut copies: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.file_name().and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(SAFETY_PREFIX) && name.ends_with(".db")))
+        .collect();
+    copies.sort();
+    copies
+}
+
+/// Salinan pengaman tanpa enkripsi tidak boleh tertinggal setelah master password dipasang.
+fn remove_plain_safety_copies(dir: &std::path::Path) {
+    for path in safety_copies(dir) {
+        let plain = Connection::open(&path).is_ok_and(|c| matches!(read_master(&c), Ok(None)));
+        if plain {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Buka database dan pastikan isinya terbaca; bool = master password dipakai.
+fn open_checked(path: &std::path::Path) -> Result<(Connection, bool), String> {
+    let conn = open_fresh(path)?;
+    let enabled = read_master(&conn)?.is_some();
+    Ok((conn, enabled))
+}
+
+/// Pindahkan seluruh isi WAL ke file utama; Err bila proses lain masih memakainya.
+fn checkpoint(c: &Connection) -> Result<(), String> {
+    let busy: i64 = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+    if busy != 0 {
+        return Err(tr("Database sedang dipakai proses lain. Coba lagi sebentar lagi.", "The database is in use by another process. Try again in a moment.").into());
+    }
+    Ok(())
+}
+
+/// WAL yang tertinggal akan diterapkan ke database pengganti dan merusaknya.
+fn remove_sidecars(path: &std::path::Path) -> Result<(), String> {
+    for side in ["-wal", "-shm"] {
+        match std::fs::remove_file(format!("{}{side}", path.to_string_lossy())) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Tukar database aktif di `path` dengan `staged` (harus satu sistem berkas). Database lama
+/// disimpan sebagai salinan pengaman, dan dipasang kembali bila penggantinya gagal dibuka.
+fn swap_database(live: &mut Connection, path: &std::path::Path, staged: &std::path::Path) -> Result<bool, String> {
+    checkpoint(live)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let saved = path.with_file_name(format!("{SAFETY_PREFIX}{stamp:015}.db"));
+    // Ganti sementara dengan koneksi in-memory supaya koneksi file tertutup.
+    *live = Connection::open_in_memory().map_err(|e| e.to_string())?;
+    let mut swapped = false;
+    let result = (|| {
+        remove_sidecars(path)?;
+        // Hard link: `path` tidak pernah kosong walau proses mati di tengah penukaran.
+        std::fs::hard_link(path, &saved)
+            .or_else(|_| std::fs::copy(path, &saved).map(drop))
+            .map_err(|e| e.to_string())?;
+        std::fs::rename(staged, path).map_err(|e| e.to_string())?;
+        swapped = true;
+        open_checked(path)
+    })();
+    let error = match result {
+        Ok((conn, enabled)) => {
+            *live = conn;
+            let copies = safety_copies(path.parent().unwrap_or(path));
+            for old in copies.iter().take(copies.len().saturating_sub(SAFETY_KEEP)) {
+                let _ = std::fs::remove_file(old);
+            }
+            return Ok(enabled);
+        }
+        Err(error) => error,
+    };
+    let rollback = if swapped {
+        remove_sidecars(path).and_then(|_| std::fs::rename(&saved, path).map_err(|e| e.to_string()))
+    } else {
+        let _ = std::fs::remove_file(&saved);
+        Ok(())
+    };
+    match rollback.and_then(|_| open_fresh(path)) {
+        Ok(conn) => {
+            *live = conn;
+            Err(trf!("Pemulihan gagal, data sebelumnya tetap dipakai: {}", "Restore failed, your previous data is still in use: {}", error))
+        }
+        Err(e) => Err(trf!(
+            "Pemulihan gagal ({}) dan data sebelumnya tidak bisa dibuka ({}). Tutup Vanta, lalu periksa {}",
+            "Restore failed ({}) and the previous data could not be opened ({}). Quit Vanta, then check {}",
+            error, e, if saved.exists() { saved.display() } else { path.display() }
+        )),
+    }
+}
+
 /// Ganti isi database aktif dengan isi file backup. Koneksi dibuka ulang; pemanggil
 /// perlu memulai ulang aplikasi agar semua data di memori dibaca ulang.
 pub(crate) fn restore_from(src: &std::path::Path) -> Result<(), String> {
-    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let unpacked = tmp.path().join("vanta.db");
-    unpack_backup(src, &unpacked)?;
-    validate_backup(&unpacked)?;
     let path = db_path();
+    // Satu folder dengan database aktif supaya penukaran cukup dengan rename.
+    let tmp = tempfile::tempdir_in(path.parent().unwrap_or(&path)).map_err(|e| e.to_string())?;
+    let staged = tmp.path().join("vanta.db");
+    unpack_backup(src, &staged)?;
+    validate_backup(&staged)?;
+    // Migrasi skema dijalankan di sini, sebelum database aktif disentuh.
+    let (conn, _) = open_checked(&staged)?;
+    checkpoint(&conn)?;
+    drop(conn);
     let mut guard = db()?.lock().unwrap();
-    // Ganti sementara dengan koneksi in-memory supaya koneksi file tertutup (WAL ikut ditutup).
-    *guard = Connection::open_in_memory().map_err(|e| e.to_string())?;
-    std::fs::copy(&unpacked, &path).map_err(|e| e.to_string())?;
-    for side in ["-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{side}", path.to_string_lossy()));
-    }
-    *guard = open_fresh(&path)?;
-    ENABLED.store(read_master(&guard)?.is_some(), Ordering::SeqCst);
+    let enabled = swap_database(&mut guard, &path, &staged)?;
+    ENABLED.store(enabled, Ordering::SeqCst);
     *KEY.lock().unwrap() = None;
     Ok(())
 }
@@ -1103,6 +1208,10 @@ pub(crate) fn trim_agent_history(keep: usize) -> Result<HistoryTrim, String> {
     Ok(report)
 }
 
+fn history_auto_trim(c: &Connection) -> Result<bool, String> {
+    Ok(kv_read(c, HISTORY_AUTO_TRIM_KEY)?.as_deref() == Some("true"))
+}
+
 fn history_trim_due(c: &Connection) -> bool {
     let stored: Option<String> = c
         .query_row("SELECT value FROM meta WHERE key = ?1", [HISTORY_TRIM_KEY], |r| r.get(0))
@@ -1125,7 +1234,8 @@ fn mark_history_trimmed(c: &Connection) {
     );
 }
 
-/// Retensi riwayat otomatis di latar belakang, paling sering sekali seminggu.
+/// Retensi riwayat otomatis di latar belakang, paling sering sekali seminggu dan hanya
+/// bila diaktifkan pengguna karena detail yang diringkas tidak bisa dikembalikan.
 pub(crate) fn schedule_history_trim() {
     static RUNNING: AtomicBool = AtomicBool::new(false);
     if RUNNING.swap(true, Ordering::SeqCst) { return; }
@@ -1133,7 +1243,7 @@ pub(crate) fn schedule_history_trim() {
         let result = (|| -> Result<(), String> {
             {
                 let c = db()?.lock().unwrap();
-                if !history_trim_due(&c) { return Ok(()); }
+                if is_locked_inner() || !history_auto_trim(&c)? || !history_trim_due(&c) { return Ok(()); }
             }
             let _report = trim_agent_history(HISTORY_KEEP_ENTRIES)?;
             let c = db()?.lock().unwrap();
@@ -1707,6 +1817,83 @@ mod backup_tests {
 
         kv_set("vanta-backup-uji".into(), None).unwrap();
         let _ = std::fs::remove_file(&file);
+    }
+
+    fn value(c: &Connection) -> String {
+        c.query_row("SELECT value FROM kv WHERE key = 'uji'", [], |r| r.get(0)).unwrap()
+    }
+
+    fn file_db(path: &std::path::Path, value: &str) -> Connection {
+        let c = open_fresh(path).unwrap();
+        c.execute("INSERT INTO kv (key, value) VALUES ('uji', ?1)", [value]).unwrap();
+        c
+    }
+
+    #[test]
+    fn swap_menyimpan_salinan_lama_dan_rollback_bila_gagal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vanta.db");
+        let staged = dir.path().join("staged.db");
+        let mut live = file_db(&path, "lama");
+
+        // Gagal sebelum penukaran: file pengganti tidak ada.
+        assert!(swap_database(&mut live, &path, &staged).is_err());
+        assert_eq!(value(&live), "lama");
+        assert!(safety_copies(dir.path()).is_empty());
+
+        // Gagal setelah penukaran: pengganti tidak bisa dibuka.
+        std::fs::write(&staged, "rusak".repeat(2000)).unwrap();
+        assert!(swap_database(&mut live, &path, &staged).is_err());
+        assert_eq!(value(&live), "lama");
+        // Koneksi yang dipulihkan benar-benar menulis ke file, bukan ke memori.
+        live.execute("UPDATE kv SET value = 'lama-2' WHERE key = 'uji'", []).unwrap();
+        assert_eq!(value(&Connection::open(&path).unwrap()), "lama-2");
+
+        // Berhasil berulang kali: salinan terakhir berisi database sebelumnya, maksimal tiga.
+        for n in 0..5 {
+            drop(file_db(&staged, &format!("baru-{n}")));
+            swap_database(&mut live, &path, &staged).unwrap();
+            assert_eq!(value(&live), format!("baru-{n}"));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let copies = safety_copies(dir.path());
+        assert_eq!(copies.len(), SAFETY_KEEP);
+        assert_eq!(value(&Connection::open(&copies[2]).unwrap()), "baru-3");
+
+        // Hanya salinan tanpa master password yang dibuang.
+        let c = Connection::open(&copies[0]).unwrap();
+        let master = serde_json::to_string(&wrap("rahasia-uji", &random::<32>()).unwrap()).unwrap();
+        c.execute("INSERT INTO meta (key, value) VALUES ('master', ?1)", [master]).unwrap();
+        drop(c);
+        remove_plain_safety_copies(dir.path());
+        assert_eq!(safety_copies(dir.path()), copies[..1]);
+    }
+
+    #[test]
+    fn salinan_pengaman_bisa_dipulihkan_lagi() {
+        let _s = TEST_DB_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = db_path().parent().unwrap().to_path_buf();
+        kv_set("vanta-pengaman-uji".into(), Some("asli".into())).unwrap();
+        let file = tmp("pengaman.db.gz");
+        backup_to(&file).unwrap();
+        kv_set("vanta-pengaman-uji".into(), Some("terbaru".into())).unwrap();
+        restore_from(&file).unwrap();
+        assert_eq!(kv_get("vanta-pengaman-uji".into()).unwrap().as_deref(), Some("asli"));
+        restore_from(safety_copies(&dir).last().unwrap()).unwrap();
+        assert_eq!(kv_get("vanta-pengaman-uji".into()).unwrap().as_deref(), Some("terbaru"));
+
+        kv_set("vanta-pengaman-uji".into(), None).unwrap();
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn retensi_otomatis_mati_kecuali_diaktifkan() {
+        let _s = TEST_DB_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let c = db().unwrap().lock().unwrap();
+        assert!(!history_auto_trim(&c).unwrap());
+        kv_write(&c, HISTORY_AUTO_TRIM_KEY, Some("true")).unwrap();
+        assert!(history_auto_trim(&c).unwrap());
+        kv_write(&c, HISTORY_AUTO_TRIM_KEY, None).unwrap();
     }
 
     #[test]

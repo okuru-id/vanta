@@ -6,14 +6,16 @@ import { homeDir, join } from "@tauri-apps/api/path";
 import { toast } from "vue-sonner";
 import { Download, Eraser, LoaderCircle, Upload } from "@lucide/vue";
 import SettingRow from "@/components/SettingRow.vue";
+import SwitchField from "@/components/SwitchField.vue";
 import { Button } from "@/components/ui/button";
 import { confirm } from "@/lib/confirm";
-import { flushDb } from "@/lib/db";
+import { flushDb, useDb } from "@/lib/db";
 import { t } from "@/lib/i18n";
 
 interface BackupInfo { path: string; bytes: number; compressed: number }
 interface HistoryTrim { entries: number; saved_bytes: number }
 
+const autoTrim = useDb("vanta-history-auto-trim", false);
 const busy = ref<"backup" | "restore" | "trim" | null>(null);
 
 function stamp() {
@@ -63,8 +65,8 @@ async function restore() {
   const ok = await confirm({
     title: t("Pulihkan database?", "Restore the database?"),
     description: t(
-      "Semua koneksi, rahasia, pengaturan, dan riwayat agent diganti dengan isi file backup. Vanta akan dimulai ulang.",
-      "All connections, secrets, settings and agent history are replaced with the backup. Vanta will restart.",
+      "Semua koneksi, rahasia, pengaturan, dan riwayat agent diganti dengan isi file backup. Data sekarang disimpan dulu sebagai vanta-before-restore-….db di folder konfigurasi Vanta (3 salinan terakhir) dan dikembalikan otomatis bila pemulihan gagal. Vanta akan dimulai ulang.",
+      "All connections, secrets, settings and agent history are replaced with the backup. Your current data is first kept as vanta-before-restore-….db in the Vanta config folder (last 3 copies) and put back automatically if the restore fails. Vanta will restart.",
     ),
     action: t("Pulihkan", "Restore"),
     destructive: true,
@@ -84,8 +86,8 @@ async function trimHistory() {
   const ok = await confirm({
     title: t("Bersihkan riwayat agent lama?", "Compact old agent history?"),
     description: t(
-      "Riwayat tiap thread tetap ada, tetapi isi tool lama (gambar, keluaran berkas besar) diringkas permanen. 50 entri terbaru tiap thread tidak diubah.",
-      "Every thread keeps its history, but old tool payloads (images, large file output) are permanently compacted. The newest 50 entries of each thread stay untouched.",
+      "Riwayat tiap thread tetap ada, tetapi isi tool lama (gambar, diff, keluaran) dan pesan yang sangat panjang dipotong permanen. 50 entri terbaru tiap thread tidak diubah.",
+      "Every thread keeps its history, but old tool payloads (images, diffs, output) and very long messages are permanently cut. The newest 50 entries of each thread stay untouched.",
     ),
     action: t("Bersihkan", "Compact"),
     destructive: true,
@@ -124,4 +126,10 @@ async function trimHistory() {
       </Button>
     </div>
   </SettingRow>
+  <SwitchField
+    id="pref-history-auto-trim"
+    v-model="autoTrim"
+    :label="t('Ringkas riwayat lama otomatis', 'Compact old history automatically')"
+    :description="t('Paling sering sekali seminggu, saat Vanta dibuka atau dibuka kuncinya. Isi tool dan pesan panjang di luar 50 entri terbaru tiap thread dipotong permanen.', 'At most once a week, when Vanta starts or is unlocked. Tool payloads and long messages beyond the newest 50 entries of each thread are permanently cut.')"
+  />
 </template>
