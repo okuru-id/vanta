@@ -39,7 +39,8 @@ function toolKind(tool: AcpToolCall): ContextKind {
 
 // Count text while full tool results are still mounted. Never retain commands,
 // attachment bytes, file paths, prompts, or the agent's private metadata.
-function toolLength(tool: AcpToolCall) {
+export function toolLength(tool: AcpToolCall) {
+  if (tool.contextLength !== undefined) return tool.contextLength;
   let length = 0;
   for (const part of Array.isArray(tool.content) ? tool.content : []) {
     if (part?.type === "content") length += part.content?.text?.length ?? 0;

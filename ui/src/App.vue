@@ -438,7 +438,7 @@ type PetSize = keyof typeof PET_SIZES;
 const PET_NAPS = [30, 60, 300, 0] as const;
 const PET_SPEEDS = [0.5, 0.75, 1, 1.5, 2] as const;
 type PetSpeed = typeof PET_SPEEDS[number];
-const petShown = useDb("vanta-pet", true);
+const petShown = useDb("vanta-pet", false);
 const petSize = useDb<PetSize>("vanta-pet-size", "medium");
 const petRobot = useDb("vanta-pet-robot", true);
 const petNap = useDb<number>("vanta-pet-nap", 60);
@@ -1745,7 +1745,6 @@ async function installUpdate() {
     :class="resizingSidebar ? 'cursor-col-resize select-none' : !sidebarMini && 'motion-safe:transition-[grid-template-columns] duration-200'"
     :style="{
       gridTemplateColumns: `${sidebarMini ? 56 : sidebarWidth}px minmax(0,1fr)`,
-      '--pet-corner-width': petShown && !petPosition ? `${(PET_SIZES[petSize]?.rem ?? 6) + 1}rem` : '0rem',
     }"
   >
     <aside

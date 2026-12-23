@@ -1,6 +1,7 @@
 // Pengaturan UI dimuat dari SQLite sebelum app di-mount. Riwayat dibaca saat thread dibuka.
 import { invoke } from "@tauri-apps/api/core";
-import { toolHasImage } from "./acpTimeline";
+import { finished, toolCard, toolHasImage } from "./acpTimeline";
+import { toolLength } from "./sessionContext";
 import { flushStreams } from "./acpStream";
 import type { AgentEntry } from "./agentThreads";
 import { markRaw, effectScope, nextTick, ref, toRaw, watch, type EffectScope, type Ref } from "vue";
@@ -154,6 +155,10 @@ function scheduleDbSave<T>(key: string, state: Ref<T>, onError?: (e: unknown) =>
  *  sama seperti kartu tool; teks penuh diisi ulang saat rentangnya terlihat. */
 const TEXT_PREVIEW_LIMIT = 4096;
 const TEXT_PREVIEW_CHARS = 160;
+/** Hasil tool lebih besar dari ini diganti kartu ringan selama giliran masih berjalan. */
+const TOOL_CARD_LIMIT = 4096;
+/** Entri terakhir tetap utuh karena agent mungkin masih memperbaruinya. */
+const LIVE_TAIL = 6;
 
 /** Chat memiliki riwayatnya selama masih terpasang. Hanya penulisan yang tertunda
  *  boleh menahan referensi setelah chat dilepas. */
@@ -182,7 +187,7 @@ export function useThreadChat<Proposal>(id: string, onSaveError: (e: unknown) =>
     const indexes = [...dirtyEntries];
     if (!indexes.length) return;
     const history = toRaw(entries.value);
-    const updates = indexes.map(index => {
+    const updates = indexes.map((index): [number, string] => {
       const entry = toRaw(history[index]);
       // A collapsed card must never overwrite its full tool output.
       if (isPreview(entry) || (entry.role === "tool" && entry.tool.detailIndex != null)) {
@@ -193,6 +198,7 @@ export function useThreadChat<Proposal>(id: string, onSaveError: (e: unknown) =>
     dirtyEntries.clear();
     pending.delete(historyKey);
     const write = invoke<void>("chat_history_save", { thread: id, updates })
+      .then(() => compactLive(updates))
       .catch(e => {
         for (const index of indexes) dirtyEntries.add(index);
         pending.set(historyKey, saveHistory);
@@ -202,6 +208,39 @@ export function useThreadChat<Proposal>(id: string, onSaveError: (e: unknown) =>
       .finally(() => writing.delete(historyKey));
     writing.set(historyKey, write);
     await write;
+  }
+
+  // A single turn can run for hours. Release its large tool results once they are saved.
+  const largeTools = new Set<number>();
+  function compactLive(updates: [number, string][]) {
+    if (closed) return;
+    for (const [index, json] of updates) if (json.length > TOOL_CARD_LIMIT) largeTools.add(index);
+    for (const index of largeTools) {
+      if (index >= entries.value.length - LIVE_TAIL) continue;
+      const entry = toRaw(entries.value[index]);
+      if (index < savedEnd || entry.role !== "tool" || entry.tool.detailIndex != null) largeTools.delete(index);
+      else if (finished(entry.tool.status) && !dirtyEntries.has(index)) {
+        entries.value[index] = markRaw({ role: "tool", tool: toolCard(entry.tool, index, toolLength(entry.tool)) });
+        largeTools.delete(index);
+      }
+    }
+  }
+
+  // Rare: the agent updates a tool that is already a card. Restore the full result before changing it.
+  const lateChanges = new Map<number, (() => void)[]>();
+  async function changeCard(index: number, apply: () => void) {
+    const waiting = lateChanges.get(index);
+    if (waiting) return void waiting.push(apply);
+    const queue = [apply];
+    lateChanges.set(index, queue);
+    try {
+      const data = await invoke<ArrayBuffer>("chat_history_detail", { thread: id, index });
+      if (closed) return;
+      entries.value[index] = JSON.parse(new TextDecoder().decode(data));
+      for (const change of queue) change();
+      historyChanged(index);
+    } catch (e) { onSaveError(e); }
+    finally { lateChanges.delete(index); }
   }
 
   // Keep the original dirty indexes on retry and serialize their latest versions.
@@ -347,5 +386,5 @@ export function useThreadChat<Proposal>(id: string, onSaveError: (e: unknown) =>
     await Promise.allSettled(keys.map(flushDb));
   }
 
-  return { entries, appendEntries, historyChanged, ensureCards, compactSaved, proposal, loaded, load, release };
+  return { entries, appendEntries, historyChanged, changeCard, ensureCards, compactSaved, proposal, loaded, load, release };
 }

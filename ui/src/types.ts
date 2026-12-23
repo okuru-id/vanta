@@ -376,6 +376,8 @@ export interface AcpToolCall {
   hasImage?: boolean;
   pendingCard?: boolean;
   diffPaths?: string[];
+  /** Text length of the full result, for context estimates. */
+  contextLength?: number;
   toolCallId: string;
   title?: string | null;
   name?: string | null;

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { normalizeResponse, upsertTool, activityOf, categoryOf, validationExit, validationResults, turnSegments, aggregateTurn, conversationRows, countVisibleRows, historyWindowStart, readingMarkIndex, turnMarks, turnStartFor } from "../src/lib/acpTimeline.ts";
+import { normalizeResponse, upsertTool, activityOf, categoryOf, validationExit, validationResults, turnSegments, aggregateTurn, conversationRows, countVisibleRows, historyWindowEnd, historyWindowStart, readingMarkIndex, turnMarks, turnStartFor } from "../src/lib/acpTimeline.ts";
 import { changedFiles, previewDiff } from "../src/lib/acpDiff.ts";
 
 const kinds = (rows) => rows.map(r => r.kind === "turn" ? "TURN" : r.entry.role === "agent" || r.entry.role === "user" ? `${r.entry.role}:${r.entry.text}` : r.entry.role);
@@ -71,8 +71,8 @@ test("alternating read, execute, think, read stays in one turn summary; messages
   entries.push({role:"system", text:"Permission rejected"});
   const segments = turnSegments(entries, 1);
   const rows = conversationRows(entries, segments, {scope:"s", liveStart:1});
-  assert.deepEqual(kinds(rows), ["user:q", "TURN", "agent:Looking around", "system"]);
-  const turn = rows[1].turn;
+  assert.deepEqual(kinds(rows), ["user:q", "agent:Looking around", "system", "TURN"]);
+  const turn = rows.at(-1).turn;
   assert.equal(turn.live, true);
   assert.deepEqual(turn.items.map(i => i.category), ["reading", "executing", "thinking", "reading"]);
   assert.deepEqual(turn.items.map(i => i.index), [1, 3, 4, 5]);
@@ -83,29 +83,29 @@ test("alternating read, execute, think, read stays in one turn summary; messages
   upsertTool(entries, 1, {toolCallId:"x1", status:"failed"});
   const again = conversationRows(entries, turnSegments(entries, 1), {scope:"s", liveStart:1});
   assert.equal(again.filter(r => r.kind === "turn").length, 1);
-  assert.equal(again[1].turn.failed.length, 1);
-  assert.equal(again[1].turn.running, 0);
+  assert.equal(again.at(-1).turn.failed.length, 1);
+  assert.equal(again.at(-1).turn.running, 0);
 });
 
-test("live progress stays above the reply and keeps its key until completion", () => {
+test("live progress stays below the newest reply and keeps its key until completion", () => {
   const entries = [
     {role:"user", text:"question"}, {role:"thought", text:"thinking"}, {role:"agent", text:" "},
   ];
   const liveRows = (from = 0) => conversationRows(entries, turnSegments(entries, 1), {scope:"chat", liveStart:1, from});
   const before = liveRows();
-  assert.deepEqual(kinds(before), ["user:question", "TURN", "agent: "]);
+  assert.deepEqual(kinds(before), ["user:question", "agent: ", "TURN"]);
 
   entries[2].text += "first reply";
   entries.push({role:"thought", text:"still working"}, {role:"agent", text:"second reply"});
   const during = liveRows();
-  assert.deepEqual(kinds(during), ["user:question", "TURN", "agent: first reply", "agent:second reply"]);
-  assert.equal(during[1].key, before[1].key);
-  assert.deepEqual(kinds(liveRows(3)), ["TURN", "agent:second reply"]);
+  assert.deepEqual(kinds(during), ["user:question", "agent: first reply", "agent:second reply", "TURN"]);
+  assert.equal(during.at(-1).key, before.at(-1).key);
+  assert.deepEqual(kinds(liveRows(3)), ["agent:second reply", "TURN"]);
 
   entries.push({role:"execution", start:1, duration:1000, status:"done"});
   const done = conversationRows(entries, turnSegments(entries), {scope:"chat"});
   assert.deepEqual(kinds(done), ["user:question", "TURN", "agent: first reply", "agent:second reply", "execution"]);
-  assert.equal(done[1].key, before[1].key);
+  assert.equal(done[1].key, before.at(-1).key);
 });
 
 test("turns are split by user messages and completion records, including report-driven turns", () => {
@@ -224,4 +224,40 @@ test("historyWindowStart counts visible rows and aligns to turn and user prompt 
   const agentIdxInTurn2 = turnStarts[2] + 13;
   assert.equal(entries[agentIdxInTurn2].role, "agent");
   assert.equal(turnStartFor(entries, segs, agentIdxInTurn2), turnStarts[2]);
+});
+
+test("a very long turn is windowed in stable pages and can be paged back to its start", () => {
+  const entries = [{ role: "user", text: "go" }];
+  const starts = new Set();
+  for (let n = 1; n <= 200; n++) {
+    entries.push({ role: "agent", text: `m${n}` });
+    const start = historyWindowStart(entries, turnSegments(entries, 1), entries.length, 24, 1);
+    starts.add(start);
+    assert.ok(entries.length - start <= 49);
+  }
+  assert.ok(starts.size <= 8);
+  const segments = turnSegments(entries, 1);
+  let from = entries.length, pages = 0;
+  while (from > 0) {
+    const next = historyWindowStart(entries, segments, from, 24, 1);
+    assert.ok(next < from);
+    from = next;
+    pages++;
+  }
+  assert.ok(pages <= 10);
+  const cut = historyWindowStart(entries, segments, entries.length, 24, 1);
+  const rows = conversationRows(entries, segments, { from: cut, liveStart: 1 });
+  // Reading forward from the start also reaches the end in bounded windows.
+  let start = 0, end = historyWindowEnd(entries, segments, 0, 72, 1), steps = 0;
+  while (end < entries.length) {
+    assert.ok(end - start <= 146);
+    const next = historyWindowStart(entries, segments, end, 48, 1);
+    assert.ok(next > start && next < end);
+    start = next;
+    end = historyWindowEnd(entries, segments, start, 72, 1);
+    assert.ok(++steps < 10);
+  }
+  // The working status stays last, after the newest message.
+  assert.equal(rows.at(-1).kind, "turn");
+  assert.ok(rows.length <= 50);
 });

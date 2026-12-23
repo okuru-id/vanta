@@ -142,7 +142,7 @@ watch(speech.error, issue => {
 // bawaan WebKit tidak mengikutinya.
 const draftHistory = useDebouncedRefHistory(draft, { debounce: 400, capacity: 200 });
 const clearDetails = provideChatDetails(props.thread.id);
-const { entries, appendEntries, historyChanged, ensureCards, compactSaved, proposal, loaded: historyLoaded, load, release } =
+const { entries, appendEntries, historyChanged, changeCard, ensureCards, compactSaved, proposal, loaded: historyLoaded, load, release } =
   useThreadChat<DelegatedTask | DelegatedTask[]>(props.thread.id, () => {
     error.value = t("Riwayat gagal disimpan di perangkat ini.", "Could not save history on this device.");
   });
@@ -601,8 +601,13 @@ function toBottom() {
   if (!el) return;
   el.scrollTo({ top: el.scrollHeight });
   lastTop = el.scrollTop;
+  lastHeight = el.scrollHeight;
 }
 let lastTop = 0;
+let lastHeight = 0;
+// The status row moves between the end and the top of a turn. Follow at once, before the
+// browser's own scroll adjustment looks like the user scrolling up.
+watch(liveTurn, () => { if (stick.value && props.visible) toBottom(); }, { flush: "post" });
 function onScroll() {
   const el = body.value;
   // Tinggi 0 = menu lain sedang tampil.
@@ -614,8 +619,10 @@ function onScroll() {
     if (!jumping && !loadingEarlier.value && pageEnd.value < entries.value.length && remaining < LAZY_LOAD_THRESHOLD) {
       void loadLater();
     } else if (remaining < 40 && pageEnd.value === entries.value.length && !searchOpen.value && !jumping) stick.value = true;
-    else if (top < lastTop - 1) stick.value = false;
+    // Isi yang menyusut lalu bertambah juga menurunkan posisi; itu bukan gulir dari user.
+    else if (top < lastTop - 1 && el.scrollHeight === lastHeight) stick.value = false;
     lastTop = top;
+    lastHeight = el.scrollHeight;
     if (!stick.value && !jumping && pageStart.value > 0 && top <= LAZY_LOAD_THRESHOLD) {
       void loadEarlier();
     }
@@ -982,7 +989,8 @@ function chunk(role: "agent" | "thought", text: string, id?: string) {
 /** Perbarui tool call, atau tambahkan bila belum ada. Field kosong berarti tidak berubah. */
 function updateTool(change: AcpToolCall) {
   const { index, tool } = upsertTool(entries.value, turnStart, change);
-  historyChanged(index);
+  if (tool.detailIndex == null) historyChanged(index);
+  else void changeCard(index, () => { upsertTool(entries.value, index, change); });
   return tool;
 }
 
@@ -2582,7 +2590,7 @@ onUnmounted(() => {
 
     <!-- Ruang scrollbar di kedua sisi: percakapan tetap sejajar dengan kotak tulis. -->
     <div ref="body" class="min-h-0 flex-1 overflow-auto" :class="compact ? '[scrollbar-gutter:stable]' : '[scrollbar-gutter:stable_both-edges]'" @scroll.passive="onScroll">
-      <div ref="content" class="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 @min-[40rem]/chat:px-14" :class="[
+      <div ref="content" class="mx-auto flex min-h-full w-full max-w-5xl flex-col px-6 @min-[40rem]/chat:px-14" :class="[
         compact ? 'gap-2.5 py-3 text-[13px]' : 'gap-4 py-6',
         marks.length > 1 && '@max-[40rem]/chat:pr-10',
       ]">
@@ -2882,7 +2890,7 @@ onUnmounted(() => {
 
     <!-- Izin dan kotak tulis: selalu terlihat, di mana pun posisi scroll. -->
     <DefineComposer>
-    <div class="relative mx-auto flex w-full max-w-3xl shrink-0 flex-col" :class="compact ? 'gap-2 px-2 pb-2' : 'gap-2 pl-3 pr-[max(0.75rem,var(--pet-corner-width,0rem))] pb-3'">
+    <div class="relative mx-auto flex w-full max-w-[58.5rem] shrink-0 flex-col" :class="compact ? 'gap-2 px-2 pb-2' : 'gap-2 px-3 pb-3'">
       <AppTooltip v-if="!stick" :text="t('Ke pesan terbaru', 'Jump to latest')">
         <Button
           variant="outline"
@@ -3339,8 +3347,8 @@ onUnmounted(() => {
     <Dialog :open="!!previewImage" @update:open="(open) => { if (!open) setPreviewImage(null); }">
       <DialogContent
         :show-close-button="false"
-        class="flex h-[80dvh] flex-col gap-3 p-3 motion-reduce:animate-none sm:p-4"
-        :class="previewImage?.pick && previewImage.url ? 'sm:max-w-[min(80rem,94vw)]' : 'sm:max-w-3xl'"
+        class="flex h-[calc(100dvh-var(--app-header-height,0px)-2rem)] flex-col gap-3 p-3 motion-reduce:animate-none sm:p-4"
+        :class="previewImage?.pick && !previewImage.url ? 'sm:max-w-3xl' : 'sm:max-w-[96vw]'"
         @keydown="previewStatus === 'ready' && onPreviewKeydown($event)"
       >
         <DialogHeader class="shrink-0 gap-1 text-left flex-row items-center sm:gap-3">

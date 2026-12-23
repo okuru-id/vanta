@@ -61,9 +61,9 @@ export function normalizeResponse(update?: AcpUpdate, protocolVersion = 1) {
 
 /** Merge a tool_call or tool_call_update into the current turn. Empty fields mean "unchanged";
  *  an update that arrives before its tool_call creates the entry, and the later tool_call fills it. */
-export function upsertTool(entries: AgentEntry[], from: number, change: AcpToolCall) {
+export function upsertTool(entries: AgentEntry[], from: number, change: AcpToolCall): { index: number; tool: AcpToolCall } {
   const fields = Object.fromEntries(Object.entries(change).filter(([k, v]) =>
-    v != null && !["sessionUpdate", "pendingCard", "detailIndex", "hasImage", "diffPaths"].includes(k),
+    v != null && !["sessionUpdate", "pendingCard", "detailIndex", "hasImage", "diffPaths", "contextLength"].includes(k),
   ));
   for (let i = entries.length - 1; i >= from; i--) {
     const e = entries[i];
@@ -80,6 +80,26 @@ export const finished = (status?: string | null) => status === "completed" || st
 
 export function toolHasImage(tool: AcpToolCall) {
   return tool.hasImage || (tool.content ?? []).some(b => b.type === "content" && b.content?.type === "image" && !!b.content.data);
+}
+
+/** Light card for a saved tool in the running turn, like `history_card` in db.rs. The id stays so
+ *  a late update still finds it; the full result is read back through `detailIndex`. */
+export function toolCard(tool: AcpToolCall, detailIndex: number, contextLength: number): AcpToolCall {
+  const raw = tool.rawInput && typeof tool.rawInput === "object" ? tool.rawInput as Record<string, unknown> : {};
+  const rawInput: Record<string, string> = {};
+  for (const key of ["command", "cmd", "path", "file_path"]) {
+    const value = Array.isArray(raw[key]) ? raw[key].slice(0, 12).join(" ") : raw[key];
+    if (typeof value === "string") rawInput[key] = value.slice(0, 512);
+  }
+  const exitCode = validationExit(tool);
+  const diffPaths = (tool.content ?? []).flatMap(b => b.type === "diff" ? [b.path] : []);
+  return {
+    toolCallId: tool.toolCallId, kind: tool.kind, name: tool.name, status: tool.status, locations: tool.locations,
+    title: tool.title?.slice(0, 512), detailIndex, contextLength, hasImage: toolHasImage(tool),
+    ...(Object.keys(rawInput).length && { rawInput }),
+    ...(exitCode !== undefined && { rawOutput: { exitCode } }),
+    ...(diffPaths.length && { diffPaths }),
+  };
 }
 
 type Execution = Extract<AgentEntry, { role: "execution" }>;
@@ -182,7 +202,8 @@ export type ConversationRow =
   | { kind: "turn"; key: string; turn: TurnActivity }
   | { kind: "entry"; key: string; entry: AgentEntry; i: number; turn?: TurnActivity };
 
-/** Rows to render from `from`: the summary stays above the reply throughout streaming.
+/** Rows to render from `from`: a finished turn keeps its summary above the reply. The
+ *  running turn shows it last, so auto-scroll always leaves the working status in view.
  *  Thoughts and tool calls are grouped in the
  *  summary, with tool images left inline. A turn cut by pagination is aggregated whole. */
 export function conversationRows(entries: AgentEntry[], segments: TurnSegment[], options: { from?: number; to?: number; scope?: string; liveStart?: number } = {}) {
@@ -214,6 +235,10 @@ export function conversationRows(entries: AgentEntry[], segments: TurnSegment[],
   }
   const pending = segments[next];
   if (pending?.start === entries.length && to === entries.length) open(pending);
+  if (to === entries.length) {
+    const live = rows.findIndex(row => row.kind === "turn" && row.turn.live);
+    if (live >= 0) rows.push(...rows.splice(live, 1));
+  }
   return rows;
 }
 
@@ -258,7 +283,7 @@ export function countVisibleRows(
 }
 
 /** Walk backwards from `before` (exclusive) to find an entry index revealing at least `targetRows`
- *  visible rows, aligned to turn boundaries so lazy loading never lands mid-turn with zero new
+ *  visible rows, aligned to turn boundaries (except inside very long turns) so lazy loading never lands mid-turn with zero new
  *  visible rows or detaches a turn from its preceding user prompt. */
 export function historyWindowStart(
   entries: AgentEntry[],
@@ -277,9 +302,14 @@ export function historyWindowStart(
     if (seg && seg.start < cursor && cursor <= seg.end) {
       const segEnd = Math.min(seg.end, cursor);
       if (cursor >= seg.end && segmentHasTurnHeader(entries, seg, liveStart)) count++;
+      const visible: number[] = [];
       for (let i = seg.start; i < segEnd; i++) {
-        if (isVisibleEntry(entries[i])) count++;
+        if (isVisibleEntry(entries[i])) visible.push(i);
       }
+      // One turn can hold hundreds of messages. Cut it in whole pages counted from its start,
+      // so the window moves once per page instead of on every streamed message.
+      if (visible.length > targetRows * 2) return visible[(Math.ceil(visible.length / targetRows) - 2) * targetRows];
+      count += visible.length;
       cursor = seg.start;
     } else {
       cursor--;
@@ -379,7 +409,8 @@ export function historyWindowEnd(entries: AgentEntry[], segments: TurnSegment[],
     if (entries[cursor].role === "user") { count++; cursor++; }
     if (seg && seg.start <= cursor && cursor < seg.end) {
       if (segmentHasTurnHeader(entries, seg, liveStart)) count++;
-      while (cursor < seg.end) {
+      // Finish the turn, unless it is so long that later rows should wait for scrolling.
+      while (cursor < seg.end && count < targetRows * 2) {
         if (isVisibleEntry(entries[cursor])) count++;
         cursor++;
       }

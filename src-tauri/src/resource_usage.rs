@@ -493,8 +493,10 @@ mod tests {
     }
 }
 
+// `Window`, bukan `WebviewWindow`: Tauri menolak WebviewWindow selama Vanta Browser terpasang
+// sebagai webview kedua di jendela yang sama.
 #[tauri::command]
-pub async fn resource_usage(window: tauri::WebviewWindow) -> Option<ResourceUsage> {
+pub async fn resource_usage(window: tauri::Window) -> Option<ResourceUsage> {
     if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
         return None;
     }

@@ -94,7 +94,8 @@ async function poll() {
   sampling = true;
   try {
     const sample = await invoke<ResourceUsage | null>("resource_usage");
-    if (active && !document.hidden) usage.value = sample;
+    // Null berarti jendela sedang tersembunyi: pertahankan angka terakhir.
+    if (active && sample) usage.value = sample;
   } catch {
     if (active) usage.value = null;
   } finally {

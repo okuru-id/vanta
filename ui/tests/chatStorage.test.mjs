@@ -60,6 +60,47 @@ test("completed tools release their payloads offscreen and reload only visible c
   await chat.release();
 });
 
+test("a running turn releases saved tool results and restores them for late updates", async t => {
+  const saved = [];
+  globalThis.window = { __TAURI_INTERNALS__: { async invoke(cmd, args) {
+    if (cmd === "kv_get") return null;
+    if (cmd === "chat_history_save") {
+      for (const [i, json] of args.updates) saved[i] = JSON.parse(json);
+      return;
+    }
+    const data = cmd === "chat_history_detail" ? saved[args.index] : { start: 0, entries: [] };
+    return new TextEncoder().encode(JSON.stringify(data)).buffer;
+  } } };
+  t.after(() => { delete globalThis.window; });
+  const errors = [];
+  const chat = useThreadChat("live-test", e => errors.push(e));
+  await chat.load();
+  const text = "x".repeat(8192);
+  const tool = (i, status = "completed") => ({ role: "tool", tool: { toolCallId: String(i), kind: "execute", status,
+    rawInput: { command: "npm test" }, rawOutput: { exitCode: 0, stdout: text }, content: [{ type: "content", content: { type: "text", text } }] } });
+  chat.appendEntries(tool(0), tool(1, "in_progress"), ...Array.from({ length: 8 }, (_, i) => tool(i + 2)));
+  await flushDb();
+  const card = chat.entries.value[0].tool;
+  assert.deepEqual([card.toolCallId, card.detailIndex, card.contextLength, card.rawOutput], ["0", 0, 8200, { exitCode: 0 }]);
+  assert.ok(!card.content);
+  // Unfinished and recent tools may still change, so they stay whole.
+  assert.ok(chat.entries.value[1].tool.content);
+  assert.ok(chat.entries.value.slice(-6).every(e => e.tool.content));
+  assert.deepEqual(saved[0], tool(0));
+
+  const change = title => () => { chat.entries.value[0].tool.title = title; };
+  await Promise.all([chat.changeCard(0, change("a")), chat.changeCard(0, change("b"))]);
+  await flushDb();
+  assert.equal(saved[0].tool.title, "b");
+  assert.equal(saved[0].tool.content[0].content.text, text);
+  assert.ok(!chat.entries.value[0].tool.content);
+
+  await chat.compactSaved(10);
+  assert.ok(chat.entries.value.every(e => e.tool.pendingCard));
+  assert.deepEqual(errors, []);
+  await chat.release();
+});
+
 test("long agent answers are stubbed offscreen and rehydrated when visible", async t => {
   const saved = [];
   const reads = [];

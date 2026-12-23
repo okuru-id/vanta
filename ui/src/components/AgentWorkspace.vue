@@ -2124,7 +2124,6 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
         class="flex min-h-0 min-w-0 flex-1 flex-col"
         :class="[
           filesShown && 'md:w-[var(--agent-chat-dock-w)] md:flex-none md:shrink-0 md:border-r',
-          chatDocked && '[--pet-corner-width:0rem]',
         ]"
       >
         <AgentChat v-for="item in mountedThreads" v-show="selected === item.id" :key="item.id"

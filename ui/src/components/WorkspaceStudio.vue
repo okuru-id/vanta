@@ -755,7 +755,7 @@ function keydown(e: KeyboardEvent) {
       <template #panel="{ stacked }">
         <Tabs v-if="panelReady" v-model="tab" class="@container/studio-panel flex min-h-0 min-w-0 flex-1 flex-col">
           <div class="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 p-2">
-            <Button v-if="!stacked" variant="ghost" size="sm" class="mr-[min(3rem,var(--pet-corner-width,0rem))] min-w-0 justify-start gap-1 px-1.5"
+            <Button v-if="!stacked" variant="ghost" size="sm" class="min-w-0 justify-start gap-1 px-1.5"
               :title="file.name + ' / ' + page.name" :aria-label="t('Lihat file dan halaman', 'View files and pages')" @click="panel = 'layers'">
               <Files data-icon="inline-start" />
               <span class="truncate">{{ file.name }}</span>

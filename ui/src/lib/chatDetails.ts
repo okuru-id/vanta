@@ -53,7 +53,8 @@ export function useToolDetails(source: () => AcpToolCall[]) {
       details.value = tools;
       return;
     }
-    details.value = [];
+    // Keep showing a result while its saved copy loads, e.g. when a running turn turns it into a card.
+    if (tools.length !== details.value.length || tools.some((tool, i) => tool.toolCallId !== details.value[i].toolCallId)) details.value = [];
     Promise.all(tools.map(load)).then(result => {
       if (!stale) details.value = result;
     }).catch(() => { if (!stale) failed.value = true; });
