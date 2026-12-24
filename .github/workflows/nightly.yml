@@ -5,8 +5,8 @@ name: Nightly
 # Prerelease tidak mengubah /releases/latest sehingga pengguna saluran Stabil tidak terpengaruh.
 on:
   schedule:
-    # Setiap hari pukul 00:00 UTC (07:00 WIB).
-    - cron: '0 0 * * *'
+    # Setiap hari pukul 17:00 UTC (00:00 WIB).
+    - cron: '0 17 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -35,7 +35,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          DATE=$(date -u +%Y%m%d)
+          DATE=$(TZ=Asia/Jakarta date +%Y%m%d)
           VERSION=$(node scripts/set-nightly-version.mjs --print "$DATE" "${{ github.run_number }}")
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
@@ -129,11 +129,11 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
         run: |
           set -euo pipefail
-          DATE=$(date -u +%Y-%m-%d)
+          DATE=$(TZ=Asia/Jakarta date +%Y-%m-%d)
           SHORT_SHA=$(git rev-parse --short HEAD)
           LAST_TAG=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
           {
-            echo "> Build nightly otomatis dari \`main\` (\`$SHORT_SHA\`, $DATE UTC)."
+            echo "> Build nightly otomatis dari \`main\` (\`$SHORT_SHA\`, $DATE WIB)."
             echo "> Versi ini merupakan prerelease untuk pengujian dan belum tentu stabil."
             echo ""
             if [ -n "$LAST_TAG" ]; then
@@ -157,7 +157,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          DATE=$(date -u +%Y-%m-%d)
+          DATE=$(TZ=Asia/Jakarta date +%Y-%m-%d)
           SHORT_SHA=$(git rev-parse --short HEAD)
           TITLE="Vanta Nightly $NIGHTLY_VERSION ($DATE · $SHORT_SHA)"
 
