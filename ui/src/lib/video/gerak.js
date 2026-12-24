@@ -24,7 +24,7 @@ const rentang = c => (c >= 0x1F400 && c <= 0x1F43D) || (c >= 0x1F980 && c <= 0x1
 export const watakDari = emoji => { const [awal = ''] = String(emoji); return PETA.get(awal) || rentang(awal.codePointAt(0) || 0); };
 
 const jepit = x => Math.max(0, Math.min(1, x));
-const halus = x => { const j = jepit(x); return j * j * (3 - 2 * j); };
+export const halus = x => { const j = jepit(x); return j * j * (3 - 2 * j); };
 const sin = Math.sin;
 
 /** Muncul dengan lentingan kecil: 0 -> 1,1 -> 1. */
@@ -59,7 +59,7 @@ const POSE = {
   benda(t) { const c = t % 3.2, z = c > 2.4 && c < 2.95 ? (c - 2.4) / .55 : 0; return { y: sin(t * 1.8) * .02 - z * (1 - z) * .5, r: sin(t * 1.4) * .05 + sin(z * TAU) * .09 }; },
 };
 const detak = c => c <= 0 ? 0 : jepit(c / .1) * Math.exp(-Math.max(0, c - .1) * 8);
-function langkah(w, kuat) {
+export function langkah(w, kuat) {
   const naik = Math.abs(sin(w)); return { y: -naik * .055 * kuat, r: sin(w) * .06 * kuat, sy: 1 - (1 - naik) * .05 * kuat, langkah: kuat };
 }
 

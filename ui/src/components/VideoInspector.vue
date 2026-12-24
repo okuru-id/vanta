@@ -3,6 +3,7 @@
 import { computed } from "vue";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/lib/i18n";
 import { BATAS, JENIS, jumlahKata, type Hasil, type Naskah } from "@/lib/video/skema.js";
@@ -13,6 +14,7 @@ const NAMES: Record<string, string> = {
   judul: "Judul", judul1: "Judul baris 1", judul2: "Judul baris 2", narasi1: "Narasi 1", narasi2: "Narasi 2",
   istilah: "Istilah kunci", ringkas: "Kesimpulan", mitos: "Mitos", fakta: "Fakta", ikon: "Ikon",
   besar: "Teks besar", arti: "Artinya", sebab: "Sebab", pertanyaan: "Pertanyaan", jawaban: "Nomor jawaban benar",
+  lokasi: "Keterangan lokasi", tempat: "Tempat", cahaya: "Cahaya", cuaca: "Cuaca",
 };
 const label = (key: string) => NAMES[key] || key.replace(/^(\w)(\D*)(.)$/, (_, a, b, n) => `${a.toUpperCase()}${b} ${n}`);
 const scene = computed(() => props.script.adegan[props.selected]);
@@ -46,6 +48,10 @@ function edit(key: string, value: string | number) {
       </FieldLabel>
       <Textarea v-if="field.jenis === 'narasi'" :id="`video-field-${key}`" rows="2" class="min-h-0 resize-none"
         :model-value="String(scene[key])" @update:model-value="edit(String(key), $event)" />
+      <Select v-else-if="field.jenis === 'pilih'" :model-value="String(scene[key])" @update:model-value="edit(String(key), String($event))">
+        <SelectTrigger :id="`video-field-${key}`" class="w-full"><SelectValue /></SelectTrigger>
+        <SelectContent><SelectItem v-for="(option, id) in field.daftar" :key="id" :value="String(id)">{{ option.nama }}</SelectItem></SelectContent>
+      </Select>
       <Input v-else :id="`video-field-${key}`" :type="field.jenis === 'angka' ? 'number' : 'text'" :min="field.min" :max="field.jenis === 'angka' ? field.maks : undefined"
         :model-value="scene[key]" @update:model-value="edit(String(key), $event)" />
     </Field>

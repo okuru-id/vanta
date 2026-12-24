@@ -12,8 +12,11 @@ import type { Waktu } from "@/lib/video/mesin.js";
 import type { Musik } from "@/lib/video/musik.js";
 import { JENIS, type Naskah } from "@/lib/video/skema.js";
 
-const props = defineProps<{ script: Naskah; time: Waktu; now: number; selected: number; playing: boolean; disabled: boolean; blank: boolean; thumbs: string[]; bad: Set<number>; voice?: Engine; voicing: boolean; canVoice: boolean; score: Musik; composing: boolean; canCompose: boolean; loading: boolean }>();
+const props = defineProps<{ script: Naskah; time: Waktu; now: number; selected: number; playing: boolean; disabled: boolean; blank: boolean; thumbs: string[]; bad: Set<number>; voice?: Engine; voicing: boolean; canVoice: boolean; score: Musik; composing: boolean; activity: string; canCompose: boolean; loading: boolean }>();
 const music = defineModel<boolean>("music", { required: true });
+const volume = defineModel<number>("volume", { required: true });
+/** Nilai selama digeser; baru dipakai saat dilepas karena suaranya harus dicampur ulang. */
+const sliding = ref<number>();
 const emit = defineEmits<{ seek: [at: number]; toggle: []; voice: []; compose: [] }>();
 
 const zoom = ref(1);
@@ -122,9 +125,16 @@ const clip = "absolute inset-y-0.5 h-auto min-w-0 justify-start gap-1 overflow-h
           </div>
           <div class="relative min-w-0 flex-1">
             <div class="absolute inset-x-0 inset-y-0.5 flex items-center gap-2 rounded-md border px-2 text-xs text-muted-foreground" :class="music ? 'bg-muted' : 'border-dashed'">
-              <span class="truncate">{{ !music ? t("Tanpa musik", "No music") : blank ? t("Musik mengikuti naskah", "The music follows the script") : `${score.suasana} · ${score.tempo} BPM` }}</span>
+              <span class="truncate">{{ activity ? activity : !music ? t("Tanpa musik", "No music") : blank ? t("Musik mengikuti naskah", "The music follows the script") : `${score.suasana} · ${score.tempo} BPM` }}</span>
               <AppTooltip v-if="music && !blank" :text="t('AI menyusun musik baru yang cocok dengan isi video', 'The AI composes new music that fits the video')">
                 <Button type="button" variant="ghost" size="sm" class="h-6 shrink-0 px-2 text-xs" :disabled="disabled || composing || voicing || !canCompose" @click="emit('compose')"><LoaderCircle v-if="composing" class="animate-spin" /><Sparkles v-else />{{ composing ? t("Menyusun musik", "Composing") : t("Susun musik", "Compose music") }}</Button>
+              </AppTooltip>
+              <AppTooltip v-if="music && !blank" :text="t('Volume musik. 100% = bawaan; suara narasi tidak berubah.', 'Music volume. 100% = default; the narration does not change.')">
+                <div class="flex shrink-0 items-center gap-2">
+                  <Slider class="w-24 [&_[data-slot=slider-thumb]]:size-3 [&_[data-slot=slider-track]]:bg-foreground/15" :model-value="[sliding ?? volume]" :min="0" :max="200" :step="5" :disabled="disabled" :aria-label="t('Volume musik', 'Music volume')"
+                    @update:model-value="sliding = $event?.[0]" @value-commit="volume = $event[0]; sliding = undefined" />
+                  <span class="w-9 tabular-nums">{{ sliding ?? volume }}%</span>
+                </div>
               </AppTooltip>
             </div>
           </div>

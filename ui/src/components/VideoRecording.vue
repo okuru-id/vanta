@@ -3,16 +3,17 @@
 import { computed, nextTick, onUnmounted, ref, shallowRef, useTemplateRef } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ClipboardCopy, LoaderCircle, Play, Scissors, TriangleAlert, Upload } from "@lucide/vue";
+import { ChevronDown, ClipboardCopy, LoaderCircle, Play, Scissors, TriangleAlert, Upload } from "@lucide/vue";
 import { toast } from "vue-sonner";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Slider } from "@/components/ui/slider";
 import { t } from "@/lib/i18n";
-import { SR, cutRecording, recordingClips } from "@/lib/video/audio";
+import { SR, cutRecording, recordingClips, voiceText, type PAUSES } from "@/lib/video/audio";
 import { deleteRecording, recordingPcm, type Recording } from "@/lib/video/recording";
 
-const props = defineProps<{ lines: string[]; blank: boolean; busy: boolean }>();
+const props = defineProps<{ lines: string[]; says: string; blank: boolean; busy: boolean }>();
 const recording = defineModel<Recording | undefined>({ required: true });
 const emit = defineEmits<{ ready: []; play: [pcm: Int16Array]; stop: [] }>();
 
@@ -40,10 +41,10 @@ async function upload() {
   }
   loading.value = false;
 }
-async function copyLines() {
+async function copyLines(pause: keyof typeof PAUSES) {
   try {
-    await navigator.clipboard.writeText(props.lines.map((line, i) => `${i + 1}. ${line}`).join("\n"));
-    toast.success(t("Naskah tersalin", "Script copied"));
+    await navigator.clipboard.writeText(voiceText(props.lines, props.says, pause));
+    toast.success(pause === "none" ? t("Naskah tersalin", "Script copied") : t("Tersalin, tinggal tempel di ElevenLabs", "Copied, ready to paste into ElevenLabs"));
   } catch (e) { toast.error(String(e)); }
 }
 
@@ -105,12 +106,19 @@ onUnmounted(() => emit("stop"));
     <template v-else>
       <div class="flex items-center justify-between gap-2">
         <h3 class="text-sm font-medium">{{ t("Baca naskah ini", "Read this script") }}</h3>
-        <Button type="button" variant="ghost" size="sm" @click="copyLines"><ClipboardCopy />{{ t("Salin", "Copy") }}</Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger as-child><Button type="button" variant="ghost" size="sm"><ClipboardCopy />{{ t("Salin", "Copy") }}<ChevronDown /></Button></DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem @select="copyLines('tags')">{{ t("Untuk ElevenLabs v3 atau v4", "For ElevenLabs v3 or v4") }}</DropdownMenuItem>
+            <DropdownMenuItem @select="copyLines('breaks')">{{ t("Untuk ElevenLabs v2 atau Flash", "For ElevenLabs v2 or Flash") }}</DropdownMenuItem>
+            <DropdownMenuItem @select="copyLines('none')">{{ t("Teks biasa", "Plain text") }}</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
       <ol class="max-h-56 list-decimal space-y-1.5 overflow-y-auto rounded-md border py-2 pr-3 pl-8 text-sm marker:text-muted-foreground">
         <li v-for="(line, i) in lines" :key="i">{{ line }}</li>
       </ol>
-      <p class="text-xs text-muted-foreground">{{ t("Rekam semuanya dalam satu file. Beri jeda sekitar satu detik setelah tiap kalimat.", "Record everything in one file. Pause for about a second after each sentence.") }}</p>
+      <p class="text-xs text-muted-foreground">{{ t("Rekam sendiri dalam satu file dengan jeda sekitar satu detik setelah tiap kalimat. Atau salin untuk ElevenLabs, unduh audionya, lalu unggah di sini.", "Record yourself in one file, pausing for about a second after each sentence. Or copy it for ElevenLabs, download the audio, then upload it here.") }}</p>
       <div v-if="recording" class="grid gap-2 rounded-md border p-3">
         <p class="truncate text-sm font-medium" :title="recording.name">{{ recording.name }}</p>
         <div v-if="changed.length" class="grid justify-items-start gap-2 text-xs">

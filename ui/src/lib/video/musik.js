@@ -1,6 +1,6 @@
 // Lembar musik latar. AI menyusun akor, melodi, irama, dan naik-turunnya mengikuti isi video;
 // `src-tauri/src/musik.rs` memainkannya. Tanpa AI dipakai susunan bawaan menurut tema.
-import { acakDari } from './skema.js';
+import { KERANGKA, acakDari } from './skema.js';
 
 export const DASAR = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 export const TANGGA = { mayor: 'cerah', minor: 'sedih atau serius', harmonik: 'minor yang tegang dan dramatis', dorian: 'kuno, bertualang', lidia: 'ajaib, takjub', miksolidia: 'santai, membumi', frigia: 'gelap, mengancam', pelog: 'gamelan, sakral, budaya Jawa dan Bali', slendro: 'gamelan, ringan, budaya dan alam Nusantara' };
@@ -26,7 +26,7 @@ const BAWAAN = {
 export function musikBawaan(naskah) {
   const [suasana, tempo, dasar, tangga, akor, melodiA, melodiB, suara, alas, bas, perkusi, kick, snare, hat] = BAWAAN[naskah.gaya.tema] ?? BAWAAN.langit;
   const benih = acakDari(naskah.adegan.map(a => a.narasi1).join(''));
-  return { suasana, tempo: tempo - 4 + benih % 9, dasar: DASAR[(DASAR.indexOf(dasar) + benih % 5) % 12], tangga, akor, melodiA, melodiB, suara, alas, bas, perkusi, kick, snare, hat, energi: '3 2 3 4 4 3 4 2' };
+  return { suasana, tempo: tempo - 4 + benih % 9, dasar: DASAR[(DASAR.indexOf(dasar) + benih % 5) % 12], tangga, akor, melodiA, melodiB, suara, alas, bas, perkusi, kick, snare, hat, energi: KERANGKA[naskah.kerangka]?.film ? '2 2 3 4 4 5 3 2' : '3 2 3 4 4 3 4 2' };
 }
 
 const kata = v => (Array.isArray(v) ? v.join(' ') : String(v ?? '')).replace(/[’‘`]/g, "'").replace(/\|/g, ' ').trim();

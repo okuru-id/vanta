@@ -1,6 +1,6 @@
 // Naskah dari AI: jawaban diperiksa kode, pelanggaran dikembalikan ke AI paling banyak dua kali.
 import { buatPerintahMusik, musikBawaan, rapikanMusik } from "./musik.js";
-import { ambilJSON, bacaRencana, buatPerintah, buatRencana, buatSkema, rapikan, type Hasil, type Kerangka, type Naskah, type Rencana, type Topik } from "./skema.js";
+import { ambilJSON, bacaRencana, buatPerintah, buatPerintahAdegan, buatRencana, buatSkema, gantiAdegan, rapikan, type Hasil, type Kerangka, type Naskah, type Rencana, type Topik } from "./skema.js";
 
 export type Message = { role: "user" | "assistant"; content: string };
 export type Ask = (system: string, messages: Message[], schema: unknown) => Promise<string>;
@@ -12,7 +12,10 @@ export function accept(answer: unknown, frame: Kerangka, rencana?: Rencana) {
   return rapikan(checked.naskah, frame, { paksa: true }).naskah;
 }
 
-export async function writeScript(topic: Topik, ask: Ask, report: (attempt: number) => void) {
+/** Dipanggil sebelum tiap penulisan; `note` = sudut cerita, lalu hal yang harus diperbaiki. */
+type Report = (attempt: number, note: string) => void;
+
+export async function writeScript(topic: Topik, ask: Ask, report: Report) {
   // Kerangka otomatis: AI memilih adegan dulu, jadi skema naskahnya tetap sederhana untuk semua penyedia.
   let opening: Message[] = [], rencana: Rencana | undefined;
   if (topic.kerangka === "otomatis") {
@@ -23,25 +26,40 @@ export async function writeScript(topic: Topik, ask: Ask, report: (attempt: numb
   }
   const { sistem, pengguna } = buatPerintah(topic, rencana?.jenis), schema = buatSkema(topic.kerangka, rencana?.jenis);
   const first: Message[] = [...opening, { role: "user", content: pengguna }];
-  let messages = first, best: { checked: Hasil; answer: string } | undefined;
+  const answer = await refine(ask, sistem, first, schema, a => rapikan(ambilJSON(a), topic.kerangka, { rencana }), report, rencana?.sudut);
+  return accept(answer, topic.kerangka, rencana);
+}
+
+/** Satu adegan ditulis ulang menurut `note`; adegan lain tidak berubah. */
+export async function writeScene(topic: Pick<Topik, "topik" | "penonton">, script: Naskah, index: number, note: string, ask: Ask, report: Report) {
+  const { sistem, pengguna, skema } = buatPerintahAdegan(topic, script, index, note);
+  const answer = await refine(ask, sistem, [{ role: "user", content: pengguna }], skema, a => gantiAdegan(script, index, a), report);
+  const { adegan, fatal } = gantiAdegan(script, index, answer, true);
+  if (fatal.length) throw new Error("Adegan belum lengkap: " + fatal.slice(0, 4).join("; "));
+  return adegan;
+}
+
+/** Tanya, periksa, lalu minta perbaikan paling banyak dua kali; hasilnya jawaban dengan pelanggaran paling sedikit. */
+async function refine(ask: Ask, system: string, first: Message[], schema: unknown, check: (answer: string) => Pick<Hasil, "fatal" | "masalah">, report: Report, note = "") {
+  let messages = first, best: { score: number; answer: string } | undefined;
   for (let attempt = 0; attempt < 3; attempt++) {
-    report(attempt);
-    const answer = await ask(sistem, messages, schema);
+    report(attempt, note);
+    const answer = await ask(system, messages, schema);
     let wrong: string[];
     try {
-      const checked = rapikan(ambilJSON(answer), topic.kerangka, { rencana });
-      wrong = [...checked.fatal, ...checked.masalah];
-      const score = (h: Hasil) => h.fatal.length * 1000 + h.masalah.length;
-      if (!best || score(checked) < score(best.checked)) best = { checked, answer };
+      const { fatal, masalah } = check(answer), score = fatal.length * 1000 + masalah.length;
+      wrong = [...fatal, ...masalah];
+      if (!best || score < best.score) best = { score, answer };
     } catch (e) {
       wrong = [(e as Error).message];
     }
     if (!wrong.length) break;
+    note = wrong.join("; ");
     messages = [...first, { role: "assistant", content: answer.slice(0, 20000) },
       { role: "user", content: `Perbaiki hal berikut, lalu kirim ulang seluruh objek JSON:\n- ${wrong.join("\n- ")}` }];
   }
   if (!best) throw new Error("AI tidak menghasilkan JSON yang bisa dibaca. Coba model lain.");
-  return accept(best.answer, topic.kerangka, rencana);
+  return best.answer;
 }
 
 /** Musik latar menurut isi naskah. Bagian yang tetap salah setelah satu perbaikan memakai susunan bawaan. */

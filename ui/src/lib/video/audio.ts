@@ -25,6 +25,31 @@ export function pronounce(line: string, rules: string) {
   return line;
 }
 
+const ANGKA = ["nol", "satu", "dua", "tiga", "empat", "lima", "enam", "tujuh", "delapan", "sembilan", "sepuluh", "sebelas"];
+function terbilang(n: number): string {
+  if (n < 12) return ANGKA[n];
+  if (n < 20) return `${ANGKA[n - 10]} belas`;
+  const bagi = (besar: number, nama: string) => [n < besar * 2 && besar < 1e6 && nama !== "puluh" ? `se${nama}` : `${terbilang(Math.floor(n / besar))} ${nama}`, n % besar ? terbilang(n % besar) : ""].join(" ").trim();
+  return n < 100 ? bagi(10, "puluh") : n < 1000 ? bagi(100, "ratus") : n < 1e6 ? bagi(1000, "ribu") : n < 1e9 ? bagi(1e6, "juta") : n < 1e12 ? bagi(1e9, "miliar") : bagi(1e12, "triliun");
+}
+/** Angka menjadi kata, karena "4.800" sering dibaca sebagai "empat koma delapan". */
+export function spellNumbers(line: string) {
+  return line.replace(/(\d)\.(?=\d{3}(?!\d))/g, "$1").replace(/\b(\d{1,2})[.:](\d{2})(?!\d)/g, (_, jam, menit) => menit === "00" ? jam : `${jam} ${menit}`)
+    .replace(/(\d),(\d+)/g, (_, a, b) => `${a} koma ${[...b].join(" ")}`).replace(/\s?%/g, " persen").replace(/\bke-(?=\d)/gi, "ke")
+    .replace(/(\p{L}*)(\d{1,15})(?=(\p{L}?))/gu, (_, before, n, after) => `${before}${before && before.toLowerCase() !== "ke" ? " " : ""}${terbilang(Number(n))}${after ? " " : ""}`);
+}
+/** Penanda jeda menurut model ElevenLabs: v3 dan v4 tidak mengenal `<break>` dan akan membacanya. */
+export const PAUSES = { tags: "[pause]", breaks: '<break time="1.0s" />', none: "" };
+/**
+ * Naskah siap tempel: tanpa nomor, ejaan ucapan sudah diterapkan, satu paragraf per adegan. Jeda hanya
+ * di antara adegan karena terlalu banyak `<break>` membuat suara ElevenLabs tidak stabil.
+ */
+export function voiceText(lines: string[], rules: string, pause: keyof typeof PAUSES) {
+  const spoken = lines.map(line => spellNumbers(pronounce(line, rules)).trim());
+  const scenes = Array.from({ length: Math.ceil(spoken.length / 2) }, (_, i) => spoken.slice(i * 2, i * 2 + 2).filter(Boolean).join(" "));
+  return scenes.filter(Boolean).join(`${PAUSES[pause] && " " + PAUSES[pause]}\n\n`);
+}
+
 /**
  * Bila kuota habis di tengah jalan, semua kalimat diulang dengan Supertonic supaya satu video
  * tidak berganti suara. Galat lain (kunci salah, koneksi putus) diteruskan apa adanya.
@@ -183,10 +208,10 @@ export async function fit(script: Naskah, clips: ArrayBuffer[], rate: number, co
   return { lines, tempo, time: susunWaktu(script, seconds) };
 }
 
-/** Narasi dan musik latar (PCM dari `video_music`, sudah dikecilkan saat narasi) menjadi WAV mono 16-bit. Tanpa `lines`: musik saja. */
-export function mix(time: Waktu, lines: Float32Array[], music?: Int16Array) {
+/** Narasi dan musik latar (PCM dari `video_music`, sudah dikecilkan saat narasi) menjadi WAV mono 16-bit. Tanpa `lines`: musik saja. `volume` hanya untuk musik; 1 = keras bawaan. */
+export function mix(time: Waktu, lines: Float32Array[], music?: Int16Array, volume = 1) {
   const n = Math.round(time.total * SR), out = new Float32Array(n);
-  if (music) for (let i = 0; i < n && i < music.length; i++) out[i] = music[i] / 32768;
+  if (music) for (let i = 0; i < n && i < music.length; i++) out[i] = music[i] / 32768 * volume;
   if (lines.length) time.adegan.flatMap(s => s.kalimat).forEach((k, i) => {
     const a = lines[i], start = Math.round(k.a * SR);
     for (let x = 0; x < a.length && start + x < n; x++) out[start + x] += a[x];
