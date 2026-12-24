@@ -863,7 +863,25 @@ if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
         update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify({ ...musikBawaan(rapikan(CONTOH.isi, "penjelasan").naskah), suasana: "Musik dari agent", tempo: 90 }) } });
         return { stopReason: "end_turn" };
       }
-      if (/naskah video edukasi|skenario film pendek|Sekarang tulis naskahnya/.test(text)) {
+      if (text.includes("viewBox 0 0 2400 1920") || text.includes("viewBox 0 0 400 400")) {
+        // Menu Video: ilustrasi contoh yang berbeda di tiap adegan.
+        await sleep(400);
+        const number = Number(text.match(/Gambar adegan (\d+)/)[1]), hue = number * 47 % 360, blobs = (n, w, y, h) => Array.from({ length: n }, (_, i) => `<ellipse cx='${(i + .5) * w / n}' cy='${y + (i * 53 % 90)}' rx='${w / n}' ry='${h + (i * 31 % 80)}' fill='hsl(${hue + i * 6},45%,${22 + i % 5 * 5}%)'/>`).join("");
+        const parts = { jauh: `<rect width='2400' height='1920' fill='hsl(${hue},55%,62%)'/>${blobs(9, 2400, 1150, 200)}`, dekat: `${blobs(14, 2400, 1560, 180)}<rect y='1560' width='2400' height='360' fill='hsl(${hue},45%,16%)'/>` };
+        const answer = Object.fromEntries([...text.matchAll(/^  (jauh|dekat|benda\d):/gm)].map(([, k]) => [k, parts[k] ?? `<circle cx='200' cy='210' r='160' fill='hsl(${hue + 160},60%,55%)'/>${blobs(7, 400, 330, 20)}`]));
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(answer) } });
+        return { stopReason: "end_turn" };
+      }
+      if (/^  (latar|benda\d+): .*baris/m.test(text)) {
+        // Menu Video, gaya Three.js: model 3D contoh dengan warna yang berbeda di tiap adegan.
+        await sleep(400);
+        const number = Number(text.match(/Buat model adegan (\d+)/)[1]), color = ["#d1495b", "#edae49", "#00798c", "#66a182", "#8d6cab"][number % 5];
+        const parts = { latar: `langit #1b4f8f,#6fb4e8,#ffe2b8; kabut #ffe2b8 28,110; cahaya #fff1d6 -6,10,8 3; medan p=0,0,-22 u=110,4,72 w=${color}; ${[0, 1, 2, 3, 4].map(i => `kotak p=${i * 4 - 8},1.5,${-7 - i} u=2,${2 + i},2 w=${color}; bola p=${i * 4 - 8},${4 + i},${-7 - i} u=1.6 w=#ffffff g=apung;`).join(" ")}` };
+        const answer = Object.fromEntries([...text.matchAll(/^  (latar|benda\d+):/gm)].map(([, k]) => [k, parts[k] ?? `kapsul p=0,1.2,0 u=1.6,2.4,1.4 w=${color}; bola p=0,2.6,0 u=1.4 w=#ffd6a5; mata p=0,2.7,.62 u=.3; pipa t=-.25,2.35,.66|0,2.25,.72|.25,2.35,.66 tebal=.07 w=#141c33;`]));
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(answer) } });
+        return { stopReason: "end_turn" };
+      }
+      if (/naskah video edukasi|skenario (?:film|duel) pendek|Sekarang tulis naskahnya/.test(text)) {
         // Menu Video: agent mencoba memakai tool (harus ditolak), lalu menjawab JSON.
         const answer = await new Promise((done) => {
           (me.asks ??= new Map()).set(n, done);
@@ -882,9 +900,11 @@ if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
           const order = jenisAdegan(sample.kerangka);
           const filler = { ikon: "✨", angka: 2, teks: "Contoh teks", narasi: "Ini kalimat contoh untuk adegan tambahan." };
           example = { tema: sample.isi.tema, latar: sample.isi.latar };
-          for (const [, key, name] of text.matchAll(/^  (adegan\d+) \[([^\]]+)\]/gm)) {
+          // Menulis ulang satu adegan hanya menyebut jenisnya, tanpa nomor.
+          const one = text.match(/Tulis ulang hanya (adegan\d+)/)?.[1];
+          for (const [, key = one, name] of text.matchAll(/^  (?:(adegan\d+) )?\[([^\]]+)\]/gm)) {
             const kind = Object.keys(JENIS).find(j => JENIS[j].nama === name);
-            example[key] = sample.isi[`adegan${order.indexOf(kind) + 1}`] ?? Object.fromEntries(Object.entries(JENIS[kind].kolom).map(([k, d]) => [k, filler[d.jenis]]));
+            example[key] = sample.isi[`adegan${order.indexOf(kind) + 1}`] ?? Object.fromEntries(Object.entries(JENIS[kind].kolom).map(([k, d]) => [k, d.daftar ? Object.keys(d.daftar)[0] : filler[d.jenis]]));
           }
           if (example.adegan1?.judul1) example.adegan1 = { ...example.adegan1, judul1: "Naskah dari agent," };
         }

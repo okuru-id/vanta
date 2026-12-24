@@ -131,8 +131,10 @@ assert.deepEqual(rapikan(structuredClone(old), "proses", { paksa: true }).naskah
     for (let t = 0; t <= time.total; t += .31) paint(t);
     assert.equal(depth, 0);
   }
-  // Proyeksi 3D ikut berubah saat waktu berjalan. Lompat ke waktu yang sama harus
-  // menghasilkan koordinat persis sama, termasuk setelah berganti adegan film.
+  // Panggung WebGL hanya ada di browser. Di sini diganti pencatat, untuk memastikan pelukis
+  // menyerahkan pemandangan, pemain, dan grafik ke panggung dengan waktu yang benar.
+  let staged = [];
+  const stage = { latar: (_, { n, t, d }, lari) => staged.push(["latar", n, t, d, lari]), punya: () => true, benda: (_, e, { t }, x, y, u) => { assert.ok([t, x, y, u].every(Number.isFinite) && u > 0); staged.push(["benda", e, t]); }, batang: (_, n, t, nilai) => staged.push(["batang", n, t, ...nilai]) };
   const sample = (draw, t) => {
     paths = [];
     draw(t);
@@ -145,12 +147,13 @@ assert.deepEqual(rapikan(structuredClone(old), "proses", { paksa: true }).naskah
     film.adegan[0].tempat = latar;
     const args = [g, film, waktuPerkiraan(film), new Map()];
     const base = sample(buatPelukis(...args), 2);
-    assert.deepEqual(sample(buatPelukis(...args, "canvas"), 2), base);
-    const draw = buatPelukis(...args, "three"), first = sample(draw, 2);
-    assert.ok(first.length > base.length, latar);
-    assert.notDeepEqual(sample(draw, 3), first);
-    sample(draw, 24);
-    assert.deepEqual(sample(draw, 2), first);
+    assert.deepEqual(sample(buatPelukis(...args, null), 2), base);
+    const at = (draw, t) => { staged = []; sample(draw, t); return staged; };
+    const draw = buatPelukis(...args, stage), first = at(draw, 2);
+    assert.equal(first[0][0], "latar", latar);
+    assert.notDeepEqual(at(draw, 3), first);
+    at(draw, 24);
+    assert.deepEqual(at(draw, 2), first);
   }
   // Semua tata letak, termasuk grafik 3D dan gambar kecil timeline, harus melukis
   // teks dalam bingkai dan menempatkan narasi di tengah bawah.
@@ -161,7 +164,7 @@ assert.deepEqual(rapikan(structuredClone(old), "proses", { paksa: true }).naskah
     const { width, height } = ukuranVideo(orientation);
     for (const scale of [1, .1]) {
       g.canvas = { width: width * scale, height: height * scale };
-      const draw = buatPelukis(g, info, time, icons, visual);
+      const draw = buatPelukis(g, info, time, icons, visual === "three" ? stage : null);
       for (const [i, scene] of time.adegan.entries()) {
         texts = [];
         sample(draw, scene.selesai - .5);
@@ -173,9 +176,10 @@ assert.deepEqual(rapikan(structuredClone(old), "proses", { paksa: true }).naskah
         assert.ok(y > height * .78);
       }
       if (visual === "three") {
-        const i = kinds.indexOf("batang"), chart = time.adegan[i].selesai - 1, before = sample(draw, chart);
+        const i = kinds.indexOf("batang"), chart = time.adegan[i].selesai - 1, bars = () => { staged = []; sample(draw, chart); return staged.find(s => s[0] === "batang"); }, before = bars();
+        assert.ok(before.slice(1).every(Number.isFinite));
         info.adegan[i].nilai2 = 90;
-        assert.notDeepEqual(sample(draw, chart), before);
+        assert.notDeepEqual(bars(), before);
         info.adegan[i].nilai2 = data[`adegan${i + 1}`].nilai2;
       }
     }
@@ -312,3 +316,111 @@ for (const durasi of DURASI) for (const kerangka of Object.keys(KERANGKA)) {
 assert.equal(pronounce("Hamburan Rayleigh, rayleighan.", "Rayleigh = Reili\nrusak"), "Hamburan Reili, rayleighan.");
 assert.match(subtitles(time), /^1\n00:00:0\d,\d{3} --> [\s\S]*Rayleigh/);
 console.log("video: ok");
+
+// Ilustrasi AI: tiap benda digambar sekali, yang rusak diminta ulang, dan yang sudah jadi tidak hilang.
+{
+  const { adeganKurang, bacaGambar, buatPerintahGambar, gambarKosong, kurang, lepasGambar } = await import("../ui/src/lib/video/gambar.js");
+  const { drawScenes } = await import("../ui/src/lib/video/script.ts");
+  const script = movie.naskah, all = script.adegan.map((_, i) => i), good = "<g>" + "<path d='M0 0L9 9' fill='#123456'/>".repeat(12) + "</g>";
+  const order = buatPerintahGambar("x", script, gambarKosong(), 0);
+  assert.deepEqual(order.skema.required.slice(0, 3), ["jauh", "dekat", "benda1"]);
+  assert.match(order.pengguna, /DILARANG menggambar mata/);
+  for (const bad of ["", "<path/>", good + "<text>a</text>", good + "<image href='x'/>", good + "<use href='https://x.y/z'/>", good + "<path onload='x'/>", good + "<rect fill='url(http://x)'/>"])
+    assert.equal(bacaGambar({ jauh: good, dekat: bad, benda1: good }, order).masalah.length, 1, bad);
+  assert.deepEqual(bacaGambar({ jauh: `<svg viewBox="0 0 1 1">${good}<use href='#a'/><rect fill='url(#b)'/></svg>`, dekat: good, benda1: good }, order).masalah, []);
+  const answer = order => JSON.stringify(Object.fromEntries([...order.matchAll(/^  (jauh|dekat|benda\d):/gm)].map(m => [m[1], good])));
+  let open = 0, most = 0, closed = 0, first = true;
+  const ai = reply => () => { most = Math.max(most, ++open); return { ask: async (_, messages) => { await new Promise(done => setTimeout(done, 1)); return reply(messages); }, close: () => { open--; closed++; } }; };
+  let art = gambarKosong(), seen = [];
+  assert.equal(await drawScenes("x", script, art, ai(messages => { if (first) { first = false; return "maaf"; } return answer(messages[0].content); }), () => false, (next, done, total) => { art = next; seen.push(`${done}/${total}`); }), 0);
+  assert.deepEqual([most, closed, open, seen.at(-1)], [3, all.length, 0, `${all.length}/${all.length}`]);
+  assert.deepEqual(Object.keys(art.latar).map(Number), all);
+  assert.deepEqual(Object.keys(art.benda).sort(), daftarIkon(script).sort());
+  // Menggambar ulang satu adegan hanya melepas latarnya dan benda yang pertama muncul di sana.
+  const last = all.length - 1, freed = lepasGambar(script, art, last);
+  assert.deepEqual(adeganKurang(script, freed), [last]);
+  assert.ok(freed.benda[script.adegan[0].ikon] && art.latar[last]);
+  assert.deepEqual(kurang(script, gambarKosong(), 0).benda, [script.adegan[0].ikon]);
+  // Agent yang tidak bisa dijalankan berhenti cepat, bukan dicoba untuk setiap adegan.
+  closed = 0;
+  await assert.rejects(drawScenes("x", script, gambarKosong(), ai(() => { throw new Error("kuota habis"); }), () => false, () => {}), /kuota habis/);
+  assert.ok(closed <= 3);
+  assert.equal(await drawScenes("x", script, art, ai(() => assert.fail()), () => false, () => {}), 0);
+  // Pelukis memakai ilustrasi datar di gaya Canvas, dan hanya panggungnya di gaya 3D.
+  let drawn = [];
+  const g = new Proxy({ globalAlpha: 1, canvas: ukuranVideo("horizontal"), drawImage: (...a) => { for (const n of a.slice(1)) assert.ok(Number.isFinite(n)); drawn.push(a[0].name); } }, { get: (o, k) => k in o ? o[k] : (...a) => k === "measureText" ? { width: a[0].length * 20 } : { addColorStop() {} } });
+  for (const [naskah, nama] of [[script, "film"], [rapikan(CONTOH.isi, "penjelasan").naskah, "infografik"]]) for (const visual of ["canvas", "three"]) {
+    const pictures = new Map(daftarIkon(naskah).map(e => [e, { name: e, width: 9, height: 9 }])), time = waktuPerkiraan(naskah);
+    naskah.adegan.forEach((_, i) => ["jauh", "dekat"].forEach(l => pictures.set(`latar:${i}:${l}`, { name: `latar${i}${l}`, width: 1720, height: 1920 })));
+    const scenes = new Set(), stage = { latar: (_, { n }) => scenes.add(n), punya: () => true, benda() {}, batang() {} };
+    const paint = buatPelukis(g, naskah, time, pictures, visual === "three" ? stage : null);
+    drawn = [];
+    time.adegan.forEach(s => paint((s.mulai + s.selesai) / 2));
+    assert.equal(new Set(drawn.filter(n => n?.startsWith("latar"))).size, visual === "canvas" ? naskah.adegan.length * 2 : 0, `${nama} ${visual}`);
+    if (visual === "three") { assert.equal(scenes.size, naskah.adegan.length); assert.deepEqual(drawn.filter(Boolean), []); }
+  }
+}
+
+// Model 3D: teks AI diperiksa, panggung bawaan memakai bahasa yang sama, dan hanya yang kurang yang diminta.
+{
+  const { bacaModel, buatPerintahModel, periksaModel } = await import("../ui/src/lib/video/model.js"), { panggungBawaan } = await import("../ui/src/lib/video/bawaan.js"), { gambarKosong, lepasGambar } = await import("../ui/src/lib/video/gambar.js");
+  const { CAHAYA, LATAR } = await import("../ui/src/lib/video/skema.js"), { drawScenes } = await import("../ui/src/lib/video/script.ts"), script = rapikan(CONTOH_FILM.isi, CONTOH_FILM.kerangka).naskah;
+  const m = bacaModel("langit #123,#456,#789; kabut #ffffff 1,2; grup p=1,0,-2 g=goyang sebar=5 {; tabung u=.4,2 w=#7a4a2a; grup {; bola w=#3f9; }; }; pipa t=0,0,0|1,1,0; mata u=.2; pipa w=#ffffff; kubus p=1; bola g=terbang p=x");
+  assert.deepEqual(m.bagian.map(b => b.b), ["grup", "pipa", "mata", "bola"]);
+  assert.deepEqual(m.bagian[0].anak.map(b => b.b), ["tabung", "grup"]);
+  assert.deepEqual([m.bagian[0].anak[0].u, m.bagian[0].anak[1].anak[0].w, m.bagian[0].sebar.n, m.bagian[3].g, m.bagian[3].p, m.bagian[3].u], [[.4, 2, .4], "#33ff99", 5, undefined, [0, 0, 0], [1, 1, 1]]);
+  assert.equal(m.salah.length, 2);
+  for (const tempat of Object.keys(LATAR)) for (const cahaya of Object.keys(CAHAYA)) for (const tema of Object.keys(TEMA)) {
+    const n = structuredClone(script); n.gaya.tema = tema; Object.assign(n.adegan[0], { tempat, cahaya });
+    const s = bacaModel(panggungBawaan(n, 0, TEMA[tema]));
+    assert.deepEqual(s.salah, [], tempat);
+    assert.ok(s.langit && s.kabut && s.cahaya && s.jumlah >= 4, tempat);
+  }
+  const place = "langit #112233,#445566; " + "bola u=1 w=#ffffff;".repeat(12), thing = "bola u=1;".repeat(5), order = buatPerintahModel("x", script, gambarKosong(), 0);
+  assert.deepEqual(order.skema.required, ["latar", "benda1"]);
+  assert.deepEqual(periksaModel({ latar: place, benda1: thing }, order).masalah, []);
+  for (const bad of ["", "bola", "ular u=1; ".repeat(20) + thing, "bola u=1; ".repeat(12)]) assert.equal(periksaModel({ latar: bad, benda1: thing }, order).masalah.length, 1, bad.slice(0, 20));
+  const reply = async (_, messages) => JSON.stringify(Object.fromEntries([...messages[0].content.matchAll(/^  (latar|benda\d):/gm)].map(([, k]) => [k, k === "latar" ? place : thing])));
+  let art;
+  assert.equal(await drawScenes("x", script, gambarKosong(), () => ({ ask: reply, close() {} }), () => false, next => { art = next; }, "", "three"), 0);
+  assert.equal(art.latar[2], place);
+  assert.deepEqual(buatPerintahModel("x", script, lepasGambar(script, art, 2), 2).skema.required[0], "latar");
+}
+
+// A lawan B = duel: pihaknya sama sepanjang video, dan dua pihak beremoji sama tetap punya gambar masing-masing.
+{
+  const { kunciIkon } = await import("../ui/src/lib/video/skema.js"), { buatPerintahGambar, gambarKosong, kurang } = await import("../ui/src/lib/video/gambar.js");
+  assert.deepEqual([kunciIkon("ikon", "🐊", 3), kunciIkon("ikonA", "🐊", 0), kunciIkon("ikonRinciB", "🐊", 3)], ["🐊", "🐊A", "🐊3B"]);
+  assert.equal(watakDari("🐊A"), watakDari("🐊"));
+  for (const durasi of DURASI) {
+    const kinds = jenisAdegan("banding", durasi), { naskah, fatal } = rapikan(fill(kinds), "banding", { durasi });
+    assert.deepEqual(fatal, []);
+    assert.equal(kinds[0], "tanding"); assert.equal(kinds.at(-1), "putusan");
+    assert.ok(kinds.every(j => JENIS[j].film === "duel"));
+    Object.assign(naskah.adegan[0], { ikonA: "🐊", ikonB: "🐊", namaA: "Buaya", namaB: "Aligator" });
+    assert.deepEqual(kurang(naskah, gambarKosong(), 0).benda, ["🐊A", "🐊B"]);
+    assert.equal(new Set(naskah.adegan.flatMap((_, i) => kurang(naskah, gambarKosong(), i).benda)).size, daftarIkon(naskah).length);
+    const order = buatPerintahGambar("x", naskah, gambarKosong(), 1);
+    assert.match(order.pengguna, /Sisi kiri adalah dunia Buaya, sisi kanan dunia Aligator/);
+    assert.match(order.pengguna, /\(A = Buaya; teks pendek: teks pendek\)/);
+    for (const orientation of ["vertical", "horizontal"]) for (const jawaban of ["A", "B"]) {
+      let depth = 0;
+      const used = new Set(), g = new Proxy({ globalAlpha: 1, canvas: ukuranVideo(orientation), drawImage: im => used.add(im.name) }, { get: (o, k) => k in o ? o[k] : (...args) => {
+        for (const a of args) if (typeof a === "number") assert.ok(Number.isFinite(a), `${String(k)}(${args})`);
+        if (k === "arc" || k === "ellipse") assert.ok(args[2] >= 0, `${k}(${args})`);
+        if (k === "save") depth++; else if (k === "restore") depth--;
+        return k === "measureText" ? { width: args[0].length * 20 } : { addColorStop() {} };
+      } });
+      for (const a of naskah.adegan) if (a.jenis === "tebak") a.jawaban = jawaban;
+      const time = waktuPerkiraan(naskah), paint = buatPelukis(g, naskah, time, new Map(daftarIkon(naskah).map(e => [e, { name: e }])));
+      for (let t = 0; t <= time.total; t += .23) paint(t);
+      assert.equal(depth, 0);
+      assert.deepEqual([...used].filter(Boolean).sort(), daftarIkon(naskah).sort());
+    }
+  }
+  assert.match(buatPerintah({ ...topic, kerangka: "banding" }).sistem, /duel dua pihak/);
+  // Proyek A lawan B dari sebelum menjadi duel tetap tampil dengan adegan lamanya.
+  const kinds = ["pembuka", "perbandingan", "fokus", "batang", "langkah", "alur", "fakta", "penutup"], data = fill(kinds);
+  const old = { kerangka: "banding", gaya: { tema: "hutan", latar: "laut", acak: 3 }, adegan: kinds.map((jenis, i) => ({ jenis, ...data[`adegan${i + 1}`], ...(jenis === "batang" && { nilai1: 100, nilai2: 100, nilai3: 100 }) })) };
+  assert.deepEqual(rapikan(structuredClone(old), "banding", { paksa: true }).naskah, old);
+}

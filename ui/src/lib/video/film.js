@@ -1,6 +1,7 @@
 // Adegan film untuk kerangka Proses: satu tokoh menjalani prosesnya lewat bidikan kamera,
 // bukan papan dan kartu. Tokoh menghadap dan berjalan ke kiri; `arah` membalik seluruh film.
-import { CAHAYA } from './skema.js';
+import { CAHAYA, JENIS } from './skema.js';
+import { buatDuel } from './duel.js';
 import { halus, langkah, lenting, pose, watakDari } from './gerak.js';
 
 const TAU = Math.PI * 2, PUTIH = '#FFF6E6', sin = Math.sin, cos = Math.cos;
@@ -9,11 +10,14 @@ const TAPAK = ['jalan', 'lompat', 'orang', 'kendaraan', 'tumbuh', 'benda', 'geta
 const MELAYANG = ['terbang', 'putar'];
 // Benda yang wajahnya sudah tergambar di emojinya, jadi tidak diberi wajah lagi.
 const BERWAJAH = /[🤖👽👾💀☠🧸🎃🤡👹👺🌝🌚🌞🌛🌜⛄☃🪆🗿👻🧚]/u;
+/** Tokoh benda yang mata dan mulutnya digambar mesin. */
+export const diberiWajah = e => ['benda', 'cair', 'nyala', 'getar', 'putar', 'denyut'].includes(watakDari(e)) && !BERWAJAH.test(e);
 const TERBUKA = ['bukit', 'laut', 'rimba', 'gurun', 'kota', 'awan'], GELAP = ['angkasa', 'sirkuit', 'abstrak'];
 const TANAH = 1430;   // garis kaki pemain, di atas subtitle
 
-export function buatFilm({ g, W, H, ruang, P, ikon, alam, pilih, tetap, tampak, gradien, bulat, garis, tulis, hiasan, PEMANDANGAN, kini }) {
-  const arah = pilih(2, 'arah'), horizontal = W > H;
+export function buatFilm({ g, W, H, naskah, muat, ruang, P, ikon, alam, pilih, tetap, tampak, gradien, bulat, garis, tulis, hiasan, lukisLatar, tempelIkon, panggung, PEMANDANGAN, kini }) {
+  // Di duel, A tetap di kiri dan B di kanan.
+  const duel = JENIS[naskah.adegan[0].jenis].film === 'duel', arah = duel ? 0 : pilih(2, 'arah'), horizontal = W > H;
   // Koordinat gerak pemain bertumpu pada x=540 dan garis tanah yang sama.
   // Di layar lebar kamera juga melihat ruang di kiri dan kanan lintasan awal.
   const ekstra = (W / ruang.skala - 1080) / 2;
@@ -22,7 +26,7 @@ export function buatFilm({ g, W, H, ruang, P, ikon, alam, pilih, tetap, tampak, 
   const tepian = g.createRadialGradient(W / 2, H / 2, 560, W / 2, H / 2, 1180);
   tepian.addColorStop(0, 'rgba(3,6,16,0)'); tepian.addColorStop(1, 'rgba(3,6,16,.72)');
   const lantai = g.createLinearGradient(0, horizontal ? 750 : 1380, 0, horizontal ? 995 : 1620); lantai.addColorStop(0, 'rgba(3,6,16,0)'); lantai.addColorStop(1, 'rgba(3,6,16,.62)');
-  const gelapkan = c => { for (const w of [tepian, lantai]) { c.fillStyle = w; c.fillRect(0, 0, W, H); } };
+  const gelapkan = c => { c.globalAlpha = panggung ? .6 : 1; for (const w of [tepian, lantai]) { c.fillStyle = w; c.fillRect(0, 0, W, H); } c.globalAlpha = 1; };   // panggung 3D sudah punya cahayanya sendiri
   // Dua gradien selayar itu mahal, jadi dilukis sekali lalu ditempel di setiap gambar.
   const bayang = typeof OffscreenCanvas === 'undefined' ? null : new OffscreenCanvas(W, H);
   if (bayang) gelapkan(bayang.getContext('2d'));
@@ -40,6 +44,8 @@ export function buatFilm({ g, W, H, ruang, P, ikon, alam, pilih, tetap, tampak, 
 
   /** Pemandangan dengan langit dan lampu menurut waktu adegan. */
   function lokasi({ tempat, cahaya, ikon: e, ikon1 }, t) {
+    // Cahayanya sudah ikut tergambar di latar buatan AI.
+    if (lukisLatar()) return;
     const c = CAHAYA[cahaya] || CAHAYA.siang, terbuka = TERBUKA.includes(tempat);
     alam.udara = c.udara || P.udara;
     alam.surya = /[☀🌞🌙🌕🌝🌅🌇]/u.test(`${e}${ikon1}`) ? null : cahaya === 'malam' ? '#FFFFF0' : alam.udara[2];
@@ -95,15 +101,15 @@ export function buatFilm({ g, W, H, ruang, P, ikon, alam, pilih, tetap, tampak, 
   }
   /** Pemain dengan kaki di `y`. `gerak` 0-1 = sedang berjalan; yang tidak bertapak melayang sedikit di atas tanah. */
   function pemain(e, x, y, u, { gerak = 0, r = 0, skala = 1, gepeng = 1, bening = 1, rasa } = {}) {
-    const im = ikon.get(e); if (!im || skala <= 0 || bening <= 0) return;
+    if (!ikon.get(e) || skala <= 0 || bening <= 0) return;
     const { t, bicara, sejak } = kini(), w = watakDari(e), tapak = TAPAK.includes(w), p = pose(w, t + (u < 300 ? tetap(e.codePointAt(0)) * 6 : 0), { luas: 0, bicara, sejak });
     if (w === 'jalan') { const diam = 1 - gerak; p.y *= 1 - diam * .8; p.r *= 1 - diam * .8; }
     if (gerak) { const l = langkah(t * 9, gerak); p.y += l.y * (tapak ? 1.3 : .8); p.r += l.r; p.sy *= l.sy; p.langkah = gerak; }
     const angkat = tapak ? 0 : MELAYANG.includes(w) ? .3 : .1, cy = y - u * .44, poros = tapak ? .44 : 0, sy = Math.max(.1, p.sy * gepeng);
     if (y > TANAH - 200) tampak(bening * (angkat > .2 ? .14 : .28), () => { const s = Math.max(.4, 1 + p.y * 2) * skala; g.beginPath(); g.ellipse(x, y, u * .34 * s, u * .045 * s, 0, 0, TAU); g.fillStyle = '#000'; g.fill(); });
     if (u >= 340 && bening === 1) hiasan(w, t, x, cy, u, 1, p);
-    tampak(bening, () => { g.translate(x + p.x * u, cy + (p.y + poros - angkat) * u); g.rotate(p.r + r); g.transform(1, 0, p.miring, 1, 0, 0); const s = skala * p.besar; g.scale(s * (2 - sy), s * sy); g.drawImage(im, -u / 2, -u / 2 - poros * u, u, u);
-      if (rasa != null && ['benda', 'cair', 'nyala', 'getar', 'putar', 'denyut'].includes(w) && !BERWAJAH.test(e)) { g.translate(0, -poros * u); if (w === 'putar') g.rotate(-p.r - r); if (/[🌧⛈🌩🌨]/u.test(e)) g.translate(0, -u * .16); wajah(u, t, rasa); } });
+    tampak(bening, () => { g.translate(x + p.x * u, cy + (p.y + poros - angkat) * u); g.rotate(p.r + r); g.transform(1, 0, p.miring, 1, 0, 0); const s = skala * p.besar; g.scale(s * (2 - sy), s * sy); tempelIkon(e, -u / 2, -u / 2 - poros * u, u);
+      if (rasa != null && diberiWajah(e) && !panggung?.punya(e)) { g.translate(0, -poros * u); if (w === 'putar') g.rotate(-p.r - r); if (/[🌧⛈🌩🌨]/u.test(e)) g.translate(0, -u * .16); wajah(u, t, rasa); } });
   }
   const cincin = (x, y, z, warna = '#FFFFFF') => { if (z > 0 && z < 1) tampak((1 - z) * .85, () => { g.beginPath(); g.arc(x, y, 90 + z * 520, 0, TAU); g.strokeStyle = warna; g.lineWidth = 26 * (1 - z) + 2; g.stroke(); }); };
   const redam = (t, saat, kuat) => t > saat ? kuat * Math.exp((saat - t) * 5) : 0;
@@ -178,8 +184,10 @@ export function buatFilm({ g, W, H, ruang, P, ikon, alam, pilih, tetap, tampak, 
     }],
   };
 
+  if (duel) Object.assign(LUKIS, buatDuel({ g, W, H, P, naskah, ikon, tempelIkon, ekstra, TANAH, tampak, bulat, garis, tulis, muat, kini, bidikan, pemain, pendar, cincin, penuh, redam }));
+
   // Potongan langsung untuk yang mengejutkan, larut untuk yang mengalir, gelap untuk pergantian babak.
-  const SAMBUNG = { tokoh: 'gelap', pemicu: 'potong', perjalanan: 'larut', rintangan: 'potong', puncak: 'potong', dunia: 'larut', akhir: 'gelap' };
+  const SAMBUNG = { tokoh: 'gelap', pemicu: 'potong', perjalanan: 'larut', rintangan: 'potong', puncak: 'potong', dunia: 'larut', akhir: 'gelap', ronde: 'potong', sama: 'larut', ujian: 'gelap', tebak: 'potong', putusan: 'larut' };
   function sambung(i, jenis, t, satu, total) {
     const cara = i ? SAMBUNG[jenis] : '';
     if (cara === 'gelap' && t < .8) { satu(t < .4 ? i - 1 : i); penuh('#000000', 1 - Math.abs(t - .4) / .4); }

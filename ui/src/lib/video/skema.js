@@ -131,6 +131,31 @@ Object.assign(JENIS, {
   dunia: film('Setelahnya', { ikon: { ...TOKOH, ket: 'tokoh dalam wujud barunya' }, ikon1: ikon('yang ikut merasakan akibatnya', '🌱'), ikon2: ikon('yang ikut merasakan akibatnya', '🏡'), ikon3: ikon('yang ikut merasakan akibatnya', '🐦') }),
   akhir: film('Akhir film', { ikon: { ...TOKOH, ket: 'tokoh saat melangkah pergi' }, istilah: teks(22, 'nama ilmiah atau nama umum proses ini'), ringkas: teks(44, 'kalimat penutup film, satu baris') }, false),
 });
+// Enam adegan duel: A dan B ditetapkan di `tanding`, lalu dipakai semua adegan sesudahnya. Tata letaknya ada di `duel.js`.
+const PIHAK = { A: { nama: 'A' }, B: { nama: 'B' } };
+const duel = (nama, kolom, lokasi) => ({ ...film(nama, kolom, !!lokasi), film: 'duel' });
+Object.assign(JENIS, {
+  tanding: duel('Pembuka duel', {
+    judul: teks(32, 'judul yang mempertemukan keduanya dan memancing rasa ingin tahu, tanpa menyebut "vs"'),
+    namaA: teks(16, 'nama pihak A'), ikonA: ikon('wujud utuh pihak A', '🔵'), namaB: teks(16, 'nama pihak B'), ikonB: ikon('wujud utuh pihak B', '🔴') }),
+  ronde: duel('Ronde', {
+    aspek: teks(20, 'hal yang diadu di ronde ini, satu atau dua kata benda'),
+    ikonRinciA: ikon('bukti aspek ini pada A, dilihat dari dekat', '🔍'), ciriA: teks(28, 'keadaan aspek ini pada A'),
+    ikonRinciB: ikon('bukti aspek ini pada B, dilihat dari dekat', '🔍'), ciriB: teks(28, 'keadaan aspek yang sama pada B') }),
+  sama: duel('Kesamaan', {
+    ikon1: ikon('benda yang menunjukkan kesamaan pertama', '🤝'), sama1: teks(28, 'kesamaan pertama, melanjutkan kata "Sama-sama"'),
+    ikon2: ikon('benda yang menunjukkan kesamaan kedua', '🔗'), sama2: teks(28, 'kesamaan kedua, melanjutkan kata "Sama-sama"') }),
+  ujian: duel('Ujian', {
+    situasi: teks(32, 'keadaan nyata yang dihadapi keduanya'), ikon1: ikon('benda atau tantangan yang dihadapi', '⚡'),
+    hasilA: teks(20, 'yang terjadi pada A'), hasilB: teks(20, 'yang terjadi pada B') }),
+  tebak: duel('Tebak', {
+    petunjuk: teks(36, 'satu ciri dari ronde sebelumnya yang hanya dimiliki salah satunya, tanpa menyebut namanya'),
+    jawaban: { ...dariDaftar(PIHAK, 'pihak yang dimaksud petunjuk, isi A atau B', 'A'), pendek: true } }),
+  putusan: duel('Putusan', {
+    ringkas: teks(40, 'kesimpulan yang mudah diingat'), kunciA: teks(36, 'tanda pasti atau saat yang tepat untuk A'), kunciB: teks(36, 'tanda pasti atau saat yang tepat untuk B') }),
+});
+/** Nama gambar di peta pelukis. Kedua pihak boleh beremoji sama (dua jenis buaya), jadi gambarnya dibedakan; `i` = nomor adegan. */
+export const kunciIkon = (kolom, emoji, i) => { const [, rinci, sisi] = /^ikon(Rinci)?([AB])$/.exec(kolom) || []; return sisi ? `${emoji}${rinci ? i : ''}${sisi}` : emoji; };
 for (const j of Object.values(JENIS)) {
   j.kolom.narasi1 = { jenis: 'narasi', ket: 'kalimat narasi pertama' };
   j.kolom.narasi2 = { jenis: 'narasi', ket: 'kalimat narasi kedua' };
@@ -186,19 +211,19 @@ export const KERANGKA = {
     ['dunia', 'perlihatkan dunia sesudah perubahan itu dan siapa yang merasakannya', 60],
     ['perjalanan', 'tokoh dalam wujud barunya menuju tujuan terakhir, melewati dua hal yang ikut berubah', 90],
     ['akhir', 'tokoh melangkah pergi atau kembali ke awal; kalimat terakhir menyebut nama prosesnya'] ] },
-  banding: { nama: 'A lawan B', ket: 'Membedakan dua hal yang mirip', adegan: [
-    ['pembuka', 'ajukan pertanyaan tentang beda A dan B'],
-    ['cerita', 'gambarkan suasana nyata saat A dan B sering tertukar', 90],
-    ['perbandingan', 'kenalkan A dan B dengan ciri paling jelas'],
-    ['fokus', 'sebut tiga hal yang sama-sama dimiliki', 45],
-    ['sorotan', 'tonjolkan satu perbedaan yang paling mengejutkan', 90],
-    ['batang', 'bandingkan besar tiga hal secara relatif', 60],
-    ['langkah', 'beri tiga cara membedakannya'],
-    ['alur', 'beri contoh nyata dari awal ke akhir', 60],
-    ['akibat', 'tunjukkan tiga akibat bila A dan B tertukar', 90],
-    ['fakta', 'luruskan satu salah paham yang umum', 45],
-    ['kuis', 'ajak penonton menebak mana A dan mana B', 90],
-    ['penutup', 'simpulkan kapan A dan kapan B'] ] },
+  banding: { nama: 'A lawan B', ket: 'Duel: dua hal yang mirip diadu ronde demi ronde', film: 'duel', adegan: [
+    ['tanding', 'pertemukan A dan B di tempat keduanya sering tertukar'],
+    ['ronde', 'perbedaan yang paling mudah dilihat mata'],
+    ['ronde', 'perbedaan cara hidup, cara kerja, atau isi di dalamnya'],
+    ['sama', 'dua kesamaan yang membuat orang sering keliru', 60],
+    ['ujian', 'keduanya menghadapi keadaan yang sama, tetapi hasilnya berbeda', 45],
+    ['ronde', 'perbedaan yang paling mengejutkan dan jarang diketahui', 60],
+    ['ujian', 'keadaan lain yang membalik dugaan penonton', 90],
+    ['ronde', 'perbedaan asal, tempat, atau waktu keduanya ditemui', 90],
+    ['tebak', 'ajak penonton menebak: kalimat pertama memberi petunjuk mudah, kalimat kedua menyebut jawabannya', 90],
+    ['ronde', 'perbedaan yang paling berpengaruh bagi manusia', 90],
+    ['tebak', 'tebakan terakhir yang lebih sulit: kalimat pertama memberi petunjuk, kalimat kedua menyebut jawabannya', 45],
+    ['putusan', 'simpulkan cara pasti membedakan A dan B'] ] },
 };
 
 export const acakDari = s => { let h = 2166136261; for (const c of String(s)) h = Math.imul(h ^ c.codePointAt(0), 16777619); h ^= h >>> 15; h = Math.imul(h, 2246822507); return (h ^ h >>> 13) >>> 0; };
@@ -245,7 +270,15 @@ const aturanFilm = durasi => `- Ini adegan film, bukan penjelasan. Penonton mema
 - Tahapnya harus benar dan berurutan sesuai kenyataan. Tokoh boleh diberi perasaan, tetapi jangan mengarang kejadian.
 - Ikon tokoh sama di setiap adegan, dan hanya berganti saat wujudnya memang berubah. Ikon lain adalah benda nyata yang ada di lokasi itu.
 - Lokasi, cahaya, dan cuaca mengikuti perjalanan tokoh dan berganti di sepanjang film; jangan sama terus. Judul film seperti judul film sungguhan.`;
-const sistem = (film, durasi = 60) => `Anda menulis ${film ? 'skenario film pendek' : 'naskah video edukasi pendek'} berbahasa Indonesia untuk mesin video otomatis.
+const ATURAN_DUEL = `- Ini duel dua pihak, bukan daftar fakta. Pihak A dan B ditetapkan di adegan1 dan menjadi tokoh yang sama sampai akhir. Bila topik tidak menyebut dua hal, pilih dua yang paling sering tertukar.
+- Di setiap ronde, ujian, dan putusan: narasi1 hanya tentang A, narasi2 hanya tentang B. Sebut nama pihaknya di kalimat itu.
+- Satu ronde mengadu satu aspek dengan ukuran yang sama untuk keduanya. Jangan mengadu moncong A dengan warna B.
+- Tiap ronde membawa aspek yang belum pernah dibahas, makin lama makin mengejutkan. Contoh nada: "Buaya menyelam dengan moncong seramping anak panah." lalu "Aligator membalas dengan moncong selebar sekop."
+- Tidak ada pemenang mutlak. Di akhir, penonton bisa membedakan keduanya sendiri.
+- Dilarang memakai kalimat pembuka kosong: "tahukah kamu", "mari kita", "berikut perbedaannya", "keduanya memiliki ciri masing-masing".
+- Ikon A dan B adalah emoji yang paling dekat dengan bendanya, bukan lambang. Bila sejenis, keduanya boleh memakai emoji yang sama. Ikon rinci adalah bagian tubuh atau bukti nyata dari aspek itu, dan juga boleh sama.
+- Tempat, cahaya, dan cuaca berganti mengikuti aspek yang diadu.`;
+const sistem = (film, durasi = 60) => `Anda menulis ${film === 'duel' ? 'skenario duel pendek' : film ? 'skenario film pendek' : 'naskah video edukasi pendek'} berbahasa Indonesia untuk mesin video otomatis.
 Mesin mengatur ${film ? 'kamera, gerak pemain,' : 'tata letak, animasi,'} dan durasi. Anda memilih dari daftar yang diberikan dan mengisi kolomnya.
 
 Aturan isi:
@@ -253,11 +286,11 @@ Aturan isi:
 - Jangan menulis statistik, tahun, atau kutipan yang tidak Anda yakini.${film ? '' : `
 - Nilai pada grafik batang hanya perbandingan relatif, tetapi urutannya harus benar.`}
 
-${film ? 'Cara bercerita' : 'Supaya tidak generik'}:
-${film ? aturanFilm(durasi) : KHAS}
+${film === 'duel' ? 'Cara mengadu' : film ? 'Cara bercerita' : 'Supaya tidak generik'}:
+${film === 'duel' ? ATURAN_DUEL : film ? aturanFilm(durasi) : KHAS}
 
 Aturan bahasa:
-- Bahasa Indonesia baku yang ringan, ${film ? 'dibacakan seorang narator film yang tenang dan dekat dengan tokohnya' : 'nada tenang dan bersahabat, menyapa penonton sebagai "kita"'}.
+- Bahasa Indonesia baku yang ringan, ${film === 'duel' ? 'dibacakan seorang komentator yang hangat dan bersemangat, tetapi tidak berteriak' : film ? 'dibacakan seorang narator film yang tenang dan dekat dengan tokohnya' : 'nada tenang dan bersahabat, menyapa penonton sebagai "kita"'}.
 - Setiap narasi satu kalimat utuh, ${BATAS.kataKalimatMin} sampai ${BATAS.kataKalimatMaks} kata, diakhiri titik atau tanda tanya.
 - Seluruh narasi berjumlah ${batasTotal(jumlahAdegan(durasi)).join(' sampai ')} kata.
 - Narasi dibacakan mesin suara: tulis satuan dan singkatan secara lengkap, tanpa simbol atau emoji.
@@ -275,7 +308,7 @@ const GAYA = film => `tema: warna yang cocok dengan topik, salah satu dari: ${da
 ${SUASANA()}` : `
 latar: pemandangan yang cocok dengan topik, salah satu dari: ${daftarKesan(LATAR)}`}`;
 const kolomAdegan = j => Object.entries(JENIS[j].kolom).map(([k, d]) =>
-  `    ${k}: ${d.jenis === 'ikon' ? 'satu emoji, ' + d.ket : d.jenis === 'teks' ? `${d.ket} (maks ${d.maks} karakter)` : d.jenis === 'pilih' ? `${d.ket}, dari daftar di atas` : d.ket}`).join('\n');
+  `    ${k}: ${d.jenis === 'ikon' ? 'satu emoji, ' + d.ket : d.jenis === 'teks' ? `${d.ket} (maks ${d.maks} karakter)` : d.jenis === 'pilih' ? d.pendek ? d.ket : `${d.ket}, dari daftar di atas` : d.ket}`).join('\n');
 const daftarAdegan = daftar => daftar.map(([j, peran], i) => `  adegan${i + 1} [${JENIS[j].nama}]: ${peran}\n${kolomAdegan(j)}`).join('\n');
 const adeganSaatIni = naskah => naskah.adegan.map((a, i) => `adegan${i + 1} [${JENIS[a.jenis].nama}]: ${JSON.stringify({ ...a, jenis: undefined })}`).join('\n');
 function kepala({ topik, penonton, revisi }) {

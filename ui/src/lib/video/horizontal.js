@@ -1,9 +1,10 @@
 // Tata letak infografik 1920 × 1080. Judul di atas, isi sampai y=820,
 // area bawah untuk dua baris narasi. Waktu masuk sama dengan versi vertikal.
 import { watakDari } from './gerak.js';
+import { kunciIkon } from './skema.js';
 
 export function buatHorizontal({
-  P, ALAS, TINTA, BENAR, SALAH, panggung, pilih, masuk, isyarat, tampak, rgba,
+  g, P, ALAS, TINTA, BENAR, SALAH, panggung, kini, pilih, masuk, isyarat, tampak, rgba, alasIkon,
   pemandangan, gelap, kotak, kartu, papan, bulat, cakram, garis, tanda, gambar, judul, tanya, tulis,
 }) {
   const [A1, A2] = P.aksen;
@@ -20,7 +21,7 @@ export function buatHorizontal({
       tampak(m, () => tulis(a.arti, teks, 635, 960, { ukuran: 64, baris: 3 }));
     } else {
       pemandangan(t);
-      bulat(tokoh, 460, k * 300, rgba(ALAS, .3));
+      alasIkon(tokoh, 460, k * 300);
       if (a.jenis === 'pembuka') {
         papan(teks - 510, 278, 1020, 364);
         tanya(a, t, teks, 460);
@@ -104,7 +105,7 @@ export function buatHorizontal({
         } else {
           const w = P.aksen[i], s = i ? 'B' : 'A';
           kartu(x - 405, y, 810, 525, w);
-          bulat(x, y + 134, 102, rgba(w, .22)); gambar(a['ikon' + s], x, y + 134, 150, k);
+          bulat(x, y + 134, 102, rgba(w, .22)); gambar(kunciIkon('ikon' + s, a['ikon' + s]), x, y + 134, 150, k);
           tulis(a['nama' + s], x, y + 303, 700, { ukuran: 70, tebal: 800, warna: w });
           tulis(a['ciri' + s], x, y + 427, 710, { ukuran: 50, baris: 3 });
         }
@@ -115,7 +116,7 @@ export function buatHorizontal({
   function batang(a, t, d) {
     gelap(t); judul(a.judul, t);
     const nilai = [1, 2, 3].map(i => a['nilai' + i] * masuk(t, isyarat(i - 1, 3, d), 1));
-    if (panggung) panggung.batang(t, nilai, { x: 960, dasar: 640, jarak: 540, tinggi: 380 });
+    if (panggung) panggung.batang(g, kini().n, t, nilai, { x: 960, dasar: 640, jarak: 540, tinggi: 380 });
     else garis(164, 660, 1756, 660, rgba(TINTA, .4), 8);
     nilai.forEach((v, i) => {
       const x = 420 + 540 * i, h = Math.max(12, v * 4);

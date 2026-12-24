@@ -1,5 +1,8 @@
 // Naskah dari AI: jawaban diperiksa kode, pelanggaran dikembalikan ke AI paling banyak dua kali.
 import { buatPerintahMusik, musikBawaan, rapikanMusik } from "./musik.js";
+import { adeganKurang, bacaGambar, buatPerintahGambar, pasangGambar, type Gambar } from "./gambar.js";
+import type { Visual } from "./mesin.js";
+import { buatPerintahModel, periksaModel } from "./model.js";
 import { ambilJSON, bacaRencana, buatPerintah, buatPerintahAdegan, buatRencana, buatSkema, gantiAdegan, rapikan, type Hasil, type Kerangka, type Naskah, type Rencana, type Topik } from "./skema.js";
 
 export type Message = { role: "user" | "assistant"; content: string };
@@ -40,9 +43,9 @@ export async function writeScene(topic: Pick<Topik, "topik" | "penonton">, scrip
 }
 
 /** Tanya, periksa, lalu minta perbaikan paling banyak dua kali; hasilnya jawaban dengan pelanggaran paling sedikit. */
-async function refine(ask: Ask, system: string, first: Message[], schema: unknown, check: (answer: string) => Pick<Hasil, "fatal" | "masalah">, report: Report, note = "") {
+async function refine(ask: Ask, system: string, first: Message[], schema: unknown, check: (answer: string) => Pick<Hasil, "fatal" | "masalah">, report: Report, note = "", tries = 3) {
   let messages = first, best: { score: number; answer: string } | undefined;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < tries; attempt++) {
     report(attempt, note);
     const answer = await ask(system, messages, schema);
     let wrong: string[];
@@ -60,6 +63,35 @@ async function refine(ask: Ask, system: string, first: Message[], schema: unknow
   }
   if (!best) throw new Error("AI tidak menghasilkan JSON yang bisa dibaca. Coba model lain.");
   return best.answer;
+}
+
+/**
+ * Gambar yang belum ada, tiga adegan sekaligus dan masing-masing di sesi AI baru. `update` menerima tiap adegan yang selesai.
+ * Hasilnya jumlah adegan yang belum lengkap; galat dilempar hanya bila tidak ada satu pun yang jadi.
+ */
+export async function drawScenes(topic: string, script: Naskah, start: Gambar, open: () => { ask: Ask; close: () => void }, stopped: () => boolean, update: (art: Gambar, done: number, total: number) => void, note = "", visual: Visual = "canvas") {
+  const [command, read] = visual === "three" ? [buatPerintahModel, periksaModel] : [buatPerintahGambar, bacaGambar];
+  const queue = adeganKurang(script, start), total = queue.length;
+  let art = start, done = 0, drawn = 0, failure: unknown;
+  const worker = async () => {
+    for (let i = queue.shift(); i !== undefined && !stopped(); i = queue.shift()) {
+      const order = command(topic, script, start, i, note), ai = open();
+      try {
+        const answer = await refine(ai.ask, order.sistem, [{ role: "user", content: order.pengguna }], order.skema, a => read(a, order), () => {}, "", 2);
+        const { sah } = read(answer, order);
+        if (stopped()) return;
+        if (Object.keys(sah).length) { art = pasangGambar(art, i, order, sah); drawn++; }
+      } catch (e) {
+        failure = e;
+        // Kuota habis atau agent tidak bisa dijalankan: adegan lain juga akan gagal.
+        if (!drawn) queue.length = 0;
+      } finally { ai.close(); }
+      if (!stopped()) update(art, ++done, total);
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  if (failure && !drawn && !stopped()) throw failure;
+  return adeganKurang(script, art).length;
 }
 
 /** Musik latar menurut isi naskah. Bagian yang tetap salah setelah satu perbaikan memakai susunan bawaan. */

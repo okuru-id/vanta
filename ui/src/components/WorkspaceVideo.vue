@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "vue-sonner";
 import { useDebounceFn, useElementSize, useEventListener } from "@vueuse/core";
-import { Clapperboard, ClipboardCopy, FolderOpen, LoaderCircle, Play, Plus, RectangleHorizontal, RectangleVertical, RefreshCw, Shuffle, Sparkles, Trash2, Volume2, X } from "@lucide/vue";
+import { Clapperboard, ClipboardCopy, FolderOpen, ImagePlus, LoaderCircle, Play, Plus, RectangleHorizontal, RectangleVertical, RefreshCw, Shuffle, Sparkles, Trash2, Volume2, X } from "@lucide/vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import VideoInspector from "@/components/VideoInspector.vue";
 import VideoKeyField from "@/components/VideoKeyField.vue";
@@ -27,17 +27,19 @@ import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { agentProfiles, knownAgentModels, selectableProfiles } from "@/lib/agentThreads";
 import { confirm } from "@/lib/confirm";
-import { useDb } from "@/lib/db";
+import { dbSet, useDb } from "@/lib/db";
 import { t } from "@/lib/i18n";
 import { RATES, SR, pronounce, speakAll, subtitles, type Convert, type Engine, type fit } from "@/lib/video/audio";
 import { scriptAgent } from "@/lib/video/agent";
-import { loadIcons } from "@/lib/video/icons";
+import { adeganKurang, gambarKosong, lepasGambar, type Gambar } from "@/lib/video/gambar.js";
+import { loadPictures } from "@/lib/video/icons";
 import { FPS, buatPelukis, daftarIkon, ukuranVideo, waktuPerkiraan, type Orientation, type Visual, type Waktu } from "@/lib/video/mesin.js";
 import { deleteRecording, recordingPcm, type Recording } from "@/lib/video/recording";
 import { aturanMusik, musikBawaan, rapikanMusik, type Musik } from "@/lib/video/musik.js";
 import { begin as beginStep, end as endStep, readPartial, running, tail, type Activity, type Step } from "@/lib/video/progress";
 import { painter } from "@/lib/video/pelukis";
-import { accept, writeMusic, writeScene, writeScript, type Ask } from "@/lib/video/script";
+import type { Panggung } from "@/lib/video/panggung.js";
+import { accept, drawScenes, writeMusic, writeScene, writeScript, type Ask } from "@/lib/video/script";
 import { CONTOH, DURASI, JENIS, KERANGKA, LATAR, TEMA, ambilJSON, buatPerintah, durasiNaskah, jumlahAdegan, rapikan, type Kerangka, type Latar, type Naskah, type Tema } from "@/lib/video/skema.js";
 
 interface Project { id: string; topic: string; frame: Kerangka; duration?: number; orientation?: Orientation; visual?: Visual; audience: string; says: string; script: Naskah; music?: Musik; recording?: Recording }
@@ -97,6 +99,7 @@ async function removeProject() {
   const target = project.value;
   if (!(await confirm({ title: t("Hapus proyek video?", "Delete this video project?"), description: target.topic || t("Tanpa topik", "Untitled"), action: t("Hapus", "Delete"), destructive: true }))) return;
   deleteRecording(target.recording?.id);
+  for (const style of STYLES) dbSet(artKey(target.id, style), null);
   const rest = projects.value.filter(p => p.id !== target.id);
   projects.value = rest.length ? rest : [newProject()];
 }
@@ -148,6 +151,24 @@ const topic = computed(() => {
     revisi: komentar ? { komentar, naskah: script } : undefined,
   };
 });
+// Ilustrasi disimpan terpisah dari proyek: ukurannya ratusan KB dan jarang berubah.
+// Model 3D dan ilustrasi datar disimpan sendiri-sendiri, jadi ganti gaya tidak menghapus salah satunya.
+const STYLES: Visual[] = ["canvas", "three"];
+const artKey = (id: string, style: Visual) => style === "three" ? `video-art3/${id}` : `video-art/${id}`;
+const art = shallowRef<Gambar>(gambarKosong());
+async function loadArt(id: string, style: Visual): Promise<Gambar> {
+  try { return JSON.parse(await invoke<string | null>("kv_get", { key: artKey(id, style) }) || "null") ?? gambarKosong(); } catch { return gambarKosong(); }
+}
+function saveArt(id: string, next: Gambar, style: Visual) {
+  if (id === project.value.id && style === visual.value) art.value = next;
+  dbSet(artKey(id, style), JSON.stringify(next));
+}
+watch([() => project.value.id, visual], async ([id, style]) => {
+  art.value = gambarKosong();
+  const saved = await loadArt(id, style);
+  if (id === project.value.id && style === visual.value) art.value = saved;
+}, { immediate: true });
+const missing = computed(() => blank.value ? 0 : adeganKurang(project.value.script, art.value).length);
 const topicReady = computed(() => topic.value.topik.length >= 4);
 /** Musik susunan AI, atau bawaan menurut tema sampai AI menyusunnya. */
 const music = computed(() => project.value.music ?? musikBawaan(project.value.script));
@@ -155,6 +176,9 @@ const recentMusic = () => projects.value.filter(p => p.id !== project.value.id &
   .map(({ music: m }) => `${m!.suasana}; ${m!.tempo} BPM; ${m!.dasar} ${m!.tangga}; ${m!.suara}; akor ${m!.akor}`);
 const writing = ref(false);
 const composing = ref(false);
+const drawing = ref(false);
+/** Proyek yang sedang digambar; bisa berbeda dengan yang sedang dibuka. */
+const drawingFor = ref("");
 const writeError = ref("");
 const pasted = ref("");
 /** Langkah kerja AI: di pratinjau selama proyek masih kosong, selain itu di tab Naskah. Tetap tampil bila gagal. */
@@ -164,9 +188,9 @@ const rewriting = ref(false);
 const stepList = useTemplateRef<HTMLElement>("stepList");
 const aiStep = computed(() => running(steps.value));
 watch([stepList, () => aiStep.value?.id], () => stepList.value?.scrollIntoView({ block: "nearest" }), { flush: "post" });
-watch(() => project.value.id, () => { if (!writing.value && !composing.value) steps.value = []; });
+watch(() => project.value.id, () => { if (!busy.value) steps.value = []; });
 const activity = computed(() => aiStep.value ? [aiStep.value.label, aiStep.value.detail].filter(Boolean).join(": ") : "");
-const LABELS = { plan: t("Merencanakan cerita", "Planning the story"), write: t("Menulis naskah", "Writing the script"), music: t("Menyusun musik", "Composing the music") };
+const LABELS = { plan: t("Merencanakan cerita", "Planning the story"), write: t("Menulis naskah", "Writing the script"), music: t("Menyusun musik", "Composing the music"), art: t("Menggambar adegan", "Drawing the scenes") };
 function startSteps(ids: (keyof typeof LABELS)[], labels = LABELS) {
   rewriting.value = labels !== LABELS;
   const name = agent.value?.name, wait = (id: string, label: string): Step => ({ id, label, state: "wait", detail: "", from: 0, took: 0 });
@@ -187,31 +211,34 @@ const onActivity: Activity = (kind, text) => {
   const { scene, quote } = readPartial(text), at = scene ? t(`Adegan ${scene} dari ${sceneCount}`, `Scene ${scene} of ${sceneCount}`) : "";
   aiStep.value.detail = [at, quote].filter(Boolean).join(" · ") || t("Mulai menulis jawaban", "Starting the answer");
 };
-let session: ReturnType<typeof scriptAgent> | undefined;
+/** Sesi agent yang masih terbuka; menggambar memakai beberapa sekaligus. */
+const sessions = new Set<ReturnType<typeof scriptAgent>>();
 let writeCancelled = false;
 function cancelWrite() {
   writeCancelled = true;
-  void session?.close();
+  closeAi();
 }
 /** Tata letak, gaya kartu, dan transisi baru; isi, warna, dan latar tetap. */
 const shuffle = (script: Naskah) => { script.gaya.acak = 1 + Math.floor(Math.random() * 1e9); return script; };
 const aiReady = computed(() => provider.value.id !== "agent" || !!(agent.value && status.value.workspace));
-const canWrite = computed(() => topicReady.value && aiReady.value && !writing.value && !composing.value);
+const busy = computed(() => writing.value || composing.value || drawing.value);
+const canWrite = computed(() => topicReady.value && aiReady.value && !busy.value);
 /** Sesi agent baru, atau penyedia berkunci API; `closeAi` wajib dipanggil sesudahnya. */
-function openAi(): Ask {
+function openAi(activity: Activity = onActivity): Ask & { close?: () => void } {
   const id = provider.value.id, url = aiUrl.value, model = aiModel.value;
-  writeCancelled = false;
   if (id !== "agent") return (system, messages, schema) => invoke<string>("video_ask", { providerId: id, url, model, system, messages, schema });
-  session = scriptAgent(agent.value, status.value.workspace, agentModel.value === "default" ? "" : agentModel.value, onActivity);
-  return session.ask;
+  const session = scriptAgent(agent.value, status.value.workspace, agentModel.value === "default" ? "" : agentModel.value, activity);
+  sessions.add(session);
+  return Object.assign(session.ask, { close: () => { if (sessions.delete(session)) void session.close(); } });
 }
 function closeAi() {
-  void session?.close();
-  session = undefined;
+  for (const session of sessions) void session.close();
+  sessions.clear();
 }
 async function compose() {
   const target = project.value;
   let failed = "";
+  writeCancelled = false;
   writeError.value = "";
   composing.value = true;
   startSteps(["music"]);
@@ -232,30 +259,46 @@ const sceneNote = computed({
   set: v => { sceneNotes.value[`${project.value.id}:${selected.value}`] = v; },
 });
 async function rewriteScene() {
-  const target = project.value, { script } = target, index = selected.value, key = `${target.id}:${index}`;
+  const target = project.value, style = visual.value, { script } = target, index = selected.value, key = `${target.id}:${index}`;
+  let redraw: Gambar | undefined;
   let failed = "";
+  writeCancelled = false;
   writing.value = true;
   sceneCount = script.adegan.length;
   startSteps(["write"], { ...LABELS, write: t(`Menulis ulang adegan ${index + 1}`, `Rewriting scene ${index + 1}`) });
   try {
     const scene = await writeScene({ topik: target.topic, penonton: target.audience }, JSON.parse(JSON.stringify(script)), index, sceneNote.value.trim(), openAi(), onAttempt);
     const before = script.adegan[index];
+    const drawn = art.value.latar[index];
     script.adegan[index] = scene;
     delete sceneNotes.value[key];
-    toast.success(t(`Adegan ${index + 1} sudah ditulis ulang`, `Scene ${index + 1} was rewritten`), { action: { label: t("Kembalikan", "Undo"), onClick: () => { script.adegan[index] = before; } } });
+    if (drawn) redraw = lepasGambar(script, art.value, index);
+    // Gambar gaya yang satunya juga sudah tidak cocok; dibuat lagi saat gaya itu dipakai.
+    const other = STYLES.find(s => s !== style)!, spare = await loadArt(target.id, other);
+    if (spare.latar[index]) saveArt(target.id, lepasGambar(script, spare, index), other);
+    toast.success(t(`Adegan ${index + 1} sudah ditulis ulang`, `Scene ${index + 1} was rewritten`), { action: { label: t("Kembalikan", "Undo"), onClick: () => {
+      script.adegan[index] = before;
+      if (!drawn || target.id !== project.value.id || style !== visual.value) return;
+      if (drawing.value) cancelWrite();
+      saveArt(target.id, { ...art.value, latar: { ...art.value.latar, [index]: drawn } }, style);
+    } } });
   } catch (e) { failed = writeCancelled ? "" : e instanceof Error ? e.message : String(e); }
   closeAi();
   if (failed) endStep(steps.value, "fail", failed); else steps.value = [];
   writing.value = false;
+  if (redraw) { saveArt(target.id, redraw, style); if (style === visual.value && target.id === project.value.id) void draw(); }
 }
 function replaceScript(target: Project, script: Naskah) {
   target.script = shuffle(script);
   target.music = undefined;
   delete scriptNotes.value[target.id];
+  for (const style of STYLES) saveArt(target.id, gambarKosong(), style);
 }
 async function write() {
   if (!canWrite.value) return;
   const target = project.value, request = topic.value;
+  let ready = false;
+  writeCancelled = false;
   writeError.value = "";
   writing.value = true;
   sceneCount = jumlahAdegan(request.durasi);
@@ -265,6 +308,7 @@ async function write() {
     const script = await writeScript(request, ask, onAttempt);
     if (writeCancelled) return;
     replaceScript(target, script);
+    ready = true;
     go("music");
     // Naskah yang sudah jadi tidak hilang hanya karena musiknya gagal.
     try { target.music = await writeMusic(target.topic, script, avoid, ask); } catch { if (!writeCancelled) toast.warning(t("Musik memakai susunan bawaan. Klik Susun musik di timeline untuk mencoba lagi.", "Using the built-in music. Click Compose music in the timeline to try again.")); }
@@ -275,7 +319,35 @@ async function write() {
     if (writeError.value) endStep(steps.value, "fail", writeError.value); else steps.value = [];
     writing.value = false;
   }
+  if (ready && !writeCancelled) void draw(target);
 }
+/** Gambar yang belum ada. Naskah sudah bisa dilihat dan disunting selama ini berjalan. */
+async function draw(target = project.value, note = "", from?: Gambar) {
+  if (busy.value || !aiReady.value) return;
+  const style = target.visual ?? "canvas", script: Naskah = JSON.parse(JSON.stringify(target.script)), old = target.id === project.value.id ? art.value : await loadArt(target.id, style), start = from ?? old;
+  const show = (done: number, total: number) => { if (aiStep.value) aiStep.value.detail = t(`${done} dari ${total} selesai`, `${done} of ${total} done`); };
+  let failed = "";
+  writeCancelled = false;
+  writeError.value = "";
+  drawing.value = true;
+  drawingFor.value = target.id;
+  startSteps(["art"]);
+  if (aiStep.value?.id === "connect") go("art");
+  show(0, adeganKurang(script, start).length);
+  try {
+    const left = await drawScenes(target.topic, script, start, () => { const ask = openAi(() => {}); return { ask, close: () => ask.close?.() }; }, () => writeCancelled, (next, done, total) => {
+      // Saat menggambar ulang, yang lama tetap dipakai sampai penggantinya jadi.
+      saveArt(target.id, { benda: { ...old.benda, ...next.benda }, latar: { ...old.latar, ...next.latar } }, style);
+      show(done, total);
+    }, note, style);
+    if (left && !writeCancelled) toast.warning(t(`${left} adegan belum tergambar lengkap. Klik Lengkapi ilustrasi untuk mencoba lagi.`, `${left} scenes are not fully drawn. Click Finish the illustrations to try again.`));
+  } catch (e) { failed = writeCancelled ? "" : e instanceof Error ? e.message : String(e); if (failed) toast.error(t(`Ilustrasi belum jadi: ${failed}`, `The illustrations were not made: ${failed}`)); }
+  closeAi();
+  if (failed) endStep(steps.value, "fail", failed); else steps.value = [];
+  drawing.value = false;
+}
+const redrawAll = () => draw(project.value, "", gambarKosong());
+const redrawScene = () => draw(project.value, sceneNote.value.trim(), lepasGambar(project.value.script, art.value, selected.value));
 async function copyPrompt() {
   const { sistem, pengguna } = buatPerintah(topic.value);
   try {
@@ -319,21 +391,30 @@ function seek(at: number) {
   selected.value = sceneAt(now.value);
   paint?.(now.value);
 }
-const drawThumbs = useDebounceFn((icons: Awaited<ReturnType<typeof loadIcons>>, run: number) => {
+/** Panggung 3D pratinjau; satu untuk semua proyek, karena WebView membatasi jumlah konteks WebGL. */
+let stage: Panggung | null = null;
+const noWebgl = ref(false);
+/** Three.js baru dimuat saat gaya 3D dipakai; `null` bila WebGL tidak ada. */
+const openStage = async () => (await import("@/lib/video/panggung.js")).buatPanggung();
+function closeStage() { stage?.tutup(); stage = null; }
+const drawThumbs = useDebounceFn((icons: Awaited<ReturnType<typeof loadPictures>>, run: number) => {
   if (run !== stamp || !canvas.value) return;
   const small = Object.assign(document.createElement("canvas"), { width: videoSize.value.width / 10, height: videoSize.value.height / 10 });
   const g = small.getContext("2d")!;
   g.scale(.1, .1);
-  const draw = buatPelukis(g, project.value.script, time.value, icons, visual.value);
+  const draw = buatPelukis(g, project.value.script, time.value, icons, stage);
   thumbs.value = time.value.adegan.map(s => { draw(s.selesai - .5); return small.toDataURL("image/jpeg", .8); });
 }, 300);
 async function rebuild() {
   const run = ++stamp, script = project.value.script;
   if (blank.value) { paint = undefined; thumbs.value = []; return; }
-  const [icons] = await Promise.all([loadIcons(daftarIkon(script)), fonts]);
+  const wide = orientation.value === "horizontal", flat = visual.value === "three" ? gambarKosong() : art.value;
+  const [icons] = await Promise.all([loadPictures(script, daftarIkon(script), flat, wide), fonts]);
+  const three = visual.value === "three", opened = three && !stage ? await openStage() : null;
   const g = canvas.value?.getContext("2d");
-  if (run !== stamp || !g) return;
-  paint = buatPelukis(g, script, time.value, icons, visual.value);
+  if (run !== stamp || !g) { opened?.tutup(); return; }
+  if (three) { stage ??= opened; noWebgl.value = !stage; stage?.pasang(script, art.value, wide); } else closeStage();
+  paint = buatPelukis(g, script, time.value, icons, stage);
   // Menyunting narasi menggeser waktu; pratinjau tetap di adegan yang sedang disunting.
   if (!playing.value && (now.value > time.value.total || sceneAt(now.value) !== selected.value)) now.value = time.value.adegan[selected.value].selesai - .5;
   paint(Math.min(now.value, time.value.total));
@@ -519,7 +600,7 @@ async function makeVoice() {
   voicing.value = false;
   void refreshStatus();
 }
-watch([() => project.value.script, voice, visual, orientation], () => void rebuild().catch(e => toast.error(String(e))), { deep: true });
+watch([() => project.value.script, voice, visual, orientation, art], () => void rebuild().catch(e => toast.error(String(e))), { deep: true });
 watch(playing, on => { if (!on) stopAudio(); }, { flush: "sync" });
 // Suara atau musik yang berubah saat diputar menghentikan pemutaran, bukan melanjutkan audio lama.
 watch([voice, music, () => settings.value.music], () => { playing.value = false; });
@@ -540,23 +621,38 @@ const stop = () => { if (cancelled) throw new Error(t("Dibatalkan", "Cancelled")
 const nameOf = (topic: string) => (topic.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 50) || "video")
   + "-" + new Date().toISOString().replace(/\D/g, "").slice(2, 14);
 async function render() {
-  const { topic, visual, orientation = "vertical" } = project.value;
+  const { topic, visual, orientation = "vertical" } = project.value, pictures = art.value;
   const script = begin();
   if (!script) return;
   rendering.value = true;
-  let id = "", gpu = "";
+  let id = "", gpu = "", scenery: Panggung | null = null;
   const worker = painter();
   try {
     const spoken = await prepareVoice(script, 15), { time } = spoken;
-    const names = daftarIkon(script), images = await loadIcons(names);
-    const icons = new Map(await Promise.all(names.map(async name => [name, await createImageBitmap(images.get(name)!)] as const)));
-    await worker.ask({ kind: "script", script, time, icons, visual, orientation }, [...icons.values()]);
+    const wide = orientation === "horizontal", images = await loadPictures(script, daftarIkon(script), visual === "three" ? gambarKosong() : pictures, wide, wide ? .8 : 1);
+    if (visual === "three") scenery = await openStage();
+    let frames = (from: number, to: number) => worker.ask({ kind: "frames", from, to });
+    if (scenery) {
+      // WebGL hanya ada di halaman: gambar dilukis di sini, lalu dimampatkan di worker.
+      const { width, height } = ukuranVideo(orientation), surface = Object.assign(document.createElement("canvas"), { width, height });
+      await fonts;
+      scenery.pasang(script, pictures, wide, 1);
+      const draw = buatPelukis(surface.getContext("2d")!, script, time, images, scenery);
+      frames = async (from, to) => {
+        const drawn: ImageBitmap[] = [];
+        for (let f = from; f < to; f++) { draw(f / FPS); drawn.push(await createImageBitmap(surface)); }
+        return worker.ask({ kind: "encode", images: drawn }, drawn);
+      };
+    } else {
+      const icons = new Map(await Promise.all([...images].map(async ([name, image]) => [name, await createImageBitmap(image)] as const)));
+      await worker.ask({ kind: "script", script, time, icons, orientation }, [...icons.values()]);
+    }
     [id, gpu] = await invoke<[string, string]>("video_render_start", new Uint8Array(await track(time, spoken)), { headers: { "x-orientation": orientation } });
     const total = Math.round(time.total * FPS), headers = { "x-render": id };
     let sent: Promise<unknown> = Promise.resolve();
     // Lima gambar per kiriman; kiriman berikutnya dilukis selagi FFmpeg memproses yang sebelumnya.
     for (let from = 0; from < total; from += 5) {
-      const body = new Uint8Array(await worker.ask({ kind: "frames", from, to: Math.min(total, from + 5) }));
+      const body = new Uint8Array(await frames(from, Math.min(total, from + 5)));
       await sent;
       stop();
       sent = invoke("video_render_frames", body, { headers });
@@ -573,18 +669,19 @@ async function render() {
     if (id) await invoke("video_render_cancel", { id }).catch(() => {});
     if (!cancelled) renderError.value = e instanceof Error ? e.message : String(e);
   }
+  scenery?.tutup();
   worker.close();
   rendering.value = false;
   void refreshResults();
   void refreshStatus();
 }
 
-watch(() => rendering.value || voicing.value || writing.value || composing.value, active => emit("needsUi", active));
+watch(() => rendering.value || voicing.value || busy.value, active => emit("needsUi", active));
 const download = listen<number>("video-download", e => { step.value = t(`Mengunduh suara Supertonic ${e.payload}%`, `Downloading the Supertonic voice ${e.payload}%`); });
 onMounted(() => { void rebuild().catch(e => toast.error(String(e))); void refreshStatus(); void refreshResults(); });
 onActivated(() => void rebuild().catch(() => {}));
 onDeactivated(() => { playing.value = false; });
-onUnmounted(() => { playing.value = false; cancelled = true; cancelWrite(); stopAudio(); void download.then(off => off()); });
+onUnmounted(() => { playing.value = false; cancelled = true; cancelWrite(); stopAudio(); closeStage(); void download.then(off => off()); });
 </script>
 
 <template>
@@ -602,7 +699,7 @@ onUnmounted(() => { playing.value = false; cancelled = true; cancelWrite(); stop
         <Button type="button" variant="ghost" size="icon-sm" :aria-label="t('Proyek baru', 'New project')" @click="addProject"><Plus /></Button>
       </AppTooltip>
       <AppTooltip :text="t('Hapus proyek', 'Delete project')">
-        <Button type="button" variant="ghost" size="icon-sm" :disabled="writing || composing" :aria-label="t('Hapus proyek', 'Delete project')" @click="removeProject"><Trash2 /></Button>
+        <Button type="button" variant="ghost" size="icon-sm" :disabled="busy" :aria-label="t('Hapus proyek', 'Delete project')" @click="removeProject"><Trash2 /></Button>
       </AppTooltip>
       <div class="ml-auto flex min-w-0 items-center gap-3">
         <template v-if="rendering || voicing">
@@ -610,7 +707,7 @@ onUnmounted(() => { playing.value = false; cancelled = true; cancelWrite(); stop
           <Progress class="w-32 shrink-0" :model-value="progress" :aria-label="t('Kemajuan', 'Progress')" />
           <Button type="button" variant="outline" size="sm" @click="cancelled = true"><X />{{ t("Batalkan", "Cancel") }}</Button>
         </template>
-        <Button v-else type="button" size="sm" :disabled="blank || !status.ffmpeg || !!sampling" @click="render"><Clapperboard />{{ t("Render video", "Render video") }}</Button>
+        <Button v-else type="button" size="sm" :disabled="blank || !status.ffmpeg || !!sampling || (drawing && drawingFor === project.id)" @click="render"><Clapperboard />{{ t("Render video", "Render video") }}</Button>
       </div>
     </header>
 
@@ -672,7 +769,7 @@ onUnmounted(() => { playing.value = false; cancelled = true; cancelWrite(); stop
                 <ToggleGroupItem value="canvas" class="flex-1 px-2">Canvas 2D</ToggleGroupItem>
                 <ToggleGroupItem value="three" class="flex-1 px-2">Three.js 3D</ToggleGroupItem>
               </ToggleGroup>
-              <FieldDescription v-if="visual === 'three'" class="text-xs">{{ t("Three.js r188 menggerakkan kamera dan objek 3D. Teks dan karakter tetap di Canvas.", "Three.js r188 animates the camera and 3D objects. Text and characters stay on Canvas.") }}</FieldDescription>
+              <FieldDescription v-if="visual === 'three'" class="text-xs">{{ noWebgl ? t("WebGL tidak tersedia di perangkat ini, jadi video memakai gambar 2D.", "WebGL is not available on this device, so the video uses 2D drawings.") : t("Tempat, tokoh, dan benda dibuat AI sebagai model 3D dengan cahaya dan bayangan.", "The AI builds the places, characters and objects as 3D models with light and shadow.") }}</FieldDescription>
             </Field>
             <Field class="gap-1.5">
               <FieldLabel for="video-audience">{{ t("Penonton", "Audience") }}</FieldLabel>
@@ -730,9 +827,20 @@ onUnmounted(() => { playing.value = false; cancelled = true; cancelWrite(); stop
                 <template v-else-if="blank"><Sparkles data-icon="inline-start" />{{ t("Tulis naskah", "Write the script") }}</template>
                 <template v-else><RefreshCw data-icon="inline-start" />{{ t("Tulis ulang naskah", "Rewrite the script") }}</template>
               </Button>
-              <Button v-if="(writing || composing) && !rewriting && provider.id === 'agent'" type="button" variant="outline" @click="cancelWrite"><X />{{ t("Batalkan", "Cancel") }}</Button>
+              <Button v-if="(busy && !rewriting && provider.id === 'agent') || drawing" type="button" variant="outline" @click="cancelWrite"><X />{{ t("Batalkan", "Cancel") }}</Button>
               <p v-if="writeError" role="alert" class="min-w-0 flex-1 text-sm text-destructive">{{ writeError }}</p>
             </div>
+            <Field v-if="!blank && !writing" class="gap-1.5">
+              <FieldTitle id="video-art">{{ t("Ilustrasi", "Illustrations") }}</FieldTitle>
+              <div class="flex flex-wrap items-center gap-3" aria-labelledby="video-art">
+                <Button type="button" variant="outline" size="sm" :disabled="busy || !aiReady" @click="missing ? draw() : redrawAll()">
+                  <LoaderCircle v-if="drawing" data-icon="inline-start" class="animate-spin" /><ImagePlus v-else data-icon="inline-start" />
+                  {{ drawing ? t("Sedang menggambar", "Drawing") : !missing ? t("Gambar ulang semua", "Redraw everything") : missing === project.script.adegan.length ? t("Gambar ilustrasi", "Draw illustrations") : t("Lengkapi ilustrasi", "Finish the illustrations") }}
+                </Button>
+                <span class="text-xs tabular-nums text-muted-foreground">{{ t(`${project.script.adegan.length - missing} dari ${project.script.adegan.length} adegan`, `${project.script.adegan.length - missing} of ${project.script.adegan.length} scenes`) }}</span>
+              </div>
+              <FieldDescription class="text-xs">{{ visual === "three" ? t("AI membuat model 3D untuk setiap adegan. Adegan yang belum dibuat memakai tempat bawaan dan emoji.", "The AI builds 3D models for each scene. Scenes not made yet use built-in places and emoji.") : t("AI menggambar kejadian di setiap adegan. Adegan yang belum digambar memakai emoji.", "The AI draws what happens in each scene. Scenes not drawn yet use emoji.") }}</FieldDescription>
+            </Field>
             <div v-if="steps.length && !blank && !rewriting" ref="stepList" class="scroll-my-3"><VideoProgress :steps="steps" /></div>
             <p role="status" class="sr-only">{{ aiStep?.label }}</p>
             <Collapsible>
@@ -742,7 +850,7 @@ onUnmounted(() => { playing.value = false; cancelled = true; cancelWrite(); stop
                 <Textarea v-model="pasted" class="max-h-48" rows="4" :aria-label="t('Jawaban AI', 'AI answer')" :placeholder="t('Tempel jawaban AI', 'Paste the AI answer')" />
                 <div class="flex flex-wrap gap-2">
                   <Button type="button" variant="outline" :disabled="!topicReady" @click="copyPrompt"><ClipboardCopy />{{ t("Salin perintah", "Copy prompt") }}</Button>
-                  <Button type="button" variant="outline" :disabled="!pasted.trim() || writing" @click="usePasted">{{ t("Pakai jawaban", "Use the answer") }}</Button>
+                  <Button type="button" variant="outline" :disabled="!pasted.trim() || busy" @click="usePasted">{{ t("Pakai jawaban", "Use the answer") }}</Button>
                 </div>
               </CollapsibleContent>
             </Collapsible>
@@ -848,12 +956,12 @@ onUnmounted(() => { playing.value = false; cancelled = true; cancelWrite(); stop
           <div class="relative min-h-0 flex-1 overflow-y-auto p-3">
             <VideoInspector :script="project.script" :selected="selected" :checked="checked" :blank="blank" @edit="showField" />
           </div>
-          <VideoRewrite v-if="!blank" v-model="sceneNote" :scene="selected + 1" :steps="rewriting ? steps : []" :running="writing && rewriting" :disabled="writing || composing || !aiReady" :can-cancel="provider.id === 'agent'" @rewrite="rewriteScene" @cancel="cancelWrite" />
+          <VideoRewrite v-if="!blank" v-model="sceneNote" :scene="selected + 1" :steps="rewriting ? steps : []" :running="writing && rewriting" :disabled="busy || !aiReady" :can-cancel="provider.id === 'agent'" @rewrite="rewriteScene" @redraw="redrawScene" @cancel="cancelWrite" />
         </aside>
       </template>
 
       <template #bottom>
-        <VideoTimeline v-model:music="settings.music" v-model:volume="musicVolume" :score="music" :composing="composing" :activity="blank ? '' : activity" :can-compose="aiReady && !writing && topicReady" :loading="loading" :script="project.script" :time="time" :now="now" :selected="selected"
+        <VideoTimeline v-model:music="settings.music" v-model:volume="musicVolume" :score="music" :composing="composing" :activity="blank ? '' : activity" :can-compose="aiReady && !writing && !drawing && topicReady" :loading="loading" :script="project.script" :time="time" :now="now" :selected="selected"
           :playing="playing" :disabled="rendering" :blank="blank" :voice="voice?.engine" :voicing="voicing" :can-voice="!rendering && !sampling" :thumbs="thumbs" :bad="bad" @seek="seek" @toggle="toggle" @voice="makeVoice" @compose="compose" />
       </template>
     </VideoPanels>

@@ -1,9 +1,8 @@
 // Mesin gambar. Fungsi murni dari (naskah, waktu) ke gambar, dipakai oleh
 // pratinjau, gambar timeline, dan render di worker.
-import { JENIS, TEMA, acakDari, durasiNaskah } from './skema.js';
+import { JENIS, TEMA, acakDari, durasiNaskah, kunciIkon } from './skema.js';
 import { buatFilm } from './film.js';
 import { buatHorizontal } from './horizontal.js';
-import { buatPanggung } from './panggung.js';
 import { datang, lenting, pose, watakDari } from './gerak.js';
 
 export const FPS = 30;
@@ -36,9 +35,10 @@ export const waktuPerkiraan = naskah => {
   const jumlah = d.flat().reduce((a, b) => a + b, 0), k = Math.min(1, (durasiNaskah(naskah) - naskah.adegan.length * .78) / jumlah);
   return susunWaktu(naskah, d.map(x => x.map(v => v * k)));
 };
-export const daftarIkon = naskah => [...new Set(naskah.adegan.flatMap(a => Object.entries(a).filter(([k]) => k.startsWith('ikon')).map(([, v]) => v)))];
+export const daftarIkon = naskah => [...new Set(naskah.adegan.flatMap((a, i) => Object.entries(a).filter(([k]) => k.startsWith('ikon')).map(([k, v]) => kunciIkon(k, v, i))))];
 
-export function buatPelukis(g, naskah, waktu, ikon, visual = 'canvas') {
+/** `panggung` (lihat `panggung.js`) menggantikan pemandangan dan gambar pemain dengan benda 3D. */
+export function buatPelukis(g, naskah, waktu, ikon, panggung = null) {
   const { tema, latar, acak } = naskah.gaya;
   // Gambar timeline memakai kanvas 1:10 dengan rasio yang sama seperti hasil ekspor.
   const horizontal = g.canvas.width > g.canvas.height;
@@ -78,11 +78,13 @@ export function buatPelukis(g, naskah, waktu, ikon, visual = 'canvas') {
   const kotak = (x, y, w, h, r, warna) => { g.beginPath(); g.roundRect(x, y, w, h, r); g.fillStyle = warna; g.fill(); };
   const garis = (x1, y1, x2, y2, w, tebal) => { g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.strokeStyle = w; g.lineWidth = tebal; g.lineCap = 'round'; g.stroke(); };
   // Waktu dan narasi adegan yang sedang dilukis; diisi `satu`.
-  let kini = { t: 0, bicara: 0, sejak: 9 };
+  let kini = { t: 0, bicara: 0, sejak: 9, n: 0, d: 1 };
+  /** Gambar pemain atau benda selebar `u`: model 3D bila ada, selain itu gambar datarnya. */
+  const tempelIkon = (e, x, y, u, q = g) => panggung?.punya(e) ? panggung.benda(q, e, kini, x, y, u) : q.drawImage(ikon.get(e), x, y, u, u);
   const TAPAK = ['jalan', 'lompat', 'orang', 'kendaraan', 'tumbuh', 'benda', 'getar'];
   /** Karakter hidup: muncul melenting, bergerak menurut wataknya, dan bertumpu di kakinya. */
   function gambar(e, x, y, u, k = 1, masuki = false) {
-    const im = ikon.get(e); if (!im || k <= 0) return;
+    if (!ikon.get(e) || k <= 0) return;
     const w = watakDari(e), utama = u >= 230, { t, bicara, sejak } = kini, fase = utama ? 0 : acakDari(e + x) % 600 / 100;
     const tiba = masuki ? datang(w, t) : null, p = pose(w, tiba ? Math.max(0, t - 1.8) : t + fase, { luas: utama ? Math.min(1, u / 400) : 0, bicara, sejak });
     if (tiba?.sisa > 0) { p.x += tiba.sisa * (W + u * .6 - x) / u; p.y += (tiba.y || 0) - (w === 'terbang' ? tiba.sisa * .5 : 0); p.r += tiba.r || 0; p.hadap = 1; }
@@ -92,7 +94,7 @@ export function buatPelukis(g, naskah, waktu, ikon, visual = 'canvas') {
     tampak(tiba ? 1 : k * 3, () => {
       // Yang bertapak berputar di kakinya; yang mengapung dan berputar di tengahnya.
       const poros = TAPAK.includes(w) || w === 'nyala' ? .44 : 0, sy = Math.max(.1, p.sy), arah = Math.abs(p.hadap) < .12 ? .12 : p.hadap;
-      g.translate(cx, y + (p.y + poros) * u); g.rotate(p.r); g.transform(1, 0, p.miring, 1, 0, 0); g.scale(l * (2 - sy) * arah, l * sy); g.drawImage(im, -u / 2, -u / 2 - poros * u, u, u);
+      g.translate(cx, y + (p.y + poros) * u); g.rotate(p.r); g.transform(1, 0, p.miring, 1, 0, 0); g.scale(l * (2 - sy) * arah, l * sy); tempelIkon(e, -u / 2, -u / 2 - poros * u, u);
     });
   }
   /** Efek kecil di sekitar karakter utama. */
@@ -216,22 +218,36 @@ export function buatPelukis(g, naskah, waktu, ikon, visual = 'canvas') {
     },
   };
   // Film memilih lokasi per bidikan. Infografik memakai satu lokasi untuk seluruh naskah.
-  const panggung = visual === 'three' ? buatPanggung(g, LW, LH, P, tetap) : null;
-  for (const [tempat, latar2D] of Object.entries(PEMANDANGAN)) {
-    PEMANDANGAN[tempat] = t => {
-      if (horizontal) { g.save(); g.scale(ruang.skala, ruang.skala); g.translate(0, -ruang.atas); }
-      latar2D(t);
-      panggung?.lukis(tempat, t, alam.lari);
-      if (horizontal) g.restore();
-    };
-  }
+  if (horizontal) for (const [tempat, latar2D] of Object.entries(PEMANDANGAN))
+    PEMANDANGAN[tempat] = t => { g.save(); g.scale(ruang.skala, ruang.skala); g.translate(0, -ruang.atas); latar2D(t); g.restore(); };
   const benda = PEMANDANGAN[latar] || PEMANDANGAN.bukit, malam = ['angkasa', 'sirkuit', 'abstrak'].includes(latar);
-  const pemandangan = t => { gradien(malam ? P.latar : [...P.udara, P.udara[2]]); benda(t); };
+  /** Latar adegan ini: panggung 3D, atau ilustrasi AI (`gambar.js`) dua lapis yang bergeser dengan laju berbeda. */
+  const adaLatar = () => !!panggung || ikon.has(`latar:${kini.n}:dekat`);
+  function lukisLatar() {
+    if (!adaLatar()) return false;
+    if (panggung) { panggung.latar(g, kini, alam.lari); return true; }
+    const { n, t, d } = kini, k = jepit(t / d), jauhnya = alam.lari ? horizontal ? 150 : 290 : 32;
+    g.save();
+    g.imageSmoothingQuality = 'high';   // tanpa ini tepinya bergerigi di WebKitGTK
+    if (horizontal) { g.scale(ruang.skala, ruang.skala); g.translate(0, -ruang.atas); }
+    [['jauh', .35, 1.05, .02], ['dekat', 1, 1.07, .06]].forEach(([lapis, laju, awal, maju]) => {
+      const im = ikon.get(`latar:${n}:${lapis}`), w = LH * im.width / im.height, geser = jauhnya * laju, s = Math.max(awal + maju * k, (LW / 2 + geser + 6) / (w / 2));
+      g.save(); g.translate(LW / 2 + (2 * k - 1) * geser, 1150 + Math.sin(t * .8) * 5 * laju); g.scale(s, s); g.drawImage(im, -w / 2, -1150, w, LH); g.restore();
+    });
+    g.restore();
+    return true;
+  }
+  const alasIkon = (x, y, r) => adaLatar() || bulat(x, y, r, rgba(ALAS, .3));
+  const pemandangan = t => { if (lukisLatar()) return; gradien(malam ? P.latar : [...P.udara, P.udara[2]]); benda(t); };
   const gelap = t => {
+    if (lukisLatar()) {
+      // Pekat di balik judul, tipis di balik kartu supaya kejadiannya tetap terlihat.
+      const q = g.createLinearGradient(0, 0, 0, H), pekat = P.tinta ? .9 : .8, tipis = P.tinta ? .66 : naskah.adegan[kini.n].jenis === 'batang' ? .6 : .4;   // label grafik tidak berkartu
+      [[0, pekat], [.24, pekat * .92], [.4, tipis], [1, tipis]].forEach(([y, a]) => q.addColorStop(y, rgba(P.latar[0], a)));
+      g.fillStyle = q; g.fillRect(0, 0, W, H); return;
+    }
     gradien(P.latar);
-    if (!panggung) return tampak(P.tinta ? .22 : .16, () => benda(t));
-    benda(t);
-    tampak(.68, () => gradien(P.latar));
+    tampak(P.tinta ? .22 : .16, () => benda(t));
   };
   const judul = (s, t) => {
     if (horizontal) {
@@ -267,18 +283,18 @@ export function buatPelukis(g, naskah, waktu, ikon, visual = 'canvas') {
 
   // Tiap jenis adegan punya satu atau dua tata letak (pembuka tiga); yang pertama adalah dasar.
   const LUKIS = horizontal ? buatHorizontal({
-    P, ALAS, TINTA, BENAR, SALAH, panggung, pilih, masuk, isyarat, tampak, rgba,
+    g, P, ALAS, TINTA, BENAR, SALAH, panggung, kini: () => kini, pilih, masuk, isyarat, tampak, rgba, alasIkon,
     pemandangan, gelap, kotak, kartu, papan, bulat, cakram, garis, tanda, gambar, judul, tanya, tulis,
   }) : {
     pembuka: [(a, t) => {
       pemandangan(t);
-      const k = masuk(t, .15, .8); g.beginPath(); g.arc(540, 985, 290 * k, 0, TAU); g.fillStyle = rgba(ALAS, .3); g.fill();
+      const k = masuk(t, .15, .8); alasIkon(540, 985, 290 * k);
       gambar(a.ikon, 540, 985, 400, k);
       papan(60, 250, 960, 330);
       tanya(a, t, 540, 416);
     }, (a, t) => {
       pemandangan(t); const k = masuk(t, .15, .8), y = 1080 + (1 - k) * 60;
-      bulat(540, 700, 330 * k, rgba(ALAS, .3)); gambar(a.ikon, 540, 700, 540, k);
+      alasIkon(540, 700, 330 * k); gambar(a.ikon, 540, 700, 540, k);
       kotak(0, y, W, 370, 0, rgba(ALAS, .9)); kotak(0, y, W * k, 14, 0, A2); tanya(a, t, 540, y + 195);
     }, (a, t) => {
       gelap(t); const k = masuk(t, .1, .9); tanya(a, t, 80, 420, 'left');
@@ -359,14 +375,14 @@ export function buatPelukis(g, naskah, waktu, ikon, visual = 'canvas') {
         const k = masuk(t, isyarat(i, 2, d)), x = i ? 560 : 60, w = P.aksen[i], m = x + 223;
         tampak(k, () => {
           const y = 580 + (1 - k) * 50; kartu(x, y, 446, 800, w); if (!GAYA_KARTU) kotak(x, y, 446, 24, [38, 38, 0, 0], w);
-          bulat(m, y + 235, 155, rgba(w, .22)); gambar(a['ikon' + s], m, y + 235, 220);
+          bulat(m, y + 235, 155, rgba(w, .22)); gambar(kunciIkon('ikon' + s, a['ikon' + s]), m, y + 235, 220);
           tulis(a['nama' + s], m, y + 470, 400, { ukuran: 72, tebal: 800, warna: w }); tulis(a['ciri' + s], m, y + 640, 390, { ukuran: 50, baris: 4, spasi: 1.22 });
         });
       });
     }, (a, t, d) => {
       gelap(t); judul(a.judul, t);
       ['A', 'B'].forEach((s, i) => { const k = masuk(t, isyarat(i, 2, d)), y = 560 + i * 450, w = P.aksen[i], x = 60 + (1 - k) * (i ? 120 : -120); tampak(k, () => {
-        kartu(x, y, 946, 400, w); const p = i ? x + 736 : x + 210, q = i ? x + 60 : x + 400; bulat(p, y + 200, 145, rgba(w, .22)); gambar(a['ikon' + s], p, y + 200, 210);
+        kartu(x, y, 946, 400, w); const p = i ? x + 736 : x + 210, q = i ? x + 60 : x + 400; bulat(p, y + 200, 145, rgba(w, .22)); gambar(kunciIkon('ikon' + s, a['ikon' + s]), p, y + 200, 210);
         tulis(a['nama' + s], q, y + 110, 490, { ukuran: 76, tebal: 800, warna: w, rata: 'left' }); tulis(a['ciri' + s], q, y + 250, 490, { ukuran: 52, baris: 3, rata: 'left', spasi: 1.2 }); }); });
     }],
     batang: [(a, t, d) => {
@@ -379,7 +395,7 @@ export function buatPelukis(g, naskah, waktu, ikon, visual = 'canvas') {
       tampak(masuk(t, .5), () => tulis('Perbandingan relatif, bukan angka pasti', 80, 1345, 900, { ukuran: 38, warna: rgba(TINTA, .75), rata: 'left' }));
     }, (a, t, d) => {
       gelap(t); judul(a.judul, t);
-      if (panggung) panggung.batang(t, [1, 2, 3].map(i => a['nilai' + i] * masuk(t, isyarat(i - 1, 3, d), 1)));
+      if (panggung) panggung.batang(g, kini.n, t, [1, 2, 3].map(i => a['nilai' + i] * masuk(t, isyarat(i - 1, 3, d), 1)), { x: 540, dasar: 1230, jarak: 320, tinggi: 660 });
       else garis(70, 1260, 1010, 1260, rgba(TINTA, .4), 8);
       for (let i = 1; i <= 3; i++) {
         const x = 90 + (i - 1) * 320, k = masuk(t, isyarat(i - 1, 3, d), 1), h = Math.max(14, 660 * a['nilai' + i] / 100 * k);
@@ -472,7 +488,7 @@ export function buatPelukis(g, naskah, waktu, ikon, visual = 'canvas') {
     LUKIS.sorotan.pop();
     LUKIS.batang.shift();
   }
-  const sutradara = film ? buatFilm({ g, W, H, ruang, P, ikon, alam, pilih, tetap, tampak, gradien, bulat, garis, tulis, hiasan, PEMANDANGAN, kini: () => kini }) : null;
+  const sutradara = film ? buatFilm({ g, W, H, naskah, muat, ruang, P, ikon, alam, pilih, tetap, tampak, gradien, bulat, garis, tulis, hiasan, lukisLatar, tempelIkon, panggung, PEMANDANGAN, kini: () => kini }) : null;
   Object.assign(LUKIS, sutradara?.LUKIS);
 
   function teksNarasi(t) {
@@ -493,7 +509,7 @@ export function buatPelukis(g, naskah, waktu, ikon, visual = 'canvas') {
     const satu = n => {
       const s = waktu.adegan[n], a = naskah.adegan[n], daftar = LUKIS[a.jenis];
       const k = s.kalimat.find(x => t >= x.a && t < x.b);
-      kini = { t: t - s.mulai, bicara: k ? jepit((t - k.a) / .2) * jepit((k.b - t) / .2) : 0, sejak: k ? t - k.a : 9 };
+      kini = { n, d: s.selesai - s.mulai, t: t - s.mulai, bicara: k ? jepit((t - k.a) / .2) * jepit((k.b - t) / .2) : 0, sejak: k ? t - k.a : 9 };
       g.save(); daftar[pilih(daftar.length, a.jenis)](a, t - s.mulai, s.selesai - s.mulai, s.kalimat[1].a - s.mulai); g.restore();
     };
     g.globalAlpha = 1;
