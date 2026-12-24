@@ -1,0 +1,351 @@
+// Formulir isi video. AI memilih adegan, warna, dan latar dari daftar di sini, lalu
+// mengisi kolomnya; tata letak, animasi, dan durasi ditentukan kode, bukan AI.
+// File ini dipakai bersama oleh server dan browser.
+
+export const BATAS = { kataKalimatMin: 4, kataKalimatMaks: 10, kataTotalMin: 95, kataTotalMaks: 135 };
+
+const teks = (maks, ket) => ({ jenis: 'teks', maks, ket });
+const ikon = (ket, bawaan = '✨') => ({ jenis: 'ikon', ket, bawaan });
+const angka = (ket, min = 0, maks = 100) => ({ jenis: 'angka', ket, min, maks });
+const JUDUL = teks(32, 'judul adegan, singkat dan jelas');
+
+export const JENIS = {
+  pembuka: { nama: 'Pembuka', kolom: {
+    judul1: teks(20, 'baris pertama judul pembuka, memancing rasa ingin tahu'),
+    judul2: teks(20, 'baris kedua, menyambung baris pertama menjadi satu kalimat'),
+    ikon: ikon('gambar utama topik', '❓') } },
+  fokus: { nama: 'Fokus', kolom: {
+    judul: JUDUL, ikon: ikon('benda utama yang dijelaskan', '🔍'),
+    label1: teks(16, 'ciri atau bagian pertama'), label2: teks(16, 'ciri atau bagian kedua'), label3: teks(16, 'ciri atau bagian ketiga') } },
+  alur: { nama: 'Alur', kolom: {
+    judul: JUDUL,
+    ikon1: ikon('titik awal', '🟢'), label1: teks(16, 'nama titik awal'),
+    ikon2: ikon('titik tengah', '🔄'), label2: teks(16, 'nama titik tengah'),
+    ikon3: ikon('titik akhir', '🏁'), label3: teks(16, 'nama titik akhir') } },
+  langkah: { nama: 'Langkah', kolom: {
+    judul: JUDUL,
+    ikon1: ikon('langkah 1', '🔹'), langkah1: teks(34, 'isi langkah 1'),
+    ikon2: ikon('langkah 2', '🔹'), langkah2: teks(34, 'isi langkah 2'),
+    ikon3: ikon('langkah 3', '🔹'), langkah3: teks(34, 'isi langkah 3') } },
+  siklus: { nama: 'Siklus', kolom: {
+    judul: JUDUL,
+    ikon1: ikon('tahap 1', '🔵'), label1: teks(14, 'nama tahap 1'),
+    ikon2: ikon('tahap 2', '🟡'), label2: teks(14, 'nama tahap 2'),
+    ikon3: ikon('tahap 3', '🟠'), label3: teks(14, 'nama tahap 3'),
+    ikon4: ikon('tahap 4', '🟢'), label4: teks(14, 'nama tahap 4, yang kembali ke tahap 1') } },
+  perbandingan: { nama: 'Perbandingan', kolom: {
+    judul: JUDUL,
+    ikonA: ikon('pihak A', '🅰️'), namaA: teks(14, 'nama pihak A'), ciriA: teks(36, 'ciri pembeda pihak A'),
+    ikonB: ikon('pihak B', '🅱️'), namaB: teks(14, 'nama pihak B'), ciriB: teks(36, 'ciri pembeda pihak B') } },
+  batang: { nama: 'Grafik batang', kolom: {
+    judul: JUDUL,
+    label1: teks(22, 'nama batang 1'), nilai1: angka('besar relatif batang 1, 0 sampai 100'),
+    label2: teks(22, 'nama batang 2'), nilai2: angka('besar relatif batang 2, 0 sampai 100'),
+    label3: teks(22, 'nama batang 3'), nilai3: angka('besar relatif batang 3, 0 sampai 100') } },
+  fakta: { nama: 'Mitos dan fakta', kolom: {
+    judul: JUDUL,
+    mitos: teks(56, 'anggapan keliru yang umum'), fakta: teks(56, 'penjelasan yang benar') } },
+  sorotan: { nama: 'Sorotan', kolom: {
+    ikon: ikon('benda yang disorot', '❗'), besar: teks(14, 'satu angka atau kata yang paling mengejutkan; angka hanya jika pasti benar'),
+    arti: teks(48, 'arti angka atau kata itu') } },
+  linimasa: { nama: 'Linimasa', kolom: {
+    judul: JUDUL,
+    waktu1: teks(12, 'waktu atau tahap pertama'), peristiwa1: teks(34, 'yang terjadi pada waktu pertama'),
+    waktu2: teks(12, 'waktu atau tahap kedua'), peristiwa2: teks(34, 'yang terjadi pada waktu kedua'),
+    waktu3: teks(12, 'waktu atau tahap ketiga'), peristiwa3: teks(34, 'yang terjadi pada waktu ketiga') } },
+  akibat: { nama: 'Sebab dan akibat', kolom: {
+    judul: JUDUL, ikon: ikon('penyebab', '⚡'), sebab: teks(24, 'satu penyebab'),
+    ikon1: ikon('akibat 1', '🔹'), akibat1: teks(24, 'akibat 1'),
+    ikon2: ikon('akibat 2', '🔹'), akibat2: teks(24, 'akibat 2'),
+    ikon3: ikon('akibat 3', '🔹'), akibat3: teks(24, 'akibat 3') } },
+  kuis: { nama: 'Kuis', kolom: {
+    pertanyaan: teks(48, 'pertanyaan pilihan ganda'),
+    pilihan1: teks(24, 'pilihan 1'), pilihan2: teks(24, 'pilihan 2'), pilihan3: teks(24, 'pilihan 3'),
+    jawaban: angka('nomor pilihan yang benar, 1 sampai 3; narasi pertama bertanya, narasi kedua menjawab', 1, 3) } },
+  cerita: { nama: 'Suasana', kolom: {
+    judul: JUDUL, ikon: ikon('tokoh atau benda utama dalam suasana nyata', '🌟'),
+    ikon1: ikon('benda di sebelah kiri tokoh', '🔹'), ikon2: ikon('benda di sebelah kanan tokoh', '🔹') } },
+  penutup: { nama: 'Penutup', kolom: {
+    istilah: teks(22, 'istilah atau gagasan kunci'), ringkas: teks(44, 'kesimpulan satu baris'),
+    ikon: ikon('gambar penutup', '💡') } },
+};
+for (const j of Object.values(JENIS)) {
+  j.kolom.narasi1 = { jenis: 'narasi', ket: 'kalimat narasi pertama' };
+  j.kolom.narasi2 = { jenis: 'narasi', ket: 'kalimat narasi kedua' };
+}
+
+// Peran tiap adegan bila AI menyusun sendiri urutannya.
+const PERAN = {
+  pembuka: 'pancing rasa ingin tahu tentang topik ini',
+  fokus: 'kenalkan satu hal beserta tiga ciri atau bagiannya',
+  alur: 'perpindahan atau perubahan dari awal ke akhir',
+  langkah: 'tiga langkah, cara, atau alasan yang berurutan',
+  siklus: 'empat tahap yang berulang; hanya untuk hal yang memang berputar',
+  perbandingan: 'dua hal atau dua keadaan yang berlawanan',
+  batang: 'tiga hal yang besarnya jelas berbeda',
+  fakta: 'satu salah paham yang benar-benar umum beserta faktanya',
+  sorotan: 'satu angka atau kata yang mengejutkan, ditampilkan sangat besar',
+  linimasa: 'tiga peristiwa menurut waktu, sejarah, atau umur',
+  akibat: 'satu penyebab dengan tiga akibat',
+  kuis: 'ajak penonton menebak, lalu beri jawabannya',
+  cerita: 'gambaran suasana atau contoh nyata sehari-hari',
+  penutup: 'jawab rasa ingin tahu di pembuka dan sebut gagasan kuncinya',
+};
+const PILIHAN = Object.keys(PERAN).filter(j => j !== 'pembuka' && j !== 'penutup');
+const TENGAH = 6;   // adegan di antara pembuka dan penutup
+
+export const KERANGKA = {
+  otomatis: { nama: 'Otomatis', ket: 'AI memilih adegan yang cocok dengan topik', adegan:
+    ['pembuka', 'cerita', 'fokus', 'alur', 'sorotan', 'perbandingan', 'fakta', 'penutup'].map(j => [j, PERAN[j]]) },
+  penjelasan: { nama: 'Penjelasan', ket: 'Menjawab "kenapa" atau "bagaimana"', adegan: [
+    ['pembuka', 'ajukan pertanyaan yang memancing rasa ingin tahu'],
+    ['fokus', 'kenalkan hal utama dan tiga cirinya'],
+    ['alur', 'tunjukkan apa yang bergerak atau berubah, dari awal ke akhir'],
+    ['langkah', 'uraikan sebabnya dalam tiga langkah berurutan'],
+    ['perbandingan', 'bandingkan dua keadaan agar sebabnya terlihat'],
+    ['batang', 'perlihatkan perbedaan besar secara relatif'],
+    ['fakta', 'luruskan satu salah paham yang umum'],
+    ['penutup', 'jawab pertanyaan pembuka dan sebut istilah kuncinya'] ] },
+  proses: { nama: 'Proses', ket: 'Siklus atau cara kerja sesuatu', adegan: [
+    ['pembuka', 'ajukan pertanyaan tentang proses ini'],
+    ['fokus', 'kenalkan hal utama dan tiga bagiannya'],
+    ['siklus', 'tunjukkan empat tahap yang berulang'],
+    ['langkah', 'perinci tiga langkah terpenting'],
+    ['alur', 'tunjukkan perpindahan dari sumber ke tujuan'],
+    ['batang', 'bandingkan besar tiga bagian secara relatif'],
+    ['fakta', 'luruskan satu salah paham yang umum'],
+    ['penutup', 'rangkum proses dan sebut istilah kuncinya'] ] },
+  banding: { nama: 'A lawan B', ket: 'Membedakan dua hal yang mirip', adegan: [
+    ['pembuka', 'ajukan pertanyaan tentang beda A dan B'],
+    ['perbandingan', 'kenalkan A dan B dengan ciri paling jelas'],
+    ['fokus', 'sebut tiga hal yang sama-sama dimiliki'],
+    ['batang', 'bandingkan besar tiga hal secara relatif'],
+    ['langkah', 'beri tiga cara membedakannya'],
+    ['alur', 'beri contoh nyata dari awal ke akhir'],
+    ['fakta', 'luruskan satu salah paham yang umum'],
+    ['penutup', 'simpulkan kapan A dan kapan B'] ] },
+};
+
+// `terang` memakai tinta gelap dan aksen tua supaya teks tetap terbaca.
+export const TEMA = {
+  langit: { nama: 'Langit', kesan: 'biru, langit dan cuaca', latar: ['#0A1730', '#16325F'], kartu: '#1D3E70', aksen: ['#4AA3FF', '#FFB03A', '#FF6A5A'], udara: ['#1C63C9', '#62AEF2', '#C4E6FB'], bukit: ['#5F9FC9', '#2F6E8E', '#123A52'] },
+  hutan: { nama: 'Hutan', kesan: 'hijau, alam dan hewan', latar: ['#0B2320', '#17453B'], kartu: '#1F5648', aksen: ['#5FD39A', '#FFD257', '#FF8A5C'], udara: ['#1E7F74', '#6CC5A4', '#E3F2C4'], bukit: ['#5DAA83', '#2C7359', '#103B31'] },
+  senja: { nama: 'Senja', kesan: 'ungu jingga, perasaan dan budaya', latar: ['#1F1438', '#48244F'], kartu: '#5A3163', aksen: ['#FF9A4F', '#FFD36B', '#FF6F91'], udara: ['#2A2860', '#B2456B', '#FFB05E'], bukit: ['#8E3B5C', '#55264F', '#22143A'] },
+  samudra: { nama: 'Samudra', kesan: 'toska tua, laut dan air', latar: ['#04222E', '#07495A'], kartu: '#0E5B6E', aksen: ['#3FE0D0', '#FFC98B', '#FF8E8E'], udara: ['#065A7A', '#19A3B5', '#B5F0E6'], bukit: ['#1C8CA0', '#0B5F75', '#04303F'] },
+  bara: { nama: 'Bara', kesan: 'merah, panas, bahaya, energi', latar: ['#260B0B', '#571B14'], kartu: '#702A1E', aksen: ['#FF8552', '#FFD166', '#FF9FA8'], udara: ['#5E1212', '#D6472B', '#FFC26B'], bukit: ['#A63A24', '#66201A', '#2B0D0D'] },
+  galaksi: { nama: 'Galaksi', kesan: 'hitam ungu, antariksa dan misteri', latar: ['#090818', '#1E1746'], kartu: '#2E2563', aksen: ['#A88BFF', '#66E3FF', '#FF8AD8'], udara: ['#0B0A22', '#2A1F63', '#6A47B8'], bukit: ['#4A3A94', '#2B2163', '#120E30'] },
+  kertas: { nama: 'Kertas', kesan: 'terang krem, sejarah, buku, makanan', tinta: '#2B2016', salah: '#A8281C', benar: '#1C6238', latar: ['#F8F0E0', '#EBDCC0'], kartu: '#FFFDF6', aksen: ['#1B5594', '#A33A17', '#73306F'], udara: ['#F2D9A8', '#F6E6C6', '#FBF3E2'], bukit: ['#DDB98A', '#C2925F', '#94643B'] },
+  mint: { nama: 'Mint', kesan: 'terang segar, kesehatan, tubuh, sains', tinta: '#0F302A', salah: '#A92C35', benar: '#14633F', latar: ['#EAF7F1', '#CDE9DE'], kartu: '#FFFFFF', aksen: ['#08614F', '#9C3F14', '#3A4C9C'], udara: ['#A7DDD0', '#CFEFE4', '#F1FBF6'], bukit: ['#8CCBB8', '#58A893', '#2C7564'] },
+};
+/** Pemandangan pembuka dan penutup, juga motif samar di belakang adegan lain. */
+export const LATAR = {
+  bukit: { nama: 'Bukit', kesan: 'alam terbuka, umum' },
+  laut: { nama: 'Laut', kesan: 'laut, air, perjalanan' },
+  rimba: { nama: 'Rimba', kesan: 'pohon, hewan, lingkungan' },
+  gurun: { nama: 'Gurun', kesan: 'panas, kering, purba' },
+  kota: { nama: 'Kota', kesan: 'manusia, ekonomi, sejarah, pekerjaan' },
+  angkasa: { nama: 'Angkasa', kesan: 'antariksa, waktu, fisika' },
+  sel: { nama: 'Sel', kesan: 'tubuh, kesehatan, kimia, makanan' },
+  sirkuit: { nama: 'Sirkuit', kesan: 'teknologi, listrik, data' },
+  abstrak: { nama: 'Abstrak', kesan: 'gagasan, matematika, bahasa, psikologi' },
+};
+
+export const acakDari = s => { let h = 2166136261; for (const c of String(s)) h = Math.imul(h ^ c.codePointAt(0), 16777619); h ^= h >>> 15; h = Math.imul(h, 2246822507); return (h ^ h >>> 13) >>> 0; };
+const kocok = a => a.map(v => [Math.random(), v]).sort((x, y) => x[0] - y[0]).map(x => x[1]);
+
+export const jenisAdegan = kerangka => {
+  if (!KERANGKA[kerangka]) throw new Error('Kerangka tidak dikenal: ' + kerangka);
+  return KERANGKA[kerangka].adegan.map(a => a[0]);
+};
+export const jumlahKata = s => (String(s || '').match(/[\p{L}\p{N}][\p{L}\p{N}\-'’.,/]*/gu) || []).length;
+
+// JSON Schema tanpa larik dan tanpa kolom opsional: bentuk ini diterima
+// mode "structured output" semua penyedia dan tidak memberi ruang variasi.
+const obj = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
+const pilihan = daftar => ({ type: 'string', enum: Object.keys(daftar) });
+const susunan = (kerangka, jenis) => jenis ? jenis.map(j => [j, PERAN[j]]) : KERANGKA[kerangka].adegan;
+
+/** `jenis` = susunan dari `bacaRencana`; tanpa itu dipakai susunan tetap milik kerangka. */
+export function buatSkema(kerangka, jenis) {
+  const isi = jenis ? {} : { tema: pilihan(TEMA), latar: pilihan(LATAR) };
+  susunan(kerangka, jenis).forEach(([j], i) => {
+    const p = {};
+    for (const [k, d] of Object.entries(JENIS[j].kolom)) {
+      p[k] = d.jenis === 'angka' ? { type: 'number', description: d.ket }
+        : { type: 'string', description: d.jenis === 'ikon' ? `satu emoji: ${d.ket}` : d.jenis === 'narasi'
+          ? `${d.ket}, ${BATAS.kataKalimatMin}-${BATAS.kataKalimatMaks} kata` : `${d.ket}, maksimal ${d.maks} karakter` };
+    }
+    isi['adegan' + (i + 1)] = obj(p);
+  });
+  return obj(isi);
+}
+
+const SISTEM = `Anda menulis naskah video edukasi pendek berbahasa Indonesia untuk mesin video otomatis.
+Mesin mengatur tata letak, animasi, dan durasi. Anda memilih dari daftar yang diberikan dan mengisi kolomnya.
+
+Aturan isi:
+- Fakta harus benar dan lazim diterima. Jika ragu, pilih pernyataan yang lebih umum dan pasti benar.
+- Jangan menulis statistik, tahun, atau kutipan yang tidak Anda yakini.
+- Nilai pada grafik batang hanya perbandingan relatif, tetapi urutannya harus benar.
+
+Supaya tidak generik:
+- Pilih satu sudut cerita yang khas untuk topik ini, lalu bangun semua adegan dari sudut itu.
+- Judul dan narasi menyebut benda, tempat, pelaku, atau kejadian nyata dari topik. Kalimat yang tetap masuk akal untuk topik lain harus ditulis ulang.
+- Hindari judul templat seperti "Mengenal X", "Peran X", "Mitos atau fakta?", dan pembuka seperti "Tahukah kamu" atau "Mari kita cari tahu".
+- Setiap adegan membawa informasi baru; jangan mengulang adegan sebelumnya dengan kata lain.
+- Ikon menggambarkan benda yang spesifik, dan tidak dipakai berulang.
+
+Aturan bahasa:
+- Bahasa Indonesia baku yang ringan, nada tenang dan bersahabat, menyapa penonton sebagai "kita".
+- Setiap narasi satu kalimat utuh, ${BATAS.kataKalimatMin} sampai ${BATAS.kataKalimatMaks} kata, diakhiri titik atau tanda tanya.
+- Seluruh narasi berjumlah ${BATAS.kataTotalMin} sampai ${BATAS.kataTotalMaks} kata.
+- Narasi dibacakan mesin suara: tulis satuan dan singkatan secara lengkap, tanpa simbol atau emoji.
+- Teks layar tidak memakai titik di akhir, tidak memakai markdown, dan tidak melebihi batas karakter.
+- Kolom ikon berisi tepat satu emoji umum, tanpa teks.
+
+Jawab hanya dengan satu objek JSON yang memuat semua kolom yang diminta.`;
+
+const daftarKesan = d => Object.entries(d).map(([k, v]) => `${k} (${v.kesan})`).join('; ');
+const GAYA = () => `tema: warna yang cocok dengan topik, salah satu dari: ${daftarKesan(TEMA)}
+latar: pemandangan yang cocok dengan topik, salah satu dari: ${daftarKesan(LATAR)}`;
+const kolomAdegan = j => Object.entries(JENIS[j].kolom).map(([k, d]) =>
+  `    ${k}: ${d.jenis === 'ikon' ? 'satu emoji, ' + d.ket : d.jenis === 'teks' ? `${d.ket} (maks ${d.maks} karakter)` : d.ket}`).join('\n');
+const daftarAdegan = daftar => daftar.map(([j, peran], i) => `  adegan${i + 1} [${JENIS[j].nama}]: ${peran}\n${kolomAdegan(j)}`).join('\n');
+const kepala = ({ topik, penonton }) => `Topik: ${topik}\nPenonton: ${penonton}`;
+// Urutan daftar diacak karena model cenderung memilih yang disebut lebih dulu.
+const aturanPilih = (hindari = []) => `Pilih ${TENGAH} jenis berbeda untuk adegan2 sampai adegan${TENGAH + 1}, dalam urutan yang membuat cerita topik ini mengalir. Ambil yang benar-benar cocok, jangan sekadar lengkap.${
+  hindari.length ? `\nVideo sebelumnya memakai pilihan berikut. Buat susunan, tema, dan latar yang jelas berbeda selama tetap cocok:\n${hindari.map(h => '- ' + h).join('\n')}` : ''}`;
+
+/** Tahap pertama kerangka otomatis: AI memilih sudut cerita, tampilan, dan jenis adegan. */
+export function buatRencana({ hindari, ...topik }) {
+  const slot = Array.from({ length: TENGAH }, (_, i) => 'adegan' + (i + 2));
+  return {
+    sistem: SISTEM,
+    pengguna: `${kepala(topik)}\n\nRencanakan videonya dulu, belum menulis naskah. adegan1 selalu pembuka dan adegan${TENGAH + 2} selalu penutup.
+${aturanPilih(hindari)}
+
+Jenis adegan:\n${kocok(PILIHAN).map(j => `- ${j}: ${PERAN[j]}`).join('\n')}
+
+Kolom yang harus diisi:\nsudut: sudut cerita yang khas untuk topik ini, satu kalimat\n${GAYA()}\n${slot.join(', ')}: nama jenis adegan`,
+    skema: obj({ sudut: { type: 'string' }, tema: pilihan(TEMA), latar: pilihan(LATAR), ...Object.fromEntries(slot.map(k => [k, { type: 'string', enum: PILIHAN }])) }),
+  };
+}
+
+const kenali = (daftar, v) => Object.keys(daftar).find(k => kunci(k) === kunci(String(v ?? '')) || daftar[k].nama && kunci(daftar[k].nama) === kunci(String(v ?? '')));
+/** Pilihan yang salah atau berulang diganti jenis lain, jadi rencana selalu bisa dipakai. */
+export function bacaRencana(jawaban) {
+  let r = {};
+  try { r = ambilJSON(jawaban); } catch {}
+  const pilih = Array.from({ length: TENGAH }, (_, i) => kenali(JENIS, r['adegan' + (i + 2)])).map((j, i, a) => PILIHAN.includes(j) && a.indexOf(j) === i ? j : null);
+  const sisa = kocok(PILIHAN.filter(j => !pilih.includes(j)));
+  return { jenis: ['pembuka', ...pilih.map(j => j ?? sisa.pop()), 'penutup'], tema: kenali(TEMA, r.tema), latar: kenali(LATAR, r.latar) };
+}
+
+/** Dengan `jenis`: tahap kedua setelah rencana. Otomatis tanpa `jenis`: satu perintah lengkap untuk disalin ke chat AI. */
+export function buatPerintah({ topik, kerangka, penonton, hindari }, jenis) {
+  if (jenis) return { sistem: SISTEM, pengguna: `Sekarang tulis naskahnya menurut sudut cerita itu.\n\nKolom yang harus diisi:\n${daftarAdegan(susunan(kerangka, jenis))}` };
+  const isi = kerangka !== 'otomatis' ? `Kolom yang harus diisi:\n${GAYA()}\n${daftarAdegan(susunan(kerangka))}`
+    : `${aturanPilih(hindari)}
+
+Bentuk jawaban: {"tema": ..., "latar": ..., "adegan1": {"jenis": "pembuka", ...}, ..., "adegan${TENGAH + 2}": {"jenis": "penutup", ...}}
+${GAYA()}
+Setiap adegan berisi "jenis" dan semua kolom milik jenis itu:
+${['pembuka', ...kocok(PILIHAN), 'penutup'].map(j => `  ${j}: ${PERAN[j]}\n${kolomAdegan(j)}`).join('\n')}`;
+  return { sistem: SISTEM, pengguna: `${kepala({ topik, penonton })}\n\n${isi}` };
+}
+
+export function ambilJSON(jawaban) {
+  if (jawaban && typeof jawaban === 'object') return jawaban;
+  const s = String(jawaban || '').replace(/<think>[\s\S]*?<\/think>/gi, '');
+  const a = s.indexOf('{'), b = s.lastIndexOf('}');
+  if (a < 0 || b <= a) throw new Error('Jawaban AI tidak berisi JSON.');
+  const isi = s.slice(a, b + 1);
+  try { return JSON.parse(isi); } catch {}
+  try { return JSON.parse(isi.replace(/,\s*([}\]])/g, '$1')); } catch { throw new Error('JSON dari AI rusak atau terpotong.'); }
+}
+
+const EMOJI = /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u;
+const pilihEmoji = v => {
+  for (const { segment } of new Intl.Segmenter('id', { granularity: 'grapheme' }).segment(String(v ?? ''))) if (EMOJI.test(segment)) return segment;
+  return null;
+};
+const bersih = v => String(v ?? '').replace(/[*_`#]+/g, '').replace(/[\p{Extended_Pictographic}\ufe0f\u200d]/gu, '').replace(/\s+/g, ' ').trim();
+const potong = (s, n) => { if (s.length <= n) return s; const p = s.slice(0, n + 1), i = p.lastIndexOf(' '); return (i > n * .5 ? p.slice(0, i) : s.slice(0, n)).replace(/[\s,;:-]+$/, ''); };
+const kunci = s => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+// Ubah jawaban apa pun menjadi naskah dengan bentuk yang persis sama.
+// masalah = perlu diperbaiki AI; fatal = kolom wajib kosong.
+// `rencana` = hasil `bacaRencana`; tanpa itu jenis adegan otomatis dibaca dari jawabannya.
+export function rapikan(mentah, kerangka, { paksa = false, rencana } = {}) {
+  const masalah = [], fatal = [], gaya = { ...rencana };
+  let akar = mentah;
+  const punya = o => o && typeof o === 'object' && (Array.isArray(o) || Object.keys(o).some(k => /^(adegan|scene)?_?\s?\d+$/i.test(k)));
+  for (let n = 0; n < 4 && akar && typeof akar === 'object'; n++) {
+    for (const o of [akar, akar.gaya]) if (o && !Array.isArray(o)) { gaya.tema ??= kenali(TEMA, o.tema); gaya.latar ??= kenali(LATAR, o.latar); gaya.acak ??= Number(o.acak) || undefined; }
+    if (punya(akar)) break;
+    akar = Object.values(akar).find(v => v && typeof v === 'object');
+  }
+  const jenis = rencana?.jenis ?? jenisAdegan(kerangka);
+  const daftar = Array.isArray(akar) ? akar : jenis.map((_, i) => Object.entries(akar || {}).find(([k]) => Number(k.replace(/\D/g, '')) === i + 1)?.[1]);
+  const asli = jenis.map((_, i) => {
+    const asal = {};
+    for (const [k, v] of Object.entries(daftar[i] || {})) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) for (const [k2, v2] of Object.entries(v)) asal[kunci(k2)] ??= v2;
+      else asal[kunci(k)] = v;
+    }
+    if (Array.isArray(asal.narasi)) asal.narasi.forEach((v, n) => { asal['narasi' + (n + 1)] ??= v; });
+    return asal;
+  });
+  if (kerangka === 'otomatis' && !rencana) asli.slice(1, -1).forEach((asal, n) => {
+    const j = kenali(JENIS, asal.jenis);
+    if (PILIHAN.includes(j)) jenis[n + 1] = j;
+    else if (Object.keys(asal).length) masalah.push(`adegan${n + 2}.jenis harus salah satu dari ${PILIHAN.join(', ')}`);
+  });
+  let kata = 0;
+  const adegan = jenis.map((j, i) => {
+    const asal = asli[i], hasil = { jenis: j }, di = `adegan${i + 1}`;
+    for (const [k, d] of Object.entries(JENIS[j].kolom)) {
+      const v = asal[kunci(k)];
+      if (d.jenis === 'ikon') {
+        hasil[k] = pilihEmoji(v) || d.bawaan;
+        if (!pilihEmoji(v)) masalah.push(`${di}.${k} harus berisi satu emoji`);
+      } else if (d.jenis === 'angka') {
+        const n = v === '' || v == null ? NaN : Number(String(v).replace(',', '.').replace(/[^\d.-]/g, '') || NaN);
+        if (!Number.isFinite(n)) fatal.push(`${di}.${k} harus berupa angka`);
+        hasil[k] = Number.isFinite(n) ? j === 'batang' ? Math.max(0, n) : Math.max(d.min, Math.min(d.maks, Math.round(n))) : d.min;
+      } else {
+        let s = bersih(v);
+        if (!s) fatal.push(`${di}.${k} masih kosong`);
+        if (d.jenis === 'narasi') {
+          if (s && !/[.!?]$/.test(s)) s = s.replace(/[,;:]$/, '') + '.';
+          const n = jumlahKata(s); kata += n;
+          if (s && (n < BATAS.kataKalimatMin || n > BATAS.kataKalimatMaks)) masalah.push(`${di}.${k} berisi ${n} kata, harus ${BATAS.kataKalimatMin}-${BATAS.kataKalimatMaks} kata`);
+        } else {
+          s = s.replace(k === 'judul1' ? /[.;:]+$/ : /[.;:,]+$/, '');
+          if (s.length > d.maks) { masalah.push(`${di}.${k} berisi ${s.length} karakter, maksimal ${d.maks}`); if (paksa) s = potong(s, d.maks); }
+        }
+        hasil[k] = s;
+      }
+    }
+    if (j === 'batang') {                       // skala dan urutan selalu sama
+      const b = [1, 2, 3].map(n => ({ l: hasil['label' + n], v: hasil['nilai' + n] })).sort((x, y) => y.v - x.v), m = b[0].v || 1;
+      b.forEach((x, n) => { hasil['label' + (n + 1)] = x.l; hasil['nilai' + (n + 1)] = Math.round(x.v / m * 100); });
+    }
+    return hasil;
+  });
+  if (!fatal.length && (kata < BATAS.kataTotalMin || kata > BATAS.kataTotalMaks)) masalah.push(`total narasi ${kata} kata, harus ${BATAS.kataTotalMin}-${BATAS.kataTotalMaks} kata`);
+  // AI yang tidak memilih tetap mendapat tampilan yang berbeda per naskah, bukan selalu yang pertama.
+  const benih = adegan.map(a => a.narasi1).join(''), bawaan = d => Object.keys(d)[benih ? acakDari(benih) % Object.keys(d).length : 0];
+  return { naskah: { kerangka, adegan, gaya: { tema: gaya.tema ?? bawaan(TEMA), latar: gaya.latar ?? bawaan(LATAR), acak: gaya.acak ?? 0 } }, masalah, fatal, kata };
+}
+
+export const CONTOH = { topik: 'Kenapa langit biru, tapi senja merah?', kerangka: 'penjelasan', isi: {
+  adegan1: { judul1: 'Kenapa langit biru,', judul2: 'tapi senja merah?', ikon: '🌅', narasi1: 'Kenapa langit siang biru, tapi senja berwarna merah?', narasi2: 'Padahal, matahari yang kita lihat tetap sama.' },
+  adegan2: { judul: 'Cahaya putih itu campuran', ikon: '🌈', label1: 'merah', label2: 'hijau', label3: 'biru', narasi1: 'Cahaya matahari tampak putih di mata kita.', narasi2: 'Sebenarnya, itu campuran semua warna pelangi.' },
+  adegan3: { judul: 'Perjalanan cahaya', ikon1: '☀️', label1: 'Matahari', ikon2: '🌍', label2: 'Atmosfer', ikon3: '👁️', label3: 'Mata kita', narasi1: 'Cahaya itu menempuh perjalanan melewati atmosfer.', narasi2: 'Di sana, cahaya bertemu banyak molekul udara.' },
+  adegan4: { judul: 'Kenapa biru menyebar', ikon1: '🌊', langkah1: 'Gelombang biru lebih pendek', ikon2: '💨', langkah2: 'Udara mudah menghamburkannya', ikon3: '👀', langkah3: 'Biru datang dari segala arah', narasi1: 'Gelombang cahaya biru lebih pendek daripada merah.', narasi2: 'Karena itu, udara lebih mudah menghamburkan biru.' },
+  adegan5: { judul: 'Siang dan senja', ikonA: '🏙️', namaA: 'Siang', ciriA: 'Jalur cahaya di udara pendek', ikonB: '🌇', namaB: 'Senja', ciriB: 'Jalur cahaya di udara panjang', narasi1: 'Saat siang, jalur cahaya di udara cukup pendek.', narasi2: 'Saat senja, jalurnya menjadi jauh lebih panjang.' },
+  adegan6: { judul: 'Mudahnya terhambur', label1: 'Cahaya biru', nilai1: 100, label2: 'Cahaya hijau', nilai2: 52, label3: 'Cahaya merah', nilai3: 23, narasi1: 'Biru terhambur sekitar empat kali lebih kuat daripada merah.', narasi2: 'Maka saat senja, sebagian besar biru sudah hilang.' },
+  adegan7: { judul: 'Mitos atau fakta?', mitos: 'Langit biru karena memantulkan warna laut', fakta: 'Langit biru karena cahaya dihamburkan udara', narasi1: 'Langit biru bukan pantulan dari warna laut.', narasi2: 'Warna itu muncul karena udara menghamburkan cahaya.' },
+  adegan8: { istilah: 'Hamburan Rayleigh', ringkas: 'Satu proses, dua warna langit', ikon: '🌤️', narasi1: 'Jadi, biru dan merah berasal dari proses yang sama.', narasi2: 'Para ilmuwan menyebutnya hamburan Rayleigh.' },
+} };

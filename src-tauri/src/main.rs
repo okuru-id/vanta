@@ -72,6 +72,7 @@ mod win;
 #[cfg(target_os = "linux")]
 mod window_resize;
 mod wireguard;
+mod video;
 mod workspace;
 
 use tauri::Manager;
@@ -188,6 +189,7 @@ fn main() {
         .manage(browser_webview::AgentBrowsers::default())
         .manage(remote_access::RemoteAccess::default())
         .manage(telegram_remote::TelegramRemote::default())
+        .manage(video::Video::default())
         // Halaman dimuat ulang = tab terminalnya hilang, jadi sesinya ikut ditutup.
         .on_page_load(|webview, payload| {
             if webview.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
@@ -328,6 +330,9 @@ fn main() {
             thread_git::thread_git_status, thread_git::thread_git_diff,
             thread_search::thread_search_files, thread_search::thread_search_text, thread_search::global_file_index,
             workspace::vault_value, workspace::browse_folder, workspace::browse_thread_folder, workspace::search_files, workspace::inspect_key, workspace::generate_key, workspace::deploy_key, workspace::key_text, workspace::export_key, workspace::tunnel_stats, workspace::resolve_host,
+            video::video_status, video::video_models, video::video_ask, video::video_voices, video::video_speak, video::video_convert,
+            video::video_recording_import, video::video_recording, video::video_recording_delete, video::video_render_start, video::video_render_frames, video::video_render_finish, video::video_render_cancel,
+            video::video_results, video::video_open,
             netbird::nb_status,
             netbird::nb_profiles,
             netbird::nb_up,

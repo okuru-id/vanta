@@ -3347,8 +3347,8 @@ onUnmounted(() => {
     <Dialog :open="!!previewImage" @update:open="(open) => { if (!open) setPreviewImage(null); }">
       <DialogContent
         :show-close-button="false"
-        class="flex h-[calc(100dvh-var(--app-header-height,0px)-2rem)] flex-col gap-3 p-3 motion-reduce:animate-none sm:p-4"
-        :class="previewImage?.pick && !previewImage.url ? 'sm:max-w-3xl' : 'sm:max-w-[96vw]'"
+        class="flex flex-col gap-3 p-3 motion-reduce:animate-none sm:p-4"
+        :class="previewImage?.pick && previewImage.url ? 'h-[min(80dvh,48rem)] sm:max-w-5xl' : 'h-[min(70dvh,40rem)] sm:max-w-3xl'"
         @keydown="previewStatus === 'ready' && onPreviewKeydown($event)"
       >
         <DialogHeader class="shrink-0 gap-1 text-left flex-row items-center sm:gap-3">

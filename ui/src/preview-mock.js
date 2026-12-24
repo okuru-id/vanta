@@ -609,6 +609,19 @@ if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
       await sleep(1000);
       throw "Simulasi: pembaruan tidak dipasang";
     },
+    video_status: () => ({ workspace: "/home/contoh/.local/share/vanta-video/agent", ffmpeg: true, supertonic: true, keys: ["claude", "openai", "gemini", "custom", "elevenlabs"].filter(id => vault.has(`video-${id}`)) }),
+    video_models: () => ["model-contoh-a", "model-contoh-b"],
+    video_voices: () => [{ id: "contoh1", name: "Suara contoh 1" }, { id: "contoh2", name: "Suara contoh 2" }],
+    video_ask: () => { throw "AI hanya tersedia di aplikasi desktop."; },
+    // Nada 2 detik sebagai pengganti suara; ElevenLabs 24 kHz, Supertonic 44,1 kHz.
+    video_speak: ({ engine }) => Int16Array.from({ length: 2 * (engine === "elevenlabs" ? 24000 : 44100) }, (_, i) => Math.sin(i / 25) * 6000).buffer,
+    video_convert: (pcm, { headers }) => pcm.buffer.slice(0, Math.floor(pcm.byteLength / headers["x-tempo"] / 2) * 2),
+    // Enam belas "kalimat" nada dengan jeda 0,7 detik.
+    video_recording_import: () => crypto.randomUUID(),
+    video_recording: () => Int16Array.from({ length: 16 * 3.2 * 44100 }, (_, i) => (i / 44100 % 3.2 < 2.5 ? Math.sin(i / 25) * 9000 * (.6 + .4 * Math.sin(i / 3000)) : 0)).buffer,
+    video_recording_delete: () => null,
+    video_render_start: () => "contoh",
+    video_results: () => [],
     docker_run: ({ host, action, id }) => {
       const name = (host || "local") + "-demo";
       if (!dockerStates.has(host)) dockerStates.set(host, {
@@ -838,6 +851,22 @@ if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
         }
       };
       me.cancelled = false;
+      if (/naskah video edukasi|Sekarang tulis naskahnya/.test(text)) {
+        // Menu Video: agent mencoba memakai tool (harus ditolak), lalu menjawab JSON.
+        const answer = await new Promise((done) => {
+          (me.asks ??= new Map()).set(n, done);
+          acpEmit(acp, { kind: "permission", requestId: n, params: { toolCall: { toolCallId: "video", title: "ls" }, options: [{ optionId: "once", kind: "allow_once", name: "Allow" }, { optionId: "reject", kind: "reject_once", name: "Reject" }] } });
+        });
+        if (answer !== "reject") throw "Izin tool seharusnya ditolak";
+        const { CONTOH, jenisAdegan } = await import("./lib/video/skema.js");
+        // Kerangka otomatis bertanya dua kali: rencana dulu, lalu naskah untuk susunan itu.
+        const example = text.includes("Rencanakan videonya dulu")
+          ? { sudut: "Contoh", tema: "galaksi", latar: "angkasa", ...Object.fromEntries(jenisAdegan("penjelasan").map((j, i) => [`adegan${i + 1}`, j]).slice(1, -1)), adegan1: {} }
+          : structuredClone(CONTOH.isi);
+        example.adegan1.judul1 = "Naskah dari agent,";
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(example) } });
+        return { stopReason: "end_turn" };
+      }
       const studio = text.match(/Vanta Studio AI, this turn only\. Use Vanta MCP studio_read with requestId "([\da-f-]+)"/);
       if (studio) {
         // Demo only. Exercise the same tool listener, schema, canvas and history as desktop.

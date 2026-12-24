@@ -20,7 +20,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
 import { notify } from "@/lib/notify";
-import {
+import { Clapperboard,
   Folder, Container, Braces, LockKeyhole, KeyRound,
   ArrowLeft,
   ArrowUp,
@@ -166,7 +166,7 @@ interface RequiredApp {
   installed: boolean;
 }
 
-type View = "docker" | "proxy" | "vpn" | "files" | "snippets" | "vault" | "keys" | "preferences" | "overview" | "connections" | "ssh" | "local" | "agent" | "orchestrators" | "logs" | "detail" | "terminal" | "transfer";
+type View = "video" | "docker" | "proxy" | "vpn" | "files" | "snippets" | "vault" | "keys" | "preferences" | "overview" | "connections" | "ssh" | "local" | "agent" | "orchestrators" | "logs" | "detail" | "terminal" | "transfer";
 
 const CONNECTION_LOG_LIMIT = 500;
 const ACTIVE: Phase[] = ["connecting", "connected", "reconnecting", "disconnecting"];
@@ -175,6 +175,7 @@ const workspaceTools = [
   { view: "agent", icon: Sparkles, group: "main" },
   { view: "local", icon: Terminal, group: "main" },
   { view: "orchestrators", icon: Workflow, group: "main" },
+  { view: "video", icon: Clapperboard, group: "main" },
   { view: "connections", icon: Network, group: "network" },
   { view: "vpn", icon: ShieldCheck, group: "network" },
   { view: "proxy", icon: Route, group: "network" },
@@ -192,6 +193,7 @@ const AgentSettings = defineAsyncComponent(() => import("@/components/AgentSetti
 const AgentOrchestratorSettings = defineAsyncComponent(() => import("@/components/AgentOrchestratorSettings.vue"));
 const ActivityLogPanel = defineAsyncComponent(() => import("@/components/ActivityLogPanel.vue"));
 const OverviewDashboard = defineAsyncComponent(() => import("@/components/OverviewDashboard.vue"));
+const WorkspaceVideo = defineAsyncComponent(() => import("@/components/WorkspaceVideo.vue"));
 const WorkspaceDocker = defineAsyncComponent(() => import("@/components/WorkspaceDocker.vue"));
 const WorkspaceFiles = defineAsyncComponent(() => import("@/components/WorkspaceFiles.vue"));
 const WorkspaceVault = defineAsyncComponent(() => import("@/components/WorkspaceVault.vue"));
@@ -217,7 +219,7 @@ const taskNotificationSound = useDb("vanta-task-notification-sound", true);
 function title(v: View) {
   if (v === "detail") v = listView.value;
   return {
-    docker: "Docker", proxy: "Proxy", vpn: "VPN", files: t("File", "Files"), snippets:"Snippets", vault:"Vault", keys:t("Kunci SSH","SSH keys"), preferences:t("Pengaturan","Settings"),
+    video: "Video", docker: "Docker", proxy: "Proxy", vpn: "VPN", files: t("File", "Files"), snippets:"Snippets", vault:"Vault", keys:t("Kunci SSH","SSH keys"), preferences:t("Pengaturan","Settings"),
     overview: t("Ringkasan", "Overview"),
     connections: t("Koneksi", "Connections"),
     ssh: "SSH",
@@ -234,6 +236,7 @@ const view = ref<View>(startPage.value);
 const desktopReady = ref(false);
 const proxyNeedsUi = ref(false);
 const orchestratorNeedsUi = ref(false);
+const videoNeedsUi = ref(false);
 const resumableViews = new Set<View>(["agent", "overview", "vpn", "connections", "ssh", "logs", "local"]);
 const remoteSettingsOpen = computed(() => !locked.value && view.value === "preferences" && preferenceTab.value === "remote");
 const telegramSettingsOpen = computed(() => remoteSettingsOpen.value && remoteTab.value === "telegram");
@@ -1628,7 +1631,7 @@ function canSleep() {
   return inTray.value && traySleep.value === "deep" && ready.value && !locked.value &&
     resumableViews.has(view.value) && !terms.value.length && !savingLocal &&
     !dirty.value && !meshBusy.value && !authUrl.value && updating.value === null &&
-    !tasksOpen.value && !commandPaletteOpen.value && !proxyNeedsUi.value && !orchestratorNeedsUi.value &&
+    !tasksOpen.value && !commandPaletteOpen.value && !proxyNeedsUi.value && !orchestratorNeedsUi.value && !videoNeedsUi.value &&
     !document.querySelector('[role="dialog"], [role="alertdialog"]') && agentWorkspace.value?.canSleep();
 }
 
@@ -2097,8 +2100,10 @@ async function installUpdate() {
       </div>
 
       <!-- Hanya isi halaman yang di-scroll; header tetap di luar. -->
-      <div v-show="!showTerm && view !== 'agent'" class="min-h-0 flex-1 overflow-auto px-4">
-      <div class="workspace-page flex min-w-0 flex-col gap-5 pt-2 pb-8">
+      <!-- Kelas, bukan v-show: v-show baru tampil setelah isi di-mount, jadi panel Video mengukur 0 px dan susunannya rusak. -->
+      <div class="min-h-0 flex-1 overflow-auto" :class="[(showTerm || view === 'agent') && 'hidden', view !== 'video' && 'px-4']">
+      <!-- Video adalah editor setinggi jendela, tanpa jarak tepi halaman. -->
+      <div class="workspace-page flex min-w-0 flex-col" :class="view === 'video' ? 'h-full' : 'gap-5 pt-2 pb-8'">
         <Button v-if="view === 'terminal' || view === 'transfer'" variant="link" class="-mb-4 self-start px-0 text-muted-foreground hover:text-foreground" @click="view = backTo">
           <ArrowLeft /> {{ t("Kembali", "Back") }}
         </Button>
@@ -2231,6 +2236,9 @@ async function installUpdate() {
 
         <KeepAlive :include="proxyNeedsUi ? ['WorkspaceProxy'] : []">
           <WorkspaceProxy @needs-ui="proxyNeedsUi = $event" v-if="view === 'proxy'" :target="searchTargetRow" @handled="searchTargetRow = undefined" @open-agent="openProxyAgent" />
+        </KeepAlive>
+        <KeepAlive :include="videoNeedsUi ? ['WorkspaceVideo'] : []">
+          <WorkspaceVideo v-if="view === 'video'" @needs-ui="videoNeedsUi = $event" />
         </KeepAlive>
         <WorkspaceDocker v-if="view === 'docker'" :hosts="sshHosts" />
         <WorkspaceFiles ref="filesWorkspace" :target="fileTarget" @handled="fileTarget = undefined" v-if="view === 'files'" :hosts="sshHosts"

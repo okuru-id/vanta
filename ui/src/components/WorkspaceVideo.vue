@@ -1,0 +1,649 @@
+<script setup lang="ts">
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { toast } from "vue-sonner";
+import { useDebounceFn, useElementSize, useEventListener } from "@vueuse/core";
+import { Clapperboard, ClipboardCopy, FolderOpen, LoaderCircle, Play, Plus, Shuffle, Sparkles, Trash2, Volume2, X } from "@lucide/vue";
+import AppTooltip from "@/components/AppTooltip.vue";
+import VideoInspector from "@/components/VideoInspector.vue";
+import VideoKeyField from "@/components/VideoKeyField.vue";
+import VideoPanels from "@/components/VideoPanels.vue";
+import VideoPicker from "@/components/VideoPicker.vue";
+import VideoRecording from "@/components/VideoRecording.vue";
+import VideoStage from "@/components/VideoStage.vue";
+import VideoTimeline from "@/components/VideoTimeline.vue";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Progress } from "@/components/ui/progress";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { agentProfiles, knownAgentModels, selectableProfiles } from "@/lib/agentThreads";
+import { confirm } from "@/lib/confirm";
+import { useDb } from "@/lib/db";
+import { t } from "@/lib/i18n";
+import { RATES, SR, fit, mix, pronounce, recordingClips, speakAll, subtitles, type Convert, type Engine } from "@/lib/video/audio";
+import { scriptAgent } from "@/lib/video/agent";
+import { loadIcons } from "@/lib/video/icons";
+import { FPS, LEBAR, TINGGI, buatPelukis, daftarIkon, waktuPerkiraan, type Waktu } from "@/lib/video/mesin.js";
+import { deleteRecording, recordingPcm, type Recording } from "@/lib/video/recording";
+import { accept, writeScript } from "@/lib/video/script";
+import { CONTOH, JENIS, KERANGKA, LATAR, TEMA, buatPerintah, rapikan, type Kerangka, type Latar, type Naskah, type Tema } from "@/lib/video/skema.js";
+
+interface Project { id: string; topic: string; frame: Kerangka; audience: string; says: string; script: Naskah; recording?: Recording }
+interface Status { ffmpeg: boolean; supertonic: boolean; keys: string[]; workspace: string }
+
+const emit = defineEmits<{ needsUi: [active: boolean] }>();
+// Isi tab tetap terpasang supaya ketikan dan daftar yang sudah dimuat tidak hilang.
+const page = "grid grid-cols-[minmax(0,1fr)] content-start gap-4 p-3 data-[state=inactive]:hidden";
+const heading = "text-sm font-semibold";
+const PROVIDERS = [
+  { id: "agent", name: t("Agent Vanta", "Vanta agent") },
+  { id: "claude", name: "Claude", model: "claude-opus-5-6" },
+  { id: "openai", name: "OpenAI" },
+  { id: "gemini", name: "Gemini" },
+  { id: "ollama", name: "Ollama", url: "http://localhost:11434" },
+  { id: "custom", name: t("Lainnya", "Other"), url: "https://openrouter.ai/api/v1" },
+];
+const AUDIENCES = ["Umum dan dewasa", "Siswa SMP dan SMA", "Anak SD, bahasa sangat sederhana"];
+const VOICES = Array.from({ length: 10 }, (_, i) => ({ id: String(i), name: i < 5 ? t(`Perempuan ${i + 1}`, `Female ${i + 1}`) : t(`Laki-laki ${i - 4}`, `Male ${i - 4}`) }));
+
+const settings = useDb("vanta-video-settings", {
+  project: "", provider: "agent", agent: "", models: {} as Record<string, string>, urls: {} as Record<string, string>,
+  engine: "elevenlabs" as Engine, voice: "", voiceModel: "eleven_multilingual_v2", backup: "0", music: true,
+});
+const projects = useDb<Project[]>("vanta-video-projects", []);
+const emptyScript = (frame: Kerangka) => rapikan({}, frame).naskah;
+const newProject = (): Project => ({
+  id: crypto.randomUUID(), topic: "", frame: "otomatis", audience: AUDIENCES[0], says: "", script: emptyScript("otomatis"),
+});
+// Proyek dari sebelum ada pilihan latar: tampilannya dipertahankan, penulisan berikutnya memakai susunan otomatis.
+for (const p of projects.value as (Project & { theme?: Tema })[]) if (!p.script.gaya) {
+  p.script.gaya = { tema: p.theme ?? "langit", latar: "bukit", acak: 0 };
+  if (p.frame === "penjelasan") p.frame = "otomatis";
+  delete p.theme;
+}
+if (!projects.value.length) projects.value = [newProject()];
+const project = computed(() => projects.value.find(p => p.id === settings.value.project) ?? projects.value[0]);
+/** Belum ada teks sama sekali; ikon dan angka punya nilai bawaan, jadi tidak dihitung. */
+const blank = computed(() => project.value.script.adegan.every(scene => Object.entries(JENIS[scene.jenis].kolom).every(([key, field]) => field.jenis === "ikon" || field.jenis === "angka" || !scene[key])));
+watch(() => project.value.frame, frame => {
+  if (blank.value && project.value.script.kerangka !== frame) project.value.script = emptyScript(frame);
+});
+function addProject() {
+  const next = newProject();
+  projects.value = [next, ...projects.value];
+  settings.value.project = next.id;
+}
+async function removeProject() {
+  const target = project.value;
+  if (!(await confirm({ title: t("Hapus proyek video?", "Delete this video project?"), description: target.topic || t("Tanpa topik", "Untitled"), action: t("Hapus", "Delete"), destructive: true }))) return;
+  deleteRecording(target.recording?.id);
+  const rest = projects.value.filter(p => p.id !== target.id);
+  projects.value = rest.length ? rest : [newProject()];
+}
+
+const status = ref<Status>({ ffmpeg: true, supertonic: true, keys: [], workspace: "" });
+const results = ref<string[]>([]);
+const refreshStatus = () => invoke<Status>("video_status").then(s => { status.value = s; }).catch(e => toast.error(String(e)));
+const refreshResults = () => invoke<string[]>("video_results").then(r => { results.value = r; }).catch(() => {});
+const openResult = (name: string | null) => invoke("video_open", { name }).catch(e => toast.error(String(e)));
+
+// ---------- Naskah ----------
+const provider = computed(() => PROVIDERS.find(p => p.id === settings.value.provider) ?? PROVIDERS[0]);
+const aiModel = computed({
+  get: () => settings.value.models[provider.value.id] ?? provider.value.model ?? "",
+  set: v => { settings.value.models[provider.value.id] = v; },
+});
+const agents = computed(() => selectableProfiles(agentProfiles.value));
+const agent = computed(() => agents.value.find(p => p.id === settings.value.agent) ?? agents.value[0]);
+/** Reka UI tidak menerima nilai kosong; `default` = model default profil atau bawaan agent. */
+const agentModel = computed({
+  get: () => settings.value.models[`agent:${agent.value?.id}`] || "default",
+  set: v => { settings.value.models[`agent:${agent.value?.id}`] = v === "default" ? "" : v; },
+});
+const agentModels = computed(() => {
+  const known = knownAgentModels.value[agent.value?.id ?? ""] ?? [], picked = agentModel.value;
+  return picked === "default" || known.some(m => m.id === picked) ? known : [{ id: picked, label: picked }, ...known];
+});
+const aiUrl = computed(() => settings.value.urls[provider.value.id] ?? provider.value.url ?? "");
+async function changeUrl(url: string) {
+  const id = provider.value.id;
+  if (url.trim() === aiUrl.value) return;
+  // Kunci lama tidak boleh terkirim ke alamat baru.
+  if (status.value.keys.includes(id)) await invoke("vault_value", { id: `video-${id}`, action: "delete", value: null }).catch(() => {});
+  settings.value.urls[id] = url.trim();
+  void refreshStatus();
+}
+const loadModels = async () => (await invoke<string[]>("video_models", { providerId: provider.value.id, url: aiUrl.value })).sort().map(id => ({ id, name: id }));
+/** Susunan tiga video terakhir, supaya AI tidak mengulangnya. */
+const recent = computed(() => projects.value.filter(p => p.id !== project.value.id && p.script.adegan.some(a => a.narasi1)).slice(0, 3)
+  .map(({ script: { adegan, gaya } }) => `${adegan.slice(1, -1).map(a => a.jenis).join(", ")}; tema ${gaya.tema}; latar ${gaya.latar}`));
+const topic = computed(() => ({ topik: project.value.topic.trim(), kerangka: project.value.frame, penonton: project.value.audience, hindari: recent.value }));
+const topicReady = computed(() => topic.value.topik.length >= 4);
+const writing = ref("");
+const writeError = ref("");
+const pasted = ref("");
+let session: ReturnType<typeof scriptAgent> | undefined;
+let writeCancelled = false;
+function cancelWrite() {
+  writeCancelled = true;
+  void session?.close();
+}
+/** Tata letak, gaya kartu, dan transisi baru; isi, warna, dan latar tetap. */
+const shuffle = (script: Naskah) => { script.gaya.acak = 1 + Math.floor(Math.random() * 1e9); return script; };
+async function write() {
+  const target = project.value, id = provider.value.id, url = aiUrl.value, model = aiModel.value;
+  writeError.value = "";
+  writeCancelled = false;
+  writing.value = t("AI menulis naskah", "The AI is writing");
+  try {
+    if (id === "agent") {
+      session = scriptAgent(agent.value, status.value.workspace, agentModel.value === "default" ? "" : agentModel.value);
+      writing.value = t(`${agent.value.name} menulis naskah`, `${agent.value.name} is writing`);
+    }
+    target.script = shuffle(await writeScript(topic.value, session?.ask ?? ((system, messages, schema) => invoke<string>("video_ask", { providerId: id, url, model, system, messages, schema })),
+      n => { if (n) writing.value = t(`AI memperbaiki naskah (${n}/2)`, `The AI is fixing the script (${n}/2)`); }));
+  } catch (e) {
+    if (!writeCancelled) writeError.value = e instanceof Error ? e.message : String(e);
+  }
+  void session?.close();
+  session = undefined;
+  writing.value = "";
+}
+async function copyPrompt() {
+  const { sistem, pengguna } = buatPerintah(topic.value);
+  try {
+    await navigator.clipboard.writeText(`${sistem}\n\n${pengguna}`);
+    toast.success(t("Perintah tersalin", "Prompt copied"));
+  } catch (e) { toast.error(String(e)); }
+}
+function usePasted() {
+  writeError.value = "";
+  try {
+    project.value.script = shuffle(accept(pasted.value, project.value.frame));
+    pasted.value = "";
+  } catch (e) { writeError.value = (e as Error).message; }
+}
+
+// ---------- Pratinjau dan timeline ----------
+const root = useTemplateRef<HTMLElement>("root");
+const canvas = useTemplateRef<HTMLCanvasElement>("canvas");
+const { width } = useElementSize(root);
+const now = ref(1.8);
+const selected = ref(0);
+const playing = ref(false);
+const time = shallowRef<Waktu>(waktuPerkiraan(project.value.script));
+const thumbs = shallowRef<string[]>([]);
+const checked = computed(() => rapikan(project.value.script, project.value.script.kerangka));
+const bad = computed(() => new Set([...checked.value.fatal, ...checked.value.masalah].map(s => Number(/^adegan(\d+)\./.exec(s)?.[1]) - 1)));
+let paint: ((t: number) => void) | undefined;
+let stamp = 0;
+const fonts = Promise.all([600, 800].map(w => document.fonts.load(`40px VideoSans${w}`)));
+const sceneAt = (at: number) => { const i = time.value.adegan.findIndex(s => at < s.selesai); return i < 0 ? time.value.adegan.length - 1 : i; };
+/** Adegan terpilih mengikuti playhead, kecuali saat diputar supaya isian tidak berganti sendiri. */
+function seek(at: number) {
+  playing.value = false;
+  now.value = Math.max(0, Math.min(at, time.value.total));
+  selected.value = sceneAt(now.value);
+  paint?.(now.value);
+}
+const drawThumbs = useDebounceFn((icons: Awaited<ReturnType<typeof loadIcons>>) => {
+  const small = Object.assign(document.createElement("canvas"), { width: LEBAR / 10, height: TINGGI / 10 });
+  const g = small.getContext("2d")!;
+  g.scale(.1, .1);
+  const draw = buatPelukis(g, project.value.script, time.value, icons);
+  thumbs.value = time.value.adegan.map(s => { draw(s.selesai - .5); return small.toDataURL("image/jpeg", .8); });
+}, 300);
+async function rebuild() {
+  const run = ++stamp, script = project.value.script;
+  const [icons] = await Promise.all([loadIcons(daftarIkon(script)), fonts]);
+  const g = canvas.value?.getContext("2d");
+  if (run !== stamp || !g) return;
+  time.value = voice.value?.time ?? waktuPerkiraan(script);
+  paint = buatPelukis(g, script, time.value, icons);
+  // Menyunting narasi menggeser waktu; pratinjau tetap di adegan yang sedang disunting.
+  if (!playing.value && sceneAt(now.value) !== selected.value) now.value = time.value.adegan[selected.value].selesai - .5;
+  paint(Math.min(now.value, time.value.total));
+  void drawThumbs(icons);
+}
+watch(() => project.value.id, () => { playing.value = false; now.value = 1.8; selected.value = 0; });
+let elapsed = () => 0;
+function tick() {
+  if (!playing.value) return;
+  now.value = elapsed();
+  if (now.value >= time.value.total) { seek(0); return; }
+  paint?.(now.value);
+  requestAnimationFrame(tick);
+}
+function toggle() {
+  if (blank.value) return;
+  if (playing.value) { seek(now.value); return; }
+  playing.value = true;
+  const from = now.value;
+  if (voice.value) {
+    // Jam audio menjadi acuan supaya gambar dan suara tidak bergeser.
+    const audio = playPcm(track(voice.value), SR, from), started = audio.currentTime;
+    elapsed = () => from + audio.currentTime - started;
+  } else {
+    const started = performance.now();
+    elapsed = () => from + (performance.now() - started) / 1000;
+  }
+  requestAnimationFrame(tick);
+}
+useEventListener("keydown", e => {
+  const target = e.target as HTMLElement;
+  if (e.code !== "Space" || e.repeat || e.ctrlKey || e.metaKey || e.altKey || rendering.value || !root.value?.offsetParent) return;
+  // Tombol dan isian memakai Spasi sendiri; klip dan penggeser timeline tidak.
+  if (target !== document.body && !(root.value.contains(target) && target.closest("[data-video-clip], [role=slider]"))) return;
+  e.preventDefault();
+  toggle();
+});
+/** Saat menyunting, tampilkan adegan utuh; narasi pertama ditampilkan pada kalimatnya. */
+function showField(key: string) {
+  const scene = time.value.adegan[selected.value];
+  seek(key === "narasi1" ? scene.kalimat[0].b - .1 : scene.selesai - .5);
+}
+
+// ---------- Suara ----------
+const loadVoices = () => invoke<{ id: string; name: string }[]>("video_voices");
+const speak = (engine: Engine, line: string) => invoke<ArrayBuffer>("video_speak", {
+  engine, line, voice: engine === "elevenlabs" ? settings.value.voice : settings.value.backup, model: engine === "elevenlabs" ? settings.value.voiceModel : "",
+});
+const convert: Convert = (pcm, rate, tempo) => invoke<ArrayBuffer>("video_convert", new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength), { headers: { "x-rate": String(rate), "x-tempo": String(tempo) } });
+const quotaNotice = () => toast.warning(t("Kuota ElevenLabs habis. Memakai suara Supertonic.", "ElevenLabs quota is used up. Using the Supertonic voice."));
+const sampling = ref<Engine>();
+const sampleError = ref("");
+let player: AudioContext | undefined;
+function stopAudio() {
+  void player?.close();
+  player = undefined;
+}
+function playPcm(pcm: Int16Array, rate: number, from = 0) {
+  stopAudio();
+  player = new AudioContext();
+  const buffer = player.createBuffer(1, pcm.length, rate);
+  buffer.getChannelData(0).set(Float32Array.from(pcm, v => v / 32768));
+  const source = player.createBufferSource();
+  source.buffer = buffer;
+  source.connect(player.destination);
+  source.start(0, from);
+  return player;
+}
+async function sample(engine: Engine) {
+  sampling.value = engine;
+  sampleError.value = "";
+  try {
+    const line = pronounce(String(project.value.script.adegan[0].narasi1 || (CONTOH.isi as Record<string, Record<string, string>>).adegan1.narasi1), project.value.says);
+    const spoken = await speakAll([line], engine, speak, () => {}, () => {});
+    if (spoken.engine !== engine) quotaNotice();
+    playing.value = false;
+    playPcm(new Int16Array(spoken.clips[0]), RATES[spoken.engine]);
+    void refreshStatus();
+  } catch (e) { sampleError.value = String(e); }
+  sampling.value = undefined;
+}
+
+// Galat suara lama tidak berlaku lagi setelah pilihannya diganti.
+watch(() => [settings.value.engine, settings.value.voice, settings.value.voiceModel, settings.value.backup], () => { sampleError.value = ""; });
+
+/** Naskah siap ucap; suara yang sudah dibuat hanya berlaku selama hasil fungsi ini tidak berubah. */
+const finalScript = () => rapikan(JSON.parse(JSON.stringify(project.value.script)), project.value.script.kerangka, { paksa: true });
+const narration = computed(() => project.value.script.adegan.flatMap(a => [String(a.narasi1), String(a.narasi2)]));
+const spokenLines = (script: Naskah) => script.adegan.flatMap(a => [a.narasi1, a.narasi2]).map(line => pronounce(String(line), project.value.says));
+const voiceKey = computed(() => {
+  const { engine, voice, voiceModel, backup } = settings.value, { recording } = project.value;
+  if (engine === "recording") return JSON.stringify([engine, recording?.id, recording?.cuts, spokenLines(finalScript().naskah)]);
+  return JSON.stringify([engine, voice, voiceModel, backup, spokenLines(finalScript().naskah)]);
+});
+type Voice = Awaited<ReturnType<typeof fit>> & { key: string; engine: Engine };
+const made = shallowRef<Voice>();
+const voice = computed(() => made.value?.key === voiceKey.value ? made.value : undefined);
+const voicing = ref(false);
+let mixed: { voice: Voice; music: boolean; pcm: Int16Array } | undefined;
+function track(voice: Voice) {
+  const music = settings.value.music;
+  if (mixed?.voice !== voice || mixed.music !== music) mixed = { voice, music, pcm: new Int16Array(mix(voice.time, voice.lines, music).buffer, 44) };
+  return mixed.pcm;
+}
+/** Dipakai pratinjau dan render, jadi yang didengar sama dengan yang dirender. */
+async function prepareVoice(script: Naskah, share: number) {
+  if (voice.value) return voice.value;
+  const key = voiceKey.value, wanted = settings.value.engine, lines = spokenLines(script);
+  const { recording } = project.value;
+  const spoken = wanted === "recording" ? { engine: wanted, clips: recordingClips(await recordingPcm(recording!.id), recording!.cuts) } : await speakAll(lines, wanted, speak, (done, engine) => {
+    step.value = t(`Membuat suara ${engine === "elevenlabs" ? "ElevenLabs" : "Supertonic"} ${done}/${lines.length}`, `Creating ${engine === "elevenlabs" ? "ElevenLabs" : "Supertonic"} speech ${done}/${lines.length}`);
+    progress.value = done / lines.length * share;
+  }, stop);
+  if (spoken.engine !== wanted) quotaNotice();
+  const result = { ...await fit(script, spoken.clips, RATES[spoken.engine], convert, wanted === "recording" ? 1 : .9), key, engine: spoken.engine };
+  stop();
+  track(result); // Pencampuran ±1 detik diselesaikan di sini, bukan saat menekan Putar.
+  return made.value = result;
+}
+function begin() {
+  const final = finalScript();
+  renderError.value = final.fatal.length ? t("Naskah masih punya kolom kosong.", "The script still has empty fields.")
+    : settings.value.engine === "recording" ? project.value.recording ? "" : t("Unggah rekaman Anda di tab Suara, atau pilih mesin suara lain.", "Upload your recording in the Voice tab, or choose another voice engine.")
+    : voice.value || settings.value.engine === "supertonic" || (settings.value.voice && status.value.keys.includes("elevenlabs")) ? ""
+    : t("Isi kunci dan pilih suara ElevenLabs di tab Suara, atau pilih Supertonic.", "Add your ElevenLabs key and choose a voice in the Voice tab, or choose Supertonic.");
+  if (renderError.value) return;
+  playing.value = cancelled = false;
+  progress.value = 0;
+  step.value = t("Menyiapkan suara", "Preparing the voice");
+  return final.naskah;
+}
+async function makeVoice() {
+  const script = begin();
+  if (!script) return;
+  voicing.value = true;
+  try { await prepareVoice(script, 100); } catch (e) { if (!cancelled) renderError.value = e instanceof Error ? e.message : String(e); }
+  voicing.value = false;
+  void refreshStatus();
+}
+watch(() => [project.value.script, voice.value], () => void rebuild().catch(e => toast.error(String(e))), { deep: true });
+watch(playing, on => { if (!on) stopAudio(); }, { flush: "sync" });
+// Suara atau musik yang berubah saat diputar menghentikan pemutaran, bukan melanjutkan audio lama.
+watch([voice, () => settings.value.music], () => { playing.value = false; });
+
+// ---------- Render ----------
+const rendering = ref(false);
+const step = ref("");
+const progress = ref(0);
+const renderError = ref("");
+let cancelled = false;
+const stop = () => { if (cancelled) throw new Error(t("Dibatalkan", "Cancelled")); };
+const nameOf = (topic: string) => (topic.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 50) || "video")
+  + "-" + new Date().toISOString().replace(/\D/g, "").slice(2, 14);
+async function render() {
+  const { topic } = project.value, music = settings.value.music;
+  const script = begin();
+  if (!script) return;
+  rendering.value = true;
+  let id = "";
+  try {
+    const { lines: audio, time } = await prepareVoice(script, 15);
+    const surface = Object.assign(document.createElement("canvas"), { width: LEBAR, height: TINGGI });
+    const [icons] = await Promise.all([loadIcons(daftarIkon(script)), fonts]);
+    const draw = buatPelukis(surface.getContext("2d")!, script, time, icons);
+    id = await invoke<string>("video_render_start", mix(time, audio, music));
+    const total = Math.round(time.total * FPS), headers = { "x-render": id };
+    let sent: Promise<unknown> = Promise.resolve();
+    // Lima gambar per kiriman; kiriman berikutnya dilukis selagi FFmpeg memproses yang sebelumnya.
+    for (let from = 0; from < total; from += 5) {
+      const frames: Promise<Blob>[] = [];
+      for (let f = from; f < Math.min(total, from + 5); f++) {
+        draw(f / FPS);
+        frames.push(new Promise((ok, fail) => surface.toBlob(b => b ? ok(b) : fail(new Error("toBlob")), "image/jpeg", .95)));
+      }
+      const body = new Uint8Array(await new Blob(await Promise.all(frames)).arrayBuffer());
+      await sent;
+      stop();
+      sent = invoke("video_render_frames", body, { headers });
+      sent.catch(() => {}); // Ditangani oleh `await sent` berikutnya.
+      progress.value = 15 + from / total * 83;
+      step.value = t(`Merender gambar ${Math.round(from / total * 100)}%`, `Rendering frames ${Math.round(from / total * 100)}%`);
+    }
+    await sent;
+    step.value = t("Menyelesaikan video", "Finishing the video");
+    const name = nameOf(topic);
+    await invoke("video_render_finish", { id, name, srt: subtitles(time) });
+    toast.success(t("Video selesai", "Video ready"), { action: { label: t("Putar", "Play"), onClick: () => void openResult(name) } });
+  } catch (e) {
+    if (id) await invoke("video_render_cancel", { id }).catch(() => {});
+    if (!cancelled) renderError.value = e instanceof Error ? e.message : String(e);
+  }
+  rendering.value = false;
+  void refreshResults();
+  void refreshStatus();
+}
+
+watch(() => rendering.value || voicing.value || !!writing.value, active => emit("needsUi", active));
+const download = listen<number>("video-download", e => { step.value = t(`Mengunduh suara Supertonic ${e.payload}%`, `Downloading the Supertonic voice ${e.payload}%`); });
+onMounted(() => { void rebuild().catch(e => toast.error(String(e))); void refreshStatus(); void refreshResults(); });
+onActivated(() => void rebuild().catch(() => {}));
+onDeactivated(() => { playing.value = false; });
+onUnmounted(() => { playing.value = false; cancelled = true; cancelWrite(); stopAudio(); void download.then(off => off()); });
+</script>
+
+<template>
+  <div ref="root" class="flex min-w-0 flex-col @2xl:h-full @2xl:min-h-[32rem] [&_[data-slot=select-value]]:block! [&_[data-slot=select-value]]:truncate">
+    <h1 class="sr-only">Video</h1>
+    <header class="flex min-w-0 flex-wrap items-center gap-2 border-b bg-card px-3 py-2">
+      <Clapperboard class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <Select :model-value="project.id" @update:model-value="settings.project = String($event)">
+        <SelectTrigger size="sm" class="w-72 min-w-0 shrink" :aria-label="t('Proyek', 'Project')"><SelectValue>{{ project.topic || t("Tanpa topik", "Untitled") }}</SelectValue></SelectTrigger>
+        <SelectContent class="max-w-[min(28rem,var(--reka-select-content-available-width))]">
+          <SelectItem v-for="p in projects" :key="p.id" :value="p.id">{{ p.topic || t("Tanpa topik", "Untitled") }}</SelectItem>
+        </SelectContent>
+      </Select>
+      <AppTooltip :text="t('Proyek baru', 'New project')">
+        <Button type="button" variant="ghost" size="icon-sm" :aria-label="t('Proyek baru', 'New project')" @click="addProject"><Plus /></Button>
+      </AppTooltip>
+      <AppTooltip :text="t('Hapus proyek', 'Delete project')">
+        <Button type="button" variant="ghost" size="icon-sm" :disabled="!!writing" :aria-label="t('Hapus proyek', 'Delete project')" @click="removeProject"><Trash2 /></Button>
+      </AppTooltip>
+      <div class="ml-auto flex min-w-0 items-center gap-3">
+        <template v-if="rendering || voicing">
+          <p role="status" class="truncate text-xs tabular-nums text-muted-foreground">{{ step }}</p>
+          <Progress class="w-32 shrink-0" :model-value="progress" :aria-label="t('Kemajuan', 'Progress')" />
+          <Button type="button" variant="outline" size="sm" @click="cancelled = true"><X />{{ t("Batalkan", "Cancel") }}</Button>
+        </template>
+        <Button v-else type="button" size="sm" :disabled="blank || !status.ffmpeg || !!sampling" @click="render"><Clapperboard />{{ t("Render video", "Render video") }}</Button>
+      </div>
+    </header>
+
+    <div v-if="!status.ffmpeg || renderError" class="grid gap-2 border-b p-3">
+      <Alert v-if="!status.ffmpeg" variant="destructive">
+        <AlertDescription>
+          {{ t("FFmpeg belum terpasang, jadi video belum bisa dirender. Pasang dengan", "FFmpeg is not installed, so videos cannot be rendered yet. Install it with") }}
+          <code class="font-mono">sudo apt install ffmpeg</code> (Linux), <code class="font-mono">brew install ffmpeg</code> (macOS), {{ t("atau", "or") }} <code class="font-mono">winget install ffmpeg</code> (Windows).
+        </AlertDescription>
+      </Alert>
+      <p v-if="renderError" role="alert" class="text-sm break-words text-destructive">{{ renderError }}</p>
+    </div>
+
+    <VideoPanels>
+      <template #left>
+        <Tabs default-value="script" class="flex h-full min-w-0 flex-col gap-0 bg-card @max-2xl:border-y">
+          <TabsList class="m-3 mb-0 w-auto">
+            <TabsTrigger value="script">{{ t("Naskah", "Script") }}</TabsTrigger>
+            <TabsTrigger value="voice">{{ t("Suara", "Voice") }}</TabsTrigger>
+            <TabsTrigger value="results">{{ t("Hasil", "Results") }}</TabsTrigger>
+          </TabsList>
+          <div class="relative min-h-0 flex-1 overflow-y-auto">
+          <TabsContent value="script" force-mount :class="page">
+            <Field class="gap-1.5">
+              <FieldLabel for="video-topic">{{ t("Apa yang ingin dijelaskan?", "What do you want to explain?") }}</FieldLabel>
+              <Textarea id="video-topic" v-model="project.topic" rows="2" maxlength="300" :placeholder="CONTOH.topik" />
+            </Field>
+            <Field class="gap-1.5">
+              <FieldLabel for="video-frame">{{ t("Kerangka", "Structure") }}</FieldLabel>
+              <Select v-model="project.frame">
+                <SelectTrigger id="video-frame" class="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem v-for="(k, id) in KERANGKA" :key="id" :value="id">{{ k.nama }}</SelectItem></SelectContent>
+              </Select>
+              <FieldDescription class="text-xs">{{ KERANGKA[project.frame].ket }}</FieldDescription>
+            </Field>
+            <Field class="gap-1.5">
+              <FieldLabel for="video-audience">{{ t("Penonton", "Audience") }}</FieldLabel>
+              <Select v-model="project.audience">
+                <SelectTrigger id="video-audience" class="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem v-for="a in AUDIENCES" :key="a" :value="a">{{ a }}</SelectItem></SelectContent>
+              </Select>
+            </Field>
+            <Field class="gap-1.5">
+              <FieldLabel for="video-provider">{{ t("AI penulis naskah", "Script writer AI") }}</FieldLabel>
+              <Select v-model="settings.provider" :disabled="!!writing">
+                <SelectTrigger id="video-provider" class="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem v-for="p in PROVIDERS" :key="p.id" :value="p.id">{{ p.name }}</SelectItem></SelectContent>
+              </Select>
+            </Field>
+            <div v-if="provider.id === 'agent'" class="grid grid-cols-1 items-start gap-4">
+              <Field class="gap-1.5">
+                <FieldLabel for="video-agent">Agent</FieldLabel>
+                <Select :model-value="agent?.id" :disabled="!!writing" @update:model-value="settings.agent = String($event)">
+                  <SelectTrigger id="video-agent" class="w-full"><SelectValue :placeholder="t('Belum ada agent', 'No agents yet')" /></SelectTrigger>
+                  <SelectContent><SelectItem v-for="p in agents" :key="p.id" :value="p.id">{{ p.name }}</SelectItem></SelectContent>
+                </Select>
+                <FieldDescription class="text-xs">{{ t("Memakai login dan langganan agent yang sudah diatur di Vanta, tanpa kunci API.", "Uses the login and subscription of the agent already set up in Vanta, with no API key.") }}</FieldDescription>
+              </Field>
+              <Field class="gap-1.5">
+                <FieldLabel for="video-agent-model">Model</FieldLabel>
+                <Select v-model="agentModel" :disabled="!agent || !!writing">
+                  <SelectTrigger id="video-agent-model" class="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="default">{{ t("Default agent", "Agent default") }}</SelectItem>
+                    <SelectItem v-for="m in agentModels" :key="m.id" :value="m.id">{{ m.label }}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <FieldDescription v-if="!agentModels.length" class="text-xs">{{ t("Daftar model muncul setelah agent ini dipakai sekali.", "The model list appears after this agent has been used once.") }}</FieldDescription>
+              </Field>
+            </div>
+            <div v-else class="grid grid-cols-1 items-start gap-4">
+              <Field v-if="provider.url" class="gap-1.5">
+                <FieldLabel for="video-url">{{ t("Alamat server", "Server address") }}</FieldLabel>
+                <Input id="video-url" :key="provider.id" :default-value="aiUrl" spellcheck="false" @change="changeUrl(($event.target as HTMLInputElement).value)" />
+              </Field>
+              <VideoKeyField v-if="provider.id !== 'ollama'" :key="provider.id" :provider="provider.id" :label="t('Kunci API', 'API key')" :saved="status.keys.includes(provider.id)" @changed="refreshStatus" />
+              <VideoPicker id="video-model" :key="provider.id + aiUrl" v-model="aiModel" label="Model" :load="loadModels" />
+            </div>
+            <div class="flex flex-wrap items-center gap-3">
+              <Button type="button" :disabled="!topicReady || !!writing || (provider.id === 'agent' && !(agent && status.workspace))" @click="write">
+                <LoaderCircle v-if="writing" class="animate-spin" /><Sparkles v-else />{{ writing || t("Tulis naskah", "Write the script") }}
+              </Button>
+              <Button v-if="writing && provider.id === 'agent'" type="button" variant="outline" @click="cancelWrite"><X />{{ t("Batalkan", "Cancel") }}</Button>
+              <p v-if="writeError" role="alert" class="min-w-0 flex-1 text-sm text-destructive">{{ writeError }}</p>
+            </div>
+            <Collapsible>
+              <CollapsibleTrigger class="text-sm text-muted-foreground underline-offset-4 hover:underline">{{ t("Tanpa kunci API: pakai chat AI mana pun", "No API key: use any AI chat") }}</CollapsibleTrigger>
+              <CollapsibleContent class="grid grid-cols-1 gap-3 pt-3">
+                <p class="text-sm text-muted-foreground">{{ t("Salin perintah, kirim ke chat AI pilihan Anda, lalu tempel jawabannya di sini.", "Copy the prompt, send it to the AI chat you like, then paste the answer here.") }}</p>
+                <Textarea v-model="pasted" class="max-h-48" rows="4" :aria-label="t('Jawaban AI', 'AI answer')" :placeholder="t('Tempel jawaban AI', 'Paste the AI answer')" />
+                <div class="flex flex-wrap gap-2">
+                  <Button type="button" variant="outline" :disabled="!topicReady" @click="copyPrompt"><ClipboardCopy />{{ t("Salin perintah", "Copy prompt") }}</Button>
+                  <Button type="button" variant="outline" :disabled="!pasted.trim() || !!writing" @click="usePasted">{{ t("Pakai jawaban", "Use the answer") }}</Button>
+                </div>
+              </CollapsibleContent>
+            </Collapsible>
+          </TabsContent>
+          <TabsContent value="voice" force-mount :class="page">
+            <p v-if="sampleError" role="alert" class="text-sm break-words text-destructive">{{ sampleError }}</p>
+            <ToggleGroup type="single" variant="outline" class="w-full" :model-value="settings.engine" :aria-label="t('Mesin suara', 'Voice engine')"
+              @update:model-value="$event && (settings.engine = $event as Engine)">
+              <ToggleGroupItem value="elevenlabs" class="flex-1 px-2">ElevenLabs</ToggleGroupItem>
+              <ToggleGroupItem value="supertonic" class="flex-1 px-2">Supertonic</ToggleGroupItem>
+              <ToggleGroupItem value="recording" class="flex-1 px-2">{{ t("Rekaman", "Recording") }}</ToggleGroupItem>
+            </ToggleGroup>
+            <VideoRecording v-if="settings.engine === 'recording'" :key="project.id" v-model="project.recording" :lines="narration" :blank="blank" :busy="rendering || voicing || !status.ffmpeg"
+              @ready="makeVoice" @play="pcm => { playing = false; playPcm(pcm, SR); }" @stop="stopAudio" />
+            <div v-if="settings.engine === 'elevenlabs'" class="grid grid-cols-1 items-start gap-4">
+              <VideoKeyField provider="elevenlabs" :label="t('Kunci API ElevenLabs', 'ElevenLabs API key')" :saved="status.keys.includes('elevenlabs')" @changed="refreshStatus" />
+              <Field class="gap-1.5">
+                <FieldLabel for="video-voice-model">{{ t("Model suara", "Voice model") }}</FieldLabel>
+                <Select v-model="settings.voiceModel">
+                  <SelectTrigger id="video-voice-model" class="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="eleven_multilingual_v2">Multilingual v2</SelectItem>
+                    <SelectItem value="eleven_v3">Eleven v3</SelectItem>
+                    <SelectItem value="eleven_flash_v2_5">{{ t("Flash v2.5 (lebih hemat)", "Flash v2.5 (cheaper)") }}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+              <VideoPicker id="video-voice" v-model="settings.voice" :label="t('Suara', 'Voice')" :placeholder="t('ID suara, atau muat daftar', 'Voice ID, or load the list')" :load="loadVoices" />
+              <Button type="button" variant="outline" class="self-end justify-self-start" :disabled="!!sampling || rendering || voicing || !settings.voice || !status.keys.includes('elevenlabs')" @click="sample('elevenlabs')">
+                <LoaderCircle v-if="sampling === 'elevenlabs'" class="animate-spin" /><Volume2 v-else />{{ t("Dengar contoh", "Play a sample") }}
+              </Button>
+            </div>
+            <div v-if="settings.engine !== 'recording'" class="grid grid-cols-1 items-start gap-4">
+              <Field class="gap-1.5">
+                <FieldLabel for="video-backup">{{ settings.engine === "elevenlabs" ? t("Suara cadangan (Supertonic)", "Backup voice (Supertonic)") : t("Suara Supertonic", "Supertonic voice") }}</FieldLabel>
+                <Select v-model="settings.backup">
+                  <SelectTrigger id="video-backup" class="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent><SelectItem v-for="v in VOICES" :key="v.id" :value="v.id">{{ v.name }}</SelectItem></SelectContent>
+                </Select>
+                <FieldDescription class="text-xs">
+                  {{ settings.engine === "elevenlabs" ? t("Dipakai otomatis saat kuota ElevenLabs habis.", "Used automatically when the ElevenLabs quota runs out.") : t("Berjalan di PC ini, tanpa kuota.", "Runs on this PC, with no quota.") }}
+                  {{ status.supertonic ? "" : t("Diunduh sekali saat pertama dipakai (±160 MB).", "Downloaded once on first use (about 160 MB).") }}
+                </FieldDescription>
+              </Field>
+              <Button type="button" variant="outline" class="justify-self-start" :disabled="!!sampling || rendering || voicing" @click="sample('supertonic')">
+                <LoaderCircle v-if="sampling === 'supertonic'" class="animate-spin" /><Volume2 v-else />
+                {{ sampling === "supertonic" && !status.supertonic && step ? step : t("Dengar contoh", "Play a sample") }}
+              </Button>
+            </div>
+            <Field v-if="settings.engine !== 'recording'" class="gap-1.5">
+              <FieldLabel for="video-says">{{ t("Ejaan ucapan", "Pronunciation") }}</FieldLabel>
+              <Textarea id="video-says" v-model="project.says" rows="2" placeholder="Rayleigh = Reili" spellcheck="false" />
+              <FieldDescription class="text-xs">{{ t("Satu per baris. Hanya mengubah suara; teks layar dan subtitle tetap.", "One per line. Only changes the voice; on-screen text and subtitles stay the same.") }}</FieldDescription>
+            </Field>
+          </TabsContent>
+          <TabsContent value="results" force-mount :class="page">
+            <Button type="button" variant="outline" size="sm" class="justify-self-start" @click="openResult(null)"><FolderOpen />{{ t("Buka folder", "Open folder") }}</Button>
+            <div v-if="results.length" class="grid min-w-0 grid-cols-1 gap-1">
+              <Button v-for="name in results" :key="name" type="button" variant="ghost" size="sm" class="min-w-0 justify-start" @click="openResult(name)"><Play /><span class="truncate">{{ name }}</span></Button>
+            </div>
+            <p v-else class="text-sm text-muted-foreground">{{ t("Belum ada video. Klik Render video untuk membuatnya.", "No videos yet. Click Render video to make one.") }}</p>
+          </TabsContent>
+          </div>
+        </Tabs>
+
+      </template>
+
+      <VideoStage class="@max-2xl:h-[28rem]" :ratio="LEBAR / TINGGI" :wheel="width >= 672">
+        <canvas v-show="!blank" ref="canvas" :width="LEBAR" :height="TINGGI" role="img" class="size-full" :aria-label="t('Pratinjau video', 'Video preview')" />
+        <div v-if="blank" class="flex size-full flex-col items-center justify-center gap-2 overflow-hidden rounded-md border border-dashed p-3 text-center text-sm text-muted-foreground">
+          <LoaderCircle v-if="writing" class="size-5 shrink-0 animate-spin" /><Clapperboard v-else class="size-5 shrink-0" aria-hidden="true" />
+          {{ writing || t("Belum ada naskah. Isi topik, lalu klik Tulis naskah.", "No script yet. Enter a topic, then click Write the script.") }}
+        </div>
+        <template #controls>
+          <div v-if="!blank" class="flex flex-wrap items-center justify-center gap-2">
+            <Select v-model="project.script.gaya.tema">
+              <SelectTrigger size="sm" class="bg-card" :aria-label="t('Warna video', 'Video colours')">
+                <SelectValue><span class="text-muted-foreground">{{ t("Warna", "Colours") }}</span> {{ TEMA[project.script.gaya.tema].nama }}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="(theme, id) in TEMA" :key="id" :value="id">
+                  <span class="flex items-center gap-2"><span class="size-4 rounded-full border-4" :style="{ background: theme.aksen[0], borderColor: theme.latar[1] }" />{{ theme.nama }}</span>
+                </SelectItem>
+              </SelectContent>
+            </Select>
+            <Select v-model="project.script.gaya.latar">
+              <SelectTrigger size="sm" class="bg-card" :aria-label="t('Latar video', 'Video backdrop')">
+                <SelectValue><span class="text-muted-foreground">{{ t("Latar", "Backdrop") }}</span> {{ LATAR[project.script.gaya.latar as Latar].nama }}</SelectValue>
+              </SelectTrigger>
+              <SelectContent><SelectItem v-for="(scenery, id) in LATAR" :key="id" :value="id">{{ scenery.nama }}</SelectItem></SelectContent>
+            </Select>
+            <AppTooltip :text="t('Acak tata letak dan transisi; isi naskah tetap', 'Shuffle the layouts and transitions; the script stays the same')">
+              <Button type="button" variant="outline" size="sm" @click="shuffle(project.script)"><Shuffle />{{ t("Acak", "Shuffle") }}</Button>
+            </AppTooltip>
+          </div>
+        </template>
+      </VideoStage>
+
+      <template #right>
+        <aside class="flex h-full min-w-0 flex-col bg-card">
+          <h2 :class="heading" class="border-b px-3 py-3">{{ t("Adegan", "Scene") }} {{ selected + 1 }}: {{ JENIS[project.script.adegan[selected].jenis].nama }}</h2>
+          <div class="relative min-h-0 flex-1 overflow-y-auto p-3">
+            <VideoInspector :script="project.script" :selected="selected" :checked="checked" :blank="blank" @edit="showField" />
+          </div>
+        </aside>
+      </template>
+
+      <template #bottom>
+        <VideoTimeline v-model:music="settings.music" :script="project.script" :time="time" :now="now" :selected="selected"
+          :playing="playing" :disabled="rendering" :blank="blank" :voice="voice?.engine" :voicing="voicing" :can-voice="!rendering && !sampling" :thumbs="thumbs" :bad="bad" @seek="seek" @toggle="toggle" @voice="makeVoice" />
+      </template>
+    </VideoPanels>
+  </div>
+</template>
+
+<style>
+@font-face { font-family: VideoSans600; src: url("@/assets/video/font-600.ttf"); }
+@font-face { font-family: VideoSans800; src: url("@/assets/video/font-800.ttf"); }
+</style>
