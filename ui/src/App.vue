@@ -1530,6 +1530,7 @@ const threadSectionOpen = useDb("vanta-agent-thread-section-open", true);
 const sidebarGroups = ref<InstanceType<typeof WorkspaceSidebarSections> | null>(null);
 const termTab = "flex h-6 shrink-0 items-center rounded-md border border-transparent text-xs font-medium transition-colors";
 const inactiveTab = "opacity-60 hover:bg-current/10 hover:opacity-100";
+const termAction = `size-6 ${inactiveTab} hover:text-current dark:hover:bg-current/10`;
 const [DefineSessions, Sessions] = createReusableTemplate();
 const sidebarSection = ref("agent");
 const sidebarTools = workspaceTools.filter(item => !["agent", "local", "files"].includes(item.view));
@@ -1932,25 +1933,22 @@ async function installUpdate() {
         v-show="showTerm" class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         :style="showTerm ? { background: THEMES[termConfig.theme].colors.background, color: THEMES[termConfig.theme].colors.foreground } : undefined"
       >
-      <nav v-if="sidebarMini && showTerm" aria-label="Terminal" class="flex shrink-0 items-center gap-1 border-b border-current/10 p-1">
-        <TabStrip :active="pickedTerm">
+      <!-- Baris sendiri, bukan melayang: kontrol tidak boleh menutupi teks terminal. Saat sidebar terbuka, tab ada di sidebar. -->
+      <nav v-if="showTerm" aria-label="Terminal" class="flex shrink-0 items-center gap-1 border-b border-current/10 p-1">
+        <TabStrip v-if="sidebarMini" :active="pickedTerm">
           <Sessions />
         </TabStrip>
-        <AppTooltip :text="t('Tab baru', 'New tab')">
+        <AppTooltip v-if="sidebarMini" :text="t('Tab baru', 'New tab')">
           <Button variant="ghost" size="icon-xs" :class="[termTab, inactiveTab, 'w-6 hover:text-current dark:hover:bg-current/10']"
             :aria-label="t('Tab baru', 'New tab')" @click="openLocal">
             <Plus class="size-3" />
           </Button>
         </AppTooltip>
-      </nav>
-      <!-- v-show, bukan v-if: terminal tetap hidup saat tidak tampil. -->
-      <div v-show="showTerm" class="relative min-h-0 flex-1">
         <div role="group" :aria-label="t('Kontrol terminal', 'Terminal controls')"
-          class="absolute right-3 top-1 z-10 flex items-center rounded-md border bg-background/85 text-foreground shadow-sm backdrop-blur-sm hover:bg-background focus-within:bg-background"
+          class="ml-auto flex shrink-0 items-center gap-0.5"
           @mousedown.prevent>
           <AppTooltip :text="agentPanelLabel">
-            <Button type="button" size="icon-sm" class="size-7"
-              :variant="terminalAgentOpen ? 'secondary' : 'ghost'"
+            <Button type="button" variant="ghost" size="icon-sm" :class="[termAction, terminalAgentOpen && 'bg-current/15 opacity-100']"
               :aria-label="agentPanelLabel"
               :aria-expanded="terminalAgentOpen"
               aria-controls="agent-workspace-panel"
@@ -1959,9 +1957,9 @@ async function installUpdate() {
               <Sparkles class="size-4" aria-hidden="true" />
             </Button>
           </AppTooltip>
-          <TerminalSshMenu :hosts="sshHosts" trigger-class="h-7" @connect="openTerm" @manage="openMenu('ssh')" />
+          <TerminalSshMenu :hosts="sshHosts" :trigger-class="[termAction, 'w-9 text-current data-[state=open]:bg-current/15 data-[state=open]:text-current data-[state=open]:opacity-100']" @connect="openTerm" @manage="openMenu('ssh')" />
           <AppTooltip v-if="shownHost" :text="t('Transfer file (SCP)', 'Transfer files (SCP)')">
-            <Button variant="ghost" size="icon-sm" class="size-7"
+            <Button variant="ghost" size="icon-sm" :class="termAction"
               type="button"
               :aria-label="t('Transfer file (SCP)', 'Transfer files (SCP)')"
               @click="openTransfer(shownHost)"
@@ -1971,7 +1969,7 @@ async function installUpdate() {
           </AppTooltip>
           <template v-if="shownTerm && !shownTerm.transfer && !shownTerm.proxyAgent">
             <AppTooltip v-if="typeof shownTerm.root !== 'number'" :text="withKey(t('Tutup panel yang aktif', 'Close the active pane'), termConfig.closePaneKey)">
-              <Button variant="ghost" size="icon-sm" class="size-7"
+              <Button variant="ghost" size="icon-sm" :class="termAction"
                 type="button"
                 :aria-label="t('Tutup panel yang aktif', 'Close the active pane')"
                 @click="closePane(shownTerm, shownTerm.pane)"
@@ -1980,7 +1978,7 @@ async function installUpdate() {
               </Button>
             </AppTooltip>
             <AppTooltip :text="withKey(t('Bagi ke kanan', 'Split right'), termConfig.splitRightKey)">
-              <Button variant="ghost" size="icon-sm" class="size-7"
+              <Button variant="ghost" size="icon-sm" :class="termAction"
                 type="button"
                 :aria-label="t('Bagi ke kanan', 'Split right')"
                 @click="splitPane(shownTerm, true)"
@@ -1989,7 +1987,7 @@ async function installUpdate() {
               </Button>
             </AppTooltip>
             <AppTooltip :text="withKey(t('Bagi ke bawah', 'Split down'), termConfig.splitDownKey)">
-              <Button variant="ghost" size="icon-sm" class="size-7"
+              <Button variant="ghost" size="icon-sm" :class="termAction"
                 type="button"
                 :aria-label="t('Bagi ke bawah', 'Split down')"
                 @click="splitPane(shownTerm, false)"
@@ -1999,7 +1997,7 @@ async function installUpdate() {
             </AppTooltip>
           </template>
           <AppTooltip :text="t('Pengaturan terminal', 'Terminal settings')">
-            <Button variant="ghost" size="icon-sm" class="size-7"
+            <Button variant="ghost" size="icon-sm" :class="termAction"
               type="button"
               :aria-label="t('Pengaturan terminal', 'Terminal settings')"
               @click="openTermSettings"
@@ -2008,6 +2006,9 @@ async function installUpdate() {
             </Button>
           </AppTooltip>
         </div>
+      </nav>
+      <!-- v-show, bukan v-if: terminal tetap hidup saat tidak tampil. -->
+      <div v-show="showTerm" class="relative min-h-0 flex-1">
         <SplitTerminal
           v-for="x in terms"
           v-show="termKey === x.key"

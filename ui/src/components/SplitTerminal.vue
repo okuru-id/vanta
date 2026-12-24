@@ -98,9 +98,9 @@ function drag(e: PointerEvent, { split, box }: Bar) {
     <div
       v-for="(bar, i) in layout.bars"
       :key="i"
-      class="absolute touch-none transition-colors before:absolute before:bg-current before:opacity-60 before:transition-opacity hover:bg-current/20 hover:before:opacity-100 active:bg-current/30 active:before:opacity-100"
+      class="absolute touch-none transition-colors before:absolute before:bg-current hover:bg-current/50 active:bg-current/80"
       :class="bar.split.row ? 'cursor-col-resize before:inset-y-0 before:left-1/2 before:w-0.5 before:-translate-x-1/2' : 'cursor-row-resize before:inset-x-0 before:top-1/2 before:h-0.5 before:-translate-y-1/2'"
-      :style="[barStyle(bar), { color: THEMES[termConfig.theme].colors.foreground }]"
+      :style="[barStyle(bar), { color: THEMES[termConfig.theme].colors.selectionBackground }]"
       @mousedown.prevent
       @pointerdown="grab"
       @pointermove="drag($event, bar)"
