@@ -4,7 +4,7 @@ import AppTooltip from "@/components/AppTooltip.vue";
 import { computed, onUnmounted, ref } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  ArrowDown, ArrowLeftRight, ArrowRight, ArrowUp, Bot, CalendarDays, CircleCheck, CirclePlay, Download, Globe, Info, Laptop, LoaderCircle,
+  ArrowLeftRight, ArrowRight, Bot, CalendarDays, CircleCheck, CirclePlay, Download, Globe, Info, Laptop, LoaderCircle,
   Route, ShieldCheck, ShieldOff, SquareTerminal, Terminal, Upload, Zap,
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -163,7 +163,7 @@ const card = "rounded-[15px] border bg-card";
               </span>
               <span class="size-1.5 shrink-0 rounded-full bg-success" />
             </Button>
-            <Button v-if="more" size="sm" variant="outline" class="border-dashed" @click="emit('go', 'ssh')">+{{ more }} {{ t("sesi lain", "more sessions") }}</Button>
+            <Button v-if="more" size="sm" variant="outline" class="border-dashed" @click="emit('go', 'local')">+{{ more }} {{ t("sesi lain", "more sessions") }}</Button>
             <div v-if="!rows" class="overflow-hidden rounded-xl border bg-card shadow-sm">
               <div class="flex items-center gap-2 border-b bg-secondary/50 px-3 py-2 font-mono text-xs font-semibold"><SquareTerminal class="size-4 text-accent-foreground" />SSH</div>
               <div class="p-3">
@@ -192,7 +192,7 @@ const card = "rounded-[15px] border bg-card";
         <div :class="card" class="flex items-center gap-4 p-4">
           <span class="grid size-12 place-items-center rounded-xl bg-secondary text-[#f1c760]"><ArrowLeftRight /></span>
           <div>
-            <p class="text-sm font-semibold">{{ t("Total trafik", "Total traffic") }}</p>
+            <p class="text-sm font-semibold">{{ t("Trafik semua tunnel", "All tunnel traffic") }}</p>
             <p class="text-2xl font-bold tabular-nums">{{ traffic ? size(traffic.rx + traffic.tx) : "—" }}</p>
             <p v-if="traffic" class="flex gap-2 text-xs whitespace-nowrap text-muted-foreground tabular-nums"><span>↓ {{ size(traffic.rx) }}</span><span>↑ {{ size(traffic.tx) }}</span></p>
           </div>
@@ -214,11 +214,6 @@ const card = "rounded-[15px] border bg-card";
           <dt class="text-muted-foreground">Server</dt><AppTooltip :text="endpoint(hero)"><dd class="truncate">{{ endpoint(hero) || "—" }}</dd></AppTooltip>
           <dt class="text-muted-foreground">IP (VPN)</dt><dd class="truncate">{{ vpnIp(hero) }}</dd>
           <dt class="text-muted-foreground">{{ t("Terhubung", "Connected") }}</dt><dd class="tabular-nums">{{ duration(hero.id) }}</dd>
-          <dt class="text-muted-foreground">Transfer</dt>
-          <dd class="flex gap-3 tabular-nums">
-            <template v-if="traffic"><span class="flex items-center gap-1"><ArrowDown class="size-3.5 text-success" />{{ size(traffic.rx) }}</span><span class="flex items-center gap-1"><ArrowUp class="size-3.5 text-accent-foreground" />{{ size(traffic.tx) }}</span></template>
-            <template v-else>—</template>
-          </dd>
         </dl>
         <Button variant="outline" size="sm" class="mt-5 w-full" @click="emit('detail', hero)">{{ t("Lihat detail", "View details") }}</Button>
       </template>

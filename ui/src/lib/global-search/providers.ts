@@ -9,6 +9,16 @@ import { useVaultEntries } from "@/lib/vault";
 import { endpoint, KINDS, PHASE_TEXT, supportsConnectionKind } from "@/types";
 import type { Resources, SearchProvider, SearchResult, FileItem, Operation } from "./types";
 
+/** Kata kunci isi tiap tab Pengaturan, dalam dua bahasa. Lengkapi saat menambah pengaturan. */
+const PREFERENCE_KEYWORDS: Record<string, string> = {
+  general: "umum bahasa language indonesia english halaman awal startup page autostart jalankan saat login launch at login notifikasi notifications suara sound keamanan security master password kata sandi backup cadangan database restore pulihkan ringkas riwayat compact history riwayat pencarian search history vault saluran pembaruan update channel nightly stabil stable versi version tentang about",
+  terminal: "font ukuran size kursor cursor jarak baris line spacing tema warna color theme riwayat scroll scrollback salin tempel copy paste klik kanan right-click vim sesi session",
+  agent: "ai profil profile model provider penyedia bypass izin permission environment variables variabel lingkungan claude codex gemini opencode pi",
+  appearance: "tampilan tema theme mode gelap dark terang light preset warna color accent aksen background latar catppuccin dracula nord gruvbox tokyo solarized font ligatur ligatures ukuran teks text size sudut jendela window corners border garis tepi pet animasi animation",
+  remote: "akses hp phone access ponsel mobile jarak jauh browser telegram bot token tailscale serve qr pasangkan pair",
+  shortcuts: "pintasan keyboard shortcut hotkey keybinding tombol",
+};
+
 export function fileResult(file: FileItem): SearchResult {
   const { name, path, server } = file;
   return {
@@ -66,10 +76,7 @@ export function providers(data: Resources, loadLogs: () => boolean): SearchProvi
     })) },
     { kind: "preferences", search: () => Object.entries(data.preferences).map(([id, label]) => ({
       kind: "preferences", id, title: label, subtitle: t("Pengaturan", "Preferences"),
-      keywords:
-        id === "appearance" ? "appearance tampilan theme tema preset warna color accent aksen background latar catppuccin dracula nord gruvbox tokyo solarized font"
-        : id === "general" ? "general umum notifications notifikasi security keamanan master password vault about tentang update pembaruan"
-        : id,
+      keywords: id + " " + (PREFERENCE_KEYWORDS[id] ?? ""),
     })) },
     { kind: "ssh", search: () => connections(true) },
     { kind: "vpn", search: () => connections(false) },

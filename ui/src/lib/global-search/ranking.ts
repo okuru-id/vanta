@@ -28,11 +28,12 @@ export function indexItem(item: SearchResult) {
 }
 
 // Lower scores win. Fuzzy matches reward adjacent characters and short gaps.
-function score(text: string, query: string) {
+function score(text: string, query: string, fuzzy = true) {
   if (text === query) return 0;
   const start = text.indexOf(query);
   if (start === 0) return 1000;
   if (start > 0) return 2000 + Math.min(start, 99);
+  if (!fuzzy) return Infinity;
   let pos = 0, first = -1;
   for (const char of query) {
     const at = text.indexOf(char, pos);
@@ -75,7 +76,8 @@ export function rank(index: ReturnType<typeof indexItem>[], query: string, scope
     if (!inScope(scope, item.kind) || seen.has(key)) continue;
     let best = q ? Infinity : 0;
     if (q) for (let i = 0; i < fields.length; i++) {
-      best = Math.min(best, score(fields[i], q) + i * 300);
+      // Daftar kata kunci yang panjang cocok secara fuzzy dengan hampir semua kueri.
+      best = Math.min(best, score(fields[i], q, i < 2) + i * 300);
     }
     if (!Number.isFinite(best)) continue;
     seen.add(key);

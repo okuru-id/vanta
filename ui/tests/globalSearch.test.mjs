@@ -17,6 +17,12 @@ test("exact, prefix, substring and fuzzy have strict priority over use and conte
   assert.equal(search(rows, "prod", "vpn").length, 1);
 });
 
+test("long keyword lists match whole substrings, not scattered characters", () => {
+  const row = { ...item("preferences", "General"), subtitle: "Preferences", keywords: "backup database language" };
+  assert.equal(search([row], "backup").length, 1);
+  assert.equal(search([row], "bkpdb").length, 0);
+});
+
 test("stable tie breaking, duplicate removal and best match exclusion", () => {
   const a = item("ssh","A","2"), b = item("ssh","A","1"), c = item("vpn","A");
   const rows = search([a, b, a, c], "a", "all","vpn");

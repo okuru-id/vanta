@@ -43,6 +43,7 @@ const preferred = useDb("vanta-default-key", "");
 const name = ref(""),
   server = ref(""),
   message = ref(""),
+  failed = ref(false),
   busy = ref(false),
   adding = ref(false);
 async function removeKey(k: PublicKey) {
@@ -95,6 +96,7 @@ async function downloadKey(k: PublicKey, priv: boolean) {
 async function manage(mode: "generate" | "import" | "deploy", key?: PublicKey) {
   busy.value = true;
   message.value = "";
+  failed.value = false;
   try {
     if (mode === "deploy") {
       if (
@@ -121,6 +123,7 @@ async function manage(mode: "generate" | "import" | "deploy", key?: PublicKey) {
     adding.value = false;
   } catch (e) {
     message.value = String(e);
+    failed.value = true;
   } finally {
     busy.value = false;
   }
@@ -187,7 +190,7 @@ const { list, highlighted } = useSearchTarget(props, () => emit("handled"), targ
       </DialogContent>
     </Dialog>
     <!-- Daftar key -->
-    <Alert v-if="message && !adding"><AlertDescription>{{ message }}</AlertDescription></Alert>
+    <Alert v-if="message && !adding" :variant="failed ? 'destructive' : 'default'"><AlertDescription>{{ message }}</AlertDescription></Alert>
     <PaginatedTable ref="list" v-model="page" :items="filteredRows" :filter-key="query" :label="t('Halaman SSH Keys', 'SSH key pages')" :caption="t('Daftar public key', 'Public keys list')"
       :columns="[t('Public key', 'Public key'), t('Aksi', 'Actions')]">
       <template #toolbar>

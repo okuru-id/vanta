@@ -171,20 +171,20 @@ type View = "docker" | "proxy" | "vpn" | "files" | "snippets" | "vault" | "keys"
 const CONNECTION_LOG_LIMIT = 500;
 const ACTIVE: Phase[] = ["connecting", "connected", "reconnecting", "disconnecting"];
 const workspaceTools = [
-  { view: "overview", icon: LayoutGrid },
-  { view: "agent", icon: Sparkles },
-  { view: "orchestrators", icon: Workflow },
-  { view: "connections", icon: Network },
-  { view: "vpn", icon: ShieldCheck },
-  { view: "ssh", icon: SquareTerminal },
-  { view: "docker", icon: Container },
-  { view: "proxy", icon: Route },
-  { view: "local", icon: Terminal },
-  { view: "files", icon: Folder },
-  { view: "snippets", icon: Braces },
-  { view: "logs", icon: ScrollText },
-  { view: "vault", icon: LockKeyhole },
-  { view: "keys", icon: KeyRound },
+  { view: "overview", icon: LayoutGrid, group: "main" },
+  { view: "agent", icon: Sparkles, group: "main" },
+  { view: "local", icon: Terminal, group: "main" },
+  { view: "orchestrators", icon: Workflow, group: "main" },
+  { view: "connections", icon: Network, group: "network" },
+  { view: "vpn", icon: ShieldCheck, group: "network" },
+  { view: "proxy", icon: Route, group: "network" },
+  { view: "ssh", icon: SquareTerminal, group: "server" },
+  { view: "docker", icon: Container, group: "server" },
+  { view: "files", icon: Folder, group: "server" },
+  { view: "snippets", icon: Braces, group: "server" },
+  { view: "vault", icon: LockKeyhole, group: "security" },
+  { view: "keys", icon: KeyRound, group: "security" },
+  { view: "logs", icon: ScrollText, group: "system" },
 ] as const;
 const preferencesNav = { view: "preferences" as View, icon: Cog };
 const PetChooser = defineAsyncComponent(() => import("@/components/PetChooser.vue"));
@@ -390,6 +390,7 @@ const menu = computed(() => {
 });
 const savedJson = ref("");
 const secret = ref("");
+const savedSecret = ref("");
 const formKey = ref(0);
 const formOutdated = ref(false);
 const cardError = ref("");
@@ -798,7 +799,7 @@ const canDisconnect = computed(() => ["connecting", "connected", "reconnecting"]
 const placeDraft = ref("");
 const savedPlace = (id: string) => manualPlaces.value[id] ?? "";
 const dirty = computed(
-  () => !!form.value && (JSON.stringify(form.value) !== savedJson.value || placeDraft.value.trim() !== savedPlace(form.value.id)),
+  () => !!form.value && (JSON.stringify(form.value) !== savedJson.value || secret.value !== savedSecret.value || placeDraft.value.trim() !== savedPlace(form.value.id)),
 );
 
 function duration(id: string) {
@@ -854,7 +855,22 @@ async function fill(p: Profile, sec?: string) {
   form.value = JSON.parse(JSON.stringify(p));
   placeDraft.value = savedPlace(p.id);
   savedJson.value = p.id ? JSON.stringify(p) : "";
-  secret.value = sec ?? (p.id ? ((await invoke<string | null>("saved_secret", { id: p.id })) ?? "") : "");
+  secret.value = savedSecret.value = sec ?? (p.id ? ((await invoke<string | null>("saved_secret", { id: p.id })) ?? "") : "");
+}
+
+const unsaved = () => view.value === "detail" && dirty.value;
+/** Panggil hanya bila unsaved(), supaya navigasi tanpa draf tetap sinkron. */
+async function leaveForm() {
+  const ok = await confirm({
+    title: t("Tinggalkan formulir?", "Leave this form?"),
+    description: t("Perubahan yang belum disimpan akan hilang.", "Unsaved changes will be lost."),
+    action: t("Buang perubahan", "Discard changes"), destructive: true,
+  });
+  if (!ok) return false;
+  if (view.value === "detail") view.value = listView.value;
+  form.value = null;
+  secret.value = "";
+  return true;
 }
 
 async function openDetail(p: Profile) {
@@ -936,6 +952,7 @@ function pickKind(kind: Kind) {
     profile.key_path = defaultKey.value.replace(/\.pub$/, "");
   }
   fill(profile);
+  savedJson.value = JSON.stringify(profile); // Formulir kosong belum dianggap draf.
 }
 
 async function save(): Promise<Profile> {
@@ -1127,13 +1144,15 @@ function onAddAccount(loginServer: string) {
 
 // ---------------------------------------------------------------- terminal
 
-function showTab(tab: TermTab) {
+async function showTab(tab: TermTab) {
+  if (unsaved() && !await leaveForm()) return;
   terms.value.push(tab);
   recordActivity(t("Terminal dibuka","Terminal opened"), tab.name, "ok", "terminal");
   view.value = "local";
   termKey.value = tab.key;
 }
-function openTab(key: number) {
+async function openTab(key: number) {
+  if (unsaved() && !await leaveForm()) return;
   const tab = terms.value.find((x) => x.key === key);
   if (!tab) return;
   view.value = "local";
@@ -1189,7 +1208,8 @@ function runSnippet(key: number, command: string, cwd?: string) {
   tab.snippet = { pane: tab.pane, command };
   reportActivity("snippet");
 }
-function openMenu(v: View) {
+async function openMenu(v: View) {
+  if (unsaved() && !await leaveForm()) return;
   if (v === "local" && !pickedTerm.value) openLocal();
   else view.value = v;
 }
@@ -1210,7 +1230,8 @@ const showAgentHeader = computed(() => view.value === "agent" || (view.value ===
 function activateThreadHeader(event: MouseEvent) {
   if (view.value === "local" && event.target instanceof Element && event.target.closest("button")) openMenu("agent");
 }
-function toggleTerminalView() {
+async function toggleTerminalView() {
+  if (unsaved() && !await leaveForm()) return;
   if (view.value === "local") {
     openMenu(beforeTerminal.value);
     return;
@@ -1269,10 +1290,8 @@ async function runSearchAction(item: SearchResult, operation: Operation, folder?
     if (!status.unlocked || locked.value) return;
     const { id, kind } = item;
     if (operation === "clear") return clearSearchHistory();
-    if (view.value === "detail" && dirty.value && operation !== "copy" &&
-      !await confirm({ title: t("Beralih dari formulir?", "Leave this form?"),
-        description: t("Perubahan yang belum disimpan dapat hilang.", "Unsaved changes may be lost."),
-        action: t("Lanjutkan", "Continue") })) return;
+    const stays = operation === "copy" || operation === "disconnect" || (operation === "connect" && kind === "vpn");
+    if (!stays && unsaved() && !await leaveForm()) return;
     if (locked.value) return;
     if (kind === "actions" || kind === "pages") {
       paletteActions.value.find(c => c.id === id)?.run?.();
@@ -1460,7 +1479,7 @@ const unlistenWorkspace = listenWorkspaceTools(terms, closeTerm, {
   if (document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]')) {
     throw new Error("Tutup dialog aktif terlebih dahulu.");
   }
-  openMenu("vault");
+  await openMenu("vault");
   await until(vaultPanel).toBeTruthy({ timeout: 5000 });
   if (locked.value || view.value !== "vault" || !vaultPanel.value) throw new Error("Vault tidak tersedia.");
   vaultPanel.value.openRequest(request);
@@ -1477,8 +1496,9 @@ const unlistenProfile = listen<string>("mcp-profile-changed", async ({ payload: 
 onUnmounted(() => void unlistenProfile.then((unlisten) => unlisten()));
 
 onMounted(async () => {
-  function openNotificationThread(id: string) {
+  async function openNotificationThread(id: string) {
     if (!id.trim()) return;
+    if (unsaved() && !await leaveForm()) return;
     openMenu("agent");
     void nextTick(() => agentWorkspace.value?.selectThreadById(id, true));
   }
@@ -1533,7 +1553,14 @@ const inactiveTab = "opacity-60 hover:bg-current/10 hover:opacity-100";
 const termAction = `size-6 ${inactiveTab} hover:text-current dark:hover:bg-current/10`;
 const [DefineSessions, Sessions] = createReusableTemplate();
 const sidebarSection = ref("agent");
-const sidebarTools = workspaceTools.filter(item => !["agent", "local", "files"].includes(item.view));
+const sidebarTools = workspaceTools.filter(item => !["agent", "local"].includes(item.view));
+const toolGroups = computed(() => [
+  { id: "main", label: "" },
+  { id: "network", label: t("Jaringan", "Network") },
+  { id: "server", label: "Server" },
+  { id: "security", label: t("Keamanan", "Security") },
+  { id: "system", label: t("Sistem", "System") },
+].map(group => ({ ...group, items: sidebarTools.filter(item => item.group === group.id) })));
 // ponytail: in-memory last tool; persist with useDb if needed across restarts
 const lastTool = ref<View>(sidebarTools[0].view);
 watch(menu, (page) => {
@@ -1544,8 +1571,10 @@ watch(menu, (page) => {
     lastTool.value = page;
   }
 }, { immediate: true });
-function openSidebarSection(value: string) {
-  openMenu(value === "agent" || value === "local" ? value : lastTool.value);
+async function openSidebarSection(value: string) {
+  if (view.value === "detail" && value === "tools") return;
+  await openMenu(value === "agent" || value === "local" ? value : lastTool.value);
+  if (view.value === "detail") sidebarSection.value = "tools"; // Batal meninggalkan formulir.
 }
 
 watch([pickedTerm, sidebarSection, sidebarMini], ([key, section]) => {
@@ -1786,16 +1815,19 @@ async function installUpdate() {
         <template #tools="{ close }">
           <h2 v-if="sidebarMini" class="px-4 py-2 text-xs font-semibold uppercase text-label">Tools</h2>
           <nav :aria-label="t('Alat ruang kerja', 'Workspace tools')" class="overlay-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-2">
-            <ul class="grid list-none gap-0.5 py-1">
-              <li v-for="n in sidebarTools" :key="n.view">
-                <Button variant="ghost" size="sm" class="h-8 w-full justify-start gap-2.5 px-2.5 text-[13px]"
-                  :class="menu === n.view ? 'bg-accent/65 text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]' : 'text-foreground/85'"
-                  :aria-current="menu === n.view ? 'page' : undefined" @click="close(); openMenu(n.view)">
-                  <component :is="n.icon" class="size-4" aria-hidden="true" />
-                  <span class="truncate">{{ title(n.view) }}</span>
-                </Button>
-              </li>
-            </ul>
+            <template v-for="group in toolGroups" :key="group.id">
+              <h3 v-if="group.label" :id="`tool-group-${group.id}`" class="px-2.5 pt-2 text-[11px] font-medium text-label">{{ group.label }}</h3>
+              <ul class="grid list-none gap-0.5 py-1" :aria-labelledby="group.label ? `tool-group-${group.id}` : undefined">
+                <li v-for="n in group.items" :key="n.view">
+                  <Button variant="ghost" size="sm" class="h-8 w-full justify-start gap-2.5 px-2.5 text-[13px]"
+                    :class="menu === n.view ? 'bg-accent/65 text-accent-foreground shadow-[inset_2px_0_0_var(--primary)]' : 'text-foreground/85'"
+                    :aria-current="menu === n.view ? 'page' : undefined" @click="close(); openMenu(n.view)">
+                    <component :is="n.icon" class="size-4" aria-hidden="true" />
+                    <span class="truncate">{{ title(n.view) }}</span>
+                  </Button>
+                </li>
+              </ul>
+            </template>
           </nav>
         </template>
         <template #terminal>
@@ -2409,7 +2441,7 @@ async function installUpdate() {
 
         <!-- Detail / tambah koneksi -->
         <template v-if="view === 'detail'">
-          <Button variant="link" class="self-start px-0 text-muted-foreground hover:text-foreground" @click="view = listView">
+          <Button variant="link" class="self-start px-0 text-muted-foreground hover:text-foreground" @click="openMenu(listView)">
             <ArrowLeft /> {{ listView === "ssh" ? t("Semua SSH", "All SSH") : t("Semua koneksi", "All connections") }}
           </Button>
 
