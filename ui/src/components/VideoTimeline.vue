@@ -4,6 +4,7 @@ import { computed, ref, useTemplateRef, watch } from "vue";
 import { AudioLines, LoaderCircle, Pause, Play, SkipBack, SkipForward, Sparkles, TriangleAlert, Volume2, VolumeX, ZoomIn } from "@lucide/vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Slider } from "@/components/ui/slider";
 import { Toggle } from "@/components/ui/toggle";
 import { t } from "@/lib/i18n";
@@ -17,6 +18,7 @@ const music = defineModel<boolean>("music", { required: true });
 const volume = defineModel<number>("volume", { required: true });
 /** Nilai selama digeser; baru dipakai saat dilepas karena suaranya harus dicampur ulang. */
 const sliding = ref<number>();
+const audible = computed(() => music.value && (sliding.value ?? volume.value) > 0);
 const emit = defineEmits<{ seek: [at: number]; toggle: []; voice: []; compose: [] }>();
 
 const zoom = ref(1);
@@ -101,7 +103,7 @@ const clip = "absolute inset-y-0.5 h-auto min-w-0 justify-start gap-1 overflow-h
                 <TriangleAlert v-if="bad.has(i)" class="size-3" :aria-label="t('Perlu diperiksa', 'Needs checking')" />
                 <span class="truncate">{{ i + 1 }}. {{ JENIS[scene.jenis].nama }}</span>
               </span>
-              <span class="min-h-0 flex-1 bg-[length:auto_100%] bg-repeat-x" :style="thumbs[i] ? { backgroundImage: `url(${thumbs[i]})` } : undefined" />
+              <span class="min-h-0 flex-1 bg-contain bg-left bg-repeat-x" :style="thumbs[i] ? { backgroundImage: `url(${thumbs[i]})` } : undefined" />
             </Button>
           </div>
         </div>
@@ -119,22 +121,27 @@ const clip = "absolute inset-y-0.5 h-auto min-w-0 justify-start gap-1 overflow-h
         <div :class="row">
           <div :class="head" class="justify-between pr-1">
             {{ t("Musik", "Music") }}
-            <AppTooltip :text="music ? t('Matikan musik latar', 'Turn background music off') : t('Nyalakan musik latar', 'Turn background music on')">
-              <Toggle v-model="music" size="sm" class="h-6 min-w-6 px-1" :aria-label="t('Musik latar', 'Background music')"><Volume2 v-if="music" /><VolumeX v-else /></Toggle>
-            </AppTooltip>
+            <Popover>
+              <AppTooltip :text="t('Volume musik latar', 'Background music volume')">
+                <PopoverTrigger as-child>
+                  <Button type="button" variant="ghost" size="icon-sm" class="size-6" :class="audible && 'bg-accent text-accent-foreground'" :aria-label="t('Volume musik latar', 'Background music volume')"><Volume2 v-if="audible" /><VolumeX v-else /></Button>
+                </PopoverTrigger>
+              </AppTooltip>
+              <PopoverContent side="top" class="flex w-auto flex-col items-center gap-2 p-2 text-xs">
+                <span class="w-9 text-center tabular-nums">{{ sliding ?? volume }}%</span>
+                <Slider orientation="vertical" class="data-[orientation=vertical]:h-28 data-[orientation=vertical]:min-h-0 [&_[data-slot=slider-thumb]]:size-3 [&_[data-slot=slider-track]]:bg-foreground/15" :model-value="[sliding ?? volume]" :min="0" :max="200" :step="5" :disabled="disabled || !music" :aria-label="t('Volume musik', 'Music volume')"
+                  @update:model-value="sliding = $event?.[0]" @value-commit="volume = $event[0]; sliding = undefined" />
+                <AppTooltip side="right" :text="music ? t('Matikan musik latar', 'Turn background music off') : t('Nyalakan musik latar', 'Turn background music on')">
+                  <Toggle v-model="music" size="sm" class="h-6 min-w-6 px-1" :aria-label="t('Musik latar', 'Background music')"><Volume2 v-if="music" /><VolumeX v-else /></Toggle>
+                </AppTooltip>
+              </PopoverContent>
+            </Popover>
           </div>
           <div class="relative min-w-0 flex-1">
             <div class="absolute inset-x-0 inset-y-0.5 flex items-center gap-2 rounded-md border px-2 text-xs text-muted-foreground" :class="music ? 'bg-muted' : 'border-dashed'">
               <span class="truncate">{{ activity ? activity : !music ? t("Tanpa musik", "No music") : blank ? t("Musik mengikuti naskah", "The music follows the script") : `${score.suasana} · ${score.tempo} BPM` }}</span>
               <AppTooltip v-if="music && !blank" :text="t('AI menyusun musik baru yang cocok dengan isi video', 'The AI composes new music that fits the video')">
                 <Button type="button" variant="ghost" size="sm" class="h-6 shrink-0 px-2 text-xs" :disabled="disabled || composing || voicing || !canCompose" @click="emit('compose')"><LoaderCircle v-if="composing" class="animate-spin" /><Sparkles v-else />{{ composing ? t("Menyusun musik", "Composing") : t("Susun musik", "Compose music") }}</Button>
-              </AppTooltip>
-              <AppTooltip v-if="music && !blank" :text="t('Volume musik. 100% = bawaan; suara narasi tidak berubah.', 'Music volume. 100% = default; the narration does not change.')">
-                <div class="flex shrink-0 items-center gap-2">
-                  <Slider class="w-24 [&_[data-slot=slider-thumb]]:size-3 [&_[data-slot=slider-track]]:bg-foreground/15" :model-value="[sliding ?? volume]" :min="0" :max="200" :step="5" :disabled="disabled" :aria-label="t('Volume musik', 'Music volume')"
-                    @update:model-value="sliding = $event?.[0]" @value-commit="volume = $event[0]; sliding = undefined" />
-                  <span class="w-9 tabular-nums">{{ sliding ?? volume }}%</span>
-                </div>
               </AppTooltip>
             </div>
           </div>

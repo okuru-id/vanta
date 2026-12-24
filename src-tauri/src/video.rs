@@ -459,7 +459,7 @@ pub async fn video_music(musik: crate::musik::Musik, total: f32, scenes: Vec<f32
 
 // ---------- Rekaman sendiri ----------
 
-/// Rekaman lebih panjang dari ini pasti salah berkas: satu video hanya 60 detik.
+/// Rekaman lebih panjang dari ini pasti salah berkas: satu video paling lama 90 detik.
 const MAX_RECORDING: usize = 300;
 
 fn recording_file(root: &Path, id: &str) -> Result<PathBuf, String> {
@@ -530,16 +530,16 @@ const GPU: &[Encoder] = &[
 const CPU: Encoder = ("", &[], "format=yuv420p", &["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]);
 
 /// Encoder bisa tercantum di FFmpeg tetapi GPU-nya tidak ada, jadi dicoba dulu dengan beberapa gambar.
-async fn works(&(_, before, filter, codec): &Encoder) -> bool {
+async fn works(&(_, before, filter, codec): &Encoder, size: &str) -> bool {
     let Ok(mut cmd) = ffmpeg() else { return false };
-    cmd.args(before).args(["-f", "lavfi", "-i", "color=size=1080x1920:rate=30", "-frames:v", "3", "-vf", filter]).args(codec).args(["-f", "null", "-"]);
+    cmd.args(before).args(["-f", "lavfi", "-i", &format!("color=size={size}:rate=30"), "-frames:v", "3", "-vf", filter]).args(codec).args(["-f", "null", "-"]);
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     matches!(tokio::time::timeout(Duration::from_secs(8), cmd.status()).await, Ok(Ok(status)) if status.success())
 }
 
-async fn encoder() -> Encoder {
+async fn encoder(size: &str) -> Encoder {
     for gpu in GPU {
-        if works(gpu).await { return *gpu; }
+        if works(gpu, size).await { return *gpu; }
     }
     CPU
 }
@@ -588,7 +588,9 @@ async fn finish(render: Render, target: &Path, srt: &str) -> Result<(), String> 
 #[tauri::command]
 pub async fn video_render_start(state: State<'_, Video>, request: Request<'_>) -> Result<(String, &'static str), String> {
     crate::db::require_unlocked()?;
-    let render = start(raw(&request)?, encoder().await).await?;
+    // Uji GPU pada ukuran yang akan dipakai. Ukuran MP4 mengikuti JPEG dari worker.
+    let size = if header(&request, "x-orientation").ok() == Some("horizontal") { "1920x1080" } else { "1080x1920" };
+    let render = start(raw(&request)?, encoder(size).await).await?;
     let started = (render.id.clone(), render.gpu);
     // Render lama (mis. halaman dimuat ulang) dihentikan lewat kill_on_drop.
     *state.render.lock().await = Some(render);
@@ -800,7 +802,7 @@ mod tests {
         }
         let jpeg = ffmpeg().unwrap().args(["-f", "lavfi", "-i", "testsrc=size=1080x1920", "-frames:v", "1", "-f", "mjpeg", "-"]).output().await.unwrap().stdout;
         // Jalur prosesor selalu diuji, dan GPU bila komputer ini punya.
-        for (i, used) in [CPU, encoder().await].into_iter().enumerate() {
+        for (i, used) in [CPU, encoder("1080x1920").await].into_iter().enumerate() {
             let mut render = start(&wav, used).await.unwrap();
             for _ in 0..30 {
                 render.stdin.write_all(&jpeg).await.unwrap();

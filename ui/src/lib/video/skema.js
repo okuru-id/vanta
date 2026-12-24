@@ -3,6 +3,12 @@
 // File ini dipakai bersama oleh server dan browser.
 
 export const BATAS = { kataKalimatMin: 4, kataKalimatMaks: 10, kataTotalMin: 95, kataTotalMaks: 135 };
+// Durasi video (detik) menentukan jumlah adegan; tempo narasi per adegan selalu sama. Batas kata total di atas untuk 60 detik.
+export const DURASI = [30, 45, 60, 90];
+const DETIK_ADEGAN = 7.5;
+export const jumlahAdegan = (durasi = 60) => durasi / DETIK_ADEGAN;
+export const durasiNaskah = naskah => naskah.adegan.length * DETIK_ADEGAN;
+const batasTotal = n => [BATAS.kataTotalMin, BATAS.kataTotalMaks].map(kata => Math.round(kata * n / jumlahAdegan()));
 
 const teks = (maks, ket) => ({ jenis: 'teks', maks, ket });
 const ikon = (ket, bawaan = '✨') => ({ jenis: 'ikon', ket, bawaan });
@@ -148,46 +154,60 @@ const PERAN = {
   penutup: 'jawab rasa ingin tahu di pembuka dan sebut gagasan kuncinya',
 };
 const PILIHAN = Object.keys(PERAN).filter(j => j !== 'pembuka' && j !== 'penutup');
-const TENGAH = 6;   // adegan di antara pembuka dan penutup
+const tengah = durasi => jumlahAdegan(durasi) - 2;   // adegan di antara pembuka dan penutup
 
+// [jenis, peran, durasi terpendek yang memuatnya]; tanpa angka = selalu ada. Jumlahnya harus pas dengan `jumlahAdegan`.
 export const KERANGKA = {
   otomatis: { nama: 'Otomatis', ket: 'AI memilih adegan yang cocok dengan topik', adegan:
-    ['pembuka', 'cerita', 'fokus', 'alur', 'sorotan', 'perbandingan', 'fakta', 'penutup'].map(j => [j, PERAN[j]]) },
+    [['pembuka'], ['cerita', 60], ['fokus'], ['linimasa', 90], ['alur'], ['sorotan', 45], ['batang', 90], ['perbandingan', 60], ['akibat', 90], ['fakta', 45], ['kuis', 90], ['penutup']].map(([j, d]) => [j, PERAN[j], d]) },
   penjelasan: { nama: 'Penjelasan', ket: 'Menjawab "kenapa" atau "bagaimana"', adegan: [
     ['pembuka', 'ajukan pertanyaan yang memancing rasa ingin tahu'],
-    ['fokus', 'kenalkan hal utama dan tiga cirinya'],
+    ['cerita', 'gambarkan kejadian sehari-hari tempat hal ini terlihat', 90],
+    ['fokus', 'kenalkan hal utama dan tiga cirinya', 45],
     ['alur', 'tunjukkan apa yang bergerak atau berubah, dari awal ke akhir'],
     ['langkah', 'uraikan sebabnya dalam tiga langkah berurutan'],
-    ['perbandingan', 'bandingkan dua keadaan agar sebabnya terlihat'],
-    ['batang', 'perlihatkan perbedaan besar secara relatif'],
-    ['fakta', 'luruskan satu salah paham yang umum'],
+    ['sorotan', 'tonjolkan satu angka atau kata yang paling mengejutkan', 90],
+    ['perbandingan', 'bandingkan dua keadaan agar sebabnya terlihat', 45],
+    ['batang', 'perlihatkan perbedaan besar secara relatif', 60],
+    ['akibat', 'tunjukkan tiga akibatnya dalam kehidupan nyata', 90],
+    ['fakta', 'luruskan satu salah paham yang umum', 60],
+    ['kuis', 'uji pemahaman penonton dengan satu pertanyaan', 90],
     ['penutup', 'jawab pertanyaan pembuka dan sebut istilah kuncinya'] ] },
   proses: { nama: 'Proses', ket: 'Film pendek: satu tokoh menjalani prosesnya dari awal sampai akhir', film: true, adegan: [
     ['bukaan', 'bidikan jauh yang memperlihatkan dunia cerita, sesaat sebelum semuanya dimulai'],
-    ['tokoh', 'kenalkan tokoh dari dekat: di mana ia berada dan apa yang sedang ia alami'],
+    ['tokoh', 'kenalkan tokoh dari dekat: di mana ia berada dan apa yang sedang ia alami', 45],
     ['pemicu', 'sesuatu datang dan memulai prosesnya; di kalimat kedua tokoh terkena akibatnya'],
-    ['perjalanan', 'tokoh bergerak melewati tahap berikutnya, bertemu dua hal di jalan'],
-    ['rintangan', 'tahap tersulit: kalimat pertama lawan muncul, kalimat kedua tokoh menghadapinya'],
+    ['perjalanan', 'tokoh bergerak melewati tahap berikutnya, bertemu dua hal di jalan', 60],
+    ['tokoh', 'tokoh berhenti sejenak di tempat baru; keadaannya mulai berbeda dari semula', 90],
+    ['rintangan', 'gangguan pertama yang lebih ringan: tokoh lolos, tetapi keadaannya makin sulit', 90],
+    ['perjalanan', 'tokoh terbawa lebih jauh ke tahap berikutnya, melewati dua hal yang belum pernah muncul', 90],
+    ['rintangan', 'tahap tersulit: kalimat pertama lawan muncul, kalimat kedua tokoh menghadapinya', 45],
     ['puncak', 'tahap penentu: kalimat pertama menahan napas, kalimat kedua tokoh berubah wujud atau berhasil'],
-    ['dunia', 'perlihatkan dunia sesudah perubahan itu dan siapa yang merasakannya'],
+    ['dunia', 'perlihatkan dunia sesudah perubahan itu dan siapa yang merasakannya', 60],
+    ['perjalanan', 'tokoh dalam wujud barunya menuju tujuan terakhir, melewati dua hal yang ikut berubah', 90],
     ['akhir', 'tokoh melangkah pergi atau kembali ke awal; kalimat terakhir menyebut nama prosesnya'] ] },
   banding: { nama: 'A lawan B', ket: 'Membedakan dua hal yang mirip', adegan: [
     ['pembuka', 'ajukan pertanyaan tentang beda A dan B'],
+    ['cerita', 'gambarkan suasana nyata saat A dan B sering tertukar', 90],
     ['perbandingan', 'kenalkan A dan B dengan ciri paling jelas'],
-    ['fokus', 'sebut tiga hal yang sama-sama dimiliki'],
-    ['batang', 'bandingkan besar tiga hal secara relatif'],
+    ['fokus', 'sebut tiga hal yang sama-sama dimiliki', 45],
+    ['sorotan', 'tonjolkan satu perbedaan yang paling mengejutkan', 90],
+    ['batang', 'bandingkan besar tiga hal secara relatif', 60],
     ['langkah', 'beri tiga cara membedakannya'],
-    ['alur', 'beri contoh nyata dari awal ke akhir'],
-    ['fakta', 'luruskan satu salah paham yang umum'],
+    ['alur', 'beri contoh nyata dari awal ke akhir', 60],
+    ['akibat', 'tunjukkan tiga akibat bila A dan B tertukar', 90],
+    ['fakta', 'luruskan satu salah paham yang umum', 45],
+    ['kuis', 'ajak penonton menebak mana A dan mana B', 90],
     ['penutup', 'simpulkan kapan A dan kapan B'] ] },
 };
 
 export const acakDari = s => { let h = 2166136261; for (const c of String(s)) h = Math.imul(h ^ c.codePointAt(0), 16777619); h ^= h >>> 15; h = Math.imul(h, 2246822507); return (h ^ h >>> 13) >>> 0; };
 const kocok = a => a.map(v => [Math.random(), v]).sort((x, y) => x[0] - y[0]).map(x => x[1]);
 
-export const jenisAdegan = kerangka => {
+const susunan = (kerangka, durasi = 60, jenis) => jenis ? jenis.map(j => [j, PERAN[j]]) : KERANGKA[kerangka].adegan.filter(([, , min = 0]) => durasi >= min);
+export const jenisAdegan = (kerangka, durasi) => {
   if (!KERANGKA[kerangka]) throw new Error('Kerangka tidak dikenal: ' + kerangka);
-  return KERANGKA[kerangka].adegan.map(a => a[0]);
+  return susunan(kerangka, durasi).map(a => a[0]);
 };
 export const jumlahKata = s => (String(s || '').match(/[\p{L}\p{N}][\p{L}\p{N}\-'’.,/]*/gu) || []).length;
 
@@ -195,12 +215,11 @@ export const jumlahKata = s => (String(s || '').match(/[\p{L}\p{N}][\p{L}\p{N}\-
 // mode "structured output" semua penyedia dan tidak memberi ruang variasi.
 const obj = properties => ({ type: 'object', properties, required: Object.keys(properties), additionalProperties: false });
 const pilihan = (daftar, ket) => ({ type: 'string', enum: Object.keys(daftar), ...(ket && { description: ket }) });
-const susunan = (kerangka, jenis) => jenis ? jenis.map(j => [j, PERAN[j]]) : KERANGKA[kerangka].adegan;
 
 /** `jenis` = susunan dari `bacaRencana`; tanpa itu dipakai susunan tetap milik kerangka. */
-export function buatSkema(kerangka, jenis) {
+export function buatSkema(kerangka, jenis, durasi) {
   const isi = jenis ? {} : { tema: pilihan(TEMA), ...(!KERANGKA[kerangka].film && { latar: pilihan(LATAR) }) };
-  susunan(kerangka, jenis).forEach(([j], i) => { isi['adegan' + (i + 1)] = skemaAdegan(j); });
+  susunan(kerangka, durasi, jenis).forEach(([j], i) => { isi['adegan' + (i + 1)] = skemaAdegan(j); });
   return obj(isi);
 }
 function skemaAdegan(j) {
@@ -218,15 +237,15 @@ const KHAS = `- Pilih satu sudut cerita yang khas untuk topik ini, lalu bangun s
 - Hindari judul templat seperti "Mengenal X", "Peran X", "Mitos atau fakta?", dan pembuka seperti "Tahukah kamu" atau "Mari kita cari tahu".
 - Setiap adegan membawa informasi baru; jangan mengulang adegan sebelumnya dengan kata lain.
 - Ikon menggambarkan benda yang spesifik, dan tidak dipakai berulang.`;
-const FILM = `- Ini adegan film, bukan penjelasan. Penonton memahami prosesnya karena melihat tokoh mengalaminya.
+const aturanFilm = durasi => `- Ini adegan film, bukan penjelasan. Penonton memahami prosesnya karena melihat tokoh mengalaminya.
 - Pilih satu tokoh yang benar-benar menjalani proses itu dari awal sampai akhir, misalnya setetes air, sebutir biji kopi, atau sepucuk surat. Ikuti tokoh itu saja.
 - Narasi memakai kala kini dan menceritakan kejadian: siapa, di mana, apa yang menimpanya, apa yang ia lakukan. Contoh nada: "Setetes air terbangun di permukaan laut." lalu "Panas matahari menariknya ke udara."
 - Dilarang memakai kalimat penjelas: "proses ini adalah", "tahap pertama", "langkah berikutnya", "disebut", "karena itu", "tahukah kamu", "kita akan". Pengecualian hanya kalimat terakhir film, yang boleh menyebut nama prosesnya.
-- Setiap adegan adalah akibat dari adegan sebelumnya. Ketegangan naik sampai adegan6, lalu mereda.
+- Setiap adegan adalah akibat dari adegan sebelumnya. Ketegangan naik sampai adegan${jenisAdegan('proses', durasi).indexOf('puncak') + 1}, lalu mereda.
 - Tahapnya harus benar dan berurutan sesuai kenyataan. Tokoh boleh diberi perasaan, tetapi jangan mengarang kejadian.
 - Ikon tokoh sama di setiap adegan, dan hanya berganti saat wujudnya memang berubah. Ikon lain adalah benda nyata yang ada di lokasi itu.
 - Lokasi, cahaya, dan cuaca mengikuti perjalanan tokoh dan berganti di sepanjang film; jangan sama terus. Judul film seperti judul film sungguhan.`;
-const sistem = film => `Anda menulis ${film ? 'skenario film pendek' : 'naskah video edukasi pendek'} berbahasa Indonesia untuk mesin video otomatis.
+const sistem = (film, durasi = 60) => `Anda menulis ${film ? 'skenario film pendek' : 'naskah video edukasi pendek'} berbahasa Indonesia untuk mesin video otomatis.
 Mesin mengatur ${film ? 'kamera, gerak pemain,' : 'tata letak, animasi,'} dan durasi. Anda memilih dari daftar yang diberikan dan mengisi kolomnya.
 
 Aturan isi:
@@ -235,12 +254,12 @@ Aturan isi:
 - Nilai pada grafik batang hanya perbandingan relatif, tetapi urutannya harus benar.`}
 
 ${film ? 'Cara bercerita' : 'Supaya tidak generik'}:
-${film ? FILM : KHAS}
+${film ? aturanFilm(durasi) : KHAS}
 
 Aturan bahasa:
 - Bahasa Indonesia baku yang ringan, ${film ? 'dibacakan seorang narator film yang tenang dan dekat dengan tokohnya' : 'nada tenang dan bersahabat, menyapa penonton sebagai "kita"'}.
 - Setiap narasi satu kalimat utuh, ${BATAS.kataKalimatMin} sampai ${BATAS.kataKalimatMaks} kata, diakhiri titik atau tanda tanya.
-- Seluruh narasi berjumlah ${BATAS.kataTotalMin} sampai ${BATAS.kataTotalMaks} kata.
+- Seluruh narasi berjumlah ${batasTotal(jumlahAdegan(durasi)).join(' sampai ')} kata.
 - Narasi dibacakan mesin suara: tulis satuan dan singkatan secara lengkap, tanpa simbol atau emoji.
 - Teks layar tidak memakai titik di akhir, tidak memakai markdown, dan tidak melebihi batas karakter.
 - Kolom ikon berisi tepat satu emoji umum, tanpa teks.
@@ -258,18 +277,33 @@ latar: pemandangan yang cocok dengan topik, salah satu dari: ${daftarKesan(LATAR
 const kolomAdegan = j => Object.entries(JENIS[j].kolom).map(([k, d]) =>
   `    ${k}: ${d.jenis === 'ikon' ? 'satu emoji, ' + d.ket : d.jenis === 'teks' ? `${d.ket} (maks ${d.maks} karakter)` : d.jenis === 'pilih' ? `${d.ket}, dari daftar di atas` : d.ket}`).join('\n');
 const daftarAdegan = daftar => daftar.map(([j, peran], i) => `  adegan${i + 1} [${JENIS[j].nama}]: ${peran}\n${kolomAdegan(j)}`).join('\n');
-const kepala = ({ topik, penonton }) => `Topik: ${topik}\nPenonton: ${penonton}`;
+const adeganSaatIni = naskah => naskah.adegan.map((a, i) => `adegan${i + 1} [${JENIS[a.jenis].nama}]: ${JSON.stringify({ ...a, jenis: undefined })}`).join('\n');
+function kepala({ topik, penonton, revisi }) {
+  const awal = `Topik: ${topik}\nPenonton: ${penonton}`;
+  const komentar = revisi?.komentar.trim();
+  if (!komentar) return awal;
+  const { naskah } = revisi;
+  return `${awal}
+
+Naskah saat ini (tema ${naskah.gaya.tema}, latar ${naskah.gaya.latar}):
+${adeganSaatIni(naskah)}
+
+Komentar revisi dari pengguna:
+${komentar}
+
+Revisi naskah sesuai komentar tersebut. Pertahankan bagian lain selama masih sesuai dengan topik, penonton, jumlah adegan, dan format yang diminta di bawah.`;
+}
 // Urutan daftar diacak karena model cenderung memilih yang disebut lebih dulu.
-const aturanPilih = (hindari = []) => `Pilih ${TENGAH} jenis berbeda untuk adegan2 sampai adegan${TENGAH + 1}, dalam urutan yang membuat cerita topik ini mengalir. Ambil yang benar-benar cocok, jangan sekadar lengkap.${
+const aturanPilih = (durasi, hindari = []) => `Pilih ${tengah(durasi)} jenis berbeda untuk adegan2 sampai adegan${tengah(durasi) + 1}, dalam urutan yang membuat cerita topik ini mengalir. Ambil yang benar-benar cocok, jangan sekadar lengkap.${
   hindari.length ? `\nVideo sebelumnya memakai pilihan berikut. Buat susunan, tema, dan latar yang jelas berbeda selama tetap cocok:\n${hindari.map(h => '- ' + h).join('\n')}` : ''}`;
 
 /** Tahap pertama kerangka otomatis: AI memilih sudut cerita, tampilan, dan jenis adegan. */
-export function buatRencana({ hindari, ...topik }) {
-  const slot = Array.from({ length: TENGAH }, (_, i) => 'adegan' + (i + 2));
+export function buatRencana({ hindari, durasi, ...topik }) {
+  const slot = Array.from({ length: tengah(durasi) }, (_, i) => 'adegan' + (i + 2));
   return {
-    sistem: sistem(),
-    pengguna: `${kepala(topik)}\n\nRencanakan videonya dulu, belum menulis naskah. adegan1 selalu pembuka dan adegan${TENGAH + 2} selalu penutup.
-${aturanPilih(hindari)}
+    sistem: sistem(false, durasi),
+    pengguna: `${kepala(topik)}\n\nRencanakan videonya dulu, belum menulis naskah. adegan1 selalu pembuka dan adegan${slot.length + 2} selalu penutup.
+${aturanPilih(durasi, hindari)}
 
 Jenis adegan:\n${kocok(PILIHAN).map(j => `- ${j}: ${PERAN[j]}`).join('\n')}
 
@@ -280,39 +314,44 @@ Kolom yang harus diisi:\nsudut: sudut cerita yang khas untuk topik ini, satu kal
 
 const kenali = (daftar, v) => Object.keys(daftar).find(k => kunci(k) === kunci(String(v ?? '')) || daftar[k].nama && kunci(daftar[k].nama) === kunci(String(v ?? '')));
 /** Pilihan yang salah atau berulang diganti jenis lain, jadi rencana selalu bisa dipakai. */
-export function bacaRencana(jawaban) {
+export function bacaRencana(jawaban, durasi) {
   let r = {};
   try { r = ambilJSON(jawaban); } catch {}
-  const pilih = Array.from({ length: TENGAH }, (_, i) => kenali(JENIS, r['adegan' + (i + 2)])).map((j, i, a) => PILIHAN.includes(j) && a.indexOf(j) === i ? j : null);
+  const pilih = Array.from({ length: tengah(durasi) }, (_, i) => kenali(JENIS, r['adegan' + (i + 2)])).map((j, i, a) => PILIHAN.includes(j) && a.indexOf(j) === i ? j : null);
   const sisa = kocok(PILIHAN.filter(j => !pilih.includes(j)));
   return { jenis: ['pembuka', ...pilih.map(j => j ?? sisa.pop()), 'penutup'], tema: kenali(TEMA, r.tema), latar: kenali(LATAR, r.latar), sudut: bersih(r.sudut) };
 }
 
 /** Dengan `jenis`: tahap kedua setelah rencana. Otomatis tanpa `jenis`: satu perintah lengkap untuk disalin ke chat AI. */
-export function buatPerintah({ topik, kerangka, penonton, hindari }, jenis) {
-  if (jenis) return { sistem: sistem(), pengguna: `Sekarang tulis naskahnya menurut sudut cerita itu.\n\nKolom yang harus diisi:\n${daftarAdegan(susunan(kerangka, jenis))}` };
+export function buatPerintah({ kerangka, hindari, durasi, ...topik }, jenis) {
+  if (jenis) {
+    // Naskah lama sudah dikirim bersama permintaan rencana dalam percakapan yang sama.
+    const komentar = topik.revisi?.komentar.trim();
+    const revisi = komentar ? `\nTerapkan komentar revisi ini pada naskah sebelumnya:\n${komentar}` : '';
+    return { sistem: sistem(false, durasi), pengguna: `Sekarang tulis naskahnya menurut sudut cerita itu.${revisi}\n\nKolom yang harus diisi:\n${daftarAdegan(susunan(kerangka, durasi, jenis))}` };
+  }
   const { film } = KERANGKA[kerangka];
-  const isi = kerangka !== 'otomatis' ? `Kolom yang harus diisi:\n${GAYA(film)}\n${daftarAdegan(susunan(kerangka))}`
-    : `${aturanPilih(hindari)}
+  const isi = kerangka !== 'otomatis' ? `Kolom yang harus diisi:\n${GAYA(film)}\n${daftarAdegan(susunan(kerangka, durasi))}`
+    : `${aturanPilih(durasi, hindari)}
 
-Bentuk jawaban: {"tema": ..., "latar": ..., "adegan1": {"jenis": "pembuka", ...}, ..., "adegan${TENGAH + 2}": {"jenis": "penutup", ...}}
+Bentuk jawaban: {"tema": ..., "latar": ..., "adegan1": {"jenis": "pembuka", ...}, ..., "adegan${jumlahAdegan(durasi)}": {"jenis": "penutup", ...}}
 ${GAYA()}
 Setiap adegan berisi "jenis" dan semua kolom milik jenis itu:
 ${['pembuka', ...kocok(PILIHAN), 'penutup'].map(j => `  ${j}: ${PERAN[j]}\n${kolomAdegan(j)}`).join('\n')}`;
-  return { sistem: sistem(film), pengguna: `${kepala({ topik, penonton })}\n\n${isi}` };
+  return { sistem: sistem(film, durasi), pengguna: `${kepala(topik)}\n\n${isi}` };
 }
 
 /** Menulis ulang satu adegan (`i` dari 0) menurut catatan pengguna; adegan lain hanya jadi konteks. */
 export function buatPerintahAdegan({ topik, penonton }, naskah, i, catatan) {
-  const { jenis, ...isi } = naskah.adegan[i], { film } = JENIS[jenis], [jenisAsal, peranAsal] = KERANGKA[naskah.kerangka].adegan[i];
+  const { jenis, ...isi } = naskah.adegan[i], { film } = JENIS[jenis], durasi = durasiNaskah(naskah), [jenisAsal, peranAsal] = susunan(naskah.kerangka, durasi)[i];
   const lain = naskah.adegan.reduce((n, a, x) => x === i ? n : n + jumlahKata(a.narasi1) + jumlahKata(a.narasi2), 0);
-  const min = Math.max(BATAS.kataKalimatMin * 2, BATAS.kataTotalMin - lain), maks = Math.min(BATAS.kataKalimatMaks * 2, BATAS.kataTotalMaks - lain);
+  const [sedikit, banyak] = batasTotal(naskah.adegan.length), min = Math.max(BATAS.kataKalimatMin * 2, sedikit - lain), maks = Math.min(BATAS.kataKalimatMaks * 2, banyak - lain);
   return {
-    sistem: sistem(film), skema: skemaAdegan(jenis),
+    sistem: sistem(film, durasi), skema: skemaAdegan(jenis),
     pengguna: `${kepala({ topik, penonton })}
 
 Naskah lengkap saat ini:
-${naskah.adegan.map((a, x) => `adegan${x + 1} [${JENIS[a.jenis].nama}]: ${JSON.stringify({ ...a, jenis: undefined })}`).join('\n')}
+${adeganSaatIni(naskah)}
 
 Tulis ulang hanya adegan${i + 1}. Adegan lain tetap, jadi hasilnya harus menyambung dengan adegan sebelum dan sesudahnya, dan tidak mengulang isinya.
 ${catatan ? `Permintaan pengguna untuk adegan ini, utamakan di atas saran gaya lain:\n${catatan}\nBagian yang tidak disinggung permintaan itu boleh dipertahankan.` : 'Pengguna ingin versi lain: ambil gagasan, kalimat, dan ikon yang jelas berbeda dari yang sekarang.'}${
@@ -351,8 +390,9 @@ const kunci = s => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 
 // Ubah jawaban apa pun menjadi naskah dengan bentuk yang persis sama.
 // masalah = perlu diperbaiki AI; fatal = kolom wajib kosong.
+// `durasi` menentukan jumlah adegan jawaban baru; naskah tersimpan memakai jumlahnya sendiri.
 // `rencana` = hasil `bacaRencana`; tanpa itu jenis adegan otomatis dibaca dari jawabannya.
-export function rapikan(mentah, kerangka, { paksa = false, rencana } = {}) {
+export function rapikan(mentah, kerangka, { paksa = false, rencana, durasi } = {}) {
   const masalah = [], fatal = [], gaya = { ...rencana };
   let akar = mentah;
   const punya = o => o && typeof o === 'object' && (Array.isArray(o) || Object.keys(o).some(k => /^(adegan|scene)?_?\s?\d+$/i.test(k)));
@@ -362,8 +402,8 @@ export function rapikan(mentah, kerangka, { paksa = false, rencana } = {}) {
     akar = Array.isArray(akar.adegan) ? akar.adegan : Object.values(akar).find(v => v && typeof v === 'object');
   }
   // Naskah tersimpan mempertahankan jenis adegannya walaupun susunan kerangka berubah di versi baru.
-  const simpanan = mentah?.kerangka === kerangka && Array.isArray(mentah.adegan) && mentah.adegan.length === 8 && mentah.adegan.every(a => Object.hasOwn(JENIS, a?.jenis));
-  const jenis = rencana?.jenis ?? (simpanan ? mentah.adegan.map(a => a.jenis) : jenisAdegan(kerangka));
+  const simpanan = mentah?.kerangka === kerangka && Array.isArray(mentah.adegan) && DURASI.includes(durasiNaskah(mentah)) && mentah.adegan.every(a => Object.hasOwn(JENIS, a?.jenis));
+  const jenis = rencana?.jenis ?? (simpanan ? mentah.adegan.map(a => a.jenis) : jenisAdegan(kerangka, durasi));
   const daftar = Array.isArray(akar) ? akar : jenis.map((_, i) => Object.entries(akar || {}).find(([k]) => Number(k.replace(/\D/g, '')) === i + 1)?.[1]);
   const asli = jenis.map((_, i) => {
     const asal = {};
@@ -415,7 +455,8 @@ export function rapikan(mentah, kerangka, { paksa = false, rencana } = {}) {
     }
     return hasil;
   });
-  if (!fatal.length && (kata < BATAS.kataTotalMin || kata > BATAS.kataTotalMaks)) masalah.push(`total narasi ${kata} kata, harus ${BATAS.kataTotalMin}-${BATAS.kataTotalMaks} kata`);
+  const [sedikit, banyak] = batasTotal(jenis.length);
+  if (!fatal.length && (kata < sedikit || kata > banyak)) masalah.push(`total narasi ${kata} kata, harus ${sedikit}-${banyak} kata`);
   // AI yang tidak memilih tetap mendapat tampilan yang berbeda per naskah, bukan selalu yang pertama.
   const benih = adegan.map(a => a.narasi1).join(''), bawaan = d => Object.keys(d)[benih ? acakDari(benih) % Object.keys(d).length : 0];
   return { naskah: { kerangka, adegan, gaya: { tema: gaya.tema ?? bawaan(TEMA), latar: gaya.latar ?? bawaan(LATAR), acak: gaya.acak ?? 0 } }, masalah, fatal, kata };

@@ -3,14 +3,14 @@
 import font600 from "@/assets/video/font-600.ttf";
 import font800 from "@/assets/video/font-800.ttf";
 import { fit, mix, recordingClips } from "./audio";
-import { FPS, LEBAR, TINGGI, buatPelukis, type Waktu } from "./mesin.js";
+import { FPS, buatPelukis, ukuranVideo, type Orientation, type Visual, type Waktu } from "./mesin.js";
 import type { Naskah } from "./skema.js";
 
 export type Task =
   | { kind: "clips"; pcm: Int16Array; cuts: number[] }
   | { kind: "fit"; script: Naskah; clips: ArrayBuffer[]; rate: number; slowest: number }
   | { kind: "mix"; time: Waktu; lines: Float32Array[]; music?: Int16Array; volume: number }
-  | { kind: "script"; script: Naskah; time: Waktu; icons: Map<string, ImageBitmap> }
+  | { kind: "script"; script: Naskah; time: Waktu; icons: Map<string, ImageBitmap>; visual?: Visual; orientation?: Orientation }
   | { kind: "frames"; from: number; to: number };
 export interface Results { clips: ArrayBuffer[]; fit: Awaited<ReturnType<typeof fit>>; mix: ArrayBuffer; script: null; frames: ArrayBuffer }
 export type Reply = { result: Results[keyof Results] } | { error: string } | { pcm: Int16Array; rate: number; tempo: number };
@@ -23,11 +23,13 @@ async function work(task: Task): Promise<Results[keyof Results]> {
     case "clips": return recordingClips(task.pcm, task.cuts);
     case "fit": return fit(task.script, task.clips, task.rate, (pcm, rate, tempo) => new Promise(done => { converted = done; page.postMessage({ pcm, rate, tempo }); }), task.slowest);
     case "mix": return mix(task.time, task.lines, task.music, task.volume).buffer;
-    case "script":
+    case "script": {
       await Promise.all([[600, font600], [800, font800]].map(async ([weight, url]) => page.fonts.add(await new FontFace(`VideoSans${weight}`, `url(${url})`).load())));
-      surface = new OffscreenCanvas(LEBAR, TINGGI);
-      draw = buatPelukis(surface.getContext("2d")!, task.script, task.time, task.icons);
+      const { width, height } = ukuranVideo(task.orientation);
+      surface = new OffscreenCanvas(width, height);
+      draw = buatPelukis(surface.getContext("2d")!, task.script, task.time, task.icons, task.visual);
       return null;
+    }
     case "frames": {
       const frames: Blob[] = [];
       for (let f = task.from; f < task.to; f++) {

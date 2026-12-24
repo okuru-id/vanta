@@ -12,12 +12,16 @@ const BERWAJAH = /[🤖👽👾💀☠🧸🎃🤡👹👺🌝🌚🌞🌛🌜�
 const TERBUKA = ['bukit', 'laut', 'rimba', 'gurun', 'kota', 'awan'], GELAP = ['angkasa', 'sirkuit', 'abstrak'];
 const TANAH = 1430;   // garis kaki pemain, di atas subtitle
 
-export function buatFilm({ g, W, H, P, ikon, alam, pilih, tetap, tampak, gradien, bulat, garis, tulis, hiasan, PEMANDANGAN, kini }) {
-  const arah = pilih(2, 'arah');
+export function buatFilm({ g, W, H, ruang, P, ikon, alam, pilih, tetap, tampak, gradien, bulat, garis, tulis, hiasan, PEMANDANGAN, kini }) {
+  const arah = pilih(2, 'arah'), horizontal = W > H;
+  // Koordinat gerak pemain bertumpu pada x=540 dan garis tanah yang sama.
+  // Di layar lebar kamera juga melihat ruang di kiri dan kanan lintasan awal.
+  const ekstra = (W / ruang.skala - 1080) / 2;
+  const pusatY = (1150 - ruang.atas) * ruang.skala;
   const penuh = (warna, a) => tampak(a, () => { g.fillStyle = warna; g.fillRect(-60, -60, W + 120, H + 120); });
-  const tepian = g.createRadialGradient(W / 2, 960, 560, W / 2, 960, 1180);
+  const tepian = g.createRadialGradient(W / 2, H / 2, 560, W / 2, H / 2, 1180);
   tepian.addColorStop(0, 'rgba(3,6,16,0)'); tepian.addColorStop(1, 'rgba(3,6,16,.72)');
-  const lantai = g.createLinearGradient(0, 1380, 0, 1620); lantai.addColorStop(0, 'rgba(3,6,16,0)'); lantai.addColorStop(1, 'rgba(3,6,16,.62)');
+  const lantai = g.createLinearGradient(0, horizontal ? 750 : 1380, 0, horizontal ? 995 : 1620); lantai.addColorStop(0, 'rgba(3,6,16,0)'); lantai.addColorStop(1, 'rgba(3,6,16,.62)');
   const gelapkan = c => { for (const w of [tepian, lantai]) { c.fillStyle = w; c.fillRect(0, 0, W, H); } };
   // Dua gradien selayar itu mahal, jadi dilukis sekali lalu ditempel di setiap gambar.
   const bayang = typeof OffscreenCanvas === 'undefined' ? null : new OffscreenCanvas(W, H);
@@ -25,13 +29,13 @@ export function buatFilm({ g, W, H, P, ikon, alam, pilih, tetap, tampak, gradien
   const pendar = (x, y, r, warna, a) => { if (a > 0) tampak(a, () => { const q = g.createRadialGradient(x, y, 0, x, y, r); q.addColorStop(0, warna); q.addColorStop(.45, warna + '88'); q.addColorStop(1, warna + '00'); g.fillStyle = q; g.fillRect(x - r, y - r, r * 2, r * 2); }); };
 
   const CUACA = {
-    kabut(t) { for (let n = 0; n < 7; n++) { const x = (tetap(n) * 1900 + t * (18 + n * 6)) % 1900 - 400, y = 900 + tetap(n + 9) * 620; tampak(.13, () => { g.beginPath(); g.ellipse(x, y, 420, 110, 0, 0, TAU); g.fillStyle = '#FFFFFF'; g.fill(); }); } },
-    hujan(t) { g.beginPath(); for (let n = 0; n < 90; n++) { const z = (tetap(n) + t * (1.3 + tetap(n + 200) * .7)) % 1, x = tetap(n + 400) * 1300 + z * -160, y = z * (H + 200) - 100; g.moveTo(x, y); g.lineTo(x - 8, y + 62); } g.strokeStyle = 'rgba(214,232,255,.62)'; g.lineWidth = 4; g.lineCap = 'round'; g.stroke(); },
+    kabut(t) { for (let n = 0; n < 7; n++) { const x = (tetap(n) * (W + 820) + t * (18 + n * 6)) % (W + 820) - 400, y = (900 + tetap(n + 9) * 620) * H / 1920; tampak(.13, () => { g.beginPath(); g.ellipse(x, y, 420, 110, 0, 0, TAU); g.fillStyle = '#FFFFFF'; g.fill(); }); } },
+    hujan(t) { g.beginPath(); for (let n = 0; n < 90; n++) { const z = (tetap(n) + t * (1.3 + tetap(n + 200) * .7)) % 1, x = tetap(n + 400) * (W + 220) - z * 160, y = z * (H + 200) - 100; g.moveTo(x, y); g.lineTo(x - 8, y + 62); } g.strokeStyle = 'rgba(214,232,255,.62)'; g.lineWidth = 4; g.lineCap = 'round'; g.stroke(); },
     salju(t) { for (let n = 0; n < 60; n++) { const z = (tetap(n) + t * (.07 + tetap(n + 200) * .08)) % 1; bulat((tetap(n + 400) * W + sin(t + n) * 40 + W) % W, z * H, 4 + tetap(n + 7) * 9, 'rgba(255,255,255,.8)'); } },
-    debu(t) { for (let n = 0; n < 40; n++) { const z = (tetap(n) + t * (.25 + tetap(n + 200) * .3)) % 1; bulat(z * (W + 200) - 100, 700 + tetap(n + 400) * 900 + sin(t * 2 + n) * 30, 4 + tetap(n + 7) * 12, 'rgba(255,232,196,.4)'); } },
-    bara(t) { for (let n = 0; n < 40; n++) { const z = (tetap(n) + t * (.14 + tetap(n + 200) * .16)) % 1; tampak(sin(z * Math.PI), () => bulat(tetap(n + 400) * W + sin(t * 2 + n) * 50, H - z * 1500, 4 + tetap(n + 7) * 8, n % 2 ? '#FFB04A' : '#FF7038')); } },
-    gelembung(t) { for (let n = 0; n < 26; n++) { const z = (tetap(n) + t * (.09 + tetap(n + 200) * .1)) % 1; g.beginPath(); g.arc(tetap(n + 400) * W + sin(t * 1.5 + n) * 30, H - z * 1900, 7 + tetap(n + 7) * 22, 0, TAU); g.strokeStyle = 'rgba(255,255,255,.55)'; g.lineWidth = 4; g.stroke(); } },
-    kilau(t) { for (let n = 0; n < 34; n++) { const z = (tetap(n) + t * .06) % 1; tampak(sin(z * Math.PI) * (.45 + .45 * sin(t * 3 + n)), () => bulat(tetap(n + 400) * W, 1700 - z * 1300, 4 + tetap(n + 7) * 9, '#FFEFB0')); } },
+    debu(t) { for (let n = 0; n < 40; n++) { const z = (tetap(n) + t * (.25 + tetap(n + 200) * .3)) % 1; bulat(z * (W + 200) - 100, (700 + tetap(n + 400) * 900) * H / 1920 + sin(t * 2 + n) * 30, 4 + tetap(n + 7) * 12, 'rgba(255,232,196,.4)'); } },
+    bara(t) { for (let n = 0; n < 40; n++) { const z = (tetap(n) + t * (.14 + tetap(n + 200) * .16)) % 1; tampak(sin(z * Math.PI), () => bulat(tetap(n + 400) * W + sin(t * 2 + n) * 50, H - z * (H - 420 * ruang.skala), 4 + tetap(n + 7) * 8, n % 2 ? '#FFB04A' : '#FF7038')); } },
+    gelembung(t) { for (let n = 0; n < 26; n++) { const z = (tetap(n) + t * (.09 + tetap(n + 200) * .1)) % 1; g.beginPath(); g.arc(tetap(n + 400) * W + sin(t * 1.5 + n) * 30, H - z * (H - 20), 7 + tetap(n + 7) * 22, 0, TAU); g.strokeStyle = 'rgba(255,255,255,.55)'; g.lineWidth = 4; g.stroke(); } },
+    kilau(t) { for (let n = 0; n < 34; n++) { const z = (tetap(n) + t * .06) % 1; tampak(sin(z * Math.PI) * (.45 + .45 * sin(t * 3 + n)), () => bulat(tetap(n + 400) * W, (1700 - z * 1300) * H / 1920, 4 + tetap(n + 7) * 9, '#FFEFB0')); } },
   };
 
   /** Pemandangan dengan langit dan lampu menurut waktu adegan. */
@@ -40,7 +44,7 @@ export function buatFilm({ g, W, H, P, ikon, alam, pilih, tetap, tampak, gradien
     alam.udara = c.udara || P.udara;
     alam.surya = /[☀🌞🌙🌕🌝🌅🌇]/u.test(`${e}${ikon1}`) ? null : cahaya === 'malam' ? '#FFFFF0' : alam.udara[2];
     if (!['air', 'tanah', 'ruang'].includes(tempat)) gradien(GELAP.includes(tempat) ? CAHAYA.malam.udara : [...alam.udara, alam.udara[2]]);
-    if (terbuka && cahaya === 'malam') for (let n = 0; n < 50; n++) bulat(tetap(n) * W, tetap(n + 200) * 1000, 1.5 + tetap(n + 400) * 3, `rgba(255,255,255,${.3 + .5 * Math.abs(sin(t * .8 + n))})`);
+    if (terbuka && cahaya === 'malam') for (let n = 0; n < 50; n++) bulat(tetap(n) * W, tetap(n + 200) * 1000 * H / 1920, 1.5 + tetap(n + 400) * 3, `rgba(255,255,255,${.3 + .5 * Math.abs(sin(t * .8 + n))})`);
     (PEMANDANGAN[tempat] || PEMANDANGAN.bukit)(t);
     if (c.nuansa) { g.save(); g.globalCompositeOperation = 'multiply'; g.fillStyle = c.nuansa; g.fillRect(0, 0, W, H); g.restore(); }
     alam.udara = P.udara; alam.surya = P.udara[2];
@@ -54,15 +58,28 @@ export function buatFilm({ g, W, H, P, ikon, alam, pilih, tetap, tampak, gradien
     const variasi = pilih(3, a.jenis + 'kamera'), k = halus(t / d), [z0, z1] = variasi === 1 ? [z[1], z[0]] : z;
     const zoom = campur(z0, z1, k), geser = sisi + (variasi === 2 ? (k - .5) * 70 : 0);
     const gx = sin(t * .9) * 5 + sin(t * 47) * guncang, gy = cos(t * .7) * 5 + cos(t * 39) * guncang;
-    const kamera = (s, jauh) => { g.translate(W / 2 + geser * jauh + gx * jauh, 1150 + naik + gy * jauh); g.scale(s, s); g.translate(-W / 2, -1150); };
+    const kamera = (s, jauh) => {
+      const dx = (geser + gx) * jauh, dy = naik * (horizontal ? .4 : 1) + gy * jauh;
+      // Latar harus menutupi layar juga saat kamera bergeser atau bergetar.
+      if (jauh < 1) s = Math.max(s, 1 + Math.abs(dx) / (W / 2), 1 + dy / pusatY, 1 - dy / (H - pusatY));
+      g.translate(W / 2 + dx, pusatY + dy);
+      g.scale(s, s);
+      g.translate(-W / 2, -pusatY);
+    };
     g.save(); if (arah) { g.translate(W, 0); g.scale(-1, 1); }
     g.save(); kamera(1.06 + (zoom - 1) * .5, .4); alam.lari = lari; lokasi(a, t); alam.lari = 0; g.restore();
     penuh('#03060F', redup);
-    g.save(); kamera(zoom, 1); main(); g.restore();
+    g.save(); kamera(zoom, 1);
+    if (horizontal) { g.translate(W / 2, pusatY); g.scale(ruang.skala, ruang.skala); g.translate(-540, -1150); }
+    main(); g.restore();
     CUACA[a.cuaca]?.(t);
     g.restore();
     if (bayang) g.drawImage(bayang, 0, 0); else gelapkan(g);
-    if (a.lokasi) tampak(jepit((t - .3) / .3) * jepit((4 - t) / .5), () => { garis(84, 212, 84, 262, PUTIH, 7); tulis(a.lokasi.slice(0, Math.max(1, Math.floor((t - .3) * 26))), 112, 237, 880, { ukuran: 48, warna: PUTIH, rata: 'left', tepi: 12 }); });
+    if (a.lokasi) tampak(jepit((t - .3) / .3) * jepit((4 - t) / .5), () => {
+      const y = horizontal ? 120 : 237;
+      garis(84, y - 25, 84, y + 25, PUTIH, 7);
+      tulis(a.lokasi.slice(0, Math.max(1, Math.floor((t - .3) * 26))), 112, y, horizontal ? 1320 : 880, { ukuran: 48, warna: PUTIH, rata: 'left', tepi: 12 });
+    });
   }
 
   /** Mata dan mulut untuk tokoh benda, supaya perasaannya terlihat. `rasa`: 1 senang, 0 biasa, -1 takut. */
@@ -90,35 +107,36 @@ export function buatFilm({ g, W, H, P, ikon, alam, pilih, tetap, tampak, gradien
   }
   const cincin = (x, y, z, warna = '#FFFFFF') => { if (z > 0 && z < 1) tampak((1 - z) * .85, () => { g.beginPath(); g.arc(x, y, 90 + z * 520, 0, TAU); g.strokeStyle = warna; g.lineWidth = 26 * (1 - z) + 2; g.stroke(); }); };
   const redam = (t, saat, kuat) => t > saat ? kuat * Math.exp((saat - t) * 5) : 0;
-  const tibaDi = (t, x, lama = 1.7) => { const k = halus(t / lama); return { x: campur(W + 380, x, k), gerak: jepit((1 - k) * 6) }; };
+  const tibaDi = (t, x, lama = 1.7) => { const k = halus(t / lama); return { x: campur(1460 + ekstra, x, k), gerak: jepit((1 - k) * 6) }; };
 
   const LUKIS = {
     bukaan: [(a, t, d) => {
       const k = halus(t / d);
-      bidikan(a, t, d, { z: [1.32, 1.02], naik: (1 - k) * 170 }, () => pemain(a.ikon, campur(930, 560, k), TANAH, 250, { gerak: 1, rasa: 0 }));
+      bidikan(a, t, d, { z: [1.32, 1.02], naik: (1 - k) * 170 }, () => pemain(a.ikon, campur(930 + ekstra * .6, 560, k), TANAH, 250, { gerak: 1, rasa: 0 }));
       const m = halus((t - .5) / 1.1), s = 1 + t * .008;
-      tampak(m, () => { g.translate(W / 2, 560); g.scale(s, s); tulis(a.judul, 0, 0, 900, { ukuran: 158, tebal: 800, baris: 3, spasi: 1.06, warna: PUTIH, tepi: 20 }); });
+      tampak(m, () => { g.translate(W / 2, horizontal ? 316 : 560); g.scale(s, s); tulis(a.judul, 0, 0, horizontal ? 1530 : 900, { ukuran: horizontal ? 140 : 158, tebal: 800, baris: horizontal ? 2 : 3, spasi: 1.06, warna: PUTIH, tepi: 20 }); });
     }],
     tokoh: [(a, t, d) => bidikan(a, t, d, { z: [1, 1.2] }, () => {
-      pemain(a.ikon1, 190, TANAH - 45, 270); pemain(a.ikon2, 900, TANAH - 45, 270);
+      pemain(a.ikon1, 190 - ekstra * .44, TANAH - 45, 270); pemain(a.ikon2, 900 + ekstra * .44, TANAH - 45, 270);
       const { x, gerak } = tibaDi(t, 540); pemain(a.ikon, x, TANAH + 15, 580, { gerak, rasa: .6 });
     })],
     pemicu: [(a, t, d, jawab) => {
       // Tampak kecil di kejauhan, membesar, lalu tiba tepat saat kalimat kedua mulai.
       const k = jepit((t - .3) / (jawab - .3)), dekat = k * k * k, kena = halus((t - jawab) / .35);
       bidikan(a, t, d, { z: [1, 1.12], guncang: redam(t, jawab, 16), redup: dekat * .18 }, () => {
-        const x = campur(150, 330, dekat), y = campur(760, MELAYANG.includes(watakDari(a.ikon1)) ? 1130 : TANAH - 40, dekat);
+        const x = campur(150 - ekstra * .55, 330 - ekstra * .12, dekat), y = campur(760, MELAYANG.includes(watakDari(a.ikon1)) ? 1130 : TANAH - 40, dekat);
         pendar(x, y - 200, 240 + dekat * 420 + sin(t * 3) * 14, P.aksen[1], .5 + dekat * .35);
         pemain(a.ikon1, x, y, campur(130, 460, dekat)); cincin(x + 60, y - 180, (t - jawab) / .8);
-        const lompat = jepit((t - jawab) / .55); pemain(a.ikon, 740 + kena * 95, TANAH + 10 - sin(lompat * Math.PI) * 170, 400, { rasa: t < jawab - .8 ? 0 : -1, r: kena * .13 * (1 - halus((t - jawab - 1) / .8)), gepeng: 1 - .16 * sin(jepit((t - jawab - .5) / .3) * Math.PI) });
+        const lompat = jepit((t - jawab) / .55); pemain(a.ikon, 740 + ekstra * .12 + kena * 95, TANAH + 10 - sin(lompat * Math.PI) * 170, 400, { rasa: t < jawab - .8 ? 0 : -1, r: kena * .13 * (1 - halus((t - jawab - 1) / .8)), gepeng: 1 - .16 * sin(jepit((t - jawab - .5) / .3) * Math.PI) });
       });
     }],
     perjalanan: [(a, t, d, jawab) => bidikan(a, t, d, { z: [1.06, 1.14], lari: -t * 32 }, () => {
-      for (let n = 0; n < 12; n++) { const x = (tetap(n) * 1800 + t * (900 + tetap(n + 20) * 700)) % 1800 - 400, y = 560 + tetap(n + 40) * 800; garis(x, y, x + 180, y, 'rgba(255,255,255,.16)', 6); }
-      [[a.ikon1, .5, jawab + .2], [a.ikon2, jawab - .3, d]].forEach(([e, dari, sampai]) => { const k = (t - dari) / (sampai - dari); if (k > 0 && k < 1) pemain(e, campur(-260, W + 260, k), TANAH - (MELAYANG.includes(watakDari(e)) ? 480 : 75), 330); });
+      const lintasan = 1800 + 2 * ekstra;
+      for (let n = 0; n < 12; n++) { const x = (tetap(n) * lintasan + t * (900 + tetap(n + 20) * 700)) % lintasan - 400 - ekstra, y = 560 + tetap(n + 40) * 800; garis(x, y, x + 180, y, 'rgba(255,255,255,.16)', 6); }
+      [[a.ikon1, .5, jawab + .2], [a.ikon2, jawab - .3, d]].forEach(([e, dari, sampai]) => { const k = (t - dari) / (sampai - dari); if (k > 0 && k < 1) pemain(e, campur(-260 - ekstra, 1340 + ekstra, k), TANAH - (MELAYANG.includes(watakDari(e)) ? 480 : 75), 330); });
       const { x } = tibaDi(t, 540, 1.3), pergi = halus((t - d + .75) / .9);
-      pemain(a.ikon, x + sin(t * .8) * 45 - pergi * 900, TANAH + 15, 440, { gerak: 1, r: -.07, rasa: .3 });
-      for (let n = 0; n < 3; n++) { const x2 = (n * 900 + t * 1500) % 2700 - 700; tampak(.5, () => { g.beginPath(); g.ellipse(x2, 1840, 360, 170 + tetap(n) * 90, 0, 0, TAU); g.fillStyle = '#04070F'; g.fill(); }); }
+      pemain(a.ikon, x + sin(t * .8) * 45 - pergi * (900 + ekstra), TANAH + 15, 440, { gerak: 1, r: -.07, rasa: .3 });
+      for (let n = 0; n < 3; n++) { const x2 = (n * (lintasan + 900) / 3 + t * 1500) % (lintasan + 900) - 700 - ekstra; tampak(.5, () => { g.beginPath(); g.ellipse(x2, 1840, 360, 170 + tetap(n) * 90, 0, 0, TAU); g.fillStyle = '#04070F'; g.fill(); }); }
     })],
     rintangan: [(a, t, d, jawab) => {
       // Dua terjangan setelah kalimat kedua mulai; lawan terdorong setiap kali kena.
@@ -142,28 +160,32 @@ export function buatFilm({ g, W, H, P, ikon, alam, pilih, tetap, tampak, gradien
       penuh('#FFFFFF', sudah ? 1 - (t - saat) / .65 : (t - saat + .22) / .22);
     }],
     dunia: [(a, t, d) => bidikan(a, t, d, { z: [1.2, 1.04], sisi: campur(-90, 90, halus(t / d)) }, () => {
-      [[a.ikon3, 330, TANAH - 150, 220, .4], [a.ikon1, 175, TANAH - 20, 290, .45], [a.ikon2, 915, TANAH - 20, 290, .62]].forEach(([e, x, y, u, bagian], i) => {
-        const k = (t - .5 - i * d * bagian * .3) / .8; pemain(e, x + (i ? 0 : 420), y, u, { skala: lenting(jepit(k)) });
+      [[a.ikon3, 330, TANAH - 150, 220, .4], [a.ikon1, 175 - ekstra * .5, TANAH - 20, 290, .45], [a.ikon2, 915 + ekstra * .5, TANAH - 20, 290, .62]].forEach(([e, x, y, u, bagian], i) => {
+        const k = (t - .5 - i * d * bagian * .3) / .8; pemain(e, x + (i ? 0 : 420 + ekstra * .2), y, u, { skala: lenting(jepit(k)) });
       });
       const { x, gerak } = tibaDi(t, 540, 1.5); pemain(a.ikon, x, TANAH + 20, 430, { gerak, rasa: 1 });
     })],
     akhir: [(a, t, d) => {
       const k = halus(t / d), m = halus((t - .8) / 1), n = halus((t - d * .45) / .9);
-      bidikan(a, t, d, { z: [1.12, 1.02], naik: k * 60 }, () => pemain(a.ikon, campur(760, 470, k), campur(TANAH + 10, 1330, k), campur(450, 130, k), { gerak: 1, rasa: 1 }));
+      bidikan(a, t, d, { z: [1.12, 1.02], naik: k * 60 }, () => pemain(a.ikon, campur(760 + ekstra * .45, 470, k), campur(TANAH + 10, 1330, k), campur(450, 130, k), { gerak: 1, rasa: 1 }));
       penuh('#03060F', halus((t - d + 1.4) / 1.3) * .92);
-      tampak(m, () => tulis(a.istilah, 540, 500, 900, { ukuran: 136, tebal: 800, baris: 2, spasi: 1.04, warna: PUTIH, tepi: 18 }));
-      tampak(n, () => { garis(540 - 90 * n, 662, 540 + 90 * n, 662, PUTIH, 5); tulis(a.ringkas, 540, 750, 860, { ukuran: 56, baris: 2, warna: PUTIH, tepi: 12 }); });
+      tampak(m, () => tulis(a.istilah, W / 2, horizontal ? 254 : 500, horizontal ? 1500 : 900, { ukuran: horizontal ? 114 : 136, tebal: 800, baris: 2, spasi: 1.04, warna: PUTIH, tepi: 18 }));
+      tampak(n, () => {
+        const y = horizontal ? 390 : 662;
+        garis(W / 2 - 90 * n, y, W / 2 + 90 * n, y, PUTIH, 5);
+        tulis(a.ringkas, W / 2, y + 88, horizontal ? 1470 : 860, { ukuran: 56, baris: 2, warna: PUTIH, tepi: 12 });
+      });
     }],
   };
 
   // Potongan langsung untuk yang mengejutkan, larut untuk yang mengalir, gelap untuk pergantian babak.
   const SAMBUNG = { tokoh: 'gelap', pemicu: 'potong', perjalanan: 'larut', rintangan: 'potong', puncak: 'potong', dunia: 'larut', akhir: 'gelap' };
-  function sambung(i, t, satu, total) {
-    const cara = i ? SAMBUNG[['bukaan', ...Object.keys(SAMBUNG)][i]] : '';
+  function sambung(i, jenis, t, satu, total) {
+    const cara = i ? SAMBUNG[jenis] : '';
     if (cara === 'gelap' && t < .8) { satu(t < .4 ? i - 1 : i); penuh('#000000', 1 - Math.abs(t - .4) / .4); }
     else if (cara === 'larut' && t < .6) { satu(i - 1); tampak(t / .6, () => satu(i)); }
     else satu(i);
-    const pita = campur(330, 118, halus(total / 1.2)); g.fillStyle = '#000'; g.fillRect(0, 0, W, pita); g.fillRect(0, H - pita, W, pita);
+    const pita = campur(horizontal ? 138 : 330, horizontal ? 36 : 118, halus(total / 1.2)); g.fillStyle = '#000'; g.fillRect(0, 0, W, pita); g.fillRect(0, H - pita, W, pita);
   }
   return { LUKIS, sambung };
 }

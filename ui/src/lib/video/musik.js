@@ -25,8 +25,9 @@ const BAWAAN = {
 /** Susunan tanpa AI: suasana menurut tema video, nada dasar dan tempo sedikit berbeda per naskah. */
 export function musikBawaan(naskah) {
   const [suasana, tempo, dasar, tangga, akor, melodiA, melodiB, suara, alas, bas, perkusi, kick, snare, hat] = BAWAAN[naskah.gaya.tema] ?? BAWAAN.langit;
+  const energi = KERANGKA[naskah.kerangka]?.film ? '22344532' : '32344342', n = naskah.adegan.length;
   const benih = acakDari(naskah.adegan.map(a => a.narasi1).join(''));
-  return { suasana, tempo: tempo - 4 + benih % 9, dasar: DASAR[(DASAR.indexOf(dasar) + benih % 5) % 12], tangga, akor, melodiA, melodiB, suara, alas, bas, perkusi, kick, snare, hat, energi: KERANGKA[naskah.kerangka]?.film ? '2 2 3 4 4 5 3 2' : '3 2 3 4 4 3 4 2' };
+  return { suasana, tempo: tempo - 4 + benih % 9, dasar: DASAR[(DASAR.indexOf(dasar) + benih % 5) % 12], tangga, akor, melodiA, melodiB, suara, alas, bas, perkusi, kick, snare, hat, energi: Array.from({ length: n }, (_, i) => energi[Math.round(i * 7 / (n - 1))]).join(' ') };
 }
 
 const kata = v => (Array.isArray(v) ? v.join(' ') : String(v ?? '')).replace(/[’‘`]/g, "'").replace(/\|/g, ' ').trim();
@@ -42,14 +43,15 @@ export function rapikanMusik(mentah, cadangan) {
   const deret = (k, cocok, min, maks, aturan) => { const isi = kata(asal[k]).split(/[\s]+/); pakai(k, isi.length >= min && isi.length <= maks && isi.every(x => cocok.test(x)) ? isi.join(' ') : null, aturan); };
   deret('akor', /^[1-7]$/, 4, 8, 'harus 4 sampai 8 angka 1-7 dipisah spasi');
   for (const k of ['melodiA', 'melodiB']) deret(k, NOT, 16, 16, 'harus tepat 16 tanda dipisah spasi: angka 1-7 (boleh diikuti \' atau ,), - atau titik');
-  deret('energi', /^[1-5]$/, 8, 8, 'harus tepat 8 angka 1-5 dipisah spasi');
+  const n = cadangan.energi.split(' ').length;
+  deret('energi', /^[1-5]$/, n, n, `harus tepat ${n} angka 1-5 dipisah spasi`);
   for (const k of ['kick', 'snare', 'hat']) { const isi = kata(asal[k]).replace(/\s/g, '').toLowerCase(); pakai(k, /^[x.]{16}$/.test(isi) ? isi : null, 'harus tepat 16 tanda x atau titik'); }
   return { musik, masalah };
 }
 
 const daftar = d => Object.entries(d).map(([k, v]) => v ? `${k} (${v})` : k).join('; ');
 /** Penjelasan setiap kolom; juga ditempelkan ke perintah salin-tempel. */
-export const ATURAN_MUSIK = `Musik ini diputar pelan di bawah narasi. Penonton harus bisa menebak suasana topiknya dari musiknya saja.
+export const aturanMusik = adegan => `Musik ini diputar pelan di bawah narasi. Penonton harus bisa menebak suasana topiknya dari musiknya saja.
 - Tentukan dulu perasaan cerita ini, lalu pilih tempo, tangga nada, dan alat musik yang mendukungnya. Jangan memilih musik ceria untuk topik sedih, bahaya, atau kematian.
 - melodiA adalah motif pendek yang mudah diingat dan memberi ruang: sekitar sepertiga tandanya diam atau ditahan. melodiB menjawabnya dan berakhir di nada 1.
 - energi mengikuti cerita: naik menuju kejutan atau puncak, turun di bagian sedih atau penutup. Jangan rata.
@@ -66,7 +68,7 @@ alas: latar akor, salah satu dari: ${daftar(ALAS)}
 bas: salah satu dari: ${daftar(BAS)}
 perkusi: salah satu dari: ${daftar(PERKUSI)}
 kick, snare, hat: pola satu birama, masing-masing tepat 16 tanda tanpa spasi, x = dipukul, . = diam; tetap diisi walau perkusi tanpa
-energi: tepat 8 angka 1-5 dipisah spasi, satu per adegan. 1 = alas saja, 2 = tambah melodi, 3 = tambah bas dan hat, 4 = tambah kick dan snare, 5 = puncak penuh`;
+energi: tepat ${adegan} angka 1-5 dipisah spasi, satu per adegan. 1 = alas saja, 2 = tambah melodi, 3 = tambah bas dan hat, 4 = tambah kick dan snare, 5 = puncak penuh`;
 
 const teks = { type: 'string' }, pilihan = d => ({ type: 'string', enum: Object.keys(d) });
 const KOLOM = { suasana: teks, tempo: { type: 'number' }, dasar: pilihan(PILIHAN.dasar), tangga: pilihan(TANGGA), akor: teks, melodiA: teks, melodiB: teks, suara: pilihan(SUARA), alas: pilihan(ALAS), bas: pilihan(BAS), perkusi: pilihan(PERKUSI), kick: teks, snare: teks, hat: teks, energi: teks };
@@ -75,7 +77,7 @@ export function buatPerintahMusik(topik, naskah, hindari = []) {
   const cerita = naskah.adegan.map((a, i) => `${i + 1}. ${a.narasi1} ${a.narasi2}`).join('\n');
   return {
     sistem: 'Anda komponis musik latar untuk video pendek berbahasa Indonesia. Anda menulis lembar musik sebagai JSON; mesin yang memainkannya. Jawab hanya dengan satu objek JSON yang memuat semua kolom yang diminta.',
-    pengguna: `Susun musik latar untuk video ini.\nTopik: ${topik}\nCerita per adegan:\n${cerita}\n\n${ATURAN_MUSIK}${
+    pengguna: `Susun musik latar untuk video ini.\nTopik: ${topik}\nCerita per adegan:\n${cerita}\n\n${aturanMusik(naskah.adegan.length)}${
       hindari.length ? `\n\nMusik video sebelumnya berikut ini jangan diulang; buat yang terdengar jelas berbeda selama tetap cocok:\n${hindari.map(h => '- ' + h).join('\n')}` : ''}
 
 Jawab hanya dengan satu objek JSON yang memuat semua kolom di atas.`,

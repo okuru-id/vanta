@@ -1,7 +1,7 @@
 // Suara narasi: ElevenLabs lebih dulu, Supertonic bila kuotanya habis. Tanpa impor Tauri atau
 // alias "@", supaya bisa diuji langsung dengan Node (scripts/check-video.mjs).
-import { TARGET, susunWaktu, type Waktu } from "./mesin.js";
-import type { Naskah } from "./skema.js";
+import { susunWaktu, type Waktu } from "./mesin.js";
+import { durasiNaskah, type Naskah } from "./skema.js";
 
 export type Engine = "elevenlabs" | "supertonic" | "recording";
 export const SR = 44100;
@@ -193,7 +193,7 @@ export function recordingClips(pcm: Int16Array, cuts: number[]) {
   });
 }
 
-/** Satu tempo untuk semua kalimat agar narasi pas di 60 detik, dalam batas yang masih natural. */
+/** Satu tempo untuk semua kalimat agar narasi pas di durasi videonya, dalam batas yang masih natural. */
 export async function fit(script: Naskah, clips: ArrayBuffer[], rate: number, convert: Convert, slowest = .9) {
   const trimmed = clips.map((clip, i) => {
     const a = trim(toFloat(clip), rate);
@@ -201,7 +201,7 @@ export async function fit(script: Naskah, clips: ArrayBuffer[], rate: number, co
     return a;
   });
   const spoken = trimmed.reduce((sum, a) => sum + a.length / rate, 0);
-  const tempo = Math.max(slowest, Math.min(1.22, spoken / (TARGET - script.adegan.length * .78)));
+  const tempo = Math.max(slowest, Math.min(1.22, spoken / (durasiNaskah(script) - script.adegan.length * .78)));
   const lines: Float32Array[] = [];
   for (const a of trimmed) lines.push(level(toFloat(await convert(toInt(a), rate, tempo))));
   const seconds = script.adegan.map((_, i) => [lines[i * 2].length / SR, lines[i * 2 + 1].length / SR]);

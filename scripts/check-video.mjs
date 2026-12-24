@@ -1,15 +1,15 @@
 // Uji menu Video tanpa kunci API, internet, atau FFmpeg: `node scripts/check-video.mjs`.
 import assert from "node:assert/strict";
-import { CONTOH, CONTOH_FILM, JENIS, KERANGKA, TEMA, bacaRencana, buatPerintah, rapikan } from "../ui/src/lib/video/skema.js";
-import { buatPelukis, daftarIkon, waktuPerkiraan } from "../ui/src/lib/video/mesin.js";
+import { CONTOH, CONTOH_FILM, DURASI, JENIS, KERANGKA, TEMA, bacaRencana, buatPerintah, durasiNaskah, jenisAdegan, jumlahAdegan, rapikan } from "../ui/src/lib/video/skema.js";
+import { buatPelukis, daftarIkon, ukuranVideo, waktuPerkiraan } from "../ui/src/lib/video/mesin.js";
 import { pose, watakDari } from "../ui/src/lib/video/gerak.js";
 import { QUOTA, SR, cutRecording, fit, mix, pronounce, recordingClips, speakAll, spellNumbers, subtitles, voiceText } from "../ui/src/lib/video/audio.ts";
-import { ATURAN_MUSIK, musikBawaan, rapikanMusik } from "../ui/src/lib/video/musik.js";
+import { aturanMusik, musikBawaan, rapikanMusik } from "../ui/src/lib/video/musik.js";
 import { begin, end, readPartial, running, tail } from "../ui/src/lib/video/progress.ts";
 import { writeMusic, writeScene, writeScript } from "../ui/src/lib/video/script.ts";
 
 const topic = { topik: CONTOH.topik, kerangka: "penjelasan", penonton: "Umum" };
-const order = KERANGKA.penjelasan.adegan.map(a => a[0]);
+const order = jenisAdegan("penjelasan");
 
 // Jawaban dengan gaya berbeda menghasilkan urutan adegan yang sama; pelanggaran diperbaiki AI.
 const long = structuredClone(CONTOH.isi);
@@ -69,6 +69,34 @@ const pastedAnswer = { tema: "mint", latar: "sel", ...Object.fromEntries(Object.
 assert.deepEqual(rapikan(pastedAnswer, "otomatis").naskah.adegan.map(a => a.jenis), kinds);
 assert.match(buatPerintah(auto).pengguna, /"jenis"/);
 
+// Revisi naskah penuh: komentar dan isi lama ikut saat merencanakan, menulis, dan memperbaiki.
+{
+  const naskah = rapikan(CONTOH.isi, "penjelasan").naskah;
+  naskah.adegan[0].judul1 = "Pembuka yang saya edit";
+  const komentar = "Pertahankan pembuka.\nBeri contoh baru di akhir.", revisi = { komentar: `  ${komentar}  `, naskah };
+  const periksa = text => {
+    assert.ok(text.includes(komentar) && !text.includes(revisi.komentar));
+    assert.ok(text.includes(naskah.adegan[0].judul1) && text.includes(naskah.adegan.at(-1).narasi2));
+  };
+  const sent = [], replies = [JSON.stringify(plan), "rusak", JSON.stringify(fill(kinds))];
+  const revised = await writeScript({ ...auto, revisi }, async (_, messages) => {
+    sent.push(messages);
+    return replies.shift();
+  }, () => {});
+  assert.equal(sent.length, 3);
+  for (const messages of sent) periksa(messages[0].content);
+  assert.ok(sent[1].at(-1).content.includes(komentar));
+  assert.deepEqual(revised.adegan.map(a => a.jenis), kinds);
+  assert.equal(naskah.adegan[0].judul1, "Pembuka yang saya edit");
+  // Salin perintah serta perubahan kerangka dan durasi tetap memakai format yang baru.
+  periksa(buatPerintah({ ...auto, revisi }).pengguna);
+  const film = buatPerintah({ ...topic, kerangka: "proses", durasi: 30, revisi });
+  periksa(film.pengguna);
+  assert.match(film.sistem, /skenario film pendek/);
+  assert.equal(film.pengguna.match(/^  adegan\d+ \[/gm).length, 4);
+  assert.deepEqual(buatPerintah({ ...topic, revisi: { naskah, komentar: " \n " } }), buatPerintah(topic));
+}
+
 // Proses = film: semua adegannya bidikan, pilihan yang salah dikembalikan ke AI, dan narasinya bukan penjelasan.
 const movie = rapikan(CONTOH_FILM.isi, "proses");
 assert.deepEqual([...movie.masalah, ...movie.fatal], []);
@@ -81,22 +109,76 @@ const old = { kerangka: "proses", gaya: { tema: "hutan", latar: "laut", acak: 3 
 assert.deepEqual(rapikan(structuredClone(old), "proses", { paksa: true }).naskah, old);
 // Semua gambar film bisa dilukis di setiap tempat, cahaya, dan cuaca tanpa angka rusak dan tanpa save yang tertinggal.
 {
-  let depth = 0;
+  let depth = 0, paths, texts;
   const { LATAR, CAHAYA, CUACA } = await import("../ui/src/lib/video/skema.js"), stop = { addColorStop() {} };
-  const g = new Proxy({ globalAlpha: 1 }, { get: (o, k) => k in o ? o[k] : (...args) => {
+  assert.deepEqual(ukuranVideo(), { width: 1080, height: 1920 });
+  assert.deepEqual(ukuranVideo("vertical"), ukuranVideo());
+  assert.deepEqual(ukuranVideo("horizontal"), { width: 1920, height: 1080 });
+  const g = new Proxy({ globalAlpha: 1, canvas: ukuranVideo() }, { get: (o, k) => k in o ? o[k] : (...args) => {
     for (const a of args) if (typeof a === "number") assert.ok(Number.isFinite(a), `${String(k)}(${args})`);
     if (k === "arc" || k === "ellipse") assert.ok(args[2] >= 0, `${k}(${args})`);
     if (k === "save") depth++; else if (k === "restore") depth--;
+    if (k === "lineTo") paths?.push(...args);
+    if (k === "fillText") texts?.push(args);
     return k === "measureText" ? { width: args[0].length * 20 } : stop;
   } });
   const at = (list, n) => Object.keys(list)[n % Object.keys(list).length];
-  for (let n = 0; n < 13; n++) {
+  for (let n = 0; n < Object.keys(LATAR).length; n++) {
     const film = structuredClone(movie.naskah);
     film.gaya.acak = n;
     film.adegan.forEach((a, i) => Object.assign(a, { tempat: at(LATAR, n + i), cahaya: at(CAHAYA, n + i), cuaca: at(CUACA, n + i) }));
     const time = waktuPerkiraan(film), paint = buatPelukis(g, film, time, new Map(daftarIkon(film).map(e => [e, {}])));
     for (let t = 0; t <= time.total; t += .31) paint(t);
     assert.equal(depth, 0);
+  }
+  // Proyeksi 3D ikut berubah saat waktu berjalan. Lompat ke waktu yang sama harus
+  // menghasilkan koordinat persis sama, termasuk setelah berganti adegan film.
+  const sample = (draw, t) => {
+    paths = [];
+    draw(t);
+    assert.equal(depth, 0);
+    return paths;
+  };
+  for (const orientation of ["vertical", "horizontal"]) for (const latar of Object.keys(LATAR)) {
+    g.canvas = ukuranVideo(orientation);
+    const film = structuredClone(movie.naskah);
+    film.adegan[0].tempat = latar;
+    const args = [g, film, waktuPerkiraan(film), new Map()];
+    const base = sample(buatPelukis(...args), 2);
+    assert.deepEqual(sample(buatPelukis(...args, "canvas"), 2), base);
+    const draw = buatPelukis(...args, "three"), first = sample(draw, 2);
+    assert.ok(first.length > base.length, latar);
+    assert.notDeepEqual(sample(draw, 3), first);
+    sample(draw, 24);
+    assert.deepEqual(sample(draw, 2), first);
+  }
+  // Semua tata letak, termasuk grafik 3D dan gambar kecil timeline, harus melukis
+  // teks dalam bingkai dan menempatkan narasi di tengah bawah.
+  const kinds = Object.keys(JENIS).filter(j => !JENIS[j].film), data = fill(kinds);
+  const info = { ...old, adegan: kinds.map((jenis, i) => ({ jenis, ...data[`adegan${i + 1}`], narasi2: "Narasi" })) };
+  const time = waktuPerkiraan(info), icons = new Map(daftarIkon(info).map(e => [e, {}]));
+  for (const orientation of ["vertical", "horizontal"]) for (const visual of ["canvas", "three"]) {
+    const { width, height } = ukuranVideo(orientation);
+    for (const scale of [1, .1]) {
+      g.canvas = { width: width * scale, height: height * scale };
+      const draw = buatPelukis(g, info, time, icons, visual);
+      for (const [i, scene] of time.adegan.entries()) {
+        texts = [];
+        sample(draw, scene.selesai - .5);
+        assert.ok(texts.length >= 2, kinds[i]);
+        for (const [line, x, y] of texts) assert.ok(x >= 0 && x <= width && y >= 0 && y <= height, `${orientation} ${kinds[i]}: ${line} (${x}, ${y})`);
+        const [line, x, y] = texts.at(-1);
+        assert.equal(line, "Narasi");
+        assert.equal(x, width / 2);
+        assert.ok(y > height * .78);
+      }
+      if (visual === "three") {
+        const i = kinds.indexOf("batang"), chart = time.adegan[i].selesai - 1, before = sample(draw, chart);
+        info.adegan[i].nilai2 = 90;
+        assert.notDeepEqual(sample(draw, chart), before);
+        info.adegan[i].nilai2 = data[`adegan${i + 1}`].nilai2;
+      }
+    }
   }
 }
 
@@ -196,9 +278,35 @@ assert.deepEqual(fixed.masalah.map(m => m.split(" ")[0]), ["suara", "melodiA"]);
 assert.deepEqual([fixed.musik.tempo, fixed.musik.tangga, fixed.musik.kick, fixed.musik.energi, fixed.musik.melodiA], [150, "minor", "x...x...x...x...", "1 2 3 4 5 4 3 2", sheets[0].melodiA]);
 const replies = [JSON.stringify({ ...sheets[4], akor: "1 9" }), JSON.stringify(sheets[4])], prompts = [];
 assert.deepEqual(await writeMusic("Krakatau", script, ["Cerah; 96 BPM"], async (_, messages) => { prompts.push(messages.at(-1).content); return replies[prompts.length - 1]; }), sheets[4]);
-assert.ok(prompts[0].includes(script.adegan[0].narasi1) && prompts[0].includes("Cerah; 96 BPM") && prompts[0].includes(ATURAN_MUSIK));
+assert.ok(prompts[0].includes(script.adegan[0].narasi1) && prompts[0].includes("Cerah; 96 BPM") && prompts[0].includes(aturanMusik(8)));
 assert.match(prompts[1], /akor harus/);
 await assert.rejects(writeMusic("x", script, [], async () => "maaf"), /musik/);
+
+// Setiap durasi di setiap kerangka: jumlah adegan, perintah, naskah tersimpan, gambar, waktu, dan energi musiknya cocok.
+for (const durasi of DURASI) for (const kerangka of Object.keys(KERANGKA)) {
+  const n = jumlahAdegan(durasi), topik = { topik: "Letusan Krakatau", kerangka, penonton: "Umum", durasi }, sent = [];
+  assert.equal(jenisAdegan(kerangka, durasi).length, n);
+  const made = await writeScript(topik, async (system, messages, schema) => {
+    sent.push(system);
+    if (schema.properties.sudut) return "{}"; // Rencana kosong diisi jenis yang belum dipakai.
+    const wanted = Object.keys(schema.properties).filter(k => k.startsWith("adegan"));
+    assert.equal(wanted.length, n);
+    const kinds = wanted.map(k => Object.entries(JENIS).find(([, j]) => Object.keys(j.kolom).join() === Object.keys(schema.properties[k].properties).join())[0]);
+    return JSON.stringify(fill(kinds));
+  }, () => {});
+  assert.equal(sent.length, kerangka === "otomatis" ? 2 : 1);
+  assert.match(sent[0], new RegExp(`berjumlah ${Math.round(95 * n / 8)} sampai ${Math.round(135 * n / 8)} kata`));
+  assert.equal(durasiNaskah(made), durasi);
+  assert.deepEqual(rapikan(JSON.parse(JSON.stringify(made)), kerangka, { paksa: true }).naskah, made);
+  assert.ok(Math.abs(waktuPerkiraan(made).total - durasi) < .1);
+  const clips = Array.from({ length: n * 2 }, () => tone(3, SR));
+  const fitted = await fit(made, clips, SR, async (pcm, _, tempo) => pcm.slice(0, Math.floor(pcm.length / tempo)).buffer);
+  assert.ok(Math.abs(fitted.time.total - durasi) < .1, `${kerangka} ${durasi}: ${fitted.time.total}`);
+  const sheet = musikBawaan(made);
+  assert.equal(sheet.energi.split(" ").length, n);
+  assert.deepEqual(rapikanMusik(sheet, sheet).masalah, []);
+  if (kerangka === "proses") assert.match(sent[0], new RegExp(`naik sampai adegan${jenisAdegan(kerangka, durasi).indexOf("puncak") + 1},`));
+}
 
 // Ejaan ucapan mengubah suara, bukan subtitle.
 assert.equal(pronounce("Hamburan Rayleigh, rayleighan.", "Rayleigh = Reili\nrusak"), "Hamburan Reili, rayleighan.");

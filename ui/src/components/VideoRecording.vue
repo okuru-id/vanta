@@ -19,6 +19,8 @@ const emit = defineEmits<{ ready: []; play: [pcm: Int16Array]; stop: [] }>();
 
 const loading = ref(false);
 const error = ref("");
+/** Jumlah kalimatnya sudah lain, misalnya durasi video diganti: potongannya tidak bisa dipakai lagi. */
+const recut = computed(() => !!recording.value && recording.value.cuts.length !== props.lines.length - 1);
 /** Kalimat yang teksnya berubah sejak direkam; suaranya masih yang lama. */
 const changed = computed(() => props.lines.flatMap((line, i) => recording.value && line !== recording.value.lines[i] ? [i + 1] : []));
 
@@ -121,12 +123,12 @@ onUnmounted(() => emit("stop"));
       <p class="text-xs text-muted-foreground">{{ t("Rekam sendiri dalam satu file dengan jeda sekitar satu detik setelah tiap kalimat. Atau salin untuk ElevenLabs, unduh audionya, lalu unggah di sini.", "Record yourself in one file, pausing for about a second after each sentence. Or copy it for ElevenLabs, download the audio, then upload it here.") }}</p>
       <div v-if="recording" class="grid gap-2 rounded-md border p-3">
         <p class="truncate text-sm font-medium" :title="recording.name">{{ recording.name }}</p>
-        <div v-if="changed.length" class="grid justify-items-start gap-2 text-xs">
-          <p class="text-destructive">{{ changed.length === lines.length ? t("Naskah sudah berganti sejak direkam. Rekam ulang, lalu unggah lagi.", "The script has been replaced since this recording. Record it again, then upload it.")
+        <div v-if="recut || changed.length" class="grid justify-items-start gap-2 text-xs">
+          <p class="text-destructive">{{ recut || changed.length === lines.length ? t("Naskah sudah berganti sejak direkam. Rekam ulang, lalu unggah lagi.", "The script has been replaced since this recording. Record it again, then upload it.")
             : t(`Teks kalimat ${changed.join(", ")} berubah sejak direkam, tetapi suaranya masih yang lama.`, `The text of sentence ${changed.join(", ")} has changed since this recording, but the voice has not.`) }}</p>
-          <Button type="button" variant="outline" size="sm" @click="recording = { ...recording, lines: [...lines] }">{{ t("Suaranya sudah cocok", "The voice already matches") }}</Button>
+          <Button v-if="!recut" type="button" variant="outline" size="sm" @click="recording = { ...recording, lines: [...lines] }">{{ t("Suaranya sudah cocok", "The voice already matches") }}</Button>
         </div>
-        <Button type="button" variant="outline" size="sm" class="justify-self-start" :disabled="busy || loading" @click="review"><Scissors />{{ t("Periksa potongan", "Check the cuts") }}</Button>
+        <Button type="button" variant="outline" size="sm" class="justify-self-start" :disabled="busy || loading || recut" @click="review"><Scissors />{{ t("Periksa potongan", "Check the cuts") }}</Button>
       </div>
       <Button type="button" :variant="recording ? 'outline' : 'default'" class="justify-self-start" :disabled="busy || loading" @click="upload">
         <LoaderCircle v-if="loading" class="animate-spin" /><Upload v-else />{{ recording ? t("Ganti rekaman", "Replace the recording") : t("Unggah rekaman", "Upload a recording") }}
@@ -144,7 +146,7 @@ onUnmounted(() => emit("stop"));
           </DialogDescription>
         </DialogHeader>
         <div class="shrink-0 overflow-x-auto rounded-md border bg-muted/40">
-          <div class="relative h-32 min-w-[75rem]">
+          <div class="relative h-32" :style="{ minWidth: `${lines.length * 4.7}rem` }">
             <canvas ref="wave" class="absolute inset-x-0 top-5 h-[calc(100%-1.25rem)] w-full text-muted-foreground" aria-hidden="true" />
             <span v-for="(p, i) in pieces" :key="i" class="pointer-events-none absolute top-0 h-5 truncate pl-1.5 text-xs leading-5 tabular-nums" :class="doubt.includes(i) ? 'font-semibold text-destructive' : 'text-muted-foreground'"
               :style="{ left: `${p.from / total * 100}%`, width: `${(p.to - p.from) / total * 100}%` }">{{ i + 1 }}</span>

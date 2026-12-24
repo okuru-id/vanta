@@ -4,7 +4,7 @@ export interface Musik {
   suasana: string; tempo: number; dasar: string; tangga: string; akor: string; melodiA: string; melodiB: string;
   suara: string; alas: string; bas: string; perkusi: string; kick: string; snare: string; hat: string; energi: string;
 }
-export const ATURAN_MUSIK: string;
+export function aturanMusik(adegan: number): string;
 export function musikBawaan(naskah: Naskah): Musik;
 export function rapikanMusik(mentah: unknown, cadangan: Musik): { musik: Musik; masalah: string[] };
 export function buatPerintahMusik(topik: string, naskah: Naskah, hindari?: string[]): { sistem: string; pengguna: string; skema: unknown };

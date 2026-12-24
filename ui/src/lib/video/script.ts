@@ -6,8 +6,8 @@ export type Message = { role: "user" | "assistant"; content: string };
 export type Ask = (system: string, messages: Message[], schema: unknown) => Promise<string>;
 
 /** Naskah dengan kolom kosong ditolak; pelanggaran ringan dirapikan dan sisanya jadi catatan. */
-export function accept(answer: unknown, frame: Kerangka, rencana?: Rencana) {
-  const checked = rapikan(ambilJSON(answer), frame, { rencana });
+export function accept(answer: unknown, frame: Kerangka, o: { rencana?: Rencana; durasi?: number } = {}) {
+  const checked = rapikan(ambilJSON(answer), frame, o);
   if (checked.fatal.length) throw new Error("Naskah belum lengkap: " + checked.fatal.slice(0, 4).join("; "));
   return rapikan(checked.naskah, frame, { paksa: true }).naskah;
 }
@@ -21,13 +21,13 @@ export async function writeScript(topic: Topik, ask: Ask, report: Report) {
   if (topic.kerangka === "otomatis") {
     const plan = buatRencana(topic), content = plan.pengguna;
     const answer = await ask(plan.sistem, [{ role: "user", content }], plan.skema);
-    rencana = bacaRencana(answer);
+    rencana = bacaRencana(answer, topic.durasi);
     opening = [{ role: "user", content }, { role: "assistant", content: answer.slice(0, 4000) }];
   }
-  const { sistem, pengguna } = buatPerintah(topic, rencana?.jenis), schema = buatSkema(topic.kerangka, rencana?.jenis);
+  const { sistem, pengguna } = buatPerintah(topic, rencana?.jenis), schema = buatSkema(topic.kerangka, rencana?.jenis, topic.durasi), o = { rencana, durasi: topic.durasi };
   const first: Message[] = [...opening, { role: "user", content: pengguna }];
-  const answer = await refine(ask, sistem, first, schema, a => rapikan(ambilJSON(a), topic.kerangka, { rencana }), report, rencana?.sudut);
-  return accept(answer, topic.kerangka, rencana);
+  const answer = await refine(ask, sistem, first, schema, a => rapikan(ambilJSON(a), topic.kerangka, o), report, rencana?.sudut);
+  return accept(answer, topic.kerangka, o);
 }
 
 /** Satu adegan ditulis ulang menurut `note`; adegan lain tidak berubah. */

@@ -863,19 +863,31 @@ if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
         update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify({ ...musikBawaan(rapikan(CONTOH.isi, "penjelasan").naskah), suasana: "Musik dari agent", tempo: 90 }) } });
         return { stopReason: "end_turn" };
       }
-      if (/naskah video edukasi|Sekarang tulis naskahnya/.test(text)) {
+      if (/naskah video edukasi|skenario film pendek|Sekarang tulis naskahnya/.test(text)) {
         // Menu Video: agent mencoba memakai tool (harus ditolak), lalu menjawab JSON.
         const answer = await new Promise((done) => {
           (me.asks ??= new Map()).set(n, done);
           acpEmit(acp, { kind: "permission", requestId: n, params: { toolCall: { toolCallId: "video", title: "ls" }, options: [{ optionId: "once", kind: "allow_once", name: "Allow" }, { optionId: "reject", kind: "reject_once", name: "Reject" }] } });
         });
         if (answer !== "reject") throw "Izin tool seharusnya ditolak";
-        const { CONTOH, jenisAdegan } = await import("./lib/video/skema.js");
-        // Kerangka otomatis bertanya dua kali: rencana dulu, lalu naskah untuk susunan itu.
-        const example = text.includes("Rencanakan videonya dulu")
-          ? { sudut: "Contoh", tema: "galaksi", latar: "angkasa", ...Object.fromEntries(jenisAdegan("penjelasan").map((j, i) => [`adegan${i + 1}`, j]).slice(1, -1)), adegan1: {} }
-          : structuredClone(CONTOH.isi);
-        example.adegan1.judul1 = "Naskah dari agent,";
+        const { CONTOH, CONTOH_FILM, DURASI, JENIS, jenisAdegan, jumlahAdegan } = await import("./lib/video/skema.js");
+        let example;
+        const count = text.match(/adegan(\d+) selalu penutup/);
+        if (count) {
+          // Kerangka otomatis meminta rencana dulu, lalu daftar kolom seperti kerangka lain.
+          const kinds = jenisAdegan("penjelasan", DURASI.find(d => jumlahAdegan(d) === Number(count[1])));
+          example = { sudut: "Contoh", tema: "galaksi", latar: "angkasa", ...Object.fromEntries(kinds.slice(1, -1).map((j, i) => [`adegan${i + 2}`, j])) };
+        } else {
+          const sample = text.includes("skenario film pendek") ? CONTOH_FILM : CONTOH;
+          const order = jenisAdegan(sample.kerangka);
+          const filler = { ikon: "✨", angka: 2, teks: "Contoh teks", narasi: "Ini kalimat contoh untuk adegan tambahan." };
+          example = { tema: sample.isi.tema, latar: sample.isi.latar };
+          for (const [, key, name] of text.matchAll(/^  (adegan\d+) \[([^\]]+)\]/gm)) {
+            const kind = Object.keys(JENIS).find(j => JENIS[j].nama === name);
+            example[key] = sample.isi[`adegan${order.indexOf(kind) + 1}`] ?? Object.fromEntries(Object.entries(JENIS[kind].kolom).map(([k, d]) => [k, filler[d.jenis]]));
+          }
+          if (example.adegan1?.judul1) example.adegan1 = { ...example.adegan1, judul1: "Naskah dari agent," };
+        }
         update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(example) } });
         return { stopReason: "end_turn" };
       }
