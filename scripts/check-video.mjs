@@ -1,9 +1,10 @@
 // Uji menu Video tanpa kunci API, internet, atau FFmpeg: `node scripts/check-video.mjs`.
 import assert from "node:assert/strict";
-import { CONTOH, JENIS, KERANGKA, bacaRencana, buatPerintah, rapikan } from "../ui/src/lib/video/skema.js";
+import { CONTOH, JENIS, KERANGKA, TEMA, bacaRencana, buatPerintah, rapikan } from "../ui/src/lib/video/skema.js";
 import { pose, watakDari } from "../ui/src/lib/video/gerak.js";
 import { QUOTA, SR, cutRecording, fit, mix, pronounce, recordingClips, speakAll, subtitles } from "../ui/src/lib/video/audio.ts";
-import { writeScript } from "../ui/src/lib/video/script.ts";
+import { ATURAN_MUSIK, musikBawaan, rapikanMusik } from "../ui/src/lib/video/musik.js";
+import { writeMusic, writeScript } from "../ui/src/lib/video/script.ts";
 
 const topic = { topik: CONTOH.topik, kerangka: "penjelasan", penonton: "Umum" };
 const order = KERANGKA.penjelasan.adegan.map(a => a[0]);
@@ -103,7 +104,21 @@ assert.throws(() => cutRecording(new Int16Array(SR * 5), lines), /Tidak ada suar
 const { time, lines: audio, tempo } = await fit(script, spoken.clips, SR, async (pcm, _, tempo) => pcm.slice(0, Math.floor(pcm.length / tempo)).buffer);
 assert.ok(tempo <= 1.22 && tempo >= .9);
 assert.ok(Math.abs(time.total - 60) < .1, String(time.total));
-assert.equal(mix(time, audio, true).length, 44 + Math.round(time.total * SR) * 2);
+assert.equal(mix(time, audio, new Int16Array(SR)).length, 44 + Math.round(time.total * SR) * 2);
+assert.equal(new Int16Array(mix(time, [], new Int16Array(SR).fill(500)).buffer, 44)[100], 500);
+
+// Musik: susunan bawaan tiap tema sah dan berbeda, jawaban AI diperiksa, dan bagian yang salah diganti.
+const sheets = Object.keys(TEMA).map(tema => musikBawaan({ ...script, gaya: { ...script.gaya, tema } }));
+for (const sheet of sheets) assert.deepEqual(rapikanMusik(JSON.parse(JSON.stringify(sheet)), sheets[0]), { musik: sheet, masalah: [] });
+assert.equal(new Set(sheets.map(s => s.suasana + s.melodiA)).size, sheets.length);
+const fixed = rapikanMusik({ musik: { ...sheets[4], tempo: "300", tangga: "Minor", melodiA: "1 2 3", kick: "x... x... x... x...", energi: [1, 2, 3, 4, 5, 4, 3, 2], suara: "terompet" } }, sheets[0]);
+assert.deepEqual(fixed.masalah.map(m => m.split(" ")[0]), ["suara", "melodiA"]);
+assert.deepEqual([fixed.musik.tempo, fixed.musik.tangga, fixed.musik.kick, fixed.musik.energi, fixed.musik.melodiA], [150, "minor", "x...x...x...x...", "1 2 3 4 5 4 3 2", sheets[0].melodiA]);
+const replies = [JSON.stringify({ ...sheets[4], akor: "1 9" }), JSON.stringify(sheets[4])], prompts = [];
+assert.deepEqual(await writeMusic("Krakatau", script, ["Cerah; 96 BPM"], async (_, messages) => { prompts.push(messages.at(-1).content); return replies[prompts.length - 1]; }), sheets[4]);
+assert.ok(prompts[0].includes(script.adegan[0].narasi1) && prompts[0].includes("Cerah; 96 BPM") && prompts[0].includes(ATURAN_MUSIK));
+assert.match(prompts[1], /akor harus/);
+await assert.rejects(writeMusic("x", script, [], async () => "maaf"), /musik/);
 
 // Ejaan ucapan mengubah suara, bukan subtitle.
 assert.equal(pronounce("Hamburan Rayleigh, rayleighan.", "Rayleigh = Reili\nrusak"), "Hamburan Reili, rayleighan.");

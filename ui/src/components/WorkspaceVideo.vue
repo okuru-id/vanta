@@ -27,15 +27,17 @@ import { agentProfiles, knownAgentModels, selectableProfiles } from "@/lib/agent
 import { confirm } from "@/lib/confirm";
 import { useDb } from "@/lib/db";
 import { t } from "@/lib/i18n";
-import { RATES, SR, fit, mix, pronounce, recordingClips, speakAll, subtitles, type Convert, type Engine } from "@/lib/video/audio";
+import { RATES, SR, pronounce, speakAll, subtitles, type Convert, type Engine, type fit } from "@/lib/video/audio";
 import { scriptAgent } from "@/lib/video/agent";
 import { loadIcons } from "@/lib/video/icons";
 import { FPS, LEBAR, TINGGI, buatPelukis, daftarIkon, waktuPerkiraan, type Waktu } from "@/lib/video/mesin.js";
 import { deleteRecording, recordingPcm, type Recording } from "@/lib/video/recording";
-import { accept, writeScript } from "@/lib/video/script";
-import { CONTOH, JENIS, KERANGKA, LATAR, TEMA, buatPerintah, rapikan, type Kerangka, type Latar, type Naskah, type Tema } from "@/lib/video/skema.js";
+import { ATURAN_MUSIK, musikBawaan, rapikanMusik, type Musik } from "@/lib/video/musik.js";
+import { painter } from "@/lib/video/pelukis";
+import { accept, writeMusic, writeScript, type Ask } from "@/lib/video/script";
+import { CONTOH, JENIS, KERANGKA, LATAR, TEMA, ambilJSON, buatPerintah, rapikan, type Kerangka, type Latar, type Naskah, type Tema } from "@/lib/video/skema.js";
 
-interface Project { id: string; topic: string; frame: Kerangka; audience: string; says: string; script: Naskah; recording?: Recording }
+interface Project { id: string; topic: string; frame: Kerangka; audience: string; says: string; script: Naskah; music?: Musik; recording?: Recording }
 interface Status { ffmpeg: boolean; supertonic: boolean; keys: string[]; workspace: string }
 
 const emit = defineEmits<{ needsUi: [active: boolean] }>();
@@ -126,7 +128,12 @@ const recent = computed(() => projects.value.filter(p => p.id !== project.value.
   .map(({ script: { adegan, gaya } }) => `${adegan.slice(1, -1).map(a => a.jenis).join(", ")}; tema ${gaya.tema}; latar ${gaya.latar}`));
 const topic = computed(() => ({ topik: project.value.topic.trim(), kerangka: project.value.frame, penonton: project.value.audience, hindari: recent.value }));
 const topicReady = computed(() => topic.value.topik.length >= 4);
+/** Musik susunan AI, atau bawaan menurut tema sampai AI menyusunnya. */
+const music = computed(() => project.value.music ?? musikBawaan(project.value.script));
+const recentMusic = () => projects.value.filter(p => p.id !== project.value.id && p.music).slice(0, 3)
+  .map(({ music: m }) => `${m!.suasana}; ${m!.tempo} BPM; ${m!.dasar} ${m!.tangga}; ${m!.suara}; akor ${m!.akor}`);
 const writing = ref("");
+const composing = ref(false);
 const writeError = ref("");
 const pasted = ref("");
 let session: ReturnType<typeof scriptAgent> | undefined;
@@ -137,36 +144,60 @@ function cancelWrite() {
 }
 /** Tata letak, gaya kartu, dan transisi baru; isi, warna, dan latar tetap. */
 const shuffle = (script: Naskah) => { script.gaya.acak = 1 + Math.floor(Math.random() * 1e9); return script; };
-async function write() {
-  const target = project.value, id = provider.value.id, url = aiUrl.value, model = aiModel.value;
-  writeError.value = "";
+const aiReady = computed(() => provider.value.id !== "agent" || !!(agent.value && status.value.workspace));
+/** Sesi agent baru, atau penyedia berkunci API; `closeAi` wajib dipanggil sesudahnya. */
+function openAi(): Ask {
+  const id = provider.value.id, url = aiUrl.value, model = aiModel.value;
   writeCancelled = false;
+  if (id !== "agent") return (system, messages, schema) => invoke<string>("video_ask", { providerId: id, url, model, system, messages, schema });
+  session = scriptAgent(agent.value, status.value.workspace, agentModel.value === "default" ? "" : agentModel.value);
+  return session.ask;
+}
+function closeAi() {
+  void session?.close();
+  session = undefined;
+}
+async function compose() {
+  const target = project.value;
+  composing.value = true;
+  try {
+    target.music = await writeMusic(target.topic, target.script, [...recentMusic(), ...(target.music ? [`${target.music.suasana}; ${target.music.tempo} BPM; ${target.music.suara}`] : [])], openAi());
+  } catch (e) { if (!writeCancelled) toast.error(t(`Musik belum tersusun: ${e instanceof Error ? e.message : e}`, `The music was not composed: ${e instanceof Error ? e.message : e}`)); }
+  closeAi();
+  composing.value = false;
+}
+async function write() {
+  const target = project.value;
+  writeError.value = "";
   writing.value = t("AI menulis naskah", "The AI is writing");
   try {
-    if (id === "agent") {
-      session = scriptAgent(agent.value, status.value.workspace, agentModel.value === "default" ? "" : agentModel.value);
-      writing.value = t(`${agent.value.name} menulis naskah`, `${agent.value.name} is writing`);
-    }
-    target.script = shuffle(await writeScript(topic.value, session?.ask ?? ((system, messages, schema) => invoke<string>("video_ask", { providerId: id, url, model, system, messages, schema })),
-      n => { if (n) writing.value = t(`AI memperbaiki naskah (${n}/2)`, `The AI is fixing the script (${n}/2)`); }));
+    const ask = openAi(), avoid = recentMusic();
+    if (session) writing.value = t(`${agent.value.name} menulis naskah`, `${agent.value.name} is writing`);
+    const script = shuffle(await writeScript(topic.value, ask, n => { if (n) writing.value = t(`AI memperbaiki naskah (${n}/2)`, `The AI is fixing the script (${n}/2)`); }));
+    target.script = script;
+    target.music = undefined;
+    writing.value = t("Menyusun musik", "Composing the music");
+    // Naskah yang sudah jadi tidak hilang hanya karena musiknya gagal.
+    try { target.music = await writeMusic(target.topic, script, avoid, ask); } catch { if (!writeCancelled) toast.warning(t("Musik memakai susunan bawaan. Klik Susun musik di timeline untuk mencoba lagi.", "Using the built-in music. Click Compose music in the timeline to try again.")); }
   } catch (e) {
     if (!writeCancelled) writeError.value = e instanceof Error ? e.message : String(e);
   }
-  void session?.close();
-  session = undefined;
+  closeAi();
   writing.value = "";
 }
 async function copyPrompt() {
   const { sistem, pengguna } = buatPerintah(topic.value);
   try {
-    await navigator.clipboard.writeText(`${sistem}\n\n${pengguna}`);
+    await navigator.clipboard.writeText(`${sistem}\n\n${pengguna}\n\nTambahkan satu objek "musik" di JSON yang sama, sejajar dengan adegan1. ${ATURAN_MUSIK}`);
     toast.success(t("Perintah tersalin", "Prompt copied"));
   } catch (e) { toast.error(String(e)); }
 }
 function usePasted() {
   writeError.value = "";
   try {
-    project.value.script = shuffle(accept(pasted.value, project.value.frame));
+    const script = shuffle(accept(pasted.value, project.value.frame)), { musik } = ambilJSON(pasted.value) as { musik?: unknown };
+    project.value.script = script;
+    project.value.music = musik ? rapikanMusik(musik, musikBawaan(script)).musik : undefined;
     pasted.value = "";
   } catch (e) { writeError.value = (e as Error).message; }
 }
@@ -221,14 +252,26 @@ function tick() {
   paint?.(now.value);
   requestAnimationFrame(tick);
 }
-function toggle() {
-  if (blank.value) return;
+const loading = ref(false);
+async function toggle() {
+  if (blank.value || loading.value) return;
   if (playing.value) { seek(now.value); return; }
-  playing.value = true;
+  let pcm: Int16Array | undefined;
+  stopAudio();
+  if (voice.value || settings.value.music) {
+    // Dibuat sebelum menunggu: WebView hanya mengizinkan suara yang dimulai langsung dari klik.
+    const context = player = new AudioContext(), key = trackKey(time.value, voice.value);
+    loading.value = true;
+    try { pcm = new Int16Array(await track(time.value, voice.value), 44); } catch (e) { toast.error(String(e)); }
+    loading.value = false;
+    // Selama menunggu, isi atau suaranya bisa berubah, atau suara lain mulai diputar.
+    if (!pcm || player !== context || key !== trackKey(time.value, voice.value)) { if (player === context) stopAudio(); return; }
+  }
   const from = now.value;
-  if (voice.value) {
+  playing.value = true;
+  if (pcm) {
     // Jam audio menjadi acuan supaya gambar dan suara tidak bergeser.
-    const audio = playPcm(track(voice.value), SR, from), started = audio.currentTime;
+    const audio = playPcm(pcm, SR, from, player), started = audio.currentTime;
     elapsed = () => from + audio.currentTime - started;
   } else {
     const started = performance.now();
@@ -264,14 +307,16 @@ function stopAudio() {
   void player?.close();
   player = undefined;
 }
-function playPcm(pcm: Int16Array, rate: number, from = 0) {
-  stopAudio();
-  player = new AudioContext();
+function playPcm(pcm: Int16Array, rate: number, from = 0, context?: AudioContext) {
+  if (!context) stopAudio();
+  player = context ?? new AudioContext();
   const buffer = player.createBuffer(1, pcm.length, rate);
-  buffer.getChannelData(0).set(Float32Array.from(pcm, v => v / 32768));
-  const source = player.createBufferSource();
+  // Angka 16-bit disalin mentah lalu dikecilkan GainNode: jutaan sampel tanpa perulangan JavaScript.
+  buffer.getChannelData(0).set(pcm);
+  const source = player.createBufferSource(), volume = player.createGain();
   source.buffer = buffer;
-  source.connect(player.destination);
+  volume.gain.value = 1 / 32768;
+  source.connect(volume).connect(player.destination);
   source.start(0, from);
   return player;
 }
@@ -305,25 +350,41 @@ type Voice = Awaited<ReturnType<typeof fit>> & { key: string; engine: Engine };
 const made = shallowRef<Voice>();
 const voice = computed(() => made.value?.key === voiceKey.value ? made.value : undefined);
 const voicing = ref(false);
-let mixed: { voice: Voice; music: boolean; pcm: Int16Array } | undefined;
-function track(voice: Voice) {
-  const music = settings.value.music;
-  if (mixed?.voice !== voice || mixed.music !== music) mixed = { voice, music, pcm: new Int16Array(mix(voice.time, voice.lines, music).buffer, 44) };
-  return mixed.pcm;
+let mixed: { key: string; wav: Promise<ArrayBuffer> } | undefined;
+const trackKey = (time: Waktu, voice?: Voice) => JSON.stringify([settings.value.music && music.value, voice?.key, time]);
+/** WAV narasi dan musik; tanpa suara hanya musiknya. Hasil terakhir disimpan untuk pratinjau dan render. */
+function track(time: Waktu, voice?: Voice) {
+  const key = trackKey(time, voice);
+  if (mixed?.key !== key) {
+    const wav = mixTrack(time, voice);
+    mixed = { key, wav };
+    wav.catch(() => { if (mixed?.wav === wav) mixed = undefined; });
+  }
+  return mixed!.wav;
+}
+async function mixTrack(time: Waktu, voice?: Voice) {
+  const pcm = settings.value.music ? await invoke<ArrayBuffer>("video_music", { musik: music.value, total: time.total, scenes: time.adegan.map(s => s.mulai), speech: time.adegan.flatMap(s => s.kalimat).map(k => [k.a, k.b]) }) : undefined;
+  const worker = painter();
+  try { return await worker.ask({ kind: "mix", time, lines: voice?.lines ?? [], music: pcm && new Int16Array(pcm) }, pcm ? [pcm] : []); } finally { worker.close(); }
 }
 /** Dipakai pratinjau dan render, jadi yang didengar sama dengan yang dirender. */
 async function prepareVoice(script: Naskah, share: number) {
   if (voice.value) return voice.value;
   const key = voiceKey.value, wanted = settings.value.engine, lines = spokenLines(script);
   const { recording } = project.value;
-  const spoken = wanted === "recording" ? { engine: wanted, clips: recordingClips(await recordingPcm(recording!.id), recording!.cuts) } : await speakAll(lines, wanted, speak, (done, engine) => {
-    step.value = t(`Membuat suara ${engine === "elevenlabs" ? "ElevenLabs" : "Supertonic"} ${done}/${lines.length}`, `Creating ${engine === "elevenlabs" ? "ElevenLabs" : "Supertonic"} speech ${done}/${lines.length}`);
-    progress.value = done / lines.length * share;
-  }, stop);
-  if (spoken.engine !== wanted) quotaNotice();
-  const result = { ...await fit(script, spoken.clips, RATES[spoken.engine], convert, wanted === "recording" ? 1 : .9), key, engine: spoken.engine };
+  const worker = painter(convert);
+  let result: Voice;
+  try {
+    const spoken = wanted === "recording" ? { engine: wanted, clips: await worker.ask({ kind: "clips", pcm: await recordingPcm(recording!.id), cuts: [...recording!.cuts] }) } : await speakAll(lines, wanted, speak, (done, engine) => {
+      step.value = t(`Membuat suara ${engine === "elevenlabs" ? "ElevenLabs" : "Supertonic"} ${done}/${lines.length}`, `Creating ${engine === "elevenlabs" ? "ElevenLabs" : "Supertonic"} speech ${done}/${lines.length}`);
+      progress.value = done / lines.length * share;
+    }, stop);
+    if (spoken.engine !== wanted) quotaNotice();
+    result = { ...await worker.ask({ kind: "fit", script, clips: spoken.clips, rate: RATES[spoken.engine], slowest: wanted === "recording" ? 1 : .9 }), key, engine: spoken.engine };
+  } finally { worker.close(); }
   stop();
-  track(result); // Pencampuran ±1 detik diselesaikan di sini, bukan saat menekan Putar.
+  await track(result.time, result); // Diselesaikan di sini, bukan saat menekan Putar.
+  stop();
   return made.value = result;
 }
 function begin() {
@@ -349,7 +410,7 @@ async function makeVoice() {
 watch(() => [project.value.script, voice.value], () => void rebuild().catch(e => toast.error(String(e))), { deep: true });
 watch(playing, on => { if (!on) stopAudio(); }, { flush: "sync" });
 // Suara atau musik yang berubah saat diputar menghentikan pemutaran, bukan melanjutkan audio lama.
-watch([voice, () => settings.value.music], () => { playing.value = false; });
+watch([voice, music, () => settings.value.music], () => { playing.value = false; });
 
 // ---------- Render ----------
 const rendering = ref(false);
@@ -361,33 +422,29 @@ const stop = () => { if (cancelled) throw new Error(t("Dibatalkan", "Cancelled")
 const nameOf = (topic: string) => (topic.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 50) || "video")
   + "-" + new Date().toISOString().replace(/\D/g, "").slice(2, 14);
 async function render() {
-  const { topic } = project.value, music = settings.value.music;
+  const { topic } = project.value;
   const script = begin();
   if (!script) return;
   rendering.value = true;
-  let id = "";
+  let id = "", gpu = "";
+  const worker = painter();
   try {
-    const { lines: audio, time } = await prepareVoice(script, 15);
-    const surface = Object.assign(document.createElement("canvas"), { width: LEBAR, height: TINGGI });
-    const [icons] = await Promise.all([loadIcons(daftarIkon(script)), fonts]);
-    const draw = buatPelukis(surface.getContext("2d")!, script, time, icons);
-    id = await invoke<string>("video_render_start", mix(time, audio, music));
+    const spoken = await prepareVoice(script, 15), { time } = spoken;
+    const names = daftarIkon(script), images = await loadIcons(names);
+    const icons = new Map(await Promise.all(names.map(async name => [name, await createImageBitmap(images.get(name)!)] as const)));
+    await worker.ask({ kind: "script", script, time, icons }, [...icons.values()]);
+    [id, gpu] = await invoke<[string, string]>("video_render_start", new Uint8Array(await track(time, spoken)));
     const total = Math.round(time.total * FPS), headers = { "x-render": id };
     let sent: Promise<unknown> = Promise.resolve();
     // Lima gambar per kiriman; kiriman berikutnya dilukis selagi FFmpeg memproses yang sebelumnya.
     for (let from = 0; from < total; from += 5) {
-      const frames: Promise<Blob>[] = [];
-      for (let f = from; f < Math.min(total, from + 5); f++) {
-        draw(f / FPS);
-        frames.push(new Promise((ok, fail) => surface.toBlob(b => b ? ok(b) : fail(new Error("toBlob")), "image/jpeg", .95)));
-      }
-      const body = new Uint8Array(await new Blob(await Promise.all(frames)).arrayBuffer());
+      const body = new Uint8Array(await worker.ask({ kind: "frames", from, to: Math.min(total, from + 5) }));
       await sent;
       stop();
       sent = invoke("video_render_frames", body, { headers });
       sent.catch(() => {}); // Ditangani oleh `await sent` berikutnya.
       progress.value = 15 + from / total * 83;
-      step.value = t(`Merender gambar ${Math.round(from / total * 100)}%`, `Rendering frames ${Math.round(from / total * 100)}%`);
+      step.value = t(`Merender gambar ${Math.round(from / total * 100)}%`, `Rendering frames ${Math.round(from / total * 100)}%`) + (gpu ? ` · GPU ${gpu}` : " · CPU");
     }
     await sent;
     step.value = t("Menyelesaikan video", "Finishing the video");
@@ -398,12 +455,13 @@ async function render() {
     if (id) await invoke("video_render_cancel", { id }).catch(() => {});
     if (!cancelled) renderError.value = e instanceof Error ? e.message : String(e);
   }
+  worker.close();
   rendering.value = false;
   void refreshResults();
   void refreshStatus();
 }
 
-watch(() => rendering.value || voicing.value || !!writing.value, active => emit("needsUi", active));
+watch(() => rendering.value || voicing.value || !!writing.value || composing.value, active => emit("needsUi", active));
 const download = listen<number>("video-download", e => { step.value = t(`Mengunduh suara Supertonic ${e.payload}%`, `Downloading the Supertonic voice ${e.payload}%`); });
 onMounted(() => { void rebuild().catch(e => toast.error(String(e))); void refreshStatus(); void refreshResults(); });
 onActivated(() => void rebuild().catch(() => {}));
@@ -426,7 +484,7 @@ onUnmounted(() => { playing.value = false; cancelled = true; cancelWrite(); stop
         <Button type="button" variant="ghost" size="icon-sm" :aria-label="t('Proyek baru', 'New project')" @click="addProject"><Plus /></Button>
       </AppTooltip>
       <AppTooltip :text="t('Hapus proyek', 'Delete project')">
-        <Button type="button" variant="ghost" size="icon-sm" :disabled="!!writing" :aria-label="t('Hapus proyek', 'Delete project')" @click="removeProject"><Trash2 /></Button>
+        <Button type="button" variant="ghost" size="icon-sm" :disabled="!!writing || composing" :aria-label="t('Hapus proyek', 'Delete project')" @click="removeProject"><Trash2 /></Button>
       </AppTooltip>
       <div class="ml-auto flex min-w-0 items-center gap-3">
         <template v-if="rendering || voicing">
@@ -514,7 +572,7 @@ onUnmounted(() => { playing.value = false; cancelled = true; cancelWrite(); stop
               <VideoPicker id="video-model" :key="provider.id + aiUrl" v-model="aiModel" label="Model" :load="loadModels" />
             </div>
             <div class="flex flex-wrap items-center gap-3">
-              <Button type="button" :disabled="!topicReady || !!writing || (provider.id === 'agent' && !(agent && status.workspace))" @click="write">
+              <Button type="button" :disabled="!topicReady || !!writing || composing || !aiReady" @click="write">
                 <LoaderCircle v-if="writing" class="animate-spin" /><Sparkles v-else />{{ writing || t("Tulis naskah", "Write the script") }}
               </Button>
               <Button v-if="writing && provider.id === 'agent'" type="button" variant="outline" @click="cancelWrite"><X />{{ t("Batalkan", "Cancel") }}</Button>
@@ -636,8 +694,8 @@ onUnmounted(() => { playing.value = false; cancelled = true; cancelWrite(); stop
       </template>
 
       <template #bottom>
-        <VideoTimeline v-model:music="settings.music" :script="project.script" :time="time" :now="now" :selected="selected"
-          :playing="playing" :disabled="rendering" :blank="blank" :voice="voice?.engine" :voicing="voicing" :can-voice="!rendering && !sampling" :thumbs="thumbs" :bad="bad" @seek="seek" @toggle="toggle" @voice="makeVoice" />
+        <VideoTimeline v-model:music="settings.music" :score="music" :composing="composing" :can-compose="aiReady && !writing && topicReady" :loading="loading" :script="project.script" :time="time" :now="now" :selected="selected"
+          :playing="playing" :disabled="rendering" :blank="blank" :voice="voice?.engine" :voicing="voicing" :can-voice="!rendering && !sampling" :thumbs="thumbs" :bad="bad" @seek="seek" @toggle="toggle" @voice="makeVoice" @compose="compose" />
       </template>
     </VideoPanels>
   </div>

@@ -1,5 +1,6 @@
 // Naskah dari AI: jawaban diperiksa kode, pelanggaran dikembalikan ke AI paling banyak dua kali.
-import { ambilJSON, bacaRencana, buatPerintah, buatRencana, buatSkema, rapikan, type Hasil, type Kerangka, type Rencana, type Topik } from "./skema.js";
+import { buatPerintahMusik, musikBawaan, rapikanMusik } from "./musik.js";
+import { ambilJSON, bacaRencana, buatPerintah, buatRencana, buatSkema, rapikan, type Hasil, type Kerangka, type Naskah, type Rencana, type Topik } from "./skema.js";
 
 export type Message = { role: "user" | "assistant"; content: string };
 export type Ask = (system: string, messages: Message[], schema: unknown) => Promise<string>;
@@ -41,4 +42,23 @@ export async function writeScript(topic: Topik, ask: Ask, report: (attempt: numb
   }
   if (!best) throw new Error("AI tidak menghasilkan JSON yang bisa dibaca. Coba model lain.");
   return accept(best.answer, topic.kerangka, rencana);
+}
+
+/** Musik latar menurut isi naskah. Bagian yang tetap salah setelah satu perbaikan memakai susunan bawaan. */
+export async function writeMusic(topic: string, script: Naskah, avoid: string[], ask: Ask) {
+  const { sistem, pengguna, skema } = buatPerintahMusik(topic, script, avoid), first: Message = { role: "user", content: pengguna };
+  let messages = [first], best: ReturnType<typeof rapikanMusik> | undefined;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const answer = await ask(sistem, messages, skema);
+    let wrong = ["Jawaban harus satu objek JSON."];
+    try {
+      const checked = rapikanMusik(ambilJSON(answer), musikBawaan(script));
+      wrong = checked.masalah;
+      if (!best || wrong.length < best.masalah.length) best = checked;
+    } catch { /* bukan JSON: diminta ulang */ }
+    if (!wrong.length) break;
+    messages = [first, { role: "assistant", content: answer.slice(0, 8000) }, { role: "user", content: `Perbaiki hal berikut, lalu kirim ulang seluruh objek JSON musik:\n- ${wrong.join("\n- ")}` }];
+  }
+  if (!best || best.masalah.length > 7) throw new Error("AI tidak menghasilkan susunan musik yang bisa dipakai.");
+  return best.musik;
 }

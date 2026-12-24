@@ -72,6 +72,7 @@ mod win;
 #[cfg(target_os = "linux")]
 mod window_resize;
 mod wireguard;
+mod musik;
 mod video;
 mod workspace;
 
@@ -330,7 +331,7 @@ fn main() {
             thread_git::thread_git_status, thread_git::thread_git_diff,
             thread_search::thread_search_files, thread_search::thread_search_text, thread_search::global_file_index,
             workspace::vault_value, workspace::browse_folder, workspace::browse_thread_folder, workspace::search_files, workspace::inspect_key, workspace::generate_key, workspace::deploy_key, workspace::key_text, workspace::export_key, workspace::tunnel_stats, workspace::resolve_host,
-            video::video_status, video::video_models, video::video_ask, video::video_voices, video::video_speak, video::video_convert,
+            video::video_status, video::video_models, video::video_ask, video::video_voices, video::video_speak, video::video_convert, video::video_music,
             video::video_recording_import, video::video_recording, video::video_recording_delete, video::video_render_start, video::video_render_frames, video::video_render_finish, video::video_render_cancel,
             video::video_results, video::video_open,
             netbird::nb_status,

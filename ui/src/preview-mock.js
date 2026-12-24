@@ -96,6 +96,7 @@ if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
     return { installed, latest, updateAvailable: !!installed && !!latest && installed !== latest, checkFailed: !!installed && !latest };
   };
   const vault = new Map();
+  let spokenTone;
   const tasks = new Map();
   // Contoh task di beberapa project untuk mencoba panel Task yang digrup per project.
   const mockTask = (scope, title, status, parentId = null) => {
@@ -614,13 +615,19 @@ if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
     video_voices: () => [{ id: "contoh1", name: "Suara contoh 1" }, { id: "contoh2", name: "Suara contoh 2" }],
     video_ask: () => { throw "AI hanya tersedia di aplikasi desktop."; },
     // Nada 2 detik sebagai pengganti suara; ElevenLabs 24 kHz, Supertonic 44,1 kHz.
-    video_speak: ({ engine }) => Int16Array.from({ length: 2 * (engine === "elevenlabs" ? 24000 : 44100) }, (_, i) => Math.sin(i / 25) * 6000).buffer,
+    video_speak: ({ engine }) => (spokenTone ??= Int16Array.from({ length: 2 * 44100 }, (_, i) => Math.sin(i / 25) * 6000)).slice(0, 2 * (engine === "elevenlabs" ? 24000 : 44100)).buffer,
     video_convert: (pcm, { headers }) => pcm.buffer.slice(0, Math.floor(pcm.byteLength / headers["x-tempo"] / 2) * 2),
     // Enam belas "kalimat" nada dengan jeda 0,7 detik.
     video_recording_import: () => crypto.randomUUID(),
     video_recording: () => Int16Array.from({ length: 16 * 3.2 * 44100 }, (_, i) => (i / 44100 % 3.2 < 2.5 ? Math.sin(i / 25) * 9000 * (.6 + .4 * Math.sin(i / 3000)) : 0)).buffer,
     video_recording_delete: () => null,
-    video_render_start: () => "contoh",
+    video_render_start: () => ["contoh", "Contoh"],
+    // Nada satu detik yang diulang, sebagai pengganti musik dari Rust.
+    video_music: ({ total }) => {
+      const second = Int16Array.from({ length: 44100 }, (_, i) => Math.sin(i / 60) * 800 * (1 - i / 44100)), out = new Int16Array(Math.ceil(total) * 44100);
+      for (let i = 0; i < out.length; i += 44100) out.set(second, i);
+      return out.buffer;
+    },
     video_results: () => [],
     docker_run: ({ host, action, id }) => {
       const name = (host || "local") + "-demo";
@@ -851,6 +858,11 @@ if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
         }
       };
       me.cancelled = false;
+      if (text.includes("Susun musik latar untuk video ini")) {
+        const { musikBawaan } = await import("./lib/video/musik.js"), { CONTOH, rapikan } = await import("./lib/video/skema.js");
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify({ ...musikBawaan(rapikan(CONTOH.isi, "penjelasan").naskah), suasana: "Musik dari agent", tempo: 90 }) } });
+        return { stopReason: "end_turn" };
+      }
       if (/naskah video edukasi|Sekarang tulis naskahnya/.test(text)) {
         // Menu Video: agent mencoba memakai tool (harus ditolak), lalu menjawab JSON.
         const answer = await new Promise((done) => {

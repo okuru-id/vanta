@@ -53,8 +53,17 @@ export async function speakAll(lines: string[], engine: Engine, speak: Speak, re
   }
 }
 
-const toFloat = (pcm: ArrayBuffer) => Float32Array.from(new Int16Array(pcm, 0, pcm.byteLength >> 1), v => v / 32768);
-const toInt = (a: Float32Array) => Int16Array.from(a, v => Math.round(Math.max(-1, Math.min(1, v)) * 32767));
+// Perulangan biasa: WebView Linux berjalan tanpa JIT, dan callback per sampel jauh lebih lambat di sana.
+function toFloat(pcm: ArrayBuffer) {
+  const out = new Float32Array(new Int16Array(pcm, 0, pcm.byteLength >> 1));
+  for (let i = 0; i < out.length; i++) out[i] /= 32768;
+  return out;
+}
+function toInt(a: Float32Array) {
+  const out = new Int16Array(a.length);
+  for (let i = 0; i < a.length; i++) { const v = a[i] * 32767; out[i] = v > 32767 ? 32767 : v < -32767 ? -32767 : Math.round(v); }
+  return out;
+}
 
 function trim(a: Float32Array, rate: number) {
   let i = 0, j = a.length - 1;
@@ -174,24 +183,11 @@ export async function fit(script: Naskah, clips: ArrayBuffer[], rate: number, co
   return { lines, tempo, time: susunWaktu(script, seconds) };
 }
 
-/** Narasi dan musik latar (dihitung dari rumus, bebas hak cipta) menjadi WAV mono 16-bit. */
-export function mix(time: Waktu, lines: Float32Array[], music: boolean) {
-  const n = Math.round(time.total * SR), out = new Float32Array(n), T = time.total, D = T / 8;
-  if (music) {
-    const chords = [[110, 220, 277.18, 329.63], [92.5, 185, 277.18, 329.63], [146.83, 220, 293.66, 369.99], [82.41, 207.65, 246.94, 329.63]];
-    for (let b = 0; b < 8; b++) {
-      for (let i = Math.max(0, Math.floor((b * D - 1) * SR)); i < Math.min(n, ((b + 1) * D + 1) * SR); i++) {
-        const t = i / SR, u = t - b * D;
-        let e = Math.min(1, Math.max(0, u / 1.8 + .5)) * Math.min(1, Math.max(0, (D - u) / 1.8 + .5));
-        e = e * e * (3 - 2 * e) * Math.min(1, t / 1.5, (T - t) / 2) * .011;
-        if (e <= 0) continue;
-        chords[b % 4].forEach((f, k) => {
-          out[i] += e * (k ? .3 : .5) * (Math.sin(2 * Math.PI * (f - .4) * t + k) + Math.sin(2 * Math.PI * (f + .4) * t + k));
-        });
-      }
-    }
-  }
-  time.adegan.flatMap(s => s.kalimat).forEach((k, i) => {
+/** Narasi dan musik latar (PCM dari `video_music`, sudah dikecilkan saat narasi) menjadi WAV mono 16-bit. Tanpa `lines`: musik saja. */
+export function mix(time: Waktu, lines: Float32Array[], music?: Int16Array) {
+  const n = Math.round(time.total * SR), out = new Float32Array(n);
+  if (music) for (let i = 0; i < n && i < music.length; i++) out[i] = music[i] / 32768;
+  if (lines.length) time.adegan.flatMap(s => s.kalimat).forEach((k, i) => {
     const a = lines[i], start = Math.round(k.a * SR);
     for (let x = 0; x < a.length && start + x < n; x++) out[start + x] += a[x];
   });

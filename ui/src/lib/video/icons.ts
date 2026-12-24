@@ -13,7 +13,7 @@ export async function loadIcons(list: string[]) {
     const name = chars[codes.join("-")] || chars[plain.join("-")] || chars[plain[0]] || "sparkles";
     const icon = set.icons[name] || set.icons[set.aliases?.[name]?.parent ?? ""] || set.icons.sparkles;
     const image = new Image();
-    image.src = "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 ${icon.width || set.width || 16} ${icon.height || set.height || 16}">${icon.body}</svg>`);
+    image.src = "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="768" height="768" viewBox="0 0 ${icon.width || set.width || 16} ${icon.height || set.height || 16}">${icon.body}</svg>`);
     await image.decode();
     cache.set(emoji, image);
   }));

@@ -35,6 +35,8 @@ const ENGINE: (&str, &str) = ("sherpa-onnx-v1.13.8-win-x64-shared-MT-Release", "
 
 struct Render {
     id: String,
+    /// GPU yang memampatkan video; kosong = prosesor.
+    gpu: &'static str,
     child: Child,
     stdin: ChildStdin,
     // Folder sementara dan log FFmpeg ikut terhapus saat render selesai atau dibatalkan.
@@ -448,6 +450,13 @@ pub async fn video_convert(request: Request<'_>) -> Result<Response, String> {
     convert(raw(&request)?.to_vec(), rate, tempo).await.map(Response::new)
 }
 
+// ---------- Musik latar ----------
+
+#[tauri::command]
+pub async fn video_music(musik: crate::musik::Musik, total: f32, scenes: Vec<f32>, speech: Vec<(f32, f32)>) -> Result<Response, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::musik::play(&musik, total, &scenes, &speech)).await.map(Response::new).map_err(text)
+}
+
 // ---------- Rekaman sendiri ----------
 
 /// Rekaman lebih panjang dari ini pasti salah berkas: satu video hanya 60 detik.
@@ -504,16 +513,51 @@ pub fn video_recording_delete(id: String) -> Result<(), String> {
 
 // ---------- Render ----------
 
-async fn start(wav: &[u8]) -> Result<Render, String> {
+/// (nama untuk UI, argumen sebelum input, akhir rantai filter, argumen encoder)
+type Encoder = (&'static str, &'static [&'static str], &'static str, &'static [&'static str]);
+const GPU: &[Encoder] = &[
+    #[cfg(target_os = "macos")]
+    ("Apple", &[], "format=yuv420p", &["-c:v", "h264_videotoolbox", "-q:v", "65"]),
+    #[cfg(not(target_os = "macos"))]
+    ("NVIDIA", &[], "format=yuv420p", &["-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "23", "-b:v", "0"]),
+    #[cfg(windows)]
+    ("AMD", &[], "format=yuv420p", &["-c:v", "h264_amf", "-rc", "cqp", "-qp_i", "20", "-qp_p", "20"]),
+    #[cfg(windows)]
+    ("Intel", &[], "format=nv12", &["-c:v", "h264_qsv", "-global_quality", "20"]),
+    #[cfg(target_os = "linux")]
+    ("VAAPI", &["-vaapi_device", "/dev/dri/renderD128"], "format=nv12,hwupload", &["-c:v", "h264_vaapi", "-qp", "20"]),
+];
+const CPU: Encoder = ("", &[], "format=yuv420p", &["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"]);
+
+/// Encoder bisa tercantum di FFmpeg tetapi GPU-nya tidak ada, jadi dicoba dulu dengan beberapa gambar.
+async fn works(&(_, before, filter, codec): &Encoder) -> bool {
+    let Ok(mut cmd) = ffmpeg() else { return false };
+    cmd.args(before).args(["-f", "lavfi", "-i", "color=size=1080x1920:rate=30", "-frames:v", "3", "-vf", filter]).args(codec).args(["-f", "null", "-"]);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    matches!(tokio::time::timeout(Duration::from_secs(8), cmd.status()).await, Ok(Ok(status)) if status.success())
+}
+
+async fn encoder() -> Encoder {
+    for gpu in GPU {
+        if works(gpu).await { return *gpu; }
+    }
+    CPU
+}
+
+async fn start(wav: &[u8], (gpu, before, filter, codec): Encoder) -> Result<Render, String> {
+    // Sisakan setengah inti prosesor untuk aplikasi lain saat GPU tidak tersedia.
+    let threads = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).max(1)).to_string();
     let dir = tempfile::tempdir().map_err(text)?;
     std::fs::write(dir.path().join("a.wav"), wav).map_err(text)?;
     let log = std::fs::File::create(dir.path().join("log")).map_err(text)?;
     let mut child = ffmpeg()?
         .current_dir(dir.path())
+        .args(before)
         .args(["-f", "image2pipe", "-c:v", "mjpeg", "-framerate", "30", "-i", "pipe:0", "-i", "a.wav", "-map", "0:v", "-map", "1:a"])
-        .args(["-vf", "scale=in_color_matrix=bt601:in_range=pc:out_color_matrix=bt709:out_range=tv,format=yuv420p"])
+        .args(["-vf", &format!("scale=in_color_matrix=bt601:in_range=pc:out_color_matrix=bt709:out_range=tv,{filter}")])
         .args(["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"])
-        .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18"])
+        .args(codec)
+        .args(["-threads", &threads])
         .args(["-af", "loudnorm=I=-14:TP=-1.5", "-ar", "48000", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "a.mp4"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -521,7 +565,7 @@ async fn start(wav: &[u8]) -> Result<Render, String> {
         .spawn()
         .map_err(text)?;
     let stdin = child.stdin.take().ok_or("No stdin")?;
-    Ok(Render { id: uuid::Uuid::new_v4().to_string(), child, stdin, dir })
+    Ok(Render { id: uuid::Uuid::new_v4().to_string(), gpu, child, stdin, dir })
 }
 
 fn render_error(dir: &Path) -> String {
@@ -542,13 +586,13 @@ async fn finish(render: Render, target: &Path, srt: &str) -> Result<(), String> 
 }
 
 #[tauri::command]
-pub async fn video_render_start(state: State<'_, Video>, request: Request<'_>) -> Result<String, String> {
+pub async fn video_render_start(state: State<'_, Video>, request: Request<'_>) -> Result<(String, &'static str), String> {
     crate::db::require_unlocked()?;
-    let render = start(raw(&request)?).await?;
-    let id = render.id.clone();
+    let render = start(raw(&request)?, encoder().await).await?;
+    let started = (render.id.clone(), render.gpu);
     // Render lama (mis. halaman dimuat ulang) dihentikan lewat kill_on_drop.
     *state.render.lock().await = Some(render);
-    Ok(id)
+    Ok(started)
 }
 
 /// Satu atau beberapa JPEG yang disambung.
@@ -755,13 +799,16 @@ mod tests {
             wav.extend_from_slice(part);
         }
         let jpeg = ffmpeg().unwrap().args(["-f", "lavfi", "-i", "testsrc=size=1080x1920", "-frames:v", "1", "-f", "mjpeg", "-"]).output().await.unwrap().stdout;
-        let mut render = start(&wav).await.unwrap();
-        for _ in 0..30 {
-            render.stdin.write_all(&jpeg).await.unwrap();
+        // Jalur prosesor selalu diuji, dan GPU bila komputer ini punya.
+        for (i, used) in [CPU, encoder().await].into_iter().enumerate() {
+            let mut render = start(&wav, used).await.unwrap();
+            for _ in 0..30 {
+                render.stdin.write_all(&jpeg).await.unwrap();
+            }
+            let target = temp.path().join(format!("hasil{i}.mp4"));
+            finish(render, &target, "1\n").await.unwrap();
+            assert!(std::fs::metadata(&target).unwrap().len() > 10_000, "{}", used.0);
+            assert!(target.with_extension("srt").is_file());
         }
-        let target = temp.path().join("hasil.mp4");
-        finish(render, &target, "1\n").await.unwrap();
-        assert!(std::fs::metadata(&target).unwrap().len() > 10_000);
-        assert!(target.with_extension("srt").is_file());
     }
 }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Timeline editor video. Urutan dan durasi adegan ditentukan mesin.js, jadi klip dipilih, bukan digeser.
 import { computed, ref, useTemplateRef, watch } from "vue";
-import { AudioLines, LoaderCircle, Pause, Play, SkipBack, SkipForward, TriangleAlert, Volume2, VolumeX, ZoomIn } from "@lucide/vue";
+import { AudioLines, LoaderCircle, Pause, Play, SkipBack, SkipForward, Sparkles, TriangleAlert, Volume2, VolumeX, ZoomIn } from "@lucide/vue";
 import AppTooltip from "@/components/AppTooltip.vue";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
@@ -9,11 +9,12 @@ import { Toggle } from "@/components/ui/toggle";
 import { t } from "@/lib/i18n";
 import type { Engine } from "@/lib/video/audio";
 import type { Waktu } from "@/lib/video/mesin.js";
+import type { Musik } from "@/lib/video/musik.js";
 import { JENIS, type Naskah } from "@/lib/video/skema.js";
 
-const props = defineProps<{ script: Naskah; time: Waktu; now: number; selected: number; playing: boolean; disabled: boolean; blank: boolean; thumbs: string[]; bad: Set<number>; voice?: Engine; voicing: boolean; canVoice: boolean }>();
+const props = defineProps<{ script: Naskah; time: Waktu; now: number; selected: number; playing: boolean; disabled: boolean; blank: boolean; thumbs: string[]; bad: Set<number>; voice?: Engine; voicing: boolean; canVoice: boolean; score: Musik; composing: boolean; canCompose: boolean; loading: boolean }>();
 const music = defineModel<boolean>("music", { required: true });
-const emit = defineEmits<{ seek: [at: number]; toggle: []; voice: [] }>();
+const emit = defineEmits<{ seek: [at: number]; toggle: []; voice: []; compose: [] }>();
 
 const zoom = ref(1);
 const scroller = useTemplateRef<HTMLElement>("scroller");
@@ -63,7 +64,7 @@ const clip = "absolute inset-y-0.5 h-auto min-w-0 justify-start gap-1 overflow-h
           <Button type="button" variant="ghost" size="icon-sm" :disabled="blank" :aria-label="t('Adegan sebelumnya', 'Previous scene')" @click="jump(-1)"><SkipBack /></Button>
         </AppTooltip>
         <AppTooltip :text="t('Putar atau jeda (Spasi)', 'Play or pause (Space)')">
-          <Button type="button" size="icon-sm" :disabled="disabled || blank" :aria-label="playing ? t('Jeda', 'Pause') : t('Putar pratinjau', 'Play preview')" @click="emit('toggle')"><Pause v-if="playing" /><Play v-else /></Button>
+          <Button type="button" size="icon-sm" :disabled="disabled || blank" :aria-label="playing ? t('Jeda', 'Pause') : t('Putar pratinjau', 'Play preview')" @click="emit('toggle')"><LoaderCircle v-if="loading" class="animate-spin" /><Pause v-else-if="playing" /><Play v-else /></Button>
         </AppTooltip>
         <AppTooltip :text="t('Adegan berikutnya', 'Next scene')">
           <Button type="button" variant="ghost" size="icon-sm" :disabled="blank" :aria-label="t('Adegan berikutnya', 'Next scene')" @click="jump(1)"><SkipForward /></Button>
@@ -120,8 +121,11 @@ const clip = "absolute inset-y-0.5 h-auto min-w-0 justify-start gap-1 overflow-h
             </AppTooltip>
           </div>
           <div class="relative min-w-0 flex-1">
-            <div class="absolute inset-x-0 inset-y-0.5 flex items-center rounded-md border px-2 text-xs text-muted-foreground" :class="music ? 'bg-muted' : 'border-dashed'">
-              {{ music ? t("Musik latar lembut", "Soft background music") : t("Tanpa musik", "No music") }}
+            <div class="absolute inset-x-0 inset-y-0.5 flex items-center gap-2 rounded-md border px-2 text-xs text-muted-foreground" :class="music ? 'bg-muted' : 'border-dashed'">
+              <span class="truncate">{{ !music ? t("Tanpa musik", "No music") : blank ? t("Musik mengikuti naskah", "The music follows the script") : `${score.suasana} · ${score.tempo} BPM` }}</span>
+              <AppTooltip v-if="music && !blank" :text="t('AI menyusun musik baru yang cocok dengan isi video', 'The AI composes new music that fits the video')">
+                <Button type="button" variant="ghost" size="sm" class="h-6 shrink-0 px-2 text-xs" :disabled="disabled || composing || voicing || !canCompose" @click="emit('compose')"><LoaderCircle v-if="composing" class="animate-spin" /><Sparkles v-else />{{ composing ? t("Menyusun musik", "Composing") : t("Susun musik", "Compose music") }}</Button>
+              </AppTooltip>
             </div>
           </div>
         </div>
