@@ -4,6 +4,30 @@ Semua perubahan penting pada Vanta dicatat di file ini.
 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan versi mengikuti [Semantic Versioning](https://semver.org/).
 
+## [0.3.8] - 2026-12-26
+
+### Ditambahkan
+
+- **Menu Video**: mengubah satu topik menjadi video edukasi bernarasi 30, 45, 60, atau 90 detik, vertikal 9:16 atau horizontal 16:9, lalu mengekspornya ke MP4 beserta subtitle SRT di folder Video/Vanta. Ekspor memerlukan FFmpeg yang terpasang di komputer.
+- **Naskah oleh AI** lewat profil agent Vanta, kunci API, atau salin-tempel. Seluruh naskah bisa ditulis ulang dengan komentar revisi, dan satu adegan bisa ditulis ulang dari catatan lalu diurungkan. Naskah dan ilustrasi dibuat AI, jadi periksa faktanya sebelum dipublikasikan.
+- **Kerangka cerita**: **Proses** mengikuti satu tokoh seperti film pendek, dan **A lawan B** mengadu dua pihak ronde demi ronde sampai tebakan dan kesimpulan.
+- **Ilustrasi per adegan** yang digambar AI, dengan pilihan gaya **Canvas 2D** atau **Three.js 3D** (cahaya, bayangan, kabut, dan kamera bergerak). Tanpa WebGL, video memakai gambar 2D.
+- **Suara dan musik**: narasi ElevenLabs, Supertonic, atau rekaman sendiri yang dipotong per kalimat. Musik latar disusun mengikuti cerita, mengecil saat narasi, dan volumenya bisa diatur 0–200%.
+
+### Diubah
+
+- **Menu alat di sidebar dikelompokkan** menjadi Jaringan, Server, Keamanan, dan Sistem. **File** kini ikut tampil di sana.
+- **Pencarian global menemukan pengaturan dari isinya**, bukan hanya dari nama tab.
+- **Tombol terminal** pindah ke baris sendiri sehingga tidak lagi menutupi teks. Garis pemisah panel mengikuti warna tema dan jarak tepi terminal lebih rapat.
+- WebGL diaktifkan di Linux untuk gaya video 3D.
+- Build Nightly berjalan tengah malam WIB dan memakai tanggal WIB.
+
+### Diperbaiki
+
+- **Formulir yang belum disimpan tidak lagi hilang diam-diam** saat berpindah menu, tab terminal, atau thread: Vanta meminta konfirmasi dulu, termasuk bila yang berubah hanya password.
+- Tombol **sesi lain** di Ringkasan membuka Terminal, bukan daftar SSH.
+- Pesan gagal di halaman Kunci SSH tampil sebagai galat.
+
 ## [0.3.7] - 2026-12-23
 
 ### Diubah
@@ -480,6 +504,7 @@ Format mengikuti [Keep a Changelog](https://keepachangelog.com/id/1.1.0/), dan v
 
 > Rilis sebelumnya (`v0.1.0` – `v0.1.33`) dapat dilihat melalui riwayat tag di [GitHub Releases](https://github.com/okuru-id/vanta/releases).
 
+[0.3.8]: https://github.com/okuru-id/vanta/compare/v0.3.7...v0.3.8
 [0.3.7]: https://github.com/okuru-id/vanta/compare/v0.3.6...v0.3.7
 [0.3.6]: https://github.com/okuru-id/vanta/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/okuru-id/vanta/compare/v0.3.4...v0.3.5
