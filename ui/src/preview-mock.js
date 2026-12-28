@@ -96,7 +96,6 @@ if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
     return { installed, latest, updateAvailable: !!installed && !!latest && installed !== latest, checkFailed: !!installed && !latest };
   };
   const vault = new Map();
-  let spokenTone;
   const tasks = new Map();
   // Contoh task di beberapa project untuk mencoba panel Task yang digrup per project.
   const mockTask = (scope, title, status, parentId = null) => {
@@ -610,25 +609,6 @@ if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
       await sleep(1000);
       throw "Simulasi: pembaruan tidak dipasang";
     },
-    video_status: () => ({ workspace: "/home/contoh/.local/share/vanta-video/agent", ffmpeg: true, supertonic: true, keys: ["claude", "openai", "gemini", "custom", "elevenlabs"].filter(id => vault.has(`video-${id}`)) }),
-    video_models: () => ["model-contoh-a", "model-contoh-b"],
-    video_voices: () => [{ id: "contoh1", name: "Suara contoh 1" }, { id: "contoh2", name: "Suara contoh 2" }],
-    video_ask: () => { throw "AI hanya tersedia di aplikasi desktop."; },
-    // Nada 2 detik sebagai pengganti suara; ElevenLabs 24 kHz, Supertonic 44,1 kHz.
-    video_speak: ({ engine }) => (spokenTone ??= Int16Array.from({ length: 2 * 44100 }, (_, i) => Math.sin(i / 25) * 6000)).slice(0, 2 * (engine === "elevenlabs" ? 24000 : 44100)).buffer,
-    video_convert: (pcm, { headers }) => pcm.buffer.slice(0, Math.floor(pcm.byteLength / headers["x-tempo"] / 2) * 2),
-    // Enam belas "kalimat" nada dengan jeda 0,7 detik.
-    video_recording_import: () => crypto.randomUUID(),
-    video_recording: () => Int16Array.from({ length: 16 * 3.2 * 44100 }, (_, i) => (i / 44100 % 3.2 < 2.5 ? Math.sin(i / 25) * 9000 * (.6 + .4 * Math.sin(i / 3000)) : 0)).buffer,
-    video_recording_delete: () => null,
-    video_render_start: () => ["contoh", "Contoh"],
-    // Nada satu detik yang diulang, sebagai pengganti musik dari Rust.
-    video_music: ({ total }) => {
-      const second = Int16Array.from({ length: 44100 }, (_, i) => Math.sin(i / 60) * 800 * (1 - i / 44100)), out = new Int16Array(Math.ceil(total) * 44100);
-      for (let i = 0; i < out.length; i += 44100) out.set(second, i);
-      return out.buffer;
-    },
-    video_results: () => [],
     docker_run: ({ host, action, id }) => {
       const name = (host || "local") + "-demo";
       if (!dockerStates.has(host)) dockerStates.set(host, {
@@ -858,59 +838,6 @@ if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
         }
       };
       me.cancelled = false;
-      if (text.includes("Susun musik latar untuk video ini")) {
-        const { musikBawaan } = await import("./lib/video/musik.js"), { CONTOH, rapikan } = await import("./lib/video/skema.js");
-        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify({ ...musikBawaan(rapikan(CONTOH.isi, "penjelasan").naskah), suasana: "Musik dari agent", tempo: 90 }) } });
-        return { stopReason: "end_turn" };
-      }
-      if (text.includes("viewBox 0 0 2400 1920") || text.includes("viewBox 0 0 400 400")) {
-        // Menu Video: ilustrasi contoh yang berbeda di tiap adegan.
-        await sleep(400);
-        const number = Number(text.match(/Gambar adegan (\d+)/)[1]), hue = number * 47 % 360, blobs = (n, w, y, h) => Array.from({ length: n }, (_, i) => `<ellipse cx='${(i + .5) * w / n}' cy='${y + (i * 53 % 90)}' rx='${w / n}' ry='${h + (i * 31 % 80)}' fill='hsl(${hue + i * 6},45%,${22 + i % 5 * 5}%)'/>`).join("");
-        const parts = { jauh: `<rect width='2400' height='1920' fill='hsl(${hue},55%,62%)'/>${blobs(9, 2400, 1150, 200)}`, dekat: `${blobs(14, 2400, 1560, 180)}<rect y='1560' width='2400' height='360' fill='hsl(${hue},45%,16%)'/>` };
-        const answer = Object.fromEntries([...text.matchAll(/^  (jauh|dekat|benda\d):/gm)].map(([, k]) => [k, parts[k] ?? `<circle cx='200' cy='210' r='160' fill='hsl(${hue + 160},60%,55%)'/>${blobs(7, 400, 330, 20)}`]));
-        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(answer) } });
-        return { stopReason: "end_turn" };
-      }
-      if (/^  (latar|benda\d+): .*baris/m.test(text)) {
-        // Menu Video, gaya Three.js: model 3D contoh dengan warna yang berbeda di tiap adegan.
-        await sleep(400);
-        const number = Number(text.match(/Buat model adegan (\d+)/)[1]), color = ["#d1495b", "#edae49", "#00798c", "#66a182", "#8d6cab"][number % 5];
-        const parts = { latar: `langit #1b4f8f,#6fb4e8,#ffe2b8; kabut #ffe2b8 28,110; cahaya #fff1d6 -6,10,8 3; medan p=0,0,-22 u=110,4,72 w=${color}; ${[0, 1, 2, 3, 4].map(i => `kotak p=${i * 4 - 8},1.5,${-7 - i} u=2,${2 + i},2 w=${color}; bola p=${i * 4 - 8},${4 + i},${-7 - i} u=1.6 w=#ffffff g=apung;`).join(" ")}` };
-        const answer = Object.fromEntries([...text.matchAll(/^  (latar|benda\d+):/gm)].map(([, k]) => [k, parts[k] ?? `kapsul p=0,1.2,0 u=1.6,2.4,1.4 w=${color}; bola p=0,2.6,0 u=1.4 w=#ffd6a5; mata p=0,2.7,.62 u=.3; pipa t=-.25,2.35,.66|0,2.25,.72|.25,2.35,.66 tebal=.07 w=#141c33;`]));
-        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(answer) } });
-        return { stopReason: "end_turn" };
-      }
-      if (/naskah video edukasi|skenario (?:film|duel) pendek|Sekarang tulis naskahnya/.test(text)) {
-        // Menu Video: agent mencoba memakai tool (harus ditolak), lalu menjawab JSON.
-        const answer = await new Promise((done) => {
-          (me.asks ??= new Map()).set(n, done);
-          acpEmit(acp, { kind: "permission", requestId: n, params: { toolCall: { toolCallId: "video", title: "ls" }, options: [{ optionId: "once", kind: "allow_once", name: "Allow" }, { optionId: "reject", kind: "reject_once", name: "Reject" }] } });
-        });
-        if (answer !== "reject") throw "Izin tool seharusnya ditolak";
-        const { CONTOH, CONTOH_FILM, DURASI, JENIS, jenisAdegan, jumlahAdegan } = await import("./lib/video/skema.js");
-        let example;
-        const count = text.match(/adegan(\d+) selalu penutup/);
-        if (count) {
-          // Kerangka otomatis meminta rencana dulu, lalu daftar kolom seperti kerangka lain.
-          const kinds = jenisAdegan("penjelasan", DURASI.find(d => jumlahAdegan(d) === Number(count[1])));
-          example = { sudut: "Contoh", tema: "galaksi", latar: "angkasa", ...Object.fromEntries(kinds.slice(1, -1).map((j, i) => [`adegan${i + 2}`, j])) };
-        } else {
-          const sample = text.includes("skenario film pendek") ? CONTOH_FILM : CONTOH;
-          const order = jenisAdegan(sample.kerangka);
-          const filler = { ikon: "✨", angka: 2, teks: "Contoh teks", narasi: "Ini kalimat contoh untuk adegan tambahan." };
-          example = { tema: sample.isi.tema, latar: sample.isi.latar };
-          // Menulis ulang satu adegan hanya menyebut jenisnya, tanpa nomor.
-          const one = text.match(/Tulis ulang hanya (adegan\d+)/)?.[1];
-          for (const [, key = one, name] of text.matchAll(/^  (?:(adegan\d+) )?\[([^\]]+)\]/gm)) {
-            const kind = Object.keys(JENIS).find(j => JENIS[j].nama === name);
-            example[key] = sample.isi[`adegan${order.indexOf(kind) + 1}`] ?? Object.fromEntries(Object.entries(JENIS[kind].kolom).map(([k, d]) => [k, d.daftar ? Object.keys(d.daftar)[0] : filler[d.jenis]]));
-          }
-          if (example.adegan1?.judul1) example.adegan1 = { ...example.adegan1, judul1: "Naskah dari agent," };
-        }
-        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(example) } });
-        return { stopReason: "end_turn" };
-      }
       const studio = text.match(/Vanta Studio AI, this turn only\. Use Vanta MCP studio_read with requestId "([\da-f-]+)"/);
       if (studio) {
         // Demo only. Exercise the same tool listener, schema, canvas and history as desktop.

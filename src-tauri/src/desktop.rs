@@ -328,8 +328,7 @@ fn configure(app: &tauri::AppHandle, w: &tauri::WebviewWindow) {
                 settings.set_enable_page_cache(false);
                 settings.set_enable_offline_web_application_cache(false);
                 settings.set_enable_dns_prefetching(false);
-                // Dipakai gaya Three.js di menu Video; konteksnya hanya dibuat saat gaya itu dipilih.
-                settings.set_enable_webgl(true);
+                settings.set_enable_webgl(false);
                 settings.set_enable_media(false);
                 settings.set_enable_mediasource(false);
             }
