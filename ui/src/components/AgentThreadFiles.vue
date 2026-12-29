@@ -5,7 +5,7 @@ import { matchesShortcut, shortcutLabel, withShortcut } from "@/lib/shortcuts";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { useElementSize } from "@vueuse/core";
-import { Check, ChevronDown, ChevronRight, CircleAlert, Ellipsis, Eye, EyeOff, FileCode, FileSearch, FolderOpen, GitCompareArrows, LoaderCircle, MessageSquare, PanelRightClose, PanelRightOpen, RefreshCw, Save, Search, SplitSquareHorizontal, X } from "@lucide/vue";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Ellipsis, Eye, EyeOff, FileCode, FileSearch, FolderOpen, GitCompareArrows, LoaderCircle, MessageSquare, PanelRightClose, PanelRightOpen, RefreshCw, Save, Search, SplitSquareHorizontal, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -354,6 +354,13 @@ function selectTab(file: ThreadFileTab, preserveCloseQueue = false) {
   pendingClose.value = "";
   void nextTick(() => tabButton(file.path)?.scrollIntoView({ block: "nearest", inline: "nearest" }));
 }
+/** Pindah ke tab sebelumnya/berikutnya dari tombol panah di bilah tab. */
+function stepTab(delta: number) {
+  const next = tabs.value[(editing.value ? tabs.value.indexOf(editing.value) : 0) + delta];
+  if (!next) return;
+  if (isMedia(next.name)) openFile(next.path, next.name);
+  else selectTab(next);
+}
 function tabButton(path: string) {
   return Array.from(document.querySelectorAll<HTMLElement>("#agent-thread-files [role=tab]")).find(el => el.dataset.path === path);
 }
@@ -668,7 +675,10 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
         <span class="min-w-0 flex-1 truncate" :title="saveAllErrors.join(', ')">{{ t('Gagal menyimpan', 'Could not save') }} {{ saveAllErrors.join(', ') }}</span>
         <Button variant="ghost" size="icon-xs" :aria-label="t('Tutup', 'Close')" @click="saveAllErrors = []"><X /></Button>
       </div>
-      <div v-if="tabs.length" role="tablist" :aria-label="t('File terbuka', 'Open files')" class="flex h-9 shrink-0 overflow-x-auto border-b bg-muted/40 [scrollbar-width:none]">
+      <div v-if="tabs.length" class="flex h-9 shrink-0 border-b bg-muted/40">
+      <Button v-if="tabs.length > 1" variant="ghost" size="icon-xs" class="h-full w-7 shrink-0 rounded-none border-r"
+        :disabled="!editing || tabs.indexOf(editing) <= 0" :aria-label="t('Tab sebelumnya', 'Previous tab')" @click="stepTab(-1)"><ChevronLeft /></Button>
+      <div role="tablist" :aria-label="t('File terbuka', 'Open files')" class="flex min-w-0 flex-1 overflow-x-auto [scrollbar-width:none]">
         <ContextMenu v-for="(file, index) in tabs" :key="file.path" :modal="false">
         <ContextMenuTrigger as-child>
         <div class="group flex shrink-0 items-stretch border-r" draggable="true"
@@ -702,6 +712,9 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
           <ContextMenuItem :disabled="!tabs.some(tab => tab !== file && !tab.saving)" @select="closeOthers(file)">{{ t('Tutup tab lain', 'Close other tabs') }}</ContextMenuItem>
         </ContextMenuContent>
         </ContextMenu>
+      </div>
+      <Button v-if="tabs.length > 1" variant="ghost" size="icon-xs" class="h-full w-7 shrink-0 rounded-none border-l"
+        :disabled="!editing || tabs.indexOf(editing) >= tabs.length - 1" :aria-label="t('Tab berikutnya', 'Next tab')" @click="stepTab(1)"><ChevronRight /></Button>
       </div>
       <div v-if="editing" class="flex min-h-0 flex-1" :class="split && 'flex-col @2xl:flex-row'">
       <div id="thread-file-document" role="tabpanel" :aria-labelledby="'thread-file-tab-' + tabs.indexOf(editing)" class="flex min-h-0 min-w-0 flex-1 flex-col">
