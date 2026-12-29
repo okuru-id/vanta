@@ -760,6 +760,12 @@ const orderedProjectPaths = computed(() => [...new Set([
   ...projectOrder.value.filter(path => projectGroups.value.has(path)),
   ...projectGroups.value.keys(),
 ])]);
+/** Thread baru tampil paling atas: proyeknya ikut naik walau urutan proyek pernah diatur manual. */
+function addThreadOnTop(thread: AgentThread) {
+  const path = projectPath(thread);
+  if (projectOrder.value.length) projectOrder.value = [path, ...orderedProjectPaths.value.filter(item => item !== path)];
+  threads.value.unshift(thread);
+}
 const projects = computed(() => {
   const result = new Map<string, ProjectFamily[]>();
   for (const path of orderedProjectPaths.value) {
@@ -798,7 +804,7 @@ watch([selected, projectList], async () => {
   const index = block.families.findIndex(family => family.root.id === root.id);
   if (index < 0) return;
   const y = block.start + index * layout.value.stride;
-  if (y < list.scrollTop) list.scrollTop = y;
+  if (y < list.scrollTop) list.scrollTop = index ? y : block.top; // baris pertama: judul proyek ikut terlihat
   else if (y + layout.value.stride > list.scrollTop + list.clientHeight) {
     list.scrollTop = y + layout.value.stride - list.clientHeight;
   }
@@ -1183,7 +1189,7 @@ async function createThread(profileKey: string, cwd: string, initialTask: string
     }
   }
   if (team) thread.orchestrator = snapshotTeam(team.orchestrator);
-  threads.value.unshift(thread);
+  addThreadOnTop(thread);
   if (terminalDialog.value) {
     thread.sshTarget = terminalContext.value?.target;
     emit("showTerminalAgent");
@@ -1601,7 +1607,7 @@ function newTelegramThread(text: string, projectKey?: string) {
     cwd = targetPath;
   }
   const thread = makeThread(profile, cwd, "");
-  threads.value.unshift(thread);
+  addThreadOnTop(thread);
   if (!telegramAllThreads.value) telegramSharedIds.value.push(thread.id);
   const path = projectPath(thread);
   return {
