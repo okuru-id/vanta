@@ -25,7 +25,7 @@ import { t } from "@/lib/i18n";
 import { locked } from "@/lib/master";
 import { confirm } from "@/lib/confirm";
 import { tabTitle, type TermTab } from "@/lib/split";
-const { query, matches } = useTableSearch();
+const { query, term, matches } = useTableSearch();
 const props = defineProps<{ target?: SearchTarget; tabs: TermTab[] }>();
 const emit = defineEmits<{ handled: []; run: [tab: number, command: string] }>();
 const snippets = useSnippets();
@@ -47,7 +47,7 @@ const card = "rounded-[15px] border bg-card";
 const stars = useFavoriteFilter();
 const tag = useFilter(() => "Tag", () =>
   [...new Set(snippets.value.map(s => s.tag).filter(Boolean))].map(value => ({ value, label: value })));
-const filterKey = computed(() => JSON.stringify([tag.selected, stars.selected, query.value]));
+const filterKey = computed(() => JSON.stringify([tag.selected, stars.selected, term.value]));
 const values = ref<Record<string, string>>({});
 const variables = computed(() => [
   ...new Set([...(selected.value?.command.matchAll(/\{\{(\w+)\}\}/g) || [])].map((m) => m[1])),

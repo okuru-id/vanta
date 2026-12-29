@@ -59,7 +59,7 @@ import { Table, TableBody, TableCell, TableEmpty, TableHead, TableHeader, TableR
 import { lang, t } from "@/lib/i18n";
 import { KINDS, PHASE_TEXT, VPN_KINDS, endpoint, profileConfig, subtitle, type Phase, type Profile } from "@/types";
 
-const { query, matches } = useTableSearch();
+const { query, term, matches } = useTableSearch();
 const props = defineProps<{
   profiles: Profile[];
   target?: SearchTarget;
@@ -109,7 +109,12 @@ const items = computed(() => {
   }
   return out;
 });
-const count = (group: string) => rows.value.filter((r) => r.group === group).length;
+const groupCounts = computed(() => {
+  const counts = new Map<string, number>();
+  for (const r of rows.value) counts.set(r.group, (counts.get(r.group) ?? 0) + 1);
+  return counts;
+});
+const count = (group: string) => groupCounts.value.get(group) ?? 0;
 function toggleGroup(group: string) {
   folded.value = folded.value.includes(group) ? folded.value.filter((g) => g !== group) : [...folded.value, group];
 }
@@ -122,7 +127,7 @@ const pages = computed(() => Math.max(1, Math.ceil(items.value.length / pageSize
 const page = computed(() => Math.min(wanted.value, pages.value));
 const start = computed(() => (page.value - 1) * pageSize.value);
 const pageRows = computed(() => items.value.slice(start.value, start.value + pageSize.value));
-watch([query, () => kind.selected, () => folder.selected, pageSize], () => (wanted.value = 1));
+watch([term, () => kind.selected, () => folder.selected, pageSize], () => (wanted.value = 1));
 
 const tableRoot = useTableRoot();
 const { highlighted } = useSearchTarget(props, () => emit("handled"), target => {

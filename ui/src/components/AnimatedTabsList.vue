@@ -5,7 +5,7 @@
  * File di components/ui/ tidak diubah.
  */
 import type { HTMLAttributes } from "vue";
-import { computed, nextTick, onMounted, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { useMutationObserver, useResizeObserver } from "@vueuse/core";
 import { cn } from "cn";
 import { TabsList } from "@/components/ui/tabs";
@@ -20,19 +20,34 @@ const root = computed<HTMLElement | undefined>(() => (list.value as { $el?: HTML
 /** Ukuran dan posisi tab aktif relatif terhadap TabsList; w = 0 berarti belum ada tab aktif. */
 const box = ref({ x: 0, y: 0, w: 0, h: 0 });
 
+let measureFrame = 0;
+
 function measure() {
+  measureFrame = 0;
   const active = root.value?.querySelector<HTMLElement>('[role="tab"][data-state="active"]');
   if (!root.value || !active) {
-    box.value.w = 0;
+    if (box.value.w) box.value = { x: 0, y: 0, w: 0, h: 0 };
     return;
   }
-  box.value = { x: active.offsetLeft, y: active.offsetTop, w: active.offsetWidth, h: active.offsetHeight };
+  const next = { x: active.offsetLeft, y: active.offsetTop, w: active.offsetWidth, h: active.offsetHeight };
+  const cur = box.value;
+  if (next.x === cur.x && next.y === cur.y && next.w === cur.w && next.h === cur.h) return;
+  box.value = next;
+}
+
+function scheduleMeasure() {
+  if (measureFrame) return;
+  measureFrame = requestAnimationFrame(measure);
 }
 
 onMounted(() => nextTick(measure));
+onBeforeUnmount(() => {
+  if (measureFrame) cancelAnimationFrame(measureFrame);
+  measureFrame = 0;
+});
 // Tab berubah status, tab baru muncul, atau ukuran daftar berubah.
-useMutationObserver(root, measure, { attributes: true, attributeFilter: ["data-state"], childList: true, characterData: true, subtree: true });
-useResizeObserver(root, measure);
+useMutationObserver(root, scheduleMeasure, { attributes: true, attributeFilter: ["data-state"], childList: true, characterData: true, subtree: true });
+useResizeObserver(root, scheduleMeasure);
 </script>
 
 <template>
@@ -52,11 +67,10 @@ useResizeObserver(root, measure);
 .tabs-pill {
   background: var(--tabs-pill);
   box-shadow: var(--tabs-pill-shadow, 0 1px 2px 0 rgb(0 0 0 / 0.06));
-  will-change: transform, width;
   transition:
-    transform 0.28s cubic-bezier(0.4, 0, 0.2, 1),
-    width 0.28s cubic-bezier(0.4, 0, 0.2, 1),
-    height 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+    transform 0.16s cubic-bezier(0.4, 0, 0.2, 1),
+    width 0.16s cubic-bezier(0.4, 0, 0.2, 1),
+    height 0.16s cubic-bezier(0.4, 0, 0.2, 1);
 }
 /* Tab berada di atas pil; tab aktif tidak mengecat latar sendiri. */
 :deep([data-slot="tabs-trigger"]) {

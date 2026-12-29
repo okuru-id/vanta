@@ -9,6 +9,28 @@ export interface PetInfo {
   removable: boolean;
 }
 
+/** Pengaturan ukuran, tidur, dan kecepatan animasi pet. */
+export const PET_SIZES = {
+  small: { rem: 4.5, label: ["Kecil", "Small"] },
+  medium: { rem: 6, label: ["Sedang", "Medium"] },
+  large: { rem: 7.5, label: ["Besar", "Large"] },
+} as const;
+export type PetSize = keyof typeof PET_SIZES;
+/** Detik diam sebelum pet tidur; 0 = tidak pernah. */
+export const PET_NAPS = [30, 60, 300, 0] as const;
+export const PET_SPEEDS = [0.5, 0.75, 1, 1.5, 2] as const;
+export type PetSpeed = typeof PET_SPEEDS[number];
+
+export type PetSignal = "failure" | "log";
+const petSignals = new Set<(signal: PetSignal) => void>();
+export function emitPetSignal(signal: PetSignal) {
+  for (const listener of petSignals) listener(signal);
+}
+export function onPetSignal(listener: (signal: PetSignal) => void) {
+  petSignals.add(listener);
+  return () => { petSignals.delete(listener); };
+}
+
 /** Baris dan jumlah frame tiap animasi standar Codex. */
 export const PET_ROWS = {
   idle: { row: 0, frames: 6 },

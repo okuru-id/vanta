@@ -27,7 +27,7 @@ import type { SearchTarget } from "@/lib/global-search/types";
 import { locked } from "@/lib/master";
 import { lang, t } from "@/lib/i18n";
 
-const { query, matches } = useTableSearch();
+const { query, term, matches } = useTableSearch();
 const props = defineProps<{ target?: SearchTarget }>();
 const emit = defineEmits<{ handled: []; needsUi: [active: boolean] }>();
 const draft = ref<AgentOrchestrator | null>(null);
@@ -178,7 +178,7 @@ function sortValue(row: TeamRow) {
   if (sortKey.value === "workers") return row.workers.map(worker => worker.name).join(", ");
   return row.orchestrator.name;
 }
-watch(query, () => { tablePage.value = 1; });
+watch(term, () => { tablePage.value = 1; });
 const sortedRows = computed(() => rows.value
   .filter(row => matches(row.orchestrator.name, row.coordinator?.name, ...row.workers.map(worker => worker.name)))
   .sort((a, b) => (descending.value ? -1 : 1)

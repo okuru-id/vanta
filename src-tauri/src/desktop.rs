@@ -5,41 +5,46 @@ use tauri::{AppHandle, Emitter, Manager};
 #[cfg(target_os = "linux")]
 static INJECTED_WEBVIEW_ENV: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
 
+#[cfg(target_os = "linux")]
+const WEBVIEW_ENV_DEFAULTS: [(&str, &str); 9] = [
+    // JSC menskalakan ambang GC dari total RAM fisik; batasi di 512 MiB agar tidak membengkak
+    // di mesin ber-RAM besar namun tetap longgar agar tidak terjebak GC thrashing saat agent aktif.
+    ("JSC_forceRAMSize", "536870912"),
+    ("JSC_aggressiveHeapThresholdInMB", "256"),
+    ("JSC_criticalGCMemoryThreshold", "0.85"),
+    // Nonaktifkan hanya FTL JIT (tier-4 B3/Air): hemat buffer JIT berat, sementara LLInt +
+    // Baseline + DFG JIT tetap aktif agar UI responsif.
+    ("JSC_useFTLJIT", "0"),
+    // Pertahankan akselerasi GPU (menghindari bug resize WebKitGTK 2.52+) dengan arena driver kecil
+    // dan 2 thread CPU painting untuk rasterisasi yang lebih mulus.
+    ("WEBKIT_SKIA_GPU_PAINTING_THREADS", "1"),
+    ("WEBKIT_SKIA_CPU_PAINTING_THREADS", "2"),
+    // Batasi arena dan ambang mmap/trim glibc tanpa memicu lock contention atau churn mmap.
+    ("MALLOC_ARENA_MAX", "4"),
+    ("MALLOC_MMAP_THRESHOLD_", "524288"),
+    ("MALLOC_TRIM_THRESHOLD_", "131072"),
+];
+
+#[cfg(target_os = "linux")]
+const WEBVIEW_MEMORY_LIMIT_MB: u32 = 512;
+#[cfg(target_os = "linux")]
+const WEBVIEW_STRICT_THRESHOLD: f64 = 0.85;
+#[cfg(target_os = "linux")]
+const WEBVIEW_CONSERVATIVE_THRESHOLD: f64 = 0.70;
+#[cfg(target_os = "linux")]
+const WEBVIEW_PRESSURE_POLL_SECS: f64 = 30.0;
+
 /// Setel batas memori dan transport frame sebelum Tauri membuat WebView pertama.
 /// Variabel yang disuntikkan Vanta dilepas kembali saat menjalankan terminal atau agent CLI.
 #[cfg(target_os = "linux")]
 pub(crate) fn configure_webview_env() {
-    const DEFAULTS: [(&str, &str); 10] = [
-        // JSC menskalakan ambang GC dari total RAM fisik; batasi ketat agar WebKitWebProcess
-        // bertahan di kisaran ~100 MB+ tanpa mematikan proses webview.
-        ("JSC_forceRAMSize", "134217728"),
-        ("JSC_aggressiveHeapThresholdInMB", "48"),
-        ("JSC_criticalGCMemoryThreshold", "0.75"),
-        // JIT memakan ±70 MiB saat agent aktif; JavaScript berjalan di interpreter.
-        // Jalankan dengan JSC_useJIT=1 untuk mengaktifkannya kembali (tetap tanpa FTL).
-        ("JSC_useJIT", "0"),
-        ("JSC_useFTLJIT", "0"),
-        // Batasi thread painting Skia agar arena driver/command-buffer tetap kecil
-        // tanpa mematikan akselerasi GPU (menghindari bug resize WebKitGTK 2.52+).
-        ("WEBKIT_SKIA_GPU_PAINTING_THREADS", "1"),
-        ("WEBKIT_SKIA_CPU_PAINTING_THREADS", "1"),
-        // Batasi arena dan ambang mmap/trim glibc pada WebKitWebProcess & WebKitNetworkProcess.
-        ("MALLOC_ARENA_MAX", "2"),
-        ("MALLOC_MMAP_THRESHOLD_", "131072"),
-        ("MALLOC_TRIM_THRESHOLD_", "65536"),
-    ];
     let _ = INJECTED_WEBVIEW_ENV.get_or_init(|| {
         let mut injected = Vec::new();
-        for (key, value) in DEFAULTS {
+        for (key, value) in WEBVIEW_ENV_DEFAULTS {
             if std::env::var_os(key).is_none() {
                 std::env::set_var(key, value);
                 injected.push(key);
             }
-        }
-        const SHM: &str = "WEBKIT_DMABUF_RENDERER_FORCE_SHM";
-        if std::env::var_os(SHM).is_none() && crate::webkit_refresh::use_shared_memory() {
-            std::env::set_var(SHM, "1");
-            injected.push(SHM);
         }
         const EGL: &str = "__EGL_VENDOR_LIBRARY_FILENAMES";
         const MESA: &str = "/usr/share/glvnd/egl_vendor.d/50_mesa.json";
@@ -102,15 +107,15 @@ fn configure_memory_pressure() {
     ONCE.call_once(|| {
         use webkit2gtk::{MemoryPressureSettings, WebsiteDataManager};
         let mut settings = MemoryPressureSettings::new();
-        // Batasi anggaran memori WebKitWebProcess agar total Vanta tetap di kisaran ~100 MB+ PSS.
+        // Batasi anggaran memori WebKitWebProcess tanpa memicu GC/pressure thrashing saat aktif.
         // kill_threshold = 0.0 wajib dipertahankan supaya WebKit melepas cache/GC, bukan membunuh proses.
         // Setel strict_threshold lebih dulu karena default WebKitGTK adalah 0.5 (conservative = 0.33);
         // menyetel conservative >= 0.5 sebelum strict memicu assertion CRITICAL di WebKitGTK.
-        settings.set_memory_limit(128);
-        settings.set_strict_threshold(0.80);
-        settings.set_conservative_threshold(0.60);
+        settings.set_memory_limit(WEBVIEW_MEMORY_LIMIT_MB);
+        settings.set_strict_threshold(WEBVIEW_STRICT_THRESHOLD);
+        settings.set_conservative_threshold(WEBVIEW_CONSERVATIVE_THRESHOLD);
         settings.set_kill_threshold(0.0);
-        settings.set_poll_interval(10.0);
+        settings.set_poll_interval(WEBVIEW_PRESSURE_POLL_SECS);
         WebsiteDataManager::set_memory_pressure_settings(&mut settings);
     });
 }
@@ -389,6 +394,28 @@ fn configure(app: &tauri::AppHandle, w: &tauri::WebviewWindow) {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_webview_env_defaults_keep_jit_and_headroom() {
+        let env = |key: &str| {
+            super::WEBVIEW_ENV_DEFAULTS
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| *v)
+        };
+        assert_eq!(env("JSC_useJIT"), None);
+        assert_eq!(env("JSC_useFTLJIT"), Some("0"));
+        assert_eq!(env("WEBKIT_DMABUF_RENDERER_FORCE_SHM"), None);
+        assert!(env("JSC_forceRAMSize")
+            .and_then(|v| v.parse::<u64>().ok())
+            .is_some_and(|bytes| bytes >= 512 * 1024 * 1024));
+        assert!(env("JSC_aggressiveHeapThresholdInMB")
+            .and_then(|v| v.parse::<u32>().ok())
+            .is_some_and(|mb| mb >= 192));
+        assert!(super::WEBVIEW_MEMORY_LIMIT_MB >= 512);
+        assert!(super::WEBVIEW_CONSERVATIVE_THRESHOLD < super::WEBVIEW_STRICT_THRESHOLD);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn mesa_only_when_no_display_uses_nvidia() {

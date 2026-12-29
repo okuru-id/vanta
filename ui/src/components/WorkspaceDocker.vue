@@ -74,7 +74,7 @@ const busy = ref(false);
 const error = ref("");
 const page = ref(1);
 const logs = ref<{ name: string; text: string }>();
-const { query, matches } = useTableSearch();
+const { query, term, matches } = useTableSearch();
 const filtered = computed(() => rows.value.filter(r => matches(r.name, r.id, r.state, ...r.cells)));
 const sortColumn = ref(-1);
 const descending = ref(false);
@@ -157,7 +157,7 @@ watch([target, section], () => {
     <Alert v-if="error" variant="destructive">
       <AlertDescription class="max-h-32 overflow-auto break-all">{{ error }}</AlertDescription>
     </Alert>
-    <PaginatedTable class="docker-table" :class="{ 'has-actions': section !== 'stats', containers: section === 'list' }" v-model="page" :items="sorted" :filter-key="query" label="Docker" caption="Docker"
+    <PaginatedTable class="docker-table" :class="{ 'has-actions': section !== 'stats', containers: section === 'list' }" v-model="page" :items="sorted" :filter-key="term" label="Docker" caption="Docker"
       :sort="{ column: sortColumn, descending, count: columns.length }" @sort="sortBy"
       :columns="section === 'stats' ? columns : [...columns, t('Aksi','Actions')]">
       <template #toolbar>

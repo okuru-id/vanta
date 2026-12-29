@@ -50,7 +50,7 @@ type SourceProgress =
   | { phase: "checking"; total: number }
   | { phase: "started"; endpoint: ProxyEndpoint }
   | { phase: "finished"; endpoint: ProxyEndpoint; check: ProxyCheck };
-const { query, matches } = useTableSearch();
+const { query, term, matches } = useTableSearch();
 const props = defineProps<{ target?: SearchTarget }>();
 const emit = defineEmits<{ needsUi: [active: boolean]; handled: []; openAgent: [launch: ProxyAgentLaunch] }>();
 const root = ref<HTMLElement | null>(null);
@@ -300,7 +300,7 @@ const selectAllState = computed(() => {
 });
 watch(pages, count => { page.value = Math.min(page.value, count); });
 watch([pageSize, sortKey, sortDescending], () => { page.value = 1; });
-watch([query, () => protocol.selected, () => countryFilter.selected, () => resultFilter.selected, fetchedCountry], () => {
+watch([term, () => protocol.selected, () => countryFilter.selected, () => resultFilter.selected, fetchedCountry], () => {
   page.value = 1;
   checkedUrls.value.clear();
 });

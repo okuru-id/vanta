@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { useEventListener, useResizeObserver, useTimeoutFn } from "@vueuse/core";
 import { LayoutGrid, Sparkles, Terminal } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -26,26 +26,6 @@ const panelDir = ref<"" | "forward" | "backward">("");
 const { start: leave, stop: keep } = useTimeoutFn(() => {
   if (!pinned.value) close();
 }, 180, { immediate: false });
-
-let openFrame = 0;
-let openFollowFrame = 0;
-function cancelScheduledOpen() {
-  cancelAnimationFrame(openFrame);
-  cancelAnimationFrame(openFollowFrame);
-  openFrame = 0;
-  openFollowFrame = 0;
-}
-/** Biarkan animasi pil dan panel sidebar mulai lebih dulu sebelum halaman utama yang berat dimuat. */
-function scheduleOpen(value: string) {
-  cancelScheduledOpen();
-  openFrame = requestAnimationFrame(() => {
-    openFrame = 0;
-    openFollowFrame = requestAnimationFrame(() => {
-      openFollowFrame = 0;
-      emit("open", value);
-    });
-  });
-}
 
 const miniNavEl = ref<HTMLElement | null>(null);
 const miniPillBox = ref({ x: 0, y: 0, w: 0, h: 0 });
@@ -83,27 +63,26 @@ function preview(value: string) {
 }
 function select(value: string) {
   section.value = value;
-  scheduleOpen(value);
+  emit("open", value);
 }
 function activate(value: string) {
   if (value === "local") {
     section.value = value;
     close();
-    scheduleOpen(value);
+    emit("open", value);
   } else if (panel.value === value && pinned.value) {
     close();
   } else {
     section.value = value;
     preview(value);
     pinned.value = true;
-    scheduleOpen(value);
+    emit("open", value);
   }
 }
 
 defineExpose({ close });
 
 onMounted(() => nextTick(measureMini));
-onBeforeUnmount(cancelScheduledOpen);
 useResizeObserver(miniNavEl, measureMini);
 
 const activeTab = computed(() => (props.mini ? panel.value : section.value));
@@ -208,34 +187,33 @@ useEventListener(window, "blur", () => {
 <style scoped>
 .mini-pill,
 .mini-bar {
-  will-change: transform;
   transition:
-    transform 0.28s cubic-bezier(0.4, 0, 0.2, 1),
-    width 0.28s cubic-bezier(0.4, 0, 0.2, 1),
-    height 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+    transform 0.16s cubic-bezier(0.4, 0, 0.2, 1),
+    width 0.16s cubic-bezier(0.4, 0, 0.2, 1),
+    height 0.16s cubic-bezier(0.4, 0, 0.2, 1);
 }
 .mini-floating-panel {
-  animation: mini-panel-in 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: mini-panel-in 0.14s cubic-bezier(0.22, 1, 0.36, 1);
 }
 #workspace-panel :deep([data-slot="tabs-content"]) {
   animation: none;
 }
 #workspace-panel[data-dir="forward"] :deep([data-slot="tabs-content"][data-state="active"]) {
-  animation: sidebar-tab-from-right 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: sidebar-tab-from-right 0.14s cubic-bezier(0.22, 1, 0.36, 1);
 }
 #workspace-panel[data-dir="backward"] :deep([data-slot="tabs-content"][data-state="active"]) {
-  animation: sidebar-tab-from-left 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: sidebar-tab-from-left 0.14s cubic-bezier(0.22, 1, 0.36, 1);
 }
 #workspace-panel[data-mini="true"][data-dir="forward"] :deep([data-slot="tabs-content"][data-state="active"]) {
-  animation: sidebar-tab-from-bottom 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: sidebar-tab-from-bottom 0.14s cubic-bezier(0.22, 1, 0.36, 1);
 }
 #workspace-panel[data-mini="true"][data-dir="backward"] :deep([data-slot="tabs-content"][data-state="active"]) {
-  animation: sidebar-tab-from-top 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: sidebar-tab-from-top 0.14s cubic-bezier(0.22, 1, 0.36, 1);
 }
 @keyframes mini-panel-in {
   from {
     opacity: 0;
-    transform: translate3d(-6px, 0, 0);
+    transform: translate3d(-4px, 0, 0);
   }
   to {
     opacity: 1;
@@ -245,7 +223,7 @@ useEventListener(window, "blur", () => {
 @keyframes sidebar-tab-from-right {
   from {
     opacity: 0;
-    transform: translate3d(16px, 0, 0);
+    transform: translate3d(10px, 0, 0);
   }
   to {
     opacity: 1;
@@ -255,7 +233,7 @@ useEventListener(window, "blur", () => {
 @keyframes sidebar-tab-from-left {
   from {
     opacity: 0;
-    transform: translate3d(-16px, 0, 0);
+    transform: translate3d(-10px, 0, 0);
   }
   to {
     opacity: 1;
@@ -265,7 +243,7 @@ useEventListener(window, "blur", () => {
 @keyframes sidebar-tab-from-bottom {
   from {
     opacity: 0;
-    transform: translate3d(0, 12px, 0);
+    transform: translate3d(0, 8px, 0);
   }
   to {
     opacity: 1;
@@ -275,7 +253,7 @@ useEventListener(window, "blur", () => {
 @keyframes sidebar-tab-from-top {
   from {
     opacity: 0;
-    transform: translate3d(0, -12px, 0);
+    transform: translate3d(0, -8px, 0);
   }
   to {
     opacity: 1;

@@ -4,26 +4,6 @@ use gtk::glib::object::ObjectType;
 use std::ffi::{c_char, c_void, CStr};
 use webkit2gtk::{ffi::WebKitSettings, Settings};
 
-// GTK 3 on Wayland can lose presentation timings with EGL buffers and fall
-// back to a 60 Hz clock. Shared buffers restore Wayland frame callbacks, but
-// add a copy. Reserve that cost for displays running at 90 Hz or faster.
-pub(crate) fn use_shared_memory() -> bool {
-    use gtk::prelude::*;
-
-    // Tao also initializes GTK on this thread. WebKit chooses the transport
-    // once per process, so we need the monitor list before the first WebView.
-    if gtk::init().is_err() {
-        return false;
-    }
-    let Some(display) = gtk::gdk::Display::default() else {
-        return false;
-    };
-    display.type_().name() == "GdkWaylandDisplay"
-        && (0..display.n_monitors())
-            .filter_map(|i| display.monitor(i))
-            .any(|monitor| monitor.refresh_rate() >= 90_000)
-}
-
 // webkit2gtk-rs 2.x lacks the feature API. Load it from the linked WebKitGTK
 // at runtime so installations older than 2.42 can still start.
 #[derive(WrapperApi)]

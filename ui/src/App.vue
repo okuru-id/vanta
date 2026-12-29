@@ -28,7 +28,6 @@ import {
   ArrowDownToLine,
   Search, Server, ArrowUpRight,
   ArrowUpDown,
-  Check,
   Columns2,
   Download,
   FileDown,
@@ -58,7 +57,6 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   X,
-  EyeOff,
   RotateCcw,
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -69,10 +67,7 @@ import { Tabs, TabsTrigger } from "@/components/ui/tabs";
 import AnimatedTabsList from "@/components/AnimatedTabsList.vue";
 import SettingRow from "@/components/SettingRow.vue";
 import SpinIcon from "@/components/SpinIcon.vue";
-import CodexPetSprite from "@/components/CodexPetSprite.vue";
-import vantaCatSheet from "@/assets/vanta-cat.webp";
-import vantaRobotCatSheet from "@/assets/vanta-robot-cat.webp";
-import { petSheet, type CodexPose } from "@/lib/pets";
+import { PET_NAPS, PET_SIZES, PET_SPEEDS, emitPetSignal, type PetSize, type PetSpeed } from "@/lib/pets";
 import SwitchField from "@/components/SwitchField.vue";
 import { Toaster } from "@/components/ui/sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -103,7 +98,7 @@ import TransferForm from "@/components/TransferForm.vue";
 import WireguardForm from "@/components/WireguardForm.vue";
 import OpenvpnForm from "@/components/OpenvpnForm.vue";
 import NetbirdForm from "@/components/NetbirdForm.vue";
-import { createReusableTemplate, until, useDocumentVisibility, useElementSize, useEventListener, useTimeoutFn, useWindowSize } from "@vueuse/core";
+import { createReusableTemplate, until, useDocumentVisibility, useElementSize, useEventListener, useWindowSize } from "@vueuse/core";
 import TerminalPasswordDialog from "@/components/TerminalPasswordDialog.vue";
 import { Separator } from "@/components/ui/separator";
 import WindowControls from "@/components/WindowControls.vue";
@@ -188,6 +183,7 @@ const workspaceTools = [
 ] as const;
 const preferencesNav = { view: "preferences" as View, icon: Cog };
 const PetChooser = defineAsyncComponent(() => import("@/components/PetChooser.vue"));
+const WorkspacePet = defineAsyncComponent(() => import("@/components/WorkspacePet.vue"));
 const AgentSettings = defineAsyncComponent(() => import("@/components/AgentSettings.vue"));
 const AgentOrchestratorSettings = defineAsyncComponent(() => import("@/components/AgentOrchestratorSettings.vue"));
 const ActivityLogPanel = defineAsyncComponent(() => import("@/components/ActivityLogPanel.vue"));
@@ -433,40 +429,14 @@ const harnessApps = new Set(["codex", "claude", "gemini", "opencode", "aider", "
 /** Keadaan menu Agent. */
 const agent = reactive({ running: false, busy: false, count: 0, waiting: false });
 /** Pengaturan pet (Pengaturan > Tampilan). */
-const PET_SIZES = { small: { rem: 4.5, label: ["Kecil", "Small"] }, medium: { rem: 6, label: ["Sedang", "Medium"] }, large: { rem: 7.5, label: ["Besar", "Large"] } } as const;
-type PetSize = keyof typeof PET_SIZES;
-/** Detik diam sebelum pet tidur; 0 = tidak pernah. */
-const PET_NAPS = [30, 60, 300, 0] as const;
-const PET_SPEEDS = [0.5, 0.75, 1, 1.5, 2] as const;
-type PetSpeed = typeof PET_SPEEDS[number];
 const petShown = useDb("vanta-pet", false);
 const petSize = useDb<PetSize>("vanta-pet-size", "medium");
 const petRobot = useDb("vanta-pet-robot", true);
 const petNap = useDb<number>("vanta-pet-nap", 60);
 const petAnimate = useDb("vanta-pet-animate", true);
 const petSpeed = useDb<PetSpeed>("vanta-pet-speed", 1);
-const petRate = computed(() => PET_SPEEDS.includes(petSpeed.value) ? petSpeed.value : 1);
-/** Pet Codex yang dipakai ("" = kucing Vanta) dan spritesheet-nya. */
 const petSkin = useDb<string>("vanta-pet-skin", "");
-const petSheetUrl = ref("");
-watch(petSkin, (id) => {
-  if (!id) return void (petSheetUrl.value = "");
-  petSheet(id).then((url) => { if (petSkin.value === id) petSheetUrl.value = url; }).catch((e) => {
-    console.warn("pet", e);
-    if (petSkin.value === id) petSheetUrl.value = "";
-  });
-}, { immediate: true });
-const petWave = useTimeoutFn(() => {}, () => 1600 / petRate.value, { immediate: false });
-const petJump = useTimeoutFn(() => {}, () => 600 / petRate.value, { immediate: false });
-const petFailure = useTimeoutFn(() => {}, () => 1800 / petRate.value, { immediate: false });
-const petReview = useTimeoutFn(() => {}, () => 1800 / petRate.value, { immediate: false });
-watch(() => agent.busy, (busy) => {
-  if (busy) petReview.stop();
-  else {
-    resetPetStandby();
-    petReview.start();
-  }
-});
+const petPosition = useDb<{ x: number; y: number } | null>("vanta-pet-position", null);
 const napLabel = (n: number) => n === 0 ? t("Tidak pernah", "Never") : n < 60 ? t(`${n} detik`, `${n} seconds`) : n === 60 ? t("1 menit", "1 minute") : t(`${n / 60} menit`, `${n / 60} minutes`);
 const robotPet = computed(() => {
   if (!petRobot.value) return false;
@@ -474,7 +444,14 @@ const robotPet = computed(() => {
   const tab = shownTerm.value;
   return !!tab && harnessApps.has(tab.apps[tab.pane]?.toLowerCase());
 });
-const displayedPetSheet = computed(() => petSheetUrl.value || (robotPet.value ? vantaRobotCatSheet : vantaCatSheet));
+const petProcessing = computed(() => (
+  !!meshBusy.value || agent.busy ||
+  Object.values(snaps.value).some(({ phase }) => ["connecting", "reconnecting", "disconnecting"].includes(phase))
+));
+function openAppearanceSettings() {
+  preferenceTab.value = "appearance";
+  openMenu("preferences");
+}
 /** Server untuk halaman transfer file. */
 const transferHost = ref<Profile | null>(null);
 const showTerm = computed(() => termKey.value !== 0);
@@ -620,167 +597,6 @@ const browserRightInset = computed(() => (
     ? (agentWorkspace.value?.browserInset ?? 0)
     : 0
 ));
-/** Posisi setelah digeser (px dari kiri-atas); null = pojok kanan bawah. */
-const petPosition = useDb<{ x: number; y: number } | null>("vanta-pet-position", null);
-const petStyle = computed(() => ({
-  "--pet-size": `${PET_SIZES[petSize.value]?.rem ?? 6}rem`,
-  "--pet-speed": petRate.value,
-  ...(petPosition.value
-    ? {
-        left: `clamp(0px, ${petPosition.value.x}px, max(0px, calc(100vw - ${browserRightInset.value}px - var(--pet-size) - ${browserRightInset.value ? "8px" : "0px"})))`,
-        top: `clamp(0px, ${petPosition.value.y}px, calc(100vh - var(--pet-size)))`,
-      }
-    : agentWorkspace.value?.studioShown
-    ? { "--pet-size": "2.75rem", right: "3.5rem", top: "calc(var(--app-header-height) + 0.25rem)" }
-    : {
-        right: browserRightInset.value ? `calc(${browserRightInset.value}px + 1rem)` : "1rem",
-        bottom: `calc(${footerHeight.value}px + 1rem)`,
-      }),
-}));
-let petDrag: { id: number; startX: number; startY: number; lastX: number; offsetX: number; offsetY: number } | null = null;
-const petDirection = ref<"running-left" | "running-right" | null>(null);
-let petMoved = false;
-
-function startPetDrag(event: PointerEvent) {
-  if (!event.isPrimary || event.button !== 0) return;
-  const button = event.currentTarget as HTMLButtonElement;
-  const bounds = button.getBoundingClientRect();
-  petMoved = false;
-  petDrag = {
-    id: event.pointerId, startX: event.clientX, startY: event.clientY, lastX: event.clientX,
-    offsetX: event.clientX - bounds.left, offsetY: event.clientY - bounds.top,
-  };
-  button.setPointerCapture(event.pointerId);
-}
-
-function movePet(event: PointerEvent) {
-  if (petDrag?.id !== event.pointerId) return;
-  if (!petMoved && Math.hypot(event.clientX - petDrag.startX, event.clientY - petDrag.startY) < 5) return;
-  petMoved = true;
-  if (event.clientX !== petDrag.lastX) {
-    petDirection.value = event.clientX < petDrag.lastX ? "running-left" : "running-right";
-    petDrag.lastX = event.clientX;
-  }
-  const button = event.currentTarget as HTMLButtonElement;
-  petPosition.value = {
-    x: Math.max(0, Math.min(window.innerWidth - button.offsetWidth, event.clientX - petDrag.offsetX)),
-    y: Math.max(0, Math.min(window.innerHeight - button.offsetHeight, event.clientY - petDrag.offsetY)),
-  };
-}
-
-function endPetDrag() {
-  petDrag = null;
-  petDirection.value = null;
-  if (petMoved) resetPetStandby();
-}
-
-const editAction = ref<"typing" | "deleting">("typing");
-const editPulse = useTimeoutFn(() => {}, 650, { immediate: false });
-const logPulse = useTimeoutFn(() => {}, 1500, { immediate: false });
-const petActivity = computed(() => {
-  if (editPulse.isPending.value) return editAction.value;
-  const transitioning = Object.values(snaps.value).some(({ phase }) =>
-    ["connecting", "reconnecting", "disconnecting"].includes(phase),
-  );
-  return meshBusy.value || agent.busy || transitioning || logPulse.isPending.value ? "processing" : "idle";
-});
-
-const napDelay = useTimeoutFn(() => {}, () => Math.max(1, petNap.value) * 1000, { immediate: false });
-
-function resetPetStandby() {
-  if (petActivity.value === "idle") napDelay.start();
-  else napDelay.stop();
-}
-
-watch([petActivity, petNap], resetPetStandby, { immediate: true });
-const petState = computed(() =>
-  petActivity.value === "idle" && petNap.value > 0 && !napDelay.isPending.value ? "napping" : petActivity.value,
-);
-const codexPose = computed<CodexPose>(() => {
-  if (petDirection.value) return petDirection.value;
-  if (petJump.isPending.value) return "jumping";
-  if (petWave.isPending.value) return "waving";
-  if (petFailure.isPending.value) return "failed";
-  if (agent.waiting) return "waiting";
-  // Kucing Vanta: baris "waving" = cakar bergantian menekan keyboard.
-  const busyPose = petSheetUrl.value ? "running" : "waving";
-  if (petState.value === "typing") return petSheetUrl.value ? "running-right" : busyPose;
-  if (petState.value === "deleting") return petSheetUrl.value ? "running-left" : busyPose;
-  if (petState.value === "processing") return busyPose;
-  if (petReview.isPending.value || (petState.value === "idle" && petSheetUrl.value && robotPet.value)) return "review";
-  return petState.value === "napping" ? "waiting" : "idle";
-});
-const builtInPetSleeping = computed(() => !petSheetUrl.value && petState.value === "napping"
-  && codexPose.value === "waiting" && !agent.waiting);
-
-function petClick() {
-  if (!petMoved) {
-    resetPetStandby();
-    petWave.start();
-  }
-}
-
-function petDoubleClick() {
-  if (petMoved) return;
-  petWave.stop();
-  petJump.start();
-}
-
-function reactToPetFailure() {
-  resetPetStandby();
-  petFailure.start();
-}
-
-function openAppearanceSettings() {
-  preferenceTab.value = "appearance";
-  openMenu("preferences");
-}
-
-function hidePet() {
-  petShown.value = false;
-  toast(t("Pet disembunyikan", "Pet hidden"), {
-    description: t("Tampilkan lagi di Pengaturan > Tampilan.", "Show it again in Settings > Appearance."),
-    action: { label: t("Batalkan", "Undo"), onClick: () => (petShown.value = true) },
-  });
-}
-
-function petMenu(): MenuEntry[] {
-  return [
-    {
-      label: t("Ukuran", "Size"),
-      children: (Object.keys(PET_SIZES) as PetSize[]).map((key) => ({
-        label: t(PET_SIZES[key].label[0], PET_SIZES[key].label[1]), icon: petSize.value === key ? Check : undefined, action: () => (petSize.value = key),
-      })),
-    },
-    { label: t("Animasi", "Animation"), icon: petAnimate.value ? Check : undefined, action: () => (petAnimate.value = !petAnimate.value) },
-    { label: t("Kembalikan ke pojok", "Back to the corner"), icon: RotateCcw, disabled: !petPosition.value, action: () => (petPosition.value = null) },
-    "-",
-    { label: t("Pengaturan pet…", "Pet settings…"), icon: Settings2, action: openAppearanceSettings },
-    { label: t("Sembunyikan pet", "Hide pet"), icon: EyeOff, action: hidePet },
-  ];
-}
-
-function onPetInput(event: Event) {
-  if (!(event instanceof InputEvent)) return;
-  editAction.value = event.inputType?.startsWith("delete") ? "deleting" : "typing";
-  editPulse.start();
-}
-
-function onPetKeydown(event: KeyboardEvent) {
-  resetPetStandby();
-  const target = event.target;
-  if (!(target instanceof HTMLElement)) return;
-  const terminal = target.closest(".xterm");
-  if (event.key === "Backspace" || event.key === "Delete") {
-    if (!terminal && !target.matches("input, textarea") && !target.isContentEditable) return;
-    editAction.value = "deleting";
-  } else if (terminal && event.key.length === 1) {
-    editAction.value = "typing";
-  } else {
-    return;
-  }
-  editPulse.start();
-}
 
 const activity = ref<Activity[]>([]);
 const connectedAt = ref<Record<string, number>>({});
@@ -885,7 +701,7 @@ watch(phaseMap, (next, prev) => {
   for (const p of profiles.value) {
     const [a, b] = [prev[p.id], next[p.id]];
     if (!a || a === b) continue;
-    if (b === "error") reactToPetFailure();
+    if (b === "error") emitPetSignal("failure");
     if (b === "connected") connectedAt.value[p.id] = snaps.value[p.id]?.connected_at ?? Date.now();
     if (b !== "connected") delete connectedAt.value[p.id];
     const entry: Record<string, [string, Activity["tone"]]> = {
@@ -1520,7 +1336,7 @@ watch(needsMeshStatus, (needed, _, onCleanup) => {
 watch(() => view.value === "detail" ? form.value?.kind : undefined, kind => {
   if (kind === "tailscale" || kind === "netbird") void meshPoll();
 });
-watch(() => uiVisible.value && (view.value === "vpn" || view.value === "overview"), (showClock, _, onCleanup) => {
+watch(() => uiVisible.value && (view.value === "overview" || (view.value === "vpn" && connectedCount.value > 0)), (showClock, _, onCleanup) => {
   if (!showClock) return;
   const tick = () => { now.value = Date.now(); };
   tick();
@@ -1572,7 +1388,7 @@ onMounted(async () => {
   // Events received while fetching the snapshot are newer than the initial state.
   for (const s of await invoke<Snapshot[]>("statuses")) snaps.value[s.id] ??= s;
   await listen<{ id: string; kind: string; line: string }>("conn-log", (e) => {
-    logPulse.start();
+    emitPetSignal("log");
     logs.value = [...logs.value.slice(-(CONNECTION_LOG_LIMIT - 1)), { time: Date.now(), ...e.payload }];
   });
   await listen<string>("auth-url", (e) => (authUrl.value = e.payload));
@@ -1826,9 +1642,6 @@ async function installUpdate() {
   </div>
   <ContextActions :items="textMenu">
   <div
-    @pointerdown.capture="resetPetStandby"
-    @input="onPetInput"
-    @keydown.capture="onPetKeydown"
     class="grid h-screen grid-rows-[minmax(0,1fr)_auto] overflow-hidden bg-sidebar"
     :class="resizingSidebar ? 'cursor-col-resize select-none' : !sidebarMini && 'motion-safe:transition-[grid-template-columns] duration-200'"
     :style="{
@@ -2169,7 +1982,7 @@ async function installUpdate() {
           :tasks-open="tasksOpen"
           :sidebar-mini="sidebarMini"
           @state="(running, busy, count, waiting) => Object.assign(agent, { running, busy, count, waiting })"
-          @failure="reactToPetFailure"
+          @failure="emitPetSignal('failure')"
           @activate="sidebarGroups?.close(); openMenu('agent')"
           @manage-agents="preferenceTab = 'agent'; openMenu('preferences')"
           @run-command="(command, cwd) => runSnippet(0, command, cwd)"
@@ -2330,9 +2143,9 @@ async function installUpdate() {
               <TabsTrigger v-for="(label, key) in preferencePages" :key="key" :value="key">{{ label }}</TabsTrigger>
             </AnimatedTabsList>
           </Tabs>
-          <!-- Panel preferensi: tiap panel punya key, jadi transisi berjalan saat tab berganti. -->
-          <Transition name="tab-panel" mode="out-in">
-            <div v-if="preferenceTab === 'general'" key="general" class="grid gap-5">
+          <!-- Panel preferensi: langsung berganti tanpa jeda leave agar perpindahan tab terasa instan. -->
+          <div :key="preferenceTab" class="tab-panel-in">
+            <div v-if="preferenceTab === 'general'" class="grid gap-5">
               <section class="rounded-[15px] border bg-card p-6">
                 <h2 class="mb-5 text-xl font-bold">{{ t("Umum", "General") }}</h2>
                 <FieldGroup class="gap-6">
@@ -2435,15 +2248,13 @@ async function installUpdate() {
                 </FieldGroup>
               </section>
             </div>
-            <div v-else-if="preferenceTab === 'terminal'" key="terminal" class="grid gap-5">
+            <div v-else-if="preferenceTab === 'terminal'" class="grid gap-5">
               <TerminalSettings />
             </div>
-            <ShortcutSettings v-else-if="preferenceTab === 'shortcuts'" key="shortcuts" />
-            <AgentSettings :target="searchTargetRow" @handled="searchTargetRow = undefined" v-else-if="preferenceTab === 'agent'" key="agent" @run="(command) => runSnippet(0, command)" />
-            <template v-else-if="preferenceTab === 'remote'">
-              <RemoteAccessSettings v-if="!locked" key="remote" v-model="remoteTab" />
-            </template>
-            <div v-else key="appearance" class="rounded-[15px] border bg-card p-6">
+            <ShortcutSettings v-else-if="preferenceTab === 'shortcuts'" />
+            <AgentSettings :target="searchTargetRow" @handled="searchTargetRow = undefined" v-else-if="preferenceTab === 'agent'" @run="(command) => runSnippet(0, command)" />
+            <RemoteAccessSettings v-else-if="preferenceTab === 'remote' && !locked" v-model="remoteTab" />
+            <div v-else-if="preferenceTab === 'appearance'" class="rounded-[15px] border bg-card p-6">
               <FieldGroup class="gap-6">
                 <AppearanceThemePicker />
                 <FieldSeparator />
@@ -2514,7 +2325,7 @@ async function installUpdate() {
                 </template>
               </FieldGroup>
             </div>
-          </Transition>
+          </div>
         </section>
         <template v-if="view === 'terminal'">
           <h1 class="text-lg font-bold leading-tight">{{ title('terminal') }}</h1>
@@ -2687,83 +2498,17 @@ async function installUpdate() {
       </AppTooltip>
     </ResourceFooter>
 
-    <ContextActions v-if="petShown && uiVisible" :items="petMenu">
-    <AppTooltip :text="t('Geser untuk memindah, klik dua kali untuk melompat, klik kanan untuk pengaturan', 'Drag to move, double-click to jump, right-click for settings')">
-      <button
-        type="button"
-        class="pet-button fixed z-40 flex touch-none select-none items-center justify-center rounded-lg bg-transparent"
-        :class="{ 'pet-still': !petAnimate || !uiVisible }"
-        :style="petStyle"
-        @pointerdown="startPetDrag"
-        @pointermove="movePet"
-        @lostpointercapture="endPetDrag"
-        @click="petClick"
-        @dblclick="petDoubleClick"
-        aria-hidden="true"
-        tabindex="-1"
-      >
-        <span v-if="builtInPetSleeping" aria-hidden="true" class="pet-nap size-full" :class="{ 'robot-nap': robotPet }" />
-        <CodexPetSprite v-else :sheet="displayedPetSheet" :pose="codexPose" :animate="petAnimate && uiVisible" :speed="petRate" />
-      </button>
-    </AppTooltip>
-    </ContextActions>
+    <WorkspacePet
+      v-if="petShown && uiVisible"
+      :busy="agent.busy"
+      :waiting="agent.waiting"
+      :robot="robotPet"
+      :processing="petProcessing"
+      :browser-right-inset="browserRightInset"
+      :footer-height="footerHeight"
+      :studio-shown="!!agentWorkspace?.studioShown"
+      @open-settings="openAppearanceSettings"
+    />
   </div>
   </ContextActions>
 </template>
-
-
-<style scoped>
-.pet-button {
-  --pet-size: 6rem;
-  width: var(--pet-size);
-  height: var(--pet-size);
-  cursor: grab;
-}
-.pet-button:active { cursor: grabbing; }
-.pet-still .pet-nap, .pet-still .pet-nap::before, .pet-still .pet-nap::after { animation: none !important; }
-.pet-nap {
-  background: url("./assets/terminal-cat-nap.png") center bottom / contain no-repeat;
-  transform-origin: center bottom;
-}
-.robot-nap {
-  background: url("./assets/terminal-cat-robot-nap.png") 0 bottom / 200% 100% no-repeat;
-}
-@keyframes robot-tail-sway {
-  50% { background-position-x: 100%; }
-}
-@keyframes pet-tail-sway {
-  0%, 100% { transform: rotate(0); }
-  50% { transform: rotate(13deg) translateX(-1%); }
-}
-@keyframes pet-breathe {
-  50% { transform: scaleY(.96); }
-}
-@media (prefers-reduced-motion: no-preference) {
-  .pet-nap:not(.robot-nap) {
-    position: relative;
-    background: none;
-    animation: pet-breathe calc(3s / var(--pet-speed)) ease-in-out infinite;
-  }
-  .pet-nap:not(.robot-nap)::before,
-  .pet-nap:not(.robot-nap)::after {
-    content: "";
-    position: absolute;
-    inset: auto 0 0;
-    aspect-ratio: 144 / 78;
-    background: url("./assets/terminal-cat-nap.png") center / contain no-repeat;
-  }
-  /* Follow the dark outline between the haunch and the curled tail. */
-  .pet-nap:not(.robot-nap)::before {
-    clip-path: polygon(0 0, 80% 0, 80% 28%, 84% 40%, 87% 59%, 83% 57%, 79% 59%, 76% 65%, 76% 74%, 80% 84%, 80% 100%, 0 100%);
-    z-index: 1;
-  }
-  .pet-nap:not(.robot-nap)::after {
-    clip-path: polygon(79% 0, 100% 0, 100% 100%, 79% 100%, 79% 84%, 75% 74%, 75% 65%, 78% 59%, 82% 56%, 86% 58%, 83% 40%, 79% 28%);
-    transform-origin: 81% 32%;
-    animation: pet-tail-sway calc(2.4s / var(--pet-speed)) ease-in-out infinite;
-  }
-  .robot-nap {
-    animation: pet-breathe calc(3s / var(--pet-speed)) ease-in-out infinite, robot-tail-sway calc(2.4s / var(--pet-speed)) step-end infinite;
-  }
-}
-</style>

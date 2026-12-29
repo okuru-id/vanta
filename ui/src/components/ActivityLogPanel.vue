@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
 import { activityLogEntries, sourceName } from "@/lib/activityLogEntries";
+import { useTableSearch } from "@/lib/tableSearch";
 import { useSearchTarget } from "@/lib/global-search/target";
 import type { SearchTarget } from "@/lib/global-search/types";
 import type { Profile } from "@/types";
@@ -22,7 +23,7 @@ const emit = defineEmits<{ clear: []; handled: [] }>();
 const events = ref<ActivityLogRow[]>([]);
 const loading = ref(true);
 const storageError = ref(false);
-const filterText = ref("");
+const { query: filterText, term: filterTerm } = useTableSearch();
 const logEl = ref<HTMLElement | null>(null);
 const atBottom = ref(true);
 const copied = ref(false);
@@ -67,9 +68,9 @@ const source = useFilter(() => t("Sumber", "Source"), () =>
   sources.value.map(value => ({ value, label: sourceName(value) })));
 const connection = useFilter(() => t("Koneksi", "Connection"), () =>
   connections.value.map(p => ({ value: p.id, label: p.name })));
-const activeSearch = computed(() => (filterText.value || props.query || "").trim().toLocaleLowerCase());
+const activeSearch = computed(() => filterTerm.value || (props.query || "").trim().toLowerCase());
 const matchesSearch = (row: { label: string; text: string }, q: string) =>
-  !q || `${row.label} ${row.text}`.toLocaleLowerCase().includes(q);
+  !q || `${row.label} ${row.text}`.toLowerCase().includes(q);
 
 const visible = computed(() => {
   const search = activeSearch.value;
@@ -88,7 +89,7 @@ const { highlighted } = useSearchTarget(props, () => emit("handled"), target => 
   if (!level.matches(row.level)) level.reset();
   if (!source.matches(row.source)) source.reset();
   if (!connection.matches(row.profileId)) connection.reset();
-  if (filterText.value && !matchesSearch(row, filterText.value.trim().toLocaleLowerCase())) filterText.value = "";
+  if (filterText.value && !matchesSearch(row, filterText.value.trim().toLowerCase())) filterText.value = "";
   return visible.value.indexOf(row);
 }, { root: () => logEl.value, ready: () => !loading.value });
 

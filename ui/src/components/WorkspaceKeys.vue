@@ -29,7 +29,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { Profile } from "@/types";
 const emit = defineEmits<{ handled: [] }>();
-const { query, matches } = useTableSearch();
+const { query, term, matches } = useTableSearch();
 const props = defineProps<{ target?: SearchTarget; hosts: Profile[] }>();
 interface PublicKey {
   label?: string;
@@ -191,7 +191,7 @@ const { list, highlighted } = useSearchTarget(props, () => emit("handled"), targ
     </Dialog>
     <!-- Daftar key -->
     <Alert v-if="message && !adding" :variant="failed ? 'destructive' : 'default'"><AlertDescription>{{ message }}</AlertDescription></Alert>
-    <PaginatedTable ref="list" v-model="page" :items="filteredRows" :filter-key="query" :label="t('Halaman SSH Keys', 'SSH key pages')" :caption="t('Daftar public key', 'Public keys list')"
+    <PaginatedTable ref="list" v-model="page" :items="filteredRows" :filter-key="term" :label="t('Halaman SSH Keys', 'SSH key pages')" :caption="t('Daftar public key', 'Public keys list')"
       :columns="[t('Public key', 'Public key'), t('Aksi', 'Actions')]">
       <template #toolbar>
         <TableSearch v-model="query" :label="t('Cari kunci SSH', 'Search SSH keys')" />

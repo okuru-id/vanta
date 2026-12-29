@@ -23,7 +23,7 @@ import { t } from "@/lib/i18n";
 import { locked } from "@/lib/master";
 import { confirm, question } from "@/lib/confirm";
 const emit = defineEmits<{ handled: [] }>();
-const { query, matches } = useTableSearch();
+const { query, term, matches } = useTableSearch();
 const props = defineProps<{ target?: SearchTarget; hideSeconds: number }>();
 const entries = useVaultEntries();
 const page = ref(1);
@@ -108,7 +108,7 @@ async function action(mode: "write" | "read" | "delete", row?: VaultEntry) {
     busy.value = false;
   }
 }
-const filteredRows = computed(() => entries.value.filter(row => matches(row.name, row.kind, new Date(row.updated).toLocaleDateString())));
+const filteredRows = computed(() => !term.value ? entries.value : entries.value.filter(row => matches(row.name, row.kind, new Date(row.updated).toLocaleDateString())));
 const { list, highlighted } = useSearchTarget(props, () => emit("handled"), target => {
   query.value = "";
   const index = entries.value.findIndex(item => item.id === target.id);
@@ -168,7 +168,7 @@ const { list, highlighted } = useSearchTarget(props, () => emit("handled"), targ
 
     <!-- Daftar rahasia -->
     <Alert v-if="error && !adding" variant="destructive"><AlertDescription>{{ error }}</AlertDescription></Alert>
-    <PaginatedTable ref="list" v-model="page" :items="filteredRows" :filter-key="query" :label="t('Halaman Vault', 'Vault pages')" :caption="t('Daftar rahasia', 'Secrets list')"
+    <PaginatedTable ref="list" v-model="page" :items="filteredRows" :filter-key="term" :label="t('Halaman Vault', 'Vault pages')" :caption="t('Daftar rahasia', 'Secrets list')"
       :columns="[t('Nama', 'Name'), t('Jenis', 'Type'), t('Diperbarui', 'Updated'), t('Aksi', 'Actions')]">
       <template #toolbar>
         <TableSearch v-model="query" :label="t('Cari rahasia', 'Search secrets')" />
