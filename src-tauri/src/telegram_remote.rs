@@ -44,6 +44,7 @@ const MAX_UI_BUTTONS: usize = 96;
 const WORKING_TEXT: &str = "⏳ Berpikir…";
 // Telegram typing status expires after about five seconds; refresh it while a turn runs.
 const TYPING_INTERVAL: Duration = Duration::from_secs(4);
+const NOTIFY_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Default)]
 pub struct TelegramRemote(Arc<Mutex<Control>>);
@@ -71,6 +72,10 @@ enum TurnEvent {
         text: String,
         placeholder: Option<i64>,
         placeholder_seq: u64,
+    },
+    Notify {
+        text: String,
+        done: oneshot::Sender<Result<(), &'static str>>,
     },
 }
 struct Running {
@@ -437,6 +442,21 @@ impl TelegramRemote {
             });
         }
     }
+    /// Send one message to the owner through the poller, so it stops with the bot and keeps message order.
+    pub async fn notify(&self, text: String) -> Result<(), &'static str> {
+        let (done, sent) = oneshot::channel();
+        {
+            let control = self.0.lock().unwrap();
+            let run = control.run.as_ref().ok_or("Bot Telegram tidak aktif.")?;
+            run.events.try_send(TurnEvent::Notify { text, done }).map_err(|_| "Antrean Telegram penuh. Coba lagi nanti.")?;
+        }
+        // A timeout drops the receiver; the poller then skips the message if it has not started sending.
+        match tokio::time::timeout(NOTIFY_TIMEOUT, sent).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("Bot Telegram berhenti sebelum pengiriman terkonfirmasi."),
+            Err(_) => Err("Telegram belum mengonfirmasi. Pesan mungkin sudah terkirim, jangan langsung kirim ulang."),
+        }
+    }
     fn is_pending(&self, run_id: Uuid, ticket_id: &str) -> bool {
         self.0.lock().unwrap().run.as_ref().is_some_and(|r| r.id == run_id && r.pending.contains_key(ticket_id))
     }
@@ -548,6 +568,11 @@ impl TelegramRemote {
                         }
                         TurnEvent::Answer { thread, text, placeholder, placeholder_seq } => {
                             self.deliver_answer(&bot, &mut view, id, &dispatch, thread, text, placeholder, placeholder_seq).await;
+                        }
+                        TurnEvent::Notify { text, done } => {
+                            if !done.is_closed() {
+                                let _ = done.send(bot.send_placeholder_update(&mut view, text, None).await);
+                            }
                         }
                     }
                 }
@@ -1988,6 +2013,31 @@ mod tests {
         assert!(matches!(view.take_any_decision(&reject_code), Some(("/reject", Action::Reject { proposal, .. })) if proposal == "prop-1"));
         // Reject already consumed the shared decision code, so approve must fail.
         assert!(view.take_any_decision(&approve_code).is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn agent_messages_need_an_active_bot_and_wait_for_delivery() {
+        let state = TelegramRemote::default();
+        assert!(state.notify("halo".into()).await.is_err());
+        let (events, mut rx) = mpsc::channel(1);
+        state.0.lock().unwrap().run = Some(Running {
+            name: "test_bot".into(), id: Uuid::new_v4(), poller: tokio::spawn(std::future::pending()), ticket: None,
+            pending: HashMap::new(), started: Arc::new(Notify::new()), events,
+        });
+        for result in [Ok(()), Err("Telegram menolak permintaan bot.")] {
+            let (sent, _) = tokio::join!(state.notify("halo".into()), async {
+                let Some(TurnEvent::Notify { text, done }) = rx.recv().await else { panic!("expected notify") };
+                assert_eq!(text, "halo");
+                done.send(result).unwrap();
+            });
+            assert_eq!(sent, result);
+        }
+        // Stopping the bot drops the queue and must not look like a delivery.
+        let (sent, _) = tokio::join!(state.notify("halo".into()), async {
+            drop(rx.recv().await);
+            state.disable();
+        });
+        assert!(sent.is_err());
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -41,6 +41,17 @@ Kirim `/new` atau langsung `/new Jelaskan struktur proyek ini`. Bot memakai fold
 
 Kode aksi bukan kode pairing. Kode hanya mengikat keputusan ke usulan atau tugas tertentu, berlaku dua menit, dan sekali pakai. Jika usulan terlalu panjang untuk tampil utuh, tinjau dari desktop. Jika Agent meminta izin alat, tinjau permintaan di desktop. Bot tidak mendukung sesi dengan akses penuh, perintah terminal langsung, atau lampiran.
 
+## Pesan dari Agent lewat MCP
+
+Aktifkan **Izinkan Agent mengirim pesan** di **Preferensi → Akses HP → Telegram** agar Agent bisa memberi kabar, misalnya "Kabari lewat Telegram kalau build selesai". Izin ini mati secara bawaan dan berlaku untuk Agent di semua thread, termasuk yang tidak dibagikan.
+
+| Tool | Hasil |
+| --- | --- |
+| `telegram_status` | Status bot, username, error terakhir, dan izin kirim. Token dan ID pengguna tidak ditampilkan. |
+| `telegram_send` | Mengirim satu pesan teks, maksimal 3000 karakter, ke pemilik bot. Penerima tidak bisa diganti. |
+
+Pesan hanya terkirim saat bot aktif dan Vanta terbuka kuncinya. Tidak ada dialog untuk setiap pesan. Token, ID pengguna, izin, dan status nyala bot hanya bisa diubah di Preferensi.
+
 ## Privasi, penghentian, dan pengujian
 
 - Bot hanya menanggapi pesan baru langsung dari ID yang dikonfigurasi di chat privat. Grup, pesan diteruskan, dan antrean lama tidak ditindaklanjuti.

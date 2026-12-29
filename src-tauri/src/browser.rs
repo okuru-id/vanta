@@ -782,7 +782,7 @@ mod tests {
             "terminal_split", "terminal_rename", "terminal_close", "sftp_list", "sftp_upload", "sftp_download",
             "sftp_mkdir", "sftp_rename", "sftp_delete", "tunnel_open", "tunnel_list", "tunnel_close",
             "database_connect", "database_query", "settings_get", "settings_set",
-            "task_list", "resource_usage", "vpn_list", "ssh_list", "ssh_ubuntu_upgrade", "ssh_ubuntu_upgrade_status", "proxy_list", "snippet_list", "vault_list", "vault_add", "vault_delete", "logs_list",
+            "task_list", "resource_usage", "vpn_list", "ssh_list", "ssh_ubuntu_upgrade", "ssh_ubuntu_upgrade_status", "proxy_list", "snippet_list", "vault_list", "vault_add", "vault_delete", "logs_list", "telegram_status", "telegram_send",
             "browser_status", "browser_snapshot", "browser_click", "browser_hover", "browser_type", "browser_select", "browser_press", "browser_scroll", "browser_wait", "browser_console", "browser_network", "browser_screenshot", "browser_viewport"] {
             assert!(names.contains(name), "missing {name}");
         }

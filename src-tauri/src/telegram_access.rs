@@ -2,12 +2,14 @@ use crate::telegram_remote::TelegramRemote;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex, OnceLock};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use zeroize::Zeroizing;
 
 const TOKEN_SECRET: &str = "telegram:bot-token";
 const OWNER_KEY: &str = "vanta-telegram-owner-id";
 const ENABLED_KEY: &str = "vanta-telegram-enabled";
+const AGENT_SEND_KEY: &str = "vanta-telegram-agent-send";
+const AGENT_MESSAGE_LIMIT: usize = 3000;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +58,33 @@ fn saved_owner() -> Option<String> {
 fn auto_start_enabled() -> bool {
     if !is_unlocked() { return false; }
     crate::db::kv_get(ENABLED_KEY.into()).ok().flatten().as_deref() == Some("true")
+}
+
+fn agent_send_allowed() -> bool {
+    is_unlocked() && crate::db::kv_get(AGENT_SEND_KEY.into()).ok().flatten().as_deref() == Some("true")
+}
+
+/// `telegram_status` for agents: never includes the token or the owner ID.
+pub fn agent_status(app: &AppHandle) -> Value {
+    let status = telegram_status(app.state());
+    json!({
+        "enabled": status.enabled, "username": status.username, "error": status.error,
+        "send_allowed": agent_send_allowed(),
+    })
+}
+
+/// `telegram_send` for agents: the recipient is always the configured owner.
+pub fn agent_send(app: &AppHandle, text: &str) -> Result<Value, String> {
+    if !agent_send_allowed() {
+        return Err("Pengiriman oleh Agent belum diizinkan. Minta pengguna mengaktifkannya di Preferensi → Akses HP → Telegram.".into());
+    }
+    let text = text.trim();
+    if text.chars().count() > AGENT_MESSAGE_LIMIT {
+        return Err(format!("Pesan terlalu panjang. Maksimal {AGENT_MESSAGE_LIMIT} karakter."));
+    }
+    let state = app.state::<TelegramRemote>();
+    tauri::async_runtime::block_on(state.notify(format!("🔔 Pesan dari Agent\n{text}")))?;
+    Ok(json!({ "sent": true }))
 }
 
 fn dispatch(app: AppHandle) -> Arc<dyn Fn(String, crate::remote_http::Action) -> bool + Send + Sync> {

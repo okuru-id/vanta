@@ -11,6 +11,8 @@ export const remoteWrites = ref(false);
 export const telegramSharedIds = useDb<string[]>("vanta-telegram-shared-ids", []);
 export const telegramWrites = useDb("vanta-telegram-writes", false);
 export const telegramAllThreads = useDb("vanta-telegram-all-threads", false);
+// Read by telegram_access.rs before every telegram_send call.
+export const telegramAgentSend = useDb("vanta-telegram-agent-send", false);
 // Empty means the owner can choose via /agent. Null disables /agent and /new.
 const telegramProfileState = useDb<{ value: string | null }>("vanta-telegram-profile", { value: "" });
 export const telegramProfileId = computed<string | null>({

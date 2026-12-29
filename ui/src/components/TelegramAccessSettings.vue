@@ -12,7 +12,7 @@ import { t } from "@/lib/i18n";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import SwitchField from "./SwitchField.vue";
 import {
-  telegramAllThreads, telegramFullAccess, telegramProfile, telegramProfileId, telegramProfiles, telegramSharedIds, telegramWrites,
+  telegramAgentSend, telegramAllThreads, telegramFullAccess, telegramProfile, telegramProfileId, telegramProfiles, telegramSharedIds, telegramWrites,
 } from "@/lib/remoteAccess";
 
 const agentChoice = computed({
@@ -133,6 +133,11 @@ onUnmounted(() => { clearInterval(timer); token.value = ""; });
       </Select>
       <p v-if="telegramProfile" class="mt-2 break-all font-mono text-xs text-muted-foreground">{{ telegramProfile.cwd || "~" }}</p>
     </SettingRow>
+    <SwitchField
+      id="telegram-agent-send" v-model="telegramAgentSend"
+      :label="t('Izinkan Agent mengirim pesan', 'Allow agents to send messages')"
+      :description="t('Agent di semua thread, termasuk yang tidak dibagikan, dapat mengirim pesan ke chat Anda lewat bot tanpa konfirmasi per pesan. Penerimanya selalu ID pengguna di atas.', 'Agents in any thread, including unshared ones, can message you through the bot without confirming each message. The recipient is always the user ID above.')"
+    />
     <FieldSeparator />
 
     <SettingRow
