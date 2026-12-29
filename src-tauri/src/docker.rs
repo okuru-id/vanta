@@ -60,14 +60,28 @@ async fn read(stream: impl AsyncRead + Unpin) -> std::io::Result<String> {
 
 #[tauri::command]
 pub async fn docker_run(
+    app: tauri::AppHandle,
+    host: Option<String>,
+    action: String,
+    id: String,
+) -> Result<String, String> {
+    docker_run_with(Some(app), host, action, id).await
+}
+
+async fn docker_run_with(
+    app: Option<tauri::AppHandle>,
     host: Option<String>,
     action: String,
     id: String,
 ) -> Result<String, String> {
     let args = arguments(&action, &id)?;
     let mut cmd = if let Some(host) = host {
-        let mut ssh =
-            crate::ssh::profile_command(&host, false, &["-o", "ClearAllForwardings=yes"])?;
+        let app = app.ok_or("AppHandle diperlukan untuk koneksi SSH.")?;
+        let mut ssh = tauri::async_runtime::spawn_blocking(move || {
+            crate::ssh::profile_command(&app, &host, false, &["-o", "ClearAllForwardings=yes"])
+        })
+        .await
+        .map_err(|e| format!("Docker / SSH: {e}"))??;
         ssh.arg("docker");
         ssh
     } else {
@@ -134,7 +148,7 @@ mod tests {
     #[ignore = "Requires a local Docker daemon"]
     async fn local_list() {
         for action in ["images", "networks", "stats", "volumes"] {
-            let result = docker_run(None, action.into(), String::new())
+            let result = docker_run_with(None, None, action.into(), String::new())
                 .await
                 .unwrap();
             for line in result.lines() {
@@ -151,7 +165,7 @@ mod tests {
                 assert!(arguments(remove, row[key].as_str().unwrap()).is_ok());
             }
         }
-        let output = docker_run(None, "list".into(), String::new())
+        let output = docker_run_with(None, None, "list".into(), String::new())
             .await
             .unwrap();
         for line in output.lines() {

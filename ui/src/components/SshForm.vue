@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { CircleAlert, CircleCheck, LoaderCircle } from "@lucide/vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import { homeDir, join } from "@tauri-apps/api/path";
 import { Button } from "@/components/ui/button";
@@ -11,11 +13,20 @@ import PortField from "@/components/PortField.vue";
 import SwitchField from "@/components/SwitchField.vue";
 import { t } from "@/lib/i18n";
 import { isLinux } from "@/lib/os";
-import type { SshAuth, SshProfile } from "@/types";
+import { KINDS, type Profile, type SshAuth, type SshProfile } from "@/types";
 
 // Dipakai untuk exit lewat SSH (sshuttle) dan SSH terminal.
+const props = withDefaults(defineProps<{ vpns?: Profile[] }>(), { vpns: () => [] });
 const p = defineModel<SshProfile>({ required: true });
 const secret = defineModel<string>("secret", { default: "" });
+
+const NONE_VPN = "__none__";
+const vpnId = computed({
+  get: () => p.value.vpn_id || NONE_VPN,
+  set: (v: string) => {
+    p.value.vpn_id = v === NONE_VPN ? "" : v;
+  },
+});
 
 // Satu kolom rahasia dipakai bergantian; simpan per mode supaya password tidak jadi passphrase.
 const other: Record<SshAuth, string> = { password: "", key: "" };
@@ -33,6 +44,46 @@ async function pickKey() {
   const defaultPath = await homeDir().then((h) => join(h, ".ssh")).catch(() => undefined);
   const path = await open({ title: t("Pilih private key", "Choose a private key"), multiple: false, directory: false, defaultPath });
   if (path) p.value.key_path = path;
+}
+
+const testing = ref(false);
+const result = ref<{ ok: boolean; text: string } | null>(null);
+let revision = 0;
+
+watch(
+  [() => p.value.host, () => p.value.port, () => p.value.user, () => p.value.auth, () => p.value.key_path, () => p.value.vpn_id, secret],
+  () => {
+    revision++;
+    result.value = null;
+  },
+  { flush: "sync" },
+);
+
+const canTest = computed(() => !!p.value.host.trim() && !!p.value.user.trim() && p.value.port > 0 && p.value.port <= 65535);
+
+async function testConnection() {
+  if (!canTest.value || testing.value) return;
+  const started = revision;
+  result.value = null;
+  testing.value = true;
+  try {
+    await invoke("ssh_test_connection", {
+      ssh: {
+        host: p.value.host.trim(),
+        user: p.value.user.trim(),
+        port: p.value.port,
+        auth: p.value.auth,
+        key_path: p.value.key_path.trim(),
+        vpn_id: p.value.kind === "ssh" ? (p.value.vpn_id || "") : "",
+      },
+      secret: secret.value || null,
+    });
+    if (revision === started) result.value = { ok: true, text: t("Koneksi SSH berhasil.", "SSH connection successful.") };
+  } catch (error) {
+    if (revision === started) result.value = { ok: false, text: String(error) };
+  } finally {
+    testing.value = false;
+  }
 }
 </script>
 
@@ -73,6 +124,26 @@ async function pickKey() {
           {{ p.auth === "key" ? t("Passphrase key (opsional)", "Key passphrase (optional)") : t("Password SSH (opsional)", "SSH password (optional)") }}
         </FieldLabel>
         <PasswordInput id="s-pass" :key="p.auth" v-model="secret" autocomplete="new-password" />
+      </Field>
+      <Field v-if="p.kind === 'ssh'" class="sm:col-span-2">
+        <FieldLabel for="s-vpn">{{ t("VPN terkait (opsional)", "Linked VPN (optional)") }}</FieldLabel>
+        <Select v-model="vpnId">
+          <SelectTrigger id="s-vpn" class="w-full"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem :value="NONE_VPN">{{ t("Tanpa VPN", "No VPN") }}</SelectItem>
+            <SelectItem v-for="vpn in props.vpns" :key="vpn.id" :value="vpn.id">
+              {{ vpn.name }} ({{ KINDS[vpn.kind].label }})
+            </SelectItem>
+          </SelectContent>
+        </Select>
+        <FieldDescription class="text-xs">
+          {{
+            t(
+              "Jika dipilih, Vanta mengaktifkan VPN ini terlebih dahulu sebelum menjalankan SSH bila belum berjalan.",
+              "If selected, Vanta activates this VPN first before running SSH when it is not already running.",
+            )
+          }}
+        </FieldDescription>
       </Field>
     </div>
     <template v-if="p.kind === 'ssh_exit'">
@@ -115,5 +186,21 @@ async function pickKey() {
       }}
       {{ t("Pengaturan di ~/.ssh/config tidak dipakai.", "Settings in ~/.ssh/config are not used.") }}
     </FieldDescription>
+    <div class="flex flex-wrap items-center gap-3">
+      <Button type="button" variant="outline" size="sm" :disabled="!canTest || testing" @click="testConnection">
+        <LoaderCircle v-if="testing" class="animate-spin" />
+        {{ testing ? t("Menguji koneksi…", "Testing connection…") : t("Uji koneksi", "Test connection") }}
+      </Button>
+      <p
+        v-if="result"
+        role="status"
+        class="flex min-w-0 items-start gap-1.5 text-xs whitespace-pre-line"
+        :class="result.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive'"
+      >
+        <CircleCheck v-if="result.ok" class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+        <CircleAlert v-else class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+        <span class="break-words">{{ result.text }}</span>
+      </p>
+    </div>
   </FieldGroup>
 </template>

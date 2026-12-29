@@ -84,10 +84,10 @@ pub struct Listing {
 }
 
 #[tauri::command(async)]
-pub fn browse_folder(server: Option<String>, path: String) -> Result<Listing, String> {
+pub fn browse_folder(app: tauri::AppHandle, server: Option<String>, path: String) -> Result<Listing, String> {
     crate::db::require_unlocked()?;
     let mut listing = if let Some(id) = server {
-        crate::sftp::browse(crate::ssh::profile_client(&id, true)?, &path)?
+        crate::sftp::browse(crate::ssh::profile_client(&app, &id, true)?, &path)?
     } else {
         let folder = if path.is_empty() {
             dirs::home_dir().ok_or("Home unavailable")?
@@ -248,6 +248,16 @@ pub(crate) fn walk(
 
 #[tauri::command(async)]
 pub fn search_files(
+    app: tauri::AppHandle,
+    server: Option<String>,
+    path: String,
+    query: String,
+) -> Result<Vec<FileItem>, String> {
+    search_files_with(Some(&app), server, path, query)
+}
+
+pub(crate) fn search_files_with(
+    app: Option<&tauri::AppHandle>,
     server: Option<String>,
     path: String,
     query: String,
@@ -258,7 +268,8 @@ pub fn search_files(
         return Ok(Vec::new());
     }
     if let Some(id) = server {
-        return crate::sftp::search(crate::ssh::profile_client(&id, true)?, &path, query);
+        let app = app.ok_or("AppHandle diperlukan untuk koneksi SSH.")?;
+        return crate::sftp::search(crate::ssh::profile_client(app, &id, true)?, &path, query);
     }
     walk(path, query, |dir| {
         let mut items = Vec::new();
@@ -360,9 +371,9 @@ pub fn export_key(path: String, private: bool, dest: String) -> Result<(), Strin
         .map_err(err)
 }
 #[tauri::command(async)]
-pub fn deploy_key(server: String, path: String) -> Result<(), String> {
+pub fn deploy_key(app: tauri::AppHandle, server: String, path: String) -> Result<(), String> {
     let key = inspect_key(path)?.public;
-    let mut cmd = crate::ssh::profile_client(&server, false)?;
+    let mut cmd = crate::ssh::profile_client(&app, &server, false)?;
     cmd.arg("umask 077 && mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && IFS= read -r key && { grep -qxF -- \"$key\" ~/.ssh/authorized_keys || printf '\\n%s\\n' \"$key\" >> ~/.ssh/authorized_keys; }");
     pipe(cmd, format!("{key}\n").as_bytes()).map(|_| ())
 }

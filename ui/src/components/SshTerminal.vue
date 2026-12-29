@@ -58,8 +58,6 @@ let session = 0;
 let disposed = false;
 /** Input dikirim satu per satu supaya urutannya terjaga. */
 let writes: Promise<unknown> = Promise.resolve();
-/** Profil SSH dengan password tersimpan: prompt sudo bisa diisi otomatis. */
-let hasPassword = false;
 let pendingPassword: TerminalPasswordRequest | undefined;
 let lastPrompt = "";
 let lineFeeds = 0;
@@ -95,7 +93,6 @@ async function start() {
     session = s;
     if (props.ubuntuUpgrade) emit("ubuntuUpgradeStatus", { state: "running" });
     lastPrompt = "";
-    hasPassword = !!props.id && !props.transfer && (await invoke<boolean>("ssh_has_password", { id: props.id }).catch(() => false));
     if (disposed) return;
     if (props.pane) {
       paneSessions.set(props.pane, s);
@@ -276,17 +273,29 @@ function checkPassword() {
   lastPrompt = key;
   clearPassword();
   if (!prompt) return;
+  // Sesi SSH (login/perintah) atau ssh di shell lokal: bisa diisi password profil SSH tersimpan bila master password aktif.
+  const canCheckSaved = !props.proxyAgent && (!!props.id || /['’]s\s+password\s*:$/i.test(prompt));
+  if (canCheckSaved) {
+    void invoke<boolean>("terminal_saved_ssh_password", { session: s, prompt, id: props.id || null }).catch(() => false).then(saved => {
+      if (!disposed && session === s && lastPrompt === key) pushPassword(s, prompt, saved, !props.id);
+    });
+    return;
+  }
+  pushPassword(s, prompt, false, false);
+}
+function pushPassword(s: number, prompt: string, saved: boolean, shellSsh: boolean) {
   const request: TerminalPasswordRequest = {
     session: s,
     terminal: props.terminalName,
     prompt,
-    saved: hasPassword && /^\[sudo\b/i.test(prompt),
+    saved,
     focus: () => { emit("activate"); void nextTick(() => term.focus()); },
     send: (value, useSaved) => {
       const write = writes.then(() => {
         if (disposed || locked.value || session !== s || !passwordRequests.includes(request) || pendingPassword !== request || terminalPasswordPrompt(term.buffer.active) !== prompt) {
           throw new Error(t("Permintaan password sudah berakhir.", "This password request has ended."));
         }
+        if (useSaved && request.saved && shellSsh) return invoke<void>("terminal_ssh_password", { session: s, prompt, master: value });
         if (useSaved && request.saved) return invoke<void>("ssh_sudo_password", { session: s, id: props.id, master: value });
         return invoke<void>("terminal_write_password", { session: s, password: value });
       });
@@ -298,6 +307,7 @@ function checkPassword() {
   passwordRequests.push(request);
 }
 term.onWriteParsed(() => {
+  ensureRendererActive();
   deliverSnippet();
   checkPassword();
   if (app.value && term.buffer.active.type === "normal" && atPrompt(term.buffer.active)) app.value = "";
@@ -353,12 +363,46 @@ const menu = (): MenuEntry[] => [
   { label: t("Bagi ke bawah", "Split down"), icon: Rows2, shortcut: termConfig.splitDownKey, disabled: !!(props.transfer || props.proxyAgent), action: () => emit("split", false) },
 ];
 
-// Ditunda sebentar supaya animasi sidebar tidak mengirim puluhan perubahan ukuran.
+type InternalRenderService = {
+  _isPaused?: boolean;
+  _handleIntersectionChange?: (entry: { isIntersecting: boolean }) => void;
+};
+function ensureRendererActive() {
+  if (disposed || !props.active || !el.value?.clientWidth || !el.value?.clientHeight) return;
+  const renderService = (term as unknown as { _core?: { _renderService?: InternalRenderService } })._core?._renderService;
+  if (renderService?._isPaused && renderService._handleIntersectionChange) {
+    renderService._handleIntersectionChange({ isIntersecting: true });
+  }
+}
+
+let refreshFrame = 0;
+function scheduleRefresh() {
+  if (refreshFrame) cancelAnimationFrame(refreshFrame);
+  refreshFrame = requestAnimationFrame(() => {
+    refreshFrame = 0;
+    if (disposed || !props.active || !el.value?.clientWidth || !el.value?.clientHeight) return;
+    ensureRendererActive();
+    term.refresh(0, term.rows - 1);
+  });
+}
+
+function fitTerminal(forceRefresh = false) {
+  if (disposed || !props.active || !term.element || !el.value?.clientWidth || !el.value?.clientHeight) return;
+  const dims = fit.proposeDimensions();
+  if (!dims || Number.isNaN(dims.cols) || Number.isNaN(dims.rows)) return;
+  const changed = term.cols !== dims.cols || term.rows !== dims.rows;
+  // Hindari FitAddon.fit() yang memanggil _renderService.clear() lebih dulu; di WebKitGTK hal itu
+  // dapat membiarkan terminal kosong bila RenderService sempat terjebak paused saat layout berubah.
+  if (changed) term.resize(dims.cols, dims.rows);
+  if (changed || forceRefresh) scheduleRefresh();
+}
+
+// Ditunda sebentar supaya animasi sidebar atau geser panel tidak mengirim puluhan perubahan ukuran.
 let resizeTimer = 0;
 const observer = new ResizeObserver(() => {
   clearTimeout(resizeTimer);
   resizeTimer = window.setTimeout(() => {
-    if (el.value?.clientWidth) fit.fit(); // lebar 0 = tab tersembunyi
+    fitTerminal(true);
   }, 100);
 });
 onMounted(async () => {
@@ -371,7 +415,7 @@ onMounted(async () => {
   });
   term.loadAddon(fit);
   term.open(el.value!);
-  fit.fit();
+  fitTerminal(true);
   observer.observe(el.value!);
   start();
 });
@@ -386,13 +430,14 @@ onUnmounted(() => {
   observer.disconnect();
   clearTimeout(resizeTimer);
   clearTimeout(titleTimer);
+  if (refreshFrame) cancelAnimationFrame(refreshFrame);
   if (session) invoke("ssh_close", { session });
   term.dispose();
 });
 watch(() => termConfig.fontSize, (size) => {
   if (!props.active || !term.element) return;
   term.options.fontSize = size;
-  fit.fit();
+  fitTerminal(true);
 });
 // Pengaturan diubah saat terminal tersembunyi, sedangkan ukuran huruf hanya bisa diukur saat tampil.
 watch(
@@ -402,7 +447,7 @@ watch(
     await nextTick();
     if (props.background) checkPassword();
     term.options = termOptions();
-    fit.fit();
+    fitTerminal(true);
   },
 );
 watch(

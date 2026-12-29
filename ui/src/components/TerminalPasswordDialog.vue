@@ -18,6 +18,7 @@ const useSaved = ref(false);
 const busy = ref(false);
 const error = ref("");
 const showAppDialog = ref(false);
+const canUseSaved = computed(() => !!request.value?.saved && masterEnabled.value === true);
 let activeOsRequest: TerminalPasswordRequest | undefined;
 
 function cancelActiveOsPrompt() {
@@ -41,11 +42,12 @@ watch([request, locked], ([current, isLocked]) => {
 
   showAppDialog.value = false;
   activeOsRequest = current;
+  const masterCheck = current.saved ? masterStatus().catch(() => null) : Promise.resolve(null);
   void invoke<OsPasswordPromptResult | null>("terminal_prompt_os_password", {
     session: current.session,
     terminal: current.terminal,
     prompt: current.prompt,
-  }).then(res => {
+  }).then(async res => {
     if (activeOsRequest === current) activeOsRequest = undefined;
     if (request.value !== current || locked.value) return;
     const status = res?.status ?? "use_app";
@@ -53,10 +55,16 @@ watch([request, locked], ([current, isLocked]) => {
       dismissPasswordRequest(current);
       return;
     }
+    await masterCheck;
+    if (request.value !== current || locked.value) return;
+    useSaved.value = !!current.saved && masterEnabled.value === true;
     showAppDialog.value = true;
-  }).catch(err => {
+  }).catch(async err => {
     if (activeOsRequest === current) activeOsRequest = undefined;
     if (request.value !== current || locked.value) return;
+    await masterCheck;
+    if (request.value !== current || locked.value) return;
+    useSaved.value = !!current.saved && masterEnabled.value === true;
     showAppDialog.value = true;
     const msg = String(err ?? "").trim();
     if (msg) error.value = msg;
@@ -89,9 +97,9 @@ function manual() {
   current.focus();
 }
 function toggleSaved() {
+  if (!canUseSaved.value) return;
   value.value = error.value = "";
   useSaved.value = !useSaved.value;
-  if (useSaved.value) void masterStatus();
 }
 </script>
 
@@ -103,17 +111,17 @@ function toggleSaved() {
           <DialogTitle>{{ t("Password terminal", "Terminal password") }}</DialogTitle>
           <DialogDescription class="break-words">{{ request.terminal }} · <span class="font-mono">{{ request.prompt }}</span></DialogDescription>
         </DialogHeader>
-        <Field v-if="!useSaved || masterEnabled">
-          <FieldLabel for="terminal-password">{{ useSaved ? "Master password" : t("Password atau passphrase", "Password or passphrase") }}</FieldLabel>
+        <Field>
+          <FieldLabel for="terminal-password">{{ useSaved ? t("Master password Vanta", "Vanta master password") : t("Password atau passphrase", "Password or passphrase") }}</FieldLabel>
           <PasswordInput :key="String(useSaved)" id="terminal-password" v-model="value" autocomplete="off" />
         </Field>
-        <Button v-if="request.saved" type="button" variant="link" class="justify-self-start px-0" :disabled="busy" @click="toggleSaved">
-          {{ useSaved ? t("Masukkan password sendiri", "Enter a password instead") : t("Gunakan password profil SSH", "Use saved SSH password") }}
+        <Button v-if="canUseSaved" type="button" variant="link" class="justify-self-start px-0" :disabled="busy" @click="toggleSaved">
+          {{ useSaved ? t("Masukkan password SSH sendiri", "Enter SSH password instead") : t("Gunakan master password Vanta", "Use Vanta master password") }}
         </Button>
         <FieldError v-if="error">{{ error }}</FieldError>
         <DialogFooter>
           <Button type="button" variant="outline" :disabled="busy" @click="manual">{{ t("Ketik di terminal", "Type in terminal") }}</Button>
-          <Button type="submit" :disabled="busy || (useSaved && masterEnabled === null)"><LoaderCircle v-if="busy" class="animate-spin" />{{ t("Kirim", "Send") }}</Button>
+          <Button type="submit" :disabled="busy"><LoaderCircle v-if="busy" class="animate-spin" />{{ t("Kirim", "Send") }}</Button>
         </DialogFooter>
       </form>
     </DialogContent>

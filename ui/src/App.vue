@@ -479,6 +479,64 @@ const displayedPetSheet = computed(() => petSheetUrl.value || (robotPet.value ? 
 const transferHost = ref<Profile | null>(null);
 const showTerm = computed(() => termKey.value !== 0);
 const terminalAgentOpen = ref(false);
+const workspaceSplit = ref<HTMLElement | null>(null);
+const { width: workspaceSplitWidth, height: workspaceSplitHeight } = useElementSize(workspaceSplit);
+const terminalAgentWide = computed(() => (workspaceSplitWidth.value || windowWidth.value) >= 768);
+const DEFAULT_TERMINAL_AGENT_WIDTH = 420;
+const DEFAULT_TERMINAL_AGENT_HEIGHT = 320;
+const terminalAgentWidth = useDb("vanta-terminal-agent-width", DEFAULT_TERMINAL_AGENT_WIDTH);
+const terminalAgentHeight = useDb("vanta-terminal-agent-height", DEFAULT_TERMINAL_AGENT_HEIGHT);
+const draggingTerminalAgent = ref(false);
+function clampTerminalAgentWidth(width: number) {
+  const room = workspaceSplitWidth.value || windowWidth.value || 1024;
+  return Math.round(Math.max(300, Math.min(Math.max(300, Math.min(840, room - 260)), width)));
+}
+function clampTerminalAgentHeight(height: number) {
+  const room = workspaceSplitHeight.value || 640;
+  return Math.round(Math.max(180, Math.min(Math.max(180, room - 160), height)));
+}
+const clampedTerminalAgentWidth = computed(() => clampTerminalAgentWidth(Number(terminalAgentWidth.value) || DEFAULT_TERMINAL_AGENT_WIDTH));
+const clampedTerminalAgentHeight = computed(() => clampTerminalAgentHeight(Number(terminalAgentHeight.value) || DEFAULT_TERMINAL_AGENT_HEIGHT));
+const terminalAgentStyle = computed(() => {
+  if (!terminalAgentOpen.value) return undefined;
+  return terminalAgentWide.value
+    ? { width: `${clampedTerminalAgentWidth.value}px` }
+    : { height: `${clampedTerminalAgentHeight.value}px` };
+});
+let terminalAgentStartPos = 0;
+let terminalAgentStartSize = DEFAULT_TERMINAL_AGENT_WIDTH;
+function grabTerminalAgent(e: PointerEvent) {
+  (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  terminalAgentStartPos = terminalAgentWide.value ? e.clientX : e.clientY;
+  terminalAgentStartSize = terminalAgentWide.value ? clampedTerminalAgentWidth.value : clampedTerminalAgentHeight.value;
+  draggingTerminalAgent.value = true;
+}
+function dragTerminalAgent(e: PointerEvent) {
+  if (!draggingTerminalAgent.value || !(e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) return;
+  if (terminalAgentWide.value) {
+    terminalAgentWidth.value = clampTerminalAgentWidth(terminalAgentStartSize - (e.clientX - terminalAgentStartPos));
+  } else {
+    terminalAgentHeight.value = clampTerminalAgentHeight(terminalAgentStartSize - (e.clientY - terminalAgentStartPos));
+  }
+}
+function resetTerminalAgentSize() {
+  if (terminalAgentWide.value) terminalAgentWidth.value = DEFAULT_TERMINAL_AGENT_WIDTH;
+  else terminalAgentHeight.value = DEFAULT_TERMINAL_AGENT_HEIGHT;
+}
+function onTerminalAgentSeparatorKey(e: KeyboardEvent) {
+  if (terminalAgentWide.value) {
+    if (matchesShortcut("panelWider", e) || e.key === "ArrowLeft") terminalAgentWidth.value = clampTerminalAgentWidth(clampedTerminalAgentWidth.value + 16);
+    else if (matchesShortcut("panelNarrower", e) || e.key === "ArrowRight") terminalAgentWidth.value = clampTerminalAgentWidth(clampedTerminalAgentWidth.value - 16);
+    else if (matchesShortcut("panelReset", e)) terminalAgentWidth.value = DEFAULT_TERMINAL_AGENT_WIDTH;
+    else return;
+  } else {
+    if (e.key === "ArrowUp") terminalAgentHeight.value = clampTerminalAgentHeight(clampedTerminalAgentHeight.value + 16);
+    else if (e.key === "ArrowDown") terminalAgentHeight.value = clampTerminalAgentHeight(clampedTerminalAgentHeight.value - 16);
+    else if (matchesShortcut("panelReset", e)) terminalAgentHeight.value = DEFAULT_TERMINAL_AGENT_HEIGHT;
+    else return;
+  }
+  e.preventDefault();
+}
 let terminalFocus: HTMLElement | null = null;
 watch(termKey, () => {
   terminalAgentOpen.value = false;
@@ -1959,7 +2017,7 @@ async function installUpdate() {
         </div>
       </header>
 
-      <div v-show="showTerm || view === 'agent'" class="@container/workspace flex min-h-0 min-w-0 flex-1">
+      <div ref="workspaceSplit" v-show="showTerm || view === 'agent'" class="@container/workspace flex min-h-0 min-w-0 flex-1">
       <div class="flex min-h-0 min-w-0 flex-1 flex-col @[48rem]/workspace:flex-row">
       <div
         v-show="showTerm" class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
@@ -2054,14 +2112,39 @@ async function installUpdate() {
       </div>
       </div>
 
+      <AppTooltip v-if="terminalAgentOpen" :side="terminalAgentWide ? 'left' : 'top'" :text="t('Geser untuk ubah ukuran · Klik 2x untuk reset', 'Drag to resize · Double-click to reset')">
+        <div
+          role="separator"
+          :aria-orientation="terminalAgentWide ? 'vertical' : 'horizontal'"
+          tabindex="0"
+          :aria-label="terminalAgentWide ? t('Ubah lebar panel Agent', 'Resize Agent panel width') : t('Ubah tinggi panel Agent', 'Resize Agent panel height')"
+          :aria-valuenow="terminalAgentWide ? clampedTerminalAgentWidth : clampedTerminalAgentHeight"
+          class="relative z-10 shrink-0 touch-none select-none outline-none before:absolute before:transition-colors focus-visible:before:bg-ring"
+          :class="[
+            terminalAgentWide
+              ? '-mx-1 w-2 cursor-col-resize before:inset-y-0 before:left-1/2 before:w-px before:-translate-x-1/2 focus-visible:before:w-0.5'
+              : '-my-1 h-2 cursor-row-resize before:inset-x-0 before:top-1/2 before:h-px before:-translate-y-1/2 focus-visible:before:h-0.5',
+            draggingTerminalAgent
+              ? (terminalAgentWide ? 'before:w-0.5 before:bg-primary' : 'before:h-0.5 before:bg-primary')
+              : (terminalAgentWide ? 'before:bg-border hover:before:w-0.5 hover:before:bg-primary/70' : 'before:bg-border hover:before:h-0.5 hover:before:bg-primary/70'),
+          ]"
+          @mousedown.prevent
+          @pointerdown="grabTerminalAgent"
+          @pointermove="dragTerminalAgent"
+          @pointerup="draggingTerminalAgent = false"
+          @pointercancel="draggingTerminalAgent = false"
+          @dblclick="resetTerminalAgentSize"
+          @keydown="onTerminalAgentSeparatorKey"
+        />
+      </AppTooltip>
+
       <!-- v-show, bukan v-if: agent tetap hidup saat pindah menu. -->
       <div
         id="agent-workspace-panel"
         v-show="view === 'agent' || terminalAgentOpen"
         class="flex min-h-0 min-w-0 flex-col"
-        :class="terminalAgentOpen
-          ? 'h-1/2 shrink-0 overflow-hidden border-t bg-card @[48rem]/workspace:h-auto @[48rem]/workspace:w-[clamp(22rem,38%,32rem)] @[48rem]/workspace:border-t-0 @[48rem]/workspace:border-l'
-          : 'flex-1'"
+        :class="terminalAgentOpen ? 'shrink-0 overflow-hidden bg-card' : 'flex-1'"
+        :style="terminalAgentStyle"
       >
         <div v-show="terminalAgentOpen" class="flex h-10 shrink-0 items-center gap-1 border-b pr-1.5 pl-3">
           <Sparkles class="size-4 text-muted-foreground" />
@@ -2515,7 +2598,7 @@ async function installUpdate() {
                   <FieldDescription>{{ t("Kosongkan agar dicari otomatis. Isi nama kota (mis. Singapore) untuk menimpanya.", "Leave empty to detect it automatically. Enter a city (e.g. Singapore) to override it.") }}</FieldDescription>
                 </Field>
                 <FortiForm v-if="form.kind === 'fortigate'" v-model="form" v-model:secret="secret" />
-                <SshForm v-else-if="form.kind === 'ssh_exit' || form.kind === 'ssh'" v-model="form" v-model:secret="secret" />
+                <SshForm v-else-if="form.kind === 'ssh_exit' || form.kind === 'ssh'" v-model="form" v-model:secret="secret" :vpns="vpns" />
                 <WireguardForm v-else-if="form.kind === 'wireguard'" v-model="form" v-model:secret="secret" />
                 <OpenvpnForm v-else-if="form.kind === 'openvpn'" v-model="form" v-model:secret="secret" />
                 <NetbirdForm v-else-if="form.kind === 'netbird'" v-model="form" v-model:secret="secret" :profiles="nbProfiles" />

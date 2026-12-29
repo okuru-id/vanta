@@ -79,7 +79,7 @@ pub fn execute(app: &AppHandle, name: &str, args: &Value) -> Result<Value, Strin
     let result = match name {
         "database_connect" | "database_query" => database(path, args)?,
         "sftp_list" => {
-            let mut list = workspace::browse_folder(Some(id.into()), path.into())?;
+            let mut list = workspace::browse_folder(app.clone(), Some(id.into()), path.into())?;
             let total = list.items.len();
             list.items.truncate(500);
             json!({"listing":list,"total":total})
@@ -90,12 +90,12 @@ pub fn execute(app: &AppHandle, name: &str, args: &Value) -> Result<Value, Strin
                 "local":[args["local"].clone()], "remote":args["remote"]
             }))
             .map_err(|e| e.to_string())?;
-            ssh::scp_run(id.into(), transfer)?;
+            ssh::scp_run(app.clone(), id.into(), transfer)?;
             json!({"completed":true})
         }
         "sftp_mkdir" | "sftp_delete" | "sftp_rename" => {
             sftp::modify(
-                ssh::profile_client(id, true)?,
+                ssh::profile_client(app, id, true)?,
                 name,
                 path,
                 args["destination"].as_str().unwrap_or_default(),
@@ -103,7 +103,7 @@ pub fn execute(app: &AppHandle, name: &str, args: &Value) -> Result<Value, Strin
             )?;
             json!({"completed":true})
         }
-        "tunnel_open" => open_tunnel(id, args)?,
+        "tunnel_open" => open_tunnel(app, id, args)?,
         "tunnel_close" => close_tunnel(&details)?,
         _ => return Err("Operasi tidak dikenal.".into()),
     };
@@ -157,10 +157,11 @@ fn forward_spec(args: &Value) -> Result<String, String> {
         args["local_port"], args["port"]
     ))
 }
-fn open_tunnel(id: &str, args: &Value) -> Result<Value, String> {
+fn open_tunnel(app: &AppHandle, id: &str, args: &Value) -> Result<Value, String> {
     let spec = forward_spec(args)?;
     let port = args["local_port"].as_u64().unwrap();
     let mut cmd = ssh::profile_command(
+        app,
         id,
         false,
         &["-N", "-o", "ExitOnForwardFailure=yes", "-L", &spec],

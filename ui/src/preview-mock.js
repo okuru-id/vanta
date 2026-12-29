@@ -595,6 +595,7 @@ if (import.meta.env.DEV && (!window.__TAURI_INTERNALS__ || isAgentBrowser)) {
         ];
     },
     agent_provider_test_connection: async () => { await sleep(400); },
+    ssh_test_connection: async () => { await sleep(400); },
     agent_install_update: async ({ command }) => {
       await sleep(700);
       const version = agentVersion(command);

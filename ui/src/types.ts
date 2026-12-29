@@ -34,6 +34,8 @@ export interface SshProfile extends Base {
   auth: SshAuth;
   /** Path private key untuk mode key; kosong = key bawaan. */
   key_path: string;
+  /** ID profil VPN terkait (khusus SSH terminal); kosong = tanpa VPN. */
+  vpn_id?: string;
 }
 
 /** Transfer file dengan scp. */
@@ -249,7 +251,7 @@ export function emptyProfile(kind: Kind): Profile {
       };
     case "ssh_exit":
     case "ssh":
-      return { ...base, kind, host: "", user: "", port: 22, auth: "password", key_path: "" };
+      return { ...base, kind, host: "", user: "", port: 22, auth: "password", key_path: "", vpn_id: "" };
     case "wireguard":
       return { ...base, kind, config: "" };
     case "openvpn":

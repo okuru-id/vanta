@@ -248,6 +248,102 @@ pub fn set_connected(app: &AppHandle, p: &profile::Profile, connected: bool) -> 
     }
 }
 
+/// Pastikan VPN terkait sudah aktif sebelum menjalankan koneksi SSH.
+/// Jika VPN belum berjalan, aktifkan dulu dan tunggu sampai terhubung.
+pub fn ensure_connected(app: &AppHandle, vpn_id: &str) -> Result<(), String> {
+    let vpn_id = vpn_id.trim();
+    if vpn_id.is_empty() {
+        return Ok(());
+    }
+    let vpn = profile::find(vpn_id)
+        .map_err(|_| tr("VPN terkait tidak ditemukan", "Linked VPN not found").to_string())?;
+    if matches!(vpn.config, Config::Ssh(_)) {
+        return Err(tr("Profil terkait bukan VPN", "Linked profile is not a VPN").into());
+    }
+    let label = vpn.label();
+
+    if matches!(vpn.config, Config::Tailscale(_) | Config::Netbird(_)) {
+        let mesh = crate::tray::MeshState::for_profiles(std::slice::from_ref(&vpn));
+        if mesh.phase(&vpn, &[]) == Phase::Connected {
+            return Ok(());
+        }
+        return set_connected(app, &vpn, true)
+            .map_err(|e| trf!("Gagal mengaktifkan VPN {label}: {e}", "Failed to activate VPN {label}: {e}"));
+    }
+
+    let sessions = app.state::<Sessions>();
+    let current_state = || {
+        sessions
+            .0
+            .lock()
+            .unwrap()
+            .sessions
+            .get(&vpn.id)
+            .map(|s| (s.snap.phase, s.snap.message.clone()))
+            .unwrap_or_else(|| (Phase::Disconnected, String::new()))
+    };
+
+    let (mut phase, _) = current_state();
+    if phase == Phase::Connected {
+        return Ok(());
+    }
+
+    if phase == Phase::Disconnecting {
+        let stop_deadline = Instant::now() + Duration::from_secs(10);
+        while phase == Phase::Disconnecting && Instant::now() < stop_deadline {
+            std::thread::sleep(Duration::from_millis(150));
+            phase = current_state().0;
+        }
+    }
+
+    if matches!(phase, Phase::Disconnected | Phase::Error) {
+        if let Err(e) = start(app, sessions.inner(), &vpn.id, None, false, 0) {
+            // Sesi lain mungkin baru saja mulai menghubungkan VPN yang sama.
+            let (now, _) = current_state();
+            if now == Phase::Connected {
+                return Ok(());
+            }
+            if !matches!(now, Phase::Connecting | Phase::Reconnecting) {
+                return Err(trf!("Gagal mengaktifkan VPN {label}: {e}", "Failed to activate VPN {label}: {e}"));
+            }
+        }
+    }
+
+    let deadline = Instant::now() + AUTH_TIMEOUT + CONNECT_TIMEOUT;
+    loop {
+        let (phase, message) = current_state();
+        match phase {
+            Phase::Connected => return Ok(()),
+            Phase::Connecting | Phase::Reconnecting => {
+                if Instant::now() >= deadline {
+                    return Err(trf!(
+                        "Waktu tunggu aktivasi VPN {label} habis",
+                        "Timed out waiting for VPN {label} to connect"
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            Phase::Error => {
+                let detail = if message.trim().is_empty() {
+                    tr("Koneksi gagal", "Connection failed").to_string()
+                } else {
+                    message
+                };
+                return Err(trf!(
+                    "Gagal mengaktifkan VPN {label}: {detail}",
+                    "Failed to activate VPN {label}: {detail}"
+                ));
+            }
+            Phase::Disconnected | Phase::Disconnecting => {
+                return Err(trf!(
+                    "VPN {label} gagal terhubung",
+                    "VPN {label} failed to connect"
+                ));
+            }
+        }
+    }
+}
+
 /// Putus semua sesi (menu tray).
 pub fn disconnect_all(app: &AppHandle) {
     let sessions = app.state::<Sessions>().inner().clone();

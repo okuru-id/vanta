@@ -111,11 +111,21 @@ pub struct Ssh {
     pub auth: SshAuth,
     /// Path private key (mode key). Kosong = key bawaan di ~/.ssh.
     pub key_path: String,
+    /// ID profil VPN terkait (khusus SSH terminal). Kosong = tidak terkait VPN.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vpn_id: String,
 }
 
 impl Default for Ssh {
     fn default() -> Self {
-        Self { host: String::new(), user: String::new(), port: 22, auth: SshAuth::Password, key_path: String::new() }
+        Self {
+            host: String::new(),
+            user: String::new(),
+            port: 22,
+            auth: SshAuth::Password,
+            key_path: String::new(),
+            vpn_id: String::new(),
+        }
     }
 }
 
@@ -427,8 +437,14 @@ pub(crate) fn save(app: &tauri::AppHandle, mut profile: Profile, mut secret: Opt
             f.username = f.username.trim().into();
             f.trusted_certs = f.trusted_certs.iter().map(|c| c.trim().to_lowercase()).filter(|c| !c.is_empty()).collect();
         }
-        Config::SshExit(s) | Config::Ssh(s) => {
+        Config::SshExit(s) => {
             for f in [&mut s.host, &mut s.user, &mut s.key_path] {
+                *f = f.trim().into();
+            }
+            s.vpn_id.clear();
+        }
+        Config::Ssh(s) => {
+            for f in [&mut s.host, &mut s.user, &mut s.key_path, &mut s.vpn_id] {
                 *f = f.trim().into();
             }
         }
@@ -466,6 +482,11 @@ pub(crate) fn save(app: &tauri::AppHandle, mut profile: Profile, mut secret: Opt
     let _write = PROFILE_WRITE.lock().unwrap();
     let mut all = try_load()?;
     check_previous(&all, previous)?;
+    if let Config::Ssh(s) = &profile.config {
+        if !s.vpn_id.is_empty() && !all.iter().any(|p| p.id == s.vpn_id && !matches!(p.config, Config::Ssh(_))) {
+            return Err(tr("VPN terkait tidak ditemukan", "Linked VPN not found").into());
+        }
+    }
     let change = match secret.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(s) => SecretChange::Set(&profile.id, s),
         None if previous.is_some() => {
@@ -527,6 +548,13 @@ pub(crate) fn delete(app: &tauri::AppHandle, id: &str, previous: Option<&Profile
     let mut all = try_load()?;
     check_previous(&all, previous)?;
     all.retain(|p| p.id != id);
+    for p in &mut all {
+        if let Config::Ssh(s) = &mut p.config {
+            if s.vpn_id == id {
+                s.vpn_id.clear();
+            }
+        }
+    }
     store(&all, SecretChange::Delete(id))?;
     delete_legacy_secret(id);
     drop(_write);
@@ -719,10 +747,12 @@ mod tests {
     fn ssh_profile_without_auth_defaults_to_password() {
         let old = r#"{"id":"a","name":"VPS","kind":"ssh_exit","host":"h","user":"u","port":22}"#;
         let p: Profile = serde_json::from_str(old).unwrap();
-        assert!(matches!(p.config, Config::SshExit(s) if s.auth == SshAuth::Password && s.key_path.is_empty()));
-        let new = r#"{"id":"b","name":"VPS","kind":"ssh","host":"h","user":"u","port":22,"auth":"key","key_path":"~/.ssh/k"}"#;
+        assert!(matches!(&p.config, Config::SshExit(s) if s.auth == SshAuth::Password && s.key_path.is_empty() && s.vpn_id.is_empty()));
+        assert!(!serde_json::to_string(&p).unwrap().contains("vpn_id"));
+        let new = r#"{"id":"b","name":"VPS","kind":"ssh","host":"h","user":"u","port":22,"auth":"key","key_path":"~/.ssh/k","vpn_id":"vpn-1"}"#;
         let p: Profile = serde_json::from_str(new).unwrap();
-        assert!(matches!(p.config, Config::Ssh(s) if s.auth == SshAuth::Key && s.key_path == "~/.ssh/k"));
+        assert!(matches!(&p.config, Config::Ssh(s) if s.auth == SshAuth::Key && s.key_path == "~/.ssh/k" && s.vpn_id == "vpn-1"));
+        assert!(serde_json::to_string(&p).unwrap().contains("\"vpn_id\":\"vpn-1\""));
     }
 
     #[test]

@@ -75,7 +75,7 @@ impl Service {
                 let fields = json!({
                     "name":text,"group":text,"host":required_text,"user":required_text,
                     "port":{"type":"integer","minimum":1,"maximum":65535},
-                    "auth":{"type":"string","enum":["password","key"]},"key_path":text
+                    "auth":{"type":"string","enum":["password","key"]},"key_path":text,"vpn_id":text
                 });
                 json!([
                     tool("ssh_list","Daftar profil terminal SSH tanpa password dan private key. SSH Exit ada di vpn_list.",json!({}),&[]),
@@ -323,7 +323,7 @@ fn ssh_profile(args: &Value) -> Result<Profile, String> {
 
 fn ssh_summary(p: &Profile) -> Option<Value> {
     let Config::Ssh(s) = &p.config else { return None };
-    Some(json!({"id":p.id,"name":p.label(),"group":p.group,"host":s.host,"port":s.port,"user":s.user,"auth":s.auth}))
+    Some(json!({"id":p.id,"name":p.label(),"group":p.group,"host":s.host,"port":s.port,"user":s.user,"auth":s.auth,"vpn_id":s.vpn_id}))
 }
 
 fn ssh_update(old: Option<&Profile>, args: &Value) -> Result<Profile, String> {

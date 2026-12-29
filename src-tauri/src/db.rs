@@ -336,10 +336,15 @@ pub fn master_unlock(app: tauri::AppHandle, password: String) -> Result<(), Stri
     Ok(())
 }
 
-/// Cek master password tanpa mengubah status kunci. Tanpa master password: selalu lolos.
+pub fn master_enabled() -> bool {
+    ENABLED.load(Ordering::SeqCst)
+}
+
+/// Cek master password tanpa mengubah status kunci. Gagal bila master password tidak aktif.
 pub fn master_verify(password: &str) -> Result<(), String> {
-    let master = read_master(&db()?.lock().unwrap())?;
-    master.map_or(Ok(()), |m| unwrap_dek(&m, password).map(drop))
+    let master = read_master(&db()?.lock().unwrap())?
+        .ok_or_else(|| tr("Master password belum diaktifkan", "Master password is not enabled"))?;
+    unwrap_dek(&master, password).map(drop)
 }
 
 fn lock_db() {
@@ -1639,7 +1644,7 @@ mod tests {
         assert!(is_locked());
         assert!(require_unlocked().is_err());
         assert!(crate::thread_search::global_file_index("~".into()).is_err());
-        assert!(crate::workspace::search_files(None, ".".into(), "x".into()).is_err());
+        assert!(crate::workspace::search_files_with(None, None, ".".into(), "x".into()).is_err());
         assert!(kv_get("vanta-m-snippets".into()).is_err());
         assert_eq!(secret_get("m1"), None);
         assert!(profiles_load().is_err());

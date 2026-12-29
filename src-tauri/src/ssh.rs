@@ -188,6 +188,7 @@ pub struct Transfer {
 /// perintah `ssh_*` lain.
 #[tauri::command(async)]
 pub fn ssh_open(
+    app: tauri::AppHandle,
     terminals: State<'_, Terminals>,
     id: String,
     cols: u16,
@@ -202,6 +203,7 @@ pub fn ssh_open(
     if s.auth == SshAuth::Key && !s.key_path.is_empty() {
         read_key(&s.key_path)?;
     }
+    crate::session::ensure_connected(&app, &s.vpn_id)?;
     // Tanpa rahasia tersimpan, ssh bertanya langsung di terminal.
     let askpass = profile::get_secret(&id).is_some();
     let upgrade = ubuntu_upgrade.unwrap_or(false);
@@ -426,6 +428,93 @@ pub fn ssh_sudo_password(terminals: State<'_, Terminals>, session: u32, id: Stri
     write_password(&terminals, session, secret)
 }
 
+/// `user@host's password:` dari OpenSSH → (user, host).
+fn ssh_prompt_target(prompt: &str) -> Option<(&str, &str)> {
+    let rest = prompt.trim().strip_suffix(':')?.trim_end().strip_suffix("password")?.trim_end();
+    let rest = rest.strip_suffix("'s").or_else(|| rest.strip_suffix("’s"))?;
+    let (user, host) = rest.rsplit_once('@')?;
+    (!user.is_empty() && !host.is_empty() && !rest.contains(char::is_whitespace)).then_some((user, host))
+}
+
+/// Profil SSH ber-password tersimpan yang cocok dengan prompt ssh di shell lokal.
+///
+/// Prompt harus berasal dari proses `ssh` di job depan PTY yang menuju host yang sama: teks
+/// prompt saja bisa dipalsukan server lain (mis. dicetak dari dalam sesi SSH), dan password
+/// tersimpan tidak boleh terkirim ke host yang bukan pemiliknya.
+fn shell_ssh_profile(terminals: &Terminals, session: u32, prompt: &str) -> Option<String> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (terminals, session, prompt);
+        None
+    }
+    #[cfg(target_os = "linux")]
+    {
+    let (user, host) = ssh_prompt_target(prompt)?;
+    let pid = terminals.0.lock().unwrap().get(&session)?.pid()?;
+    let endpoint = crate::terminal_ssh::endpoint(pid)?;
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    if !same(&endpoint.host, host) && !endpoint.alias.as_deref().is_some_and(|a| same(a, host)) {
+        return None;
+    }
+    let candidates: Vec<(String, u16)> = profile::list_profiles()
+        .into_iter()
+        .filter_map(|p| match &p.config {
+            Config::Ssh(s) if s.auth == SshAuth::Password && same(&s.host, host) && s.user == user => Some((p.id, s.port)),
+            _ => None,
+        })
+        .filter(|(id, port)| endpoint.port.is_none_or(|want| want == *port) && profile::get_secret(id).is_some())
+        .collect();
+    // Tanpa -p, port bisa datang dari ~/.ssh/config: utamakan 22, dan jangan menebak bila ambigu.
+    match candidates.as_slice() {
+        [(id, _)] => Some(id.clone()),
+        _ => candidates.iter().find(|(_, port)| *port == 22).map(|(id, _)| id.clone()),
+    }
+    }
+}
+
+/// Prompt password cocok dengan profil SSH ini: bila berbentuk `user@host's password:`,
+/// user dan host harus sama agar password profil tidak terkirim ke server lain.
+fn prompt_matches_ssh(s: &Ssh, prompt: &str) -> bool {
+    s.auth == SshAuth::Password
+        && match ssh_prompt_target(prompt) {
+            Some((user, host)) => s.host.eq_ignore_ascii_case(host) && s.user == user,
+            None => true,
+        }
+}
+
+fn profile_saved_ssh_password(id: &str, prompt: &str) -> bool {
+    profile::find(id).is_ok_and(|p| ssh_config(&p.config).is_ok_and(|s| prompt_matches_ssh(s, prompt)))
+        && profile::get_secret(id).is_some()
+}
+
+/// Prompt password ini bisa diisi dengan password profil SSH tersimpan (wajib master password aktif).
+#[tauri::command(async)]
+pub fn terminal_saved_ssh_password(
+    terminals: State<'_, Terminals>,
+    session: u32,
+    prompt: String,
+    id: Option<String>,
+) -> bool {
+    if !crate::db::master_enabled() {
+        return false;
+    }
+    match id.filter(|id| !id.is_empty()) {
+        Some(id) => profile_saved_ssh_password(&id, &prompt),
+        None => shell_ssh_profile(&terminals, session, &prompt).is_some(),
+    }
+}
+
+/// Isi prompt password ssh di shell lokal dengan password profil yang cocok, setelah master
+/// password dicek. Password tidak pernah dikirim ke UI.
+#[tauri::command(async)]
+pub fn terminal_ssh_password(terminals: State<'_, Terminals>, session: u32, prompt: String, master: String) -> Result<(), String> {
+    crate::db::master_verify(&master)?;
+    let id = shell_ssh_profile(&terminals, session, &prompt)
+        .ok_or_else(|| tr("Tidak ada profil SSH tersimpan untuk host ini", "No saved SSH profile for this host"))?;
+    let secret = profile::get_secret(&id).ok_or_else(|| tr("Password belum disimpan di profil ini", "No password is saved in this profile"))?;
+    write_password(&terminals, session, secret)
+}
+
 #[tauri::command]
 pub fn ssh_resize(terminals: State<'_, Terminals>, session: u32, cols: u16, rows: u16) -> Result<(), String> {
     let all = terminals.0.lock().unwrap();
@@ -549,9 +638,34 @@ const BROKER_ENV: &str = "VANTA_ASKPASS_BROKER";
 /// Perantara askpass: socket 127.0.0.1 di aplikasi yang menjawab rahasia profil untuk token
 /// yang dibuat saat ssh dijalankan. Token acak 256-bit hanya ada di env proses ssh itu (yang
 /// hanya bisa dibaca user yang sama), jadi user lain di komputer ini tidak bisa memakainya.
+enum AskpassTarget {
+    Profile(String),
+    Inline { auth: SshAuth, secret: String },
+}
+
+impl Drop for AskpassTarget {
+    fn drop(&mut self) {
+        if let AskpassTarget::Inline { secret, .. } = self {
+            secret.zeroize();
+        }
+    }
+}
+
+struct AskpassTokenGuard(Option<String>);
+
+impl Drop for AskpassTokenGuard {
+    fn drop(&mut self) {
+        if let Some(token) = self.0.take() {
+            if let Some(b) = broker() {
+                b.tokens.lock().unwrap().remove(&token);
+            }
+        }
+    }
+}
+
 struct Broker {
     port: u16,
-    tokens: Mutex<HashMap<String, String>>,
+    tokens: Mutex<HashMap<String, AskpassTarget>>,
 }
 
 fn broker() -> Option<&'static Broker> {
@@ -577,9 +691,13 @@ fn serve_askpass(mut stream: std::net::TcpStream) {
     let mut lines = BufReader::new(clone.take(8192)).lines();
     let (Some(Ok(token)), Some(Ok(prompt))) = (lines.next(), lines.next()) else { return };
     let Some(b) = broker() else { return };
-    let id = b.tokens.lock().unwrap().get(&token).cloned();
-    if let Some(secret) = id.and_then(|id| askpass_answer(&id, &prompt)) {
+    let secret = {
+        let tokens = b.tokens.lock().unwrap();
+        tokens.get(&token).and_then(|target| askpass_answer_target(target, &prompt))
+    };
+    if let Some(mut secret) = secret {
         let _ = writeln!(stream, "{secret}");
+        secret.zeroize();
     }
 }
 
@@ -589,10 +707,34 @@ fn askpass_env(cmd: &mut Command, id: &str) -> Result<(), String> {
     if let Some(b) = broker() {
         // Token berlaku selama aplikasi berjalan: ssh bisa bertanya lagi kapan saja.
         let token = crate::db::random_token();
-        b.tokens.lock().unwrap().insert(token.clone(), id.into());
+        b.tokens.lock().unwrap().insert(token.clone(), AskpassTarget::Profile(id.into()));
         cmd.env(BROKER_ENV, format!("{}:{token}", b.port));
     }
     Ok(())
+}
+
+/// Env askpass sementara untuk menguji koneksi dengan rahasia dari form (belum tentu disimpan).
+fn askpass_env_inline(cmd: &mut Command, auth: SshAuth, secret: String) -> Result<AskpassTokenGuard, String> {
+    let b = broker().ok_or_else(|| tr("Gagal menyiapkan perantara password SSH", "Failed to prepare SSH password broker"))?;
+    let token = crate::db::random_token();
+    b.tokens.lock().unwrap().insert(token.clone(), AskpassTarget::Inline { auth, secret });
+    cmd.env("SSH_ASKPASS", platform::self_exe()?)
+        .env("SSH_ASKPASS_REQUIRE", "force")
+        .env(ASKPASS_ENV, "__inline__")
+        .env(BROKER_ENV, format!("{}:{token}", b.port));
+    Ok(AskpassTokenGuard(Some(token)))
+}
+
+fn askpass_answer_target(target: &AskpassTarget, prompt: &str) -> Option<String> {
+    match target {
+        AskpassTarget::Profile(id) => askpass_answer(id, prompt),
+        AskpassTarget::Inline { auth, secret } => {
+            if *auth == SshAuth::Key && !prompt.contains("passphrase") {
+                return None;
+            }
+            Some(secret.clone())
+        }
+    }
 }
 
 /// Rahasia untuk menjawab prompt ssh; None = jangan dijawab.
@@ -638,8 +780,28 @@ fn ask_broker(port: &str, token: &str, prompt: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn ssh_prompt_parse() {
+        assert_eq!(ssh_prompt_target("root@10.0.0.1's password:"), Some(("root", "10.0.0.1")));
+        assert_eq!(ssh_prompt_target("a@b@host’s password: "), Some(("a@b", "host")));
+        assert_eq!(ssh_prompt_target("[sudo] password for root:"), None);
+        assert_eq!(ssh_prompt_target("Enter root@x's password:"), None);
+    }
+
+    #[test]
+    fn ssh_prompt_profile_match() {
+        let pw = ssh(SshAuth::Password, "");
+        assert!(prompt_matches_ssh(&pw, "budi@srv.x's password:"));
+        assert!(prompt_matches_ssh(&pw, "budi@SRV.X's password:"));
+        assert!(prompt_matches_ssh(&pw, "[sudo] password for budi:"));
+        assert!(prompt_matches_ssh(&pw, "Password:"));
+        assert!(!prompt_matches_ssh(&pw, "root@srv.x's password:"));
+        assert!(!prompt_matches_ssh(&pw, "budi@other.x's password:"));
+        assert!(!prompt_matches_ssh(&ssh(SshAuth::Key, "/k"), "budi@srv.x's password:"));
+    }
+
     fn ssh(auth: SshAuth, key_path: &str) -> Ssh {
-        Ssh { host: "srv.x".into(), user: "budi".into(), port: 2222, auth, key_path: key_path.into() }
+        Ssh { host: "srv.x".into(), user: "budi".into(), port: 2222, auth, key_path: key_path.into(), vpn_id: String::new() }
     }
 
     #[test]
@@ -804,6 +966,38 @@ mod tests {
     }
 
     #[test]
+    fn test_ssh_test_args_uses_batch_mode_and_timeout() {
+        let pw = ssh_test_args(&ssh(SshAuth::Password, ""), true);
+        assert!(pw.contains(&"ConnectTimeout=10".into()));
+        assert!(pw.contains(&"BatchMode=no".into()));
+        assert!(pw.contains(&"NumberOfPasswordPrompts=1".into()));
+        assert!(pw.ends_with(&["-T".into(), "-p".into(), "2222".into(), "--".into(), "budi@srv.x".into(), "exit 0".into()]));
+
+        let key = ssh_test_args(&ssh(SshAuth::Key, "/my/key"), false);
+        assert!(key.contains(&"BatchMode=yes".into()));
+        assert!(key.windows(2).any(|w| w[0] == "-i" && w[1] == "/my/key"));
+    }
+
+    #[test]
+    fn test_clean_ssh_error_strips_known_hosts_warning() {
+        let raw = "Warning: Permanently added 'srv.x' (ED25519) to the list of known hosts.\r\nbudi@srv.x: Permission denied (password).\r\n";
+        assert_eq!(clean_ssh_error(raw), "budi@srv.x: Permission denied (password).");
+        assert!(!clean_ssh_error("   \n").is_empty());
+    }
+
+    #[test]
+    fn test_askpass_inline_secret_serves_and_cleans_up() {
+        let mut cmd = Command::new("ssh");
+        let guard = askpass_env_inline(&mut cmd, SshAuth::Key, "rahasia-key".into()).unwrap();
+        let env: HashMap<_, _> = cmd.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))).collect();
+        let (port, token) = env[BROKER_ENV].as_deref().unwrap().split_once(':').unwrap();
+        assert_eq!(ask_broker(port, token, "Enter passphrase for key '/k':"), Some("rahasia-key".into()));
+        assert_eq!(ask_broker(port, token, "budi@srv.x's password:"), None);
+        drop(guard);
+        assert_eq!(ask_broker(port, token, "Enter passphrase for key '/k':"), None);
+    }
+
+    #[test]
     #[cfg(unix)]
     fn host_keys_come_from_known_hosts() {
         let dir = std::env::temp_dir().join(format!("vanta-known-{}", std::process::id()));
@@ -833,10 +1027,11 @@ mod tests {
 /// Upload/download scp tanpa terminal, untuk halaman File. Login sama seperti SFTP-nya:
 /// rahasia tersimpan, key, atau ssh-agent; tidak pernah bertanya.
 #[tauri::command(async)]
-pub fn scp_run(id: String, transfer: Transfer) -> Result<(), String> {
+pub fn scp_run(app: tauri::AppHandle, id: String, transfer: Transfer) -> Result<(), String> {
     let profile = profile::find(&id)?;
     profile.validate()?;
     let server = ssh_config(&profile.config)?;
+    crate::session::ensure_connected(&app, &server.vpn_id)?;
     let saved = profile::get_secret(&id).is_some();
     let mut cmd = Command::new("scp");
     cmd.args(["-q", "-o", "ConnectTimeout=10", "-o", if saved { "BatchMode=no" } else { "BatchMode=yes" }])
@@ -853,14 +1048,104 @@ pub fn scp_run(id: String, transfer: Transfer) -> Result<(), String> {
     Err(if msg.is_empty() { tr("Transfer gagal", "Transfer failed").into() } else { msg })
 }
 
-pub(crate) fn profile_client(id: &str, subsystem: bool) -> Result<Command, String> {
-    profile_command(id, subsystem, &[])
+fn ssh_test_args(s: &Ssh, has_secret: bool) -> Vec<String> {
+    let mut args = ssh_options(s, has_secret);
+    args.extend([
+        "-o".into(),
+        "ConnectTimeout=10".into(),
+        "-o".into(),
+        if has_secret { "BatchMode=no" } else { "BatchMode=yes" }.into(),
+        "-T".into(),
+        "-p".into(),
+        s.port.to_string(),
+        "--".into(),
+        format!("{}@{}", s.user, s.host),
+        "exit 0".into(),
+    ]);
+    args
 }
 
-pub(crate) fn profile_command(id: &str, subsystem: bool, options: &[&str]) -> Result<Command, String> {
+fn clean_ssh_error(stderr: &str) -> String {
+    let filtered = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("Warning: Permanently added "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !filtered.is_empty() {
+        return filtered;
+    }
+    let raw = stderr.trim();
+    if !raw.is_empty() {
+        raw.to_string()
+    } else {
+        tr("Koneksi SSH gagal", "SSH connection failed").into()
+    }
+}
+
+/// Uji koneksi SSH langsung dari form konfigurasi (baik profil baru maupun hasil edit).
+#[tauri::command(async)]
+pub fn ssh_test_connection(app: tauri::AppHandle, ssh: Ssh, mut secret: Option<String>) -> Result<(), String> {
+    ssh.validate()?;
+    if ssh.auth == SshAuth::Key && !ssh.key_path.is_empty() {
+        read_key(&ssh.key_path)?;
+    }
+    crate::session::ensure_connected(&app, &ssh.vpn_id)?;
+    let inline_secret = secret.take().filter(|s| !s.is_empty());
+    let has_secret = inline_secret.is_some();
+    let mut cmd = Command::new("ssh");
+    cmd.args(ssh_test_args(&ssh, has_secret))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let _guard = match inline_secret {
+        Some(sec) => Some(askpass_env_inline(&mut cmd, ssh.auth, sec)?),
+        None => None,
+    };
+    let mut child = cmd.spawn().map_err(|e| trf!("Gagal menjalankan ssh: {e}", "Failed to run ssh: {e}"))?;
+    let stderr_handle = child.stderr.take().map(|mut err| {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = String::new();
+            let _ = err.read_to_string(&mut buf);
+            buf
+        })
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(tr("Koneksi SSH habis waktu", "SSH connection timed out").into());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(trf!("Gagal memeriksa proses ssh: {e}", "Failed to check ssh process: {e}"));
+            }
+        }
+    };
+    let stderr = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    if status.success() {
+        return Ok(());
+    }
+    Err(clean_ssh_error(&stderr))
+}
+
+pub(crate) fn profile_client(app: &tauri::AppHandle, id: &str, subsystem: bool) -> Result<Command, String> {
+    profile_command(app, id, subsystem, &[])
+}
+
+pub(crate) fn profile_command(app: &tauri::AppHandle, id: &str, subsystem: bool, options: &[&str]) -> Result<Command, String> {
     let profile = profile::find(id)?;
     profile.validate()?;
     let server = ssh_config(&profile.config)?;
+    crate::session::ensure_connected(app, &server.vpn_id)?;
     let saved = profile::get_secret(id).is_some();
     let mut cmd = Command::new("ssh");
     cmd.args(options);
