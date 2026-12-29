@@ -34,7 +34,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: blob:; frame-src http://127.0.0.1:* http://localhost:*; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src ipc: http://ipc.localhost ws://localhost:1420 https://ipwho.is https://geocoding-api.open-meteo.com"
+      "csp": "default-src 'self'; img-src 'self' data: blob:; media-src http://127.0.0.1:*; frame-src http://127.0.0.1:* http://localhost:*; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src ipc: http://ipc.localhost ws://localhost:1420 https://ipwho.is https://geocoding-api.open-meteo.com"
     }
   },
   "bundle": {
@@ -70,6 +70,7 @@
           "openfortie"
         ],
         "recommends": [
+          "gstreamer1.0-libav",
           "openssh-client",
           "sshuttle",
           "wireguard-tools",

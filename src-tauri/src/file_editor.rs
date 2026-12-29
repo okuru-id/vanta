@@ -33,7 +33,7 @@ fn valid_text(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn io_error(error: std::io::Error) -> String {
+pub(crate) fn io_error(error: std::io::Error) -> String {
     match error.kind() {
         std::io::ErrorKind::NotFound => "missing_file",
         std::io::ErrorKind::PermissionDenied => "permission_denied",
@@ -42,7 +42,7 @@ fn io_error(error: std::io::Error) -> String {
     .into()
 }
 
-fn regular_path(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn regular_path(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() || path.to_string_lossy().contains('\u{FFFD}') {
         return Err("invalid_path".into());
     }
@@ -54,7 +54,7 @@ fn regular_path(path: &Path) -> Result<PathBuf, String> {
     Ok(parent.join(path.file_name().ok_or("invalid_path")?))
 }
 
-fn regular_options() -> OpenOptions {
+pub(crate) fn regular_options() -> OpenOptions {
     let mut options = OpenOptions::new();
     #[cfg(unix)]
     {
@@ -154,8 +154,8 @@ pub fn read_local_text(path: String) -> Result<LocalText, String> {
     Ok(LocalText { revision: revision(&text), text, read_only: protected_file(&meta) || !writable(&path) })
 }
 
-fn read_preview_bytes(root: &str, path: &str) -> Result<Vec<u8>, String> {
-    let root = if root.is_empty() || root == "~" {
+pub(crate) fn preview_root(root: &str) -> Result<PathBuf, String> {
+    if root.is_empty() || root == "~" {
         dirs::home_dir().ok_or("invalid_path")?
     } else if let Some(relative) = root.strip_prefix("~/") {
         dirs::home_dir().ok_or("invalid_path")?.join(relative)
@@ -163,8 +163,11 @@ fn read_preview_bytes(root: &str, path: &str) -> Result<Vec<u8>, String> {
         PathBuf::from(root)
     }
     .canonicalize()
-    .map_err(io_error)?;
-    read_workspace_bytes(&root, Path::new(path), 20 * 1024 * 1024)
+    .map_err(io_error)
+}
+
+fn read_preview_bytes(root: &str, path: &str) -> Result<Vec<u8>, String> {
+    read_workspace_bytes(&preview_root(root)?, Path::new(path), 20 * 1024 * 1024)
 }
 
 fn read_workspace_bytes(root: &Path, path: &Path, limit: u64) -> Result<Vec<u8>, String> {

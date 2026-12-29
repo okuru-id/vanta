@@ -28,12 +28,16 @@ const emit = defineEmits<{ close: []; saved: [] }>();
 const side = defineModel<"files" | "git">("side", { default: "files" });
 const Editor = defineAsyncComponent(() => import("@/components/ThreadCodeEditor.vue"));
 const Preview = defineAsyncComponent(() => import("@/components/ThreadFilePreview.vue"));
+const MediaPreview = defineAsyncComponent(() => import("@/components/ThreadMediaPreview.vue"));
 const WorkbookPreview = defineAsyncComponent(() => import("@/components/ThreadWorkbookPreview.vue"));
 function previewKind(name: string): string {
   const ext = name.split(".").pop()?.toLowerCase();
   if (name.includes(".") && (ext === "xlsx" || ext === "xls")) return "workbook";
+  if (/\.(mp4|m4v|webm|mov|mkv|ogv)$/i.test(name)) return "video";
+  if (/\.(mp3|wav|ogg|oga|opus|flac|m4a|aac)$/i.test(name)) return "audio";
   return ({ pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", bmp: "image/bmp" } as Record<string, string>)[ext ?? ""] ?? "";
 }
+const isMedia = (name: string) => ["video", "audio"].includes(previewKind(name));
 
 interface Item { path: string; name: string; directory: boolean }
 interface Listing { path: string; parent: string | null; items: Item[] }
@@ -118,6 +122,7 @@ const cursor = ref({ line: 1, column: 1 });
 const language = ref("");
 type CodeEditor = InstanceType<typeof import("./ThreadCodeEditor.vue")["default"]>;
 const codeEditor = ref<CodeEditor | null>(null);
+const mediaPreview = ref<{ focus: () => void } | null>(null);
 const splitEditor = ref<CodeEditor | null>(null);
 const maxBytes = 1024 * 1024;
 const shortcut = computed(() => shortcutLabel("fileSave"));
@@ -400,8 +405,9 @@ function openFile(path: string, name: string, line?: number, endLine?: number, c
       return;
     }
     if (focusFromExplorer !== file.path) return;
-    if (codeEditor.value && file.loaded) focusCodeEditor();
-    else tabButton(file.path)?.focus();
+    // Fokus tab dulu: focusCodeEditor hanya mengambil fokus dari tab atau hasil pencarian.
+    if (!(codeEditor.value && file.loaded)) tabButton(file.path)?.focus();
+    if (mediaPreview.value || (codeEditor.value && file.loaded)) focusCodeEditor();
   });
   if (!existing && !previewKind(file.name)) void loadFile(file);
   return file;
@@ -422,7 +428,7 @@ function focusCodeEditor() {
     if (applyPendingReveal()) return;
     if (focusFromExplorer !== path) return;
     focusFromExplorer = "";
-    if ([tabButton(path), resultButton.get(path)].includes(document.activeElement as HTMLElement)) codeEditor.value?.focus();
+    if ([tabButton(path), resultButton.get(path)].includes(document.activeElement as HTMLElement)) (codeEditor.value ?? mediaPreview.value)?.focus();
   });
 }
 function revealFolder(targetPath: string) {
@@ -676,7 +682,7 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
               :aria-controls="editing === file ? 'thread-file-document' : undefined"
               :tabindex="editing === file ? 0 : -1" :data-path="file.path"
               variant="ghost" size="xs" class="h-full max-w-48 min-w-0 gap-2 rounded-none px-3 font-normal"
-              @click="selectTab(file)" @keydown="tabKeys($event, file)"
+              @click="isMedia(file.name) ? openFile(file.path, file.name) : selectTab(file)" @keydown="tabKeys($event, file)"
             >
               <WorkspaceFileIcon :name="file.name" class="size-3.5" />
               <span class="truncate">{{ file.name }}</span>
@@ -725,6 +731,7 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
           <LoaderCircle class="mx-auto size-5 animate-spin" />{{ t("Membuka file…", "Opening file…") }}
         </div>
         <WorkbookPreview v-else-if="previewKind(editing.name) === 'workbook'" :key="editing.path" :root="root" :path="editing.path" />
+        <MediaPreview v-else-if="isMedia(editing.name)" :key="editing.path" ref="mediaPreview" :root="root" :path="editing.path" :video="previewKind(editing.name) === 'video'" @ready="focusCodeEditor" />
         <Preview v-else-if="previewKind(editing.name)" :key="editing.path" :root="root" :path="editing.path" :kind="previewKind(editing.name)" />
         <Editor v-else-if="editing.loaded" v-show="!diffVisible" :key="editing.path" ref="codeEditor" :file="editing" :input-limit="maxBytes"
           @save="save" @ready="focusCodeEditor" @cursor="(line, column) => cursor = { line, column }" @language="language = $event" />
