@@ -20,6 +20,7 @@ mod daemon;
 mod db;
 mod docker;
 mod file_editor;
+mod html_preview;
 mod media;
 mod thread_line_blame;
 mod thread_git;
@@ -326,7 +327,7 @@ fn main() {
             ssh::ssh_close,
             ssh::paste,
             ssh::mono_fonts,
-            file_editor::read_local_text, file_editor::write_local_text, file_editor::read_thread_preview, media::open_thread_media, media::close_thread_media, file_editor::save_studio_code, file_editor::save_studio_image, file_editor::save_studio_document,
+            file_editor::read_local_text, file_editor::write_local_text, file_editor::read_thread_preview, media::open_thread_media, media::close_thread_media, html_preview::open_thread_html_preview, html_preview::update_thread_html_preview, html_preview::close_thread_html_preview, file_editor::save_studio_code, file_editor::save_studio_image, file_editor::save_studio_document,
             file_editor::read_thread_workbook, file_editor::save_context_stats,
             thread_line_blame::agent_line_blame,
             thread_git::thread_git_status, thread_git::thread_git_diff,

@@ -33,6 +33,7 @@ const background = new Set([
   "pet_sheet", "pets_list", "mono_fonts", "tunnel_stats", "resolve_host", "check_update",
   "required_apps", "proxy_exit_status", "proxy_browser_available", "proxy_browsers", "autostart_enabled",
   "browser_tool_result", "agent_browser_available", "agent_browser_set_bounds", "agent_browser_drain_events", "agent_browser_set_pick",
+  "update_thread_html_preview", "close_thread_html_preview",
 ]);
 const localActions = new Set([
   "kv_set", "save_profile", "delete_profile", "task_add", "task_update", "task_delete",

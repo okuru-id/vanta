@@ -5,19 +5,21 @@ import { matchesShortcut, shortcutLabel, withShortcut } from "@/lib/shortcuts";
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { useElementSize } from "@vueuse/core";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Ellipsis, Eye, EyeOff, FileCode, FileSearch, FolderOpen, GitCompareArrows, LoaderCircle, MessageSquare, PanelRightClose, PanelRightOpen, RefreshCw, Save, Search, SplitSquareHorizontal, X } from "@lucide/vue";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Code, Columns2, Ellipsis, Eye, EyeOff, FileCode, FileSearch, FolderOpen, GitCompareArrows, LoaderCircle, MessageSquare, PanelRightClose, PanelRightOpen, RefreshCw, Save, Search, SplitSquareHorizontal, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import AgentGit from "@/components/AgentGit.vue";
 import ThreadWorkspaceSearch from "@/components/ThreadWorkspaceSearch.vue";
 import WorkspaceFileIcon from "@/components/WorkspaceFileIcon.vue";
 import { t } from "@/lib/i18n";
 
 import { fileEditorError } from "@/lib/fileEditorErrors";
+import { isHtmlFile, normalizeHtmlPreviewMode, type HtmlPreviewMode } from "@/lib/htmlPreview";
 import { newThreadFileTab, type ThreadFileTab, type ThreadFileTabs, type ThreadSearchFile, type ThreadSearchMatch } from "@/lib/threadFileTabs";
 
 const props = defineProps<{ cwd: string; workspace: ThreadFileTabs; visible: boolean; focusOnMount?: boolean }>();
@@ -28,6 +30,7 @@ const emit = defineEmits<{ close: []; saved: [] }>();
 const side = defineModel<"files" | "git">("side", { default: "files" });
 const Editor = defineAsyncComponent(() => import("@/components/ThreadCodeEditor.vue"));
 const Preview = defineAsyncComponent(() => import("@/components/ThreadFilePreview.vue"));
+const HtmlPreview = defineAsyncComponent(() => import("@/components/ThreadHtmlPreview.vue"));
 const MediaPreview = defineAsyncComponent(() => import("@/components/ThreadMediaPreview.vue"));
 const WorkbookPreview = defineAsyncComponent(() => import("@/components/ThreadWorkbookPreview.vue"));
 function previewKind(name: string): string {
@@ -63,6 +66,13 @@ let diffRequest = 0;
 const tabs = computed(() => props.workspace.tabs);
 const editing = computed(() => tabs.value.find(file => file.path === props.workspace.active));
 const split = computed(() => tabs.value.find(file => file.path === props.workspace.split && file.path !== props.workspace.active));
+const htmlRefreshSignal = ref(0);
+const editingIsHtml = computed(() => !!editing.value && isHtmlFile(editing.value.name));
+const editingHtmlMode = computed<HtmlPreviewMode>(() => (editingIsHtml.value && editing.value ? editing.value.htmlMode : "code"));
+const htmlPreviewVisible = computed(() => editingIsHtml.value && editingHtmlMode.value !== "code" && !diffVisible.value);
+const editorHidden = computed(() => diffVisible.value || (editingIsHtml.value && editingHtmlMode.value === "preview"));
+const editingDoc = computed(() => (htmlPreviewVisible.value ? editing.value?.editorState?.doc ?? null : null));
+const editingDocText = computed(() => editingDoc.value?.toString() ?? editing.value?.initial ?? "");
 const canSave = (file: ThreadFileTab) => !!file.editorState && file.dirty && !file.readonly && !file.saving;
 const hasChanges = computed(() => tabs.value.some(canSave));
 const savingAll = ref(false);
@@ -318,10 +328,18 @@ async function loadDiff(file: ThreadFileTab) {
   }
 }
 
+function setHtmlMode(file: ThreadFileTab, value: unknown) {
+  const mode = normalizeHtmlPreviewMode(value);
+  if (!mode || !isHtmlFile(file.name)) return;
+  closeDiff();
+  file.htmlMode = mode;
+  if (mode === "code") void nextTick(() => codeEditor.value?.focus());
+}
+
 function toggleDiff(file: ThreadFileTab) {
   if (diffVisible.value) {
     closeDiff();
-    void nextTick(() => codeEditor.value?.focus());
+    if (!editorHidden.value) void nextTick(() => codeEditor.value?.focus());
   } else {
     focusFromExplorer = "";
     diffVisible.value = true;
@@ -329,8 +347,9 @@ function toggleDiff(file: ThreadFileTab) {
   }
 }
 
-function refresh() {
+function refresh(reloadHtml = true) {
   searchRefresh.value++;
+  if (reloadHtml) htmlRefreshSignal.value++;
   void browse(listing.value?.path ?? null);
   for (const path of expanded.value) void loadFolder(path);
   if (diffVisible.value && editing.value) void loadDiff(editing.value);
@@ -404,6 +423,7 @@ function openFile(path: string, name: string, line?: number, endLine?: number, c
   if (!existing) tabs.value.push(file);
   selectTab(file);
   closeDiff();
+  if (line && isHtmlFile(file.name) && file.htmlMode === "preview") file.htmlMode = "split";
   pendingReveal = line ? { path: file.path, line, endLine, column, endColumn } : null;
   focusFromExplorer = file.path;
   void nextTick(() => {
@@ -435,7 +455,7 @@ function focusCodeEditor() {
     if (applyPendingReveal()) return;
     if (focusFromExplorer !== path) return;
     focusFromExplorer = "";
-    if ([tabButton(path), resultButton.get(path)].includes(document.activeElement as HTMLElement)) (codeEditor.value ?? mediaPreview.value)?.focus();
+    if (!editorHidden.value && [tabButton(path), resultButton.get(path)].includes(document.activeElement as HTMLElement)) (codeEditor.value ?? mediaPreview.value)?.focus();
   });
 }
 function revealFolder(targetPath: string) {
@@ -516,7 +536,7 @@ async function saveFile(file: ThreadFileTab, update = true) {
     file.notice = t("Tersimpan", "Saved");
     if (alive && update) {
       emit("saved");
-      refresh();
+      refresh(file !== editing.value);
     }
     return true;
   } catch (error) {
@@ -532,13 +552,16 @@ async function saveAll() {
   savingAll.value = true;
   saveAllErrors.value = [];
   let saved = false;
+  let savedOther = false;
   try {
     for (const file of tabs.value.filter(canSave)) {
       if (!tabs.value.includes(file) || !canSave(file)) continue;
-      if (await saveFile(file, false)) saved = true;
-      else saveAllErrors.value.push(file.name);
+      if (await saveFile(file, false)) {
+        saved = true;
+        if (file !== editing.value) savedOther = true;
+      } else saveAllErrors.value.push(file.name);
     }
-    if (alive && saved) { emit("saved"); refresh(); }
+    if (alive && saved) { emit("saved"); refresh(savedOther); }
   } finally {
     savingAll.value = false;
   }
@@ -555,7 +578,7 @@ function openSplit(file: ThreadFileTab) {
 }
 function closeSplit() {
   props.workspace.split = "";
-  void nextTick(() => codeEditor.value?.focus());
+  if (!editorHidden.value) void nextTick(() => codeEditor.value?.focus());
 }
 function keepEditorFocus(event: Event) {
   if (filePanel.value?.contains(document.activeElement)) event.preventDefault();
@@ -575,7 +598,7 @@ function keyboard(event: KeyboardEvent) {
   if (matchesShortcut("threadFileQuickOpen", event)) run = openQuick;
   else if (matchesShortcut("threadFileSearch", event)) run = focusProjectSearch;
   else if (matchesShortcut("fileSave", event)) run = save;
-  else if (codeEditor.value && !diffVisible.value) {
+  else if (codeEditor.value && !editorHidden.value) {
     if (matchesShortcut("codeFind", event)) run = () => codeEditor.value?.openFind();
     else if (matchesShortcut("codeReplace", event)) run = () => codeEditor.value?.openFind(true);
     else if (matchesShortcut("codeGoToLine", event)) run = () => codeEditor.value?.openGoTo();
@@ -654,16 +677,16 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
             <DropdownMenuItem :disabled="!editing || !!previewKind(editing.name) || !tabs.some(tab => tab !== editing && !previewKind(tab.name))"
               @select="editing && openSplit(editing)"><SplitSquareHorizontal />{{ t('Buka di panel kedua', 'Open in second pane') }}</DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem :disabled="!codeEditor || diffVisible" @select="codeEditor?.openFind()">{{ t('Cari di file', 'Find in file') }}<DropdownMenuShortcut>{{ shortcutLabel('codeFind') }}</DropdownMenuShortcut></DropdownMenuItem>
-            <DropdownMenuItem :disabled="!codeEditor || diffVisible || !!editing?.readonly" @select="codeEditor?.openFind(true)">{{ t('Ganti di file', 'Replace in file') }}<DropdownMenuShortcut>{{ shortcutLabel('codeReplace') }}</DropdownMenuShortcut></DropdownMenuItem>
-            <DropdownMenuItem :disabled="!codeEditor || diffVisible" @select="codeEditor?.openGoTo()">{{ t('Ke baris…', 'Go to line…') }}<DropdownMenuShortcut>{{ shortcutLabel('codeGoToLine') }}</DropdownMenuShortcut></DropdownMenuItem>
-            <DropdownMenuItem :disabled="!codeEditor || diffVisible" @select="codeEditor?.openOutline()">{{ t('Simbol dokumen', 'Document symbols') }}</DropdownMenuItem>
-            <DropdownMenuItem :disabled="!codeEditor || diffVisible" @select="codeEditor?.openProblems()">{{ t('Masalah sintaks', 'Syntax problems') }}</DropdownMenuItem>
+            <DropdownMenuItem :disabled="!codeEditor || editorHidden" @select="codeEditor?.openFind()">{{ t('Cari di file', 'Find in file') }}<DropdownMenuShortcut>{{ shortcutLabel('codeFind') }}</DropdownMenuShortcut></DropdownMenuItem>
+            <DropdownMenuItem :disabled="!codeEditor || editorHidden || !!editing?.readonly" @select="codeEditor?.openFind(true)">{{ t('Ganti di file', 'Replace in file') }}<DropdownMenuShortcut>{{ shortcutLabel('codeReplace') }}</DropdownMenuShortcut></DropdownMenuItem>
+            <DropdownMenuItem :disabled="!codeEditor || editorHidden" @select="codeEditor?.openGoTo()">{{ t('Ke baris…', 'Go to line…') }}<DropdownMenuShortcut>{{ shortcutLabel('codeGoToLine') }}</DropdownMenuShortcut></DropdownMenuItem>
+            <DropdownMenuItem :disabled="!codeEditor || editorHidden" @select="codeEditor?.openOutline()">{{ t('Simbol dokumen', 'Document symbols') }}</DropdownMenuItem>
+            <DropdownMenuItem :disabled="!codeEditor || editorHidden" @select="codeEditor?.openProblems()">{{ t('Masalah sintaks', 'Syntax problems') }}</DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem :disabled="!codeEditor || diffVisible" @select="codeEditor?.foldDocument()">{{ t('Lipat semua', 'Fold all') }}</DropdownMenuItem>
-            <DropdownMenuItem :disabled="!codeEditor || diffVisible" @select="codeEditor?.foldDocument(true)">{{ t('Buka semua lipatan', 'Unfold all') }}</DropdownMenuItem>
-            <DropdownMenuItem :disabled="!codeEditor || diffVisible || !!editing?.readonly" @select="codeEditor?.reindent()">{{ t('Rapikan indentasi', 'Reindent') }}</DropdownMenuItem>
-            <DropdownMenuItem :disabled="!codeEditor || diffVisible" @select="codeEditor?.toggleWrap()">{{ t('Alihkan bungkus baris', 'Toggle word wrap') }}<DropdownMenuShortcut>{{ shortcutLabel('codeWrap') }}</DropdownMenuShortcut></DropdownMenuItem>
+            <DropdownMenuItem :disabled="!codeEditor || editorHidden" @select="codeEditor?.foldDocument()">{{ t('Lipat semua', 'Fold all') }}</DropdownMenuItem>
+            <DropdownMenuItem :disabled="!codeEditor || editorHidden" @select="codeEditor?.foldDocument(true)">{{ t('Buka semua lipatan', 'Unfold all') }}</DropdownMenuItem>
+            <DropdownMenuItem :disabled="!codeEditor || editorHidden || !!editing?.readonly" @select="codeEditor?.reindent()">{{ t('Rapikan indentasi', 'Reindent') }}</DropdownMenuItem>
+            <DropdownMenuItem :disabled="!codeEditor || editorHidden" @select="codeEditor?.toggleWrap()">{{ t('Alihkan bungkus baris', 'Toggle word wrap') }}<DropdownMenuShortcut>{{ shortcutLabel('codeWrap') }}</DropdownMenuShortcut></DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
         <Button variant="ghost" size="icon-xs" :aria-expanded="sidebarOpen" aria-controls="thread-file-sidebar"
@@ -720,6 +743,27 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
       <div id="thread-file-document" role="tabpanel" :aria-labelledby="'thread-file-tab-' + tabs.indexOf(editing)" class="flex min-h-0 min-w-0 flex-1 flex-col">
         <header class="flex h-9 shrink-0 items-center gap-2 border-b px-3">
           <AppTooltip :text="editing.path"><span class="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">{{ editing.path.split(/[\\/]/).filter(Boolean).join(" › ") }}</span></AppTooltip>
+          <ToggleGroup
+            v-if="editingIsHtml"
+            type="single"
+            variant="outline"
+            size="sm"
+            class="shrink-0"
+            :disabled="!editing.loaded"
+            :model-value="diffVisible ? '' : editingHtmlMode"
+            :aria-label="t('Tampilan HTML', 'HTML view')"
+            @update:model-value="value => editing && setHtmlMode(editing, value)"
+          >
+            <ToggleGroupItem value="code" class="h-6 min-w-0 gap-1 px-2 text-xs [&_svg:not([class*='size-'])]:size-3" :title="t('Kode', 'Code')" :aria-label="t('Kode', 'Code')">
+              <Code /><span class="hidden @xl:inline">{{ t("Kode", "Code") }}</span>
+            </ToggleGroupItem>
+            <ToggleGroupItem value="split" class="h-6 min-w-0 gap-1 px-2 text-xs [&_svg:not([class*='size-'])]:size-3" :title="t('Kode dan pratinjau', 'Code and preview')" :aria-label="t('Kode dan pratinjau', 'Code and preview')">
+              <Columns2 /><span class="hidden @xl:inline">{{ t("Belah", "Split") }}</span>
+            </ToggleGroupItem>
+            <ToggleGroupItem value="preview" class="h-6 min-w-0 gap-1 px-2 text-xs [&_svg:not([class*='size-'])]:size-3" :title="t('Pratinjau', 'Preview')" :aria-label="t('Pratinjau', 'Preview')">
+              <Eye /><span class="hidden @xl:inline">{{ t("Pratinjau", "Preview") }}</span>
+            </ToggleGroupItem>
+          </ToggleGroup>
           <Button v-if="!previewKind(editing.name) && (editingInRepo || diffVisible)" variant="ghost" size="xs" class="shrink-0"
             :aria-pressed="diffVisible" :disabled="!editing.loaded" @click="toggleDiff(editing)">
             <GitCompareArrows />{{ diffVisible ? t("Kembali ke editor", "Back to editor") : t("Diff Git", "Git diff") }}
@@ -732,7 +776,7 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
         </header>
         <div v-if="pendingClose === editing.path" role="alert" class="flex flex-wrap items-center gap-2 border-b border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs">
           <span class="flex-1">{{ t("Tutup tab tanpa menyimpan perubahan?", "Close the tab without saving changes?") }}</span>
-          <Button id="thread-file-keep" variant="outline" size="xs" @click="closeQueue = []; pendingClose = ''; codeEditor?.focus()">{{ t("Lanjutkan edit", "Keep editing") }}</Button>
+          <Button id="thread-file-keep" variant="outline" size="xs" @click="closeQueue = []; pendingClose = ''; if (!editorHidden) codeEditor?.focus()">{{ t("Lanjutkan edit", "Keep editing") }}</Button>
           <Button variant="destructive" size="xs" @click="closeFile(editing)">{{ t("Buang perubahan", "Discard changes") }}</Button>
         </div>
         <div v-if="editing.error" role="alert" class="flex shrink-0 items-center gap-2 border-b bg-destructive/10 px-3 py-2 text-xs text-destructive">
@@ -746,8 +790,21 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
         <WorkbookPreview v-else-if="previewKind(editing.name) === 'workbook'" :key="editing.path" :root="root" :path="editing.path" />
         <MediaPreview v-else-if="isMedia(editing.name)" :key="editing.path" ref="mediaPreview" :root="root" :path="editing.path" :video="previewKind(editing.name) === 'video'" @ready="focusCodeEditor" />
         <Preview v-else-if="previewKind(editing.name)" :key="editing.path" :root="root" :path="editing.path" :kind="previewKind(editing.name)" />
-        <Editor v-else-if="editing.loaded" v-show="!diffVisible" :key="editing.path" ref="codeEditor" :file="editing" :input-limit="maxBytes"
-          @save="save" @ready="focusCodeEditor" @cursor="(line, column) => cursor = { line, column }" @language="language = $event" />
+        <div v-else-if="editing.loaded" v-show="!diffVisible" class="@container flex min-h-0 min-w-0 flex-1" :class="editingHtmlMode === 'split' && 'flex-col @2xl:flex-row'">
+          <Editor v-show="editingHtmlMode !== 'preview'" :key="editing.path" ref="codeEditor" :file="editing" :input-limit="maxBytes"
+            @save="save" @ready="focusCodeEditor" @cursor="(line, column) => cursor = { line, column }" @language="language = $event" />
+          <HtmlPreview
+            v-if="htmlPreviewVisible"
+            :key="editing.path"
+            :root="root"
+            :path="editing.path"
+            :name="editing.name"
+            :dirty="editing.dirty"
+            :doc-text="editingDocText"
+            :reload-signal="htmlRefreshSignal"
+            :class="editingHtmlMode === 'split' && 'border-t @2xl:border-s @2xl:border-t-0'"
+          />
+        </div>
         <div v-else class="flex-1" />
         <section v-if="diffVisible" class="flex min-h-0 flex-1 flex-col" :aria-label="t('Perubahan Git', 'Git changes')">
           <p class="shrink-0 border-b bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
@@ -767,7 +824,7 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
             {{ editing.dirty ? t("Belum disimpan", "Unsaved changes") : editing.notice || shortcut }}
           </span>
           <span v-if="editing.loaded" class="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <Button variant="ghost" size="xs" class="h-5 px-1 font-mono text-[10px]" :disabled="diffVisible" @click="codeEditor?.openGoTo()">{{ t("Baris", "Ln") }} {{ cursor.line }}, {{ t("Kol", "Col") }} {{ cursor.column }}</Button>
+            <Button variant="ghost" size="xs" class="h-5 px-1 font-mono text-[10px]" :disabled="editorHidden" @click="codeEditor?.openGoTo()">{{ t("Baris", "Ln") }} {{ cursor.line }}, {{ t("Kol", "Col") }} {{ cursor.column }}</Button>
             <span>UTF-8{{ editing.bom ? " BOM" : "" }}</span>
             <span>{{ editing.mixed ? t("Campuran", "Mixed EOL") : editing.crlf ? "CRLF" : "LF" }}</span>
             <span>{{ language }}</span>
@@ -828,7 +885,7 @@ onUnmounted(() => { alive = false; requestId++; diffRequest++; resultButton.clea
           <Button
             variant="ghost" size="icon-xs" :disabled="loading"
             :aria-label="t('Segarkan file', 'Refresh files')"
-            @click="refresh"
+            @click="refresh()"
           ><RefreshCw /></Button>
         </AppTooltip>
         <AppTooltip :text="t('Tutup panel file', 'Close files panel')">

@@ -1,5 +1,6 @@
 import { reactive, shallowReactive } from "vue";
 import type { EditorState, Text } from "@codemirror/state";
+import type { HtmlPreviewMode } from "@/lib/htmlPreview";
 
 export interface ThreadFileTab {
   path: string;
@@ -18,6 +19,7 @@ export interface ThreadFileTab {
   bom: boolean;
   crlf: boolean;
   mixed: boolean;
+  htmlMode: HtmlPreviewMode;
 }
 
 export interface ThreadFileOpenRequest {
@@ -62,6 +64,6 @@ export function newThreadFileTab(path: string, name: string): ThreadFileTab {
   return shallowReactive({
     path, name, loading: false, loaded: false, saving: false, dirty: false,
     error: "", notice: "", readonly: "", initial: "", baseline: null, editorState: null,
-    revision: "", bom: false, crlf: false, mixed: false,
+    revision: "", bom: false, crlf: false, mixed: false, htmlMode: "code",
   });
 }

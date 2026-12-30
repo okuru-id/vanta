@@ -65,6 +65,8 @@ Di Linux dengan glibc, proses desktop menetapkan ambang `mmap` sebesar 128 KiB d
 
 Editor kode memutar video dan audio lewat `ThreadMediaPreview.vue`. `media.rs` membuka server HTTP di `127.0.0.1` saat media pertama dibuka dan melayani permintaan Range, sehingga file tidak dimuat utuh ke memori. WebKitGTK tidak memutar media dari skema khusus. Setiap file di dalam workspace mendapat URL dengan token acak yang dicabut saat pratinjau ditutup. Di Linux, codec berasal dari GStreamer; paket deb merekomendasikan `gstreamer1.0-libav` untuk H.264 dan AAC.
 
+Pratinjau file HTML di Editor kode (`ThreadHtmlPreview.vue`) memakai server loopback serupa di `html_preview.rs` pada `127.0.0.1` dengan token acak per sesi. Mode tampilan mendukung Kode, Belah (kode dan pratinjau langsung), dan Pratinjau penuh di dalam `<iframe>` ber-sandbox tanpa `allow-top-navigation`, menyinkronkan draf yang belum disimpan serta melayani aset web relatif di dalam workspace sambil memblokir symlink luar workspace dan dotfile rahasia.
+
 Saat menyusun indeks riwayat, Rust hanya memeriksa keberadaan gambar pada entri tool besar yang formatnya dikenali. Detail lengkap tetap tersedia saat dibuka.
 
 Panel konteks sesi menampilkan pemakaian dan batas konteks yang dilaporkan agent melalui ACP. Rasio cache hanya memakai giliran yang melaporkan input dan pembacaan cache. Vanta memperkirakan kategori dari teks yang terlihat saat giliran selesai (sekitar empat karakter per token), membatasi jumlahnya sesuai pemakaian yang dilaporkan, dan menandai sisanya sebagai tidak terperinci. Saat konteks menyusut atau perintah peringkasan berhasil, perhitungan kategori dimulai ulang.
