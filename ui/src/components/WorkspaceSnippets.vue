@@ -6,6 +6,7 @@ import { useFavoriteFilter, useFilter } from "@/lib/tableFilters";
 import type { SearchTarget } from "@/lib/global-search/types";
 import TableSearch from "@/components/TableSearch.vue";
 import { useTableSearch } from "@/lib/tableSearch";
+import { compareSortValues, sortRows, useTableSort } from "@/lib/tableSort";
 import { useSearchTarget } from "@/lib/global-search/target";
 import AppTooltip from "@/components/AppTooltip.vue";
 import PaginatedTable from "@/components/PaginatedTable.vue";
@@ -21,7 +22,7 @@ import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { t } from "@/lib/i18n";
+import { lang, t } from "@/lib/i18n";
 import { locked } from "@/lib/master";
 import { confirm } from "@/lib/confirm";
 import { tabTitle, type TermTab } from "@/lib/split";
@@ -54,14 +55,22 @@ const variables = computed(() => [
 ]);
 const command = computed(() => selected.value?.command.replace(/\{\{(\w+)\}\}/g, (_, v) => values.value[v] || "") || "");
 watch(selected, () => (values.value = {}));
-const rows = computed(() =>
-  snippets.value.filter(
+const { key: sortColumn, descending: sortDescending, toggle: toggleSort } = useTableSort<number>();
+const rows = computed(() => {
+  const list = snippets.value.filter(
     (s) =>
       matches(s.name, s.tag, s.command) &&
       (!stars.selected.length || s.favorite) &&
       tag.matches(s.tag),
-  ),
-);
+  );
+  const column = sortColumn.value;
+  if (column === null) return list;
+  const locale = lang.value;
+  return sortRows(list, (s) => (column === 1 ? s.tag.trim() : s.name), sortDescending.value, {
+    locale,
+    tieBreaker: (a, b) => compareSortValues(column === 1 ? a.name : a.command, column === 1 ? b.name : b.command, false, locale),
+  });
+});
 function openEditor(event: MouseEvent | undefined, snippet?: Snippet) {
   editorOpener = event?.currentTarget as HTMLElement || null;
   editing.value = snippet;
@@ -188,6 +197,7 @@ const { list, highlighted } = useSearchTarget(props, () => emit("handled"), targ
 
     <!-- Daftar snippet -->
     <PaginatedTable ref="list" v-model="page" :items="rows" :filter-key="filterKey" :label="t('Halaman snippet', 'Snippet pages')" caption="Snippets"
+      :sort="{ column: sortColumn ?? -1, descending: sortDescending, count: 2 }" @sort="toggleSort"
       :columns="[t('Snippet', 'Snippet'), 'Tag', t('Aksi', 'Actions')]">
       <template #toolbar>
         <TableSearch v-model="query" :label="t('Cari snippet', 'Search snippets')" />

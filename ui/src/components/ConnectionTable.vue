@@ -44,12 +44,13 @@ import AppTooltip from "@/components/AppTooltip.vue";
 import { dbGet, dbSet, useDb } from "@/lib/db";
 import { computed, ref, watch } from "vue";
 import { toast } from "vue-sonner";
-import { ArrowUpDown, ChevronLeft, ChevronRight, Copy, CopyPlus, Eye, EyeOff, Folder, Pencil, Plug, SquareTerminal, Star, Trash2, Unplug } from "@lucide/vue";
+import { ArrowDown, ArrowDownUp, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Copy, CopyPlus, Eye, EyeOff, Folder, Pencil, Plug, SquareTerminal, Star, Trash2, Unplug } from "@lucide/vue";
 import ContextActions from "@/components/ContextActions.vue";
 import KindIcon from "@/components/KindIcon.vue";
 import type { MenuEntry } from "@/lib/context-menu";
 import TableSearch from "@/components/TableSearch.vue";
 import { useTableSearch } from "@/lib/tableSearch";
+import { compareSortValues, sortRows, useTableSort } from "@/lib/tableSort";
 import { useSearchTarget } from "@/lib/global-search/target";
 import type { SearchTarget } from "@/lib/global-search/types";
 import { Badge } from "@/components/ui/badge";
@@ -87,6 +88,37 @@ const kind = useFilter(() => t("Tipe", "Type"), () =>
   props.workspace || props.ssh ? [] : VPN_KINDS.map(value => ({ value, label: KINDS[value].label })));
 const groupNames = computed(() => [...new Set(props.profiles.map((p) => p.group).filter(Boolean))].sort((a, b) => a.localeCompare(b)));
 
+type ConnectionSortKey = "name" | "type" | "endpoint" | "status" | "lastUsed";
+const PHASE_RANK: Record<Phase, number> = {
+  connected: 0,
+  connecting: 1,
+  reconnecting: 2,
+  disconnecting: 3,
+  error: 4,
+  disconnected: 5,
+};
+const { key: sortKey, descending: sortDescending, toggle: toggleSort, ariaSort, reset: resetSort } = useTableSort<ConnectionSortKey>({
+  defaultDescending: ["lastUsed"],
+});
+function sortIcon(key: ConnectionSortKey) {
+  if (sortKey.value !== key) return ArrowDownUp;
+  return sortDescending.value ? ArrowDown : ArrowUp;
+}
+function sortValue(p: Profile, key: ConnectionSortKey) {
+  switch (key) {
+    case "name": return p.name;
+    case "type": return KINDS[p.kind].label;
+    case "endpoint": return hideEndpoints.value ? null : endpoint(p);
+    case "status": return p.kind === "ssh" ? null : PHASE_RANK[props.phaseOf(p)];
+    case "lastUsed": return props.lastUsed?.[p.id] || null;
+  }
+}
+watch(() => [props.ssh, props.workspace], ([ssh, workspace]) => {
+  if ((ssh && (sortKey.value === "type" || sortKey.value === "status")) || (!workspace && sortKey.value === "lastUsed")) {
+    resetSort();
+  }
+});
+
 const folder = useGroupFilter(() => groupNames.value);
 const rows = computed(() => {
   const list = props.profiles.filter(
@@ -94,6 +126,15 @@ const rows = computed(() => {
       kind.matches(p.kind) && folder.matches(p.group) &&
       (matches(p.name, p.group, KINDS[p.kind].label) || (!hideEndpoints.value && matches(subtitle(p), endpoint(p)))),
   );
+  const key = sortKey.value;
+  if (key) {
+    const locale = lang.value;
+    return sortRows(list, (p) => sortValue(p, key), sortDescending.value, {
+      locale,
+      group: grouped.value ? groupOrder : undefined,
+      tieBreaker: (a, b) => compareSortValues(a.name, b.name, false, locale),
+    });
+  }
   // Urut per grup (tanpa grup paling bawah); urutan di dalam grup tetap.
   return grouped.value ? list.sort((a, b) => groupOrder(a).localeCompare(groupOrder(b))) : list;
 });
@@ -127,7 +168,7 @@ const pages = computed(() => Math.max(1, Math.ceil(items.value.length / pageSize
 const page = computed(() => Math.min(wanted.value, pages.value));
 const start = computed(() => (page.value - 1) * pageSize.value);
 const pageRows = computed(() => items.value.slice(start.value, start.value + pageSize.value));
-watch([term, () => kind.selected, () => folder.selected, pageSize], () => (wanted.value = 1));
+watch([term, () => kind.selected, () => folder.selected, pageSize, sortKey, sortDescending], () => (wanted.value = 1));
 
 const tableRoot = useTableRoot();
 const { highlighted } = useSearchTarget(props, () => emit("handled"), target => {
@@ -168,6 +209,9 @@ function canDelete(p: Profile) {
 
 /** Sensor endpoint/IP dan login (mis. saat berbagi layar); berlaku untuk semua tabel dan diingat. */
 const hideEndpoints = useDb("vanta-hide-endpoints", false);
+watch(hideEndpoints, (hidden) => {
+  if (hidden && sortKey.value === "endpoint") resetSort();
+});
 const MASK = "••••••••••";
 async function copyConfig(p: Profile) {
   try {
@@ -218,11 +262,43 @@ function rowMenu(p: Profile): MenuEntry[] {
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>{{ t("Koneksi", "Connection") }}</TableHead>
-            <TableHead v-if="!ssh">{{ t("Tipe", "Type") }}</TableHead>
-            <TableHead class="hidden md:table-cell">
-              <span class="inline-flex items-center gap-1">
-                Endpoint
+            <TableHead scope="col" :aria-sort="ariaSort('name')">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                class="max-w-full gap-1 px-0 has-[>svg]:px-0 text-[11px] font-bold tracking-[1px] uppercase hover:bg-transparent dark:hover:bg-transparent hover:text-accent-foreground"
+                @click="toggleSort('name')"
+              >
+                <span class="truncate">{{ t("Koneksi", "Connection") }}</span>
+                <component :is="sortIcon('name')" class="size-3.5 shrink-0" :class="sortKey !== 'name' && 'text-muted-foreground'" aria-hidden="true" />
+              </Button>
+            </TableHead>
+            <TableHead v-if="!ssh" scope="col" :aria-sort="ariaSort('type')">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                class="max-w-full gap-1 px-0 has-[>svg]:px-0 text-[11px] font-bold tracking-[1px] uppercase hover:bg-transparent dark:hover:bg-transparent hover:text-accent-foreground"
+                @click="toggleSort('type')"
+              >
+                <span class="truncate">{{ t("Tipe", "Type") }}</span>
+                <component :is="sortIcon('type')" class="size-3.5 shrink-0" :class="sortKey !== 'type' && 'text-muted-foreground'" aria-hidden="true" />
+              </Button>
+            </TableHead>
+            <TableHead scope="col" class="hidden md:table-cell" :aria-sort="ariaSort('endpoint')">
+              <span class="inline-flex max-w-full items-center gap-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  :disabled="hideEndpoints"
+                  class="max-w-full gap-1 px-0 has-[>svg]:px-0 text-[11px] font-bold tracking-[1px] uppercase hover:bg-transparent dark:hover:bg-transparent hover:text-accent-foreground"
+                  @click="toggleSort('endpoint')"
+                >
+                  <span class="truncate">Endpoint</span>
+                  <component :is="sortIcon('endpoint')" class="size-3.5 shrink-0" :class="sortKey !== 'endpoint' && 'text-muted-foreground'" aria-hidden="true" />
+                </Button>
                 <AppTooltip :text="hideEndpoints ? t('Tampilkan endpoint dan login', 'Show endpoints and logins') : t('Sensor endpoint dan login', 'Hide endpoints and logins')">
                   <Button
                     variant="ghost"
@@ -236,9 +312,31 @@ function rowMenu(p: Profile): MenuEntry[] {
                 </AppTooltip>
               </span>
             </TableHead>
-            <TableHead v-if="!ssh">Status</TableHead>
-            <TableHead v-if="workspace" class="hidden xl:table-cell">{{ t("Terakhir dipakai", "Last used") }}</TableHead>
-            <TableHead class="text-right">{{ t("Aksi", "Actions") }}</TableHead>
+            <TableHead v-if="!ssh" scope="col" :aria-sort="ariaSort('status')">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                class="max-w-full gap-1 px-0 has-[>svg]:px-0 text-[11px] font-bold tracking-[1px] uppercase hover:bg-transparent dark:hover:bg-transparent hover:text-accent-foreground"
+                @click="toggleSort('status')"
+              >
+                <span class="truncate">Status</span>
+                <component :is="sortIcon('status')" class="size-3.5 shrink-0" :class="sortKey !== 'status' && 'text-muted-foreground'" aria-hidden="true" />
+              </Button>
+            </TableHead>
+            <TableHead v-if="workspace" scope="col" class="hidden xl:table-cell" :aria-sort="ariaSort('lastUsed')">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                class="max-w-full gap-1 px-0 has-[>svg]:px-0 text-[11px] font-bold tracking-[1px] uppercase hover:bg-transparent dark:hover:bg-transparent hover:text-accent-foreground"
+                @click="toggleSort('lastUsed')"
+              >
+                <span class="truncate">{{ t("Terakhir dipakai", "Last used") }}</span>
+                <component :is="sortIcon('lastUsed')" class="size-3.5 shrink-0" :class="sortKey !== 'lastUsed' && 'text-muted-foreground'" aria-hidden="true" />
+              </Button>
+            </TableHead>
+            <TableHead scope="col" class="text-right">{{ t("Aksi", "Actions") }}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>

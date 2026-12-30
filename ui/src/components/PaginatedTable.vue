@@ -29,7 +29,7 @@ const start = computed(() => (page.value - 1) * pageSize.value);
 const pageItems = computed(() => props.items.slice(start.value, start.value + pageSize.value));
 
 defineExpose({ reveal(index: number) { page.value = Math.floor(index / pageSize.value) + 1; } });
-watch([pageSize, () => props.filterKey], () => { page.value = 1; });
+watch([pageSize, () => props.filterKey, () => props.sort?.column, () => props.sort?.descending], () => { page.value = 1; });
 watch(pages, (lastPage) => { page.value = Math.min(page.value, lastPage); });
 const tableRoot = useTableRoot();
 </script>
@@ -49,7 +49,7 @@ const tableRoot = useTableRoot();
               :title="column" @click="emit('sort', index)">
               <span class="truncate">{{ column }}</span>
               <component :is="sort.column !== index ? ArrowDownUp : sort.descending ? ArrowDown : ArrowUp"
-                class="size-3.5" :class="sort.column !== index && 'text-muted-foreground'" aria-hidden="true" />
+                class="size-3.5 shrink-0" :class="sort.column !== index && 'text-muted-foreground'" aria-hidden="true" />
             </Button>
             <template v-else>{{ column }}</template>
           </TableHead>
